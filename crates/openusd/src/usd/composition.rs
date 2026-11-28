@@ -2272,19 +2272,21 @@ impl StageComposition {
         // within it shares one open of that package.
         let _scope = ar::CacheScope::begin();
         // The targets this pass opens are read together, ahead of the loop
-        // that opens each in turn.
+        // that opens each in turn. The guard is armed before the read, so a
+        // panic that unwinds out of a resolver or a decoder leaves the
+        // registry nothing read ahead.
         #[cfg(feature = "rayon")]
         let _ahead = {
             let graph = self.layers.borrow();
-            let registry = graph.layer_registry().clone();
-            registry.read_ahead(
+            let ahead = ReadAhead(graph.layer_registry().clone());
+            ahead.0.read_ahead(
                 pending
                     .iter()
                     .map(|demand| demand.asset_path.as_str())
                     .filter(|path| graph.blocking_failure(path).is_none() && graph.composing_id(path).is_none()),
                 &|id| graph.presence(id),
             );
-            ReadAhead(registry)
+            ahead
         };
         // The layers that join the graph this pass.
         let mut joined: HashSet<pcp::LayerId> = HashSet::new();
