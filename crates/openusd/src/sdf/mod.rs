@@ -65,7 +65,7 @@ pub use layer_registry::LayerRegistry;
 pub(crate) use layer_registry::{LoadedLayer, PreparedLayer, Presence};
 pub use layer_store::{AdoptError, LayerError, LayerGuard, LayerHandle};
 pub(crate) use layer_store::{
-    Contents, Held, HeldCell, HeldMut, LayerStore, PackageListings, Packages, SlotKey, StoreRead, Subscription,
+    Contents, Held, HeldCell, HeldMut, LayerStore, LivePackages, PackageListings, SlotKey, StoreRead, Subscription,
     SweepHold,
 };
 pub use ordering::{apply_ordering, element_cmp, order_properties, reorder};

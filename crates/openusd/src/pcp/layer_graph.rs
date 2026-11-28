@@ -187,9 +187,9 @@ struct HeldLayer {
 }
 
 impl LayerNode {
-    /// A node naming the layer `handle` holds, with no edges and no relocates. The sublayer
-    /// edges, expression-sublayer flag, and relocates are filled in by
-    /// [`LayerGraph::recompute_sublayers`].
+    /// A node naming the layer `handle` holds, with no edges and no
+    /// relocates. The sublayer edges, expression-sublayer flag, and relocates
+    /// are filled in by [`LayerGraph::recompute_sublayers`].
     fn new(handle: &sdf::LayerHandle) -> Self {
         Self {
             slot: handle.key(),
@@ -309,7 +309,7 @@ pub(crate) struct GraphCore {
     /// Every composed layer stack against this graph — the stage root stack, plus
     /// each reference/payload target's stack under whatever variable sources have
     /// reached it (see [`LayerStackRegistry`]). The graph composes a stack's members
-    /// (it owns the layers) through [`build_stack_members`](Self::build_stack_members)
+    /// (it owns the layers) through [`build_stack_members`](LayerGraph::build_stack_members)
     /// and hands them to the registry, which owns the storage and interning. A
     /// [`LayerStackId`] is an index into it.
     stacks: LayerStackRegistry,
@@ -1133,7 +1133,7 @@ impl LayerGraph {
                 .anchored_or_bare(anchored, sub_path)
                 .ok_or_else(|| anchored.clone());
         }
-        let anchored = self.read_view().absolute_path(parent, sub_path);
+        let anchored = self.read_view().shared().absolute_path(parent, sub_path);
         let Some(resolved) = self.anchored_or_bare(&anchored, sub_path) else {
             return Err(anchored);
         };
@@ -1392,7 +1392,10 @@ impl LayerGraph {
                 // rebuild). A recorded resolve failure is retried once the
                 // resolver finds the asset; any other failure is regenerated
                 // per referrer.
-                let anchored = self.read_view().absolute_path(demand.parent, &demand.evaluated);
+                let anchored = self
+                    .read_view()
+                    .shared()
+                    .absolute_path(demand.parent, &demand.evaluated);
                 match self.failed_loads.get(&anchored) {
                     Some(LoadFailure::Unresolved) if self.registry.resolver().resolve(&anchored).is_some() => {
                         self.failed_loads.remove(&anchored);
@@ -2353,7 +2356,10 @@ impl LayerGraph {
         let demands = self.requeue_failed_sublayers();
         let mut forgotten = HashSet::new();
         for demand in &demands {
-            let asset = self.read_view().absolute_path(demand.parent, &demand.evaluated);
+            let asset = self
+                .read_view()
+                .shared()
+                .absolute_path(demand.parent, &demand.evaluated);
             if self.failed_loads.remove(&asset).is_some() {
                 forgotten.insert(asset);
             }
@@ -2697,7 +2703,7 @@ impl LayerGraph {
     /// on-demand loader opens a sublayer demand at, and the key load failures
     /// and open attempts are recorded by.
     pub(crate) fn resolve_relative(&self, asset_path: &str, anchor: LayerId) -> Result<LayerId, String> {
-        let anchored = self.read_view().absolute_path(anchor, asset_path);
+        let anchored = self.read_view().shared().absolute_path(anchor, asset_path);
         self.anchored_or_bare(&anchored, asset_path)
             .map(|(id, _)| id)
             .ok_or(anchored)
@@ -3308,7 +3314,7 @@ impl GraphCore {
     /// single set the stack's `${VAR}` sublayer paths, reference/payload asset
     /// paths, and value-time asset attributes all resolve against; a sublayer of
     /// the root contributes nothing. The same value the stack's members were
-    /// resolved with ([`build_stack_members`](Self::build_stack_members)), so
+    /// resolved with ([`build_stack_members`](LayerGraph::build_stack_members)), so
     /// membership and asset-path resolution never diverge. Panics on an unminted
     /// handle — composition only reads stacks the graph has built.
     pub(crate) fn stack_variables(&self, id: LayerStackId) -> &HashMap<String, Value> {
@@ -3390,7 +3396,7 @@ impl GraphCore {
     /// resolver-produced form), or failing that the layer whose resolved real
     /// path is `identifier`, or `None` (C++ `SdfLayer::Find`: by identifier,
     /// then by real path). An authored relative path must be anchored to its
-    /// canonical identifier first (see [`find_relative`](Self::find_relative));
+    /// canonical identifier first (see [`find_relative`](LayerGraph::find_relative));
     /// this is the registry lookup the anchored path then resolves through, and
     /// the authoring surface keys a layer this way. The real-path alias is what
     /// lets a layer found through a search directory — interned under the
@@ -3410,7 +3416,7 @@ impl GraphCore {
     /// `(root, source)` lookup on its interned id. Read-only: the indexer runs
     /// against `&LayerGraph` and cannot mint, so a not-yet-built stack returns
     /// [`ExternalStack::Demand`] for the load barrier to resolve through
-    /// [`intern_external`](Self::intern_external).
+    /// [`intern_external`](LayerGraph::intern_external).
     pub(crate) fn external_stack_id(&self, root: LayerId, context: LayerStackId) -> ExternalStack {
         self.resolve_target_stack(root, self.stacks.vars_source(context))
     }
@@ -3528,7 +3534,7 @@ impl GraphCore {
 
     /// The `(root, source)` resolve policy shared by the read path
     /// ([`external_stack_id`](Self::external_stack_id)) and the mint path
-    /// ([`intern_target_stack`](Self::intern_target_stack)): collapse to the
+    /// ([`intern_target_stack`](LayerGraph::intern_target_stack)): collapse to the
     /// root stack when the identity is the root stack's own
     /// ([`collapses_to_root`](Self::collapses_to_root)), else the interned
     /// `(root, source)` instance, else [`ExternalStack::Demand`]. A key whose
@@ -3665,11 +3671,6 @@ impl LayerView<'_> {
         }
     }
 
-    /// [`LayerRead::absolute_path`] through this view.
-    pub(crate) fn absolute_path(&self, anchor: LayerId, asset_path: &str) -> String {
-        self.shared().absolute_path(anchor, asset_path)
-    }
-
     /// The layer with the given id. Panics if the id is unknown.
     pub(crate) fn layer(&self, id: LayerId) -> &sdf::Layer {
         self.store.layer(&self.held[&id].handle)
@@ -3680,21 +3681,6 @@ impl LayerView<'_> {
     /// [`layer`](Self::layer).
     pub(crate) fn try_layer(&self, id: LayerId) -> Option<&sdf::Layer> {
         Some(self.store.layer(&self.held.get(&id)?.handle))
-    }
-
-    /// [`LayerRead::root_layer_field`] through this view.
-    pub(crate) fn root_layer_field(&self, field: &str) -> Result<Option<Value>, sdf::DataError> {
-        self.shared().root_layer_field(field)
-    }
-
-    /// [`LayerRead::default_prim`] through this view.
-    pub(crate) fn default_prim(&self) -> Option<tf::Token> {
-        self.shared().default_prim()
-    }
-
-    /// [`LayerRead::has_stage_metadata`] through this view.
-    pub(crate) fn has_stage_metadata(&self, field: &str) -> bool {
-        self.shared().has_stage_metadata(field)
     }
 
     /// The layer the graph's registry holds under `identifier`, or, with
@@ -3716,8 +3702,8 @@ pub(crate) struct LayerRead<'a> {
     core: &'a GraphCore,
     /// The content of every layer the graph's store holds.
     contents: &'a sdf::Contents,
-    /// The packages those layers were read from.
-    packages: &'a sdf::Packages,
+    /// The packages the live layers among them were read from.
+    packages: sdf::LivePackages<'a>,
 }
 
 impl Deref for LayerRead<'_> {
@@ -3851,10 +3837,13 @@ fn collect_sublayers<'a>(
     }
 }
 
-/// Builds on several threads share one [`GraphCore`].
+/// Builds on several threads share one [`GraphCore`] and the
+/// [`LayerRead`] over it, in every build: without the `rayon` feature
+/// nothing else asks for these bounds.
 const _: () = {
     const fn shared<T: Send + Sync>() {}
     shared::<GraphCore>();
+    shared::<LayerRead<'static>>();
 };
 
 /// Borrow `store`'s layers for the graph's own maintenance, which runs from

@@ -12,7 +12,7 @@
 //! Each slot holds its layer behind an `Rc`, which a [`LayerGuard`] shares to
 //! lend that one layer without holding the arena borrowed.
 
-use std::cell::{BorrowMutError, Cell, Ref, RefCell, RefMut};
+use std::cell::{BorrowMutError, Cell, OnceCell, Ref, RefCell, RefMut};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -206,6 +206,17 @@ struct Edited<'a> {
     keys: &'a [SlotKey],
 }
 
+impl<'a> Edited<'a> {
+    /// Borrows `slots` for an edit that takes the layers in `keys`, whose
+    /// content stops being lent to reads until the edit ends.
+    fn new(mut slots: RefMut<'a, Slots>, keys: &'a [SlotKey]) -> Self {
+        for &key in keys {
+            slots.withhold(key);
+        }
+        Self { slots, keys }
+    }
+}
+
 impl Drop for Edited<'_> {
     fn drop(&mut self) {
         for &key in self.keys {
@@ -225,7 +236,30 @@ pub(crate) struct HeldPackage {
 
 /// What each package a store's layers were read from holds, by package
 /// path.
-pub(crate) type Packages = HashMap<String, HeldPackage>;
+type Packages = HashMap<String, HeldPackage>;
+
+/// The packages a [`StoreRead`] finds a live layer holding, for reads on
+/// other threads. The handles stay on the thread that owns the store, so
+/// the layers that are dead are those whose slots the read recorded dead
+/// when it lent them.
+#[derive(Clone, Copy)]
+pub(crate) struct LivePackages<'a> {
+    /// Every package a filled slot's layer holds.
+    packages: &'a Packages,
+    /// The slots whose layers are dead, awaiting a sweep, in order.
+    dead: &'a [u32],
+}
+
+impl<'a> LivePackages<'a> {
+    /// The package `package`, while a live layer holds it.
+    pub(crate) fn get(&self, package: &str) -> Option<&'a HeldPackage> {
+        let held = self.packages.get(package)?;
+        held.layers
+            .iter()
+            .any(|index| self.dead.binary_search(index).is_err())
+            .then_some(held)
+    }
+}
 
 /// The packages a layer holds, each with its listing where one was read
 /// ([`held_packages`]).
@@ -756,8 +790,7 @@ impl LayerHandle {
         let keys = [self.token.key];
         let result = {
             let slots = self.store.slots_mut().map_err(|_| LayerError::Busy)?;
-            let mut edited = Edited { slots, keys: &keys };
-            edited.slots.withhold(keys[0]);
+            let mut edited = Edited::new(slots, &keys);
             let entry = edited.slots.entry_mut(keys[0]).expect("a handle keeps its slot filled");
             Rc::get_mut(&mut entry.layer).map(f)
         };
@@ -869,35 +902,46 @@ pub(crate) struct StoreRead<'a> {
     slots: Option<Ref<'a, Slots>>,
     /// The store the borrow is of.
     store: &'a LayerStore,
+    /// The slots whose last handle had dropped when the read first lent its
+    /// [`packages`](Self::packages), while any are held, in order. A handle
+    /// that drops after that counts as live until the next read: a
+    /// composition pass takes a read of its own.
+    dead: OnceCell<Vec<u32>>,
 }
 
 impl StoreRead<'_> {
+    /// The slots the read borrows.
+    fn slots(&self) -> &Slots {
+        self.slots.as_ref().expect("a read holds its borrow until it drops")
+    }
+
     /// The content of every layer the store holds, for a read to share
     /// with other threads.
     pub(crate) fn contents(&self) -> &Contents {
-        &self
-            .slots
-            .as_ref()
-            .expect("a read holds its borrow until it drops")
-            .contents
+        &self.slots().contents
     }
 
-    /// The packages the store's layers were read from, for a read to share
-    /// with other threads.
-    pub(crate) fn packages(&self) -> &Packages {
-        &self
-            .slots
-            .as_ref()
-            .expect("a read holds its borrow until it drops")
-            .packages
+    /// The packages the store's live layers were read from, for a read to
+    /// share with other threads.
+    pub(crate) fn packages(&self) -> LivePackages<'_> {
+        let packages = &self.slots().packages;
+        if packages.is_empty() {
+            return LivePackages { packages, dead: &[] };
+        }
+        LivePackages {
+            packages,
+            dead: self.dead.get_or_init(|| {
+                let mut dead: Vec<u32> = self.store.dead.borrow().iter().map(|key| key.index).collect();
+                dead.sort_unstable();
+                dead
+            }),
+        }
     }
 
     /// The layer `handle` names. The handle belongs to this store.
     pub(crate) fn layer(&self, handle: &LayerHandle) -> &Layer {
         &self
-            .slots
-            .as_ref()
-            .expect("a read holds its borrow until it drops")
+            .slots()
             .entry(handle.token.key)
             .expect("a handle keeps its slot filled in its own store")
             .layer
@@ -906,7 +950,7 @@ impl StoreRead<'_> {
     /// The live layer whose identifier is `identifier`, or, with `real_path`,
     /// the one read from that location.
     pub(crate) fn find(&self, identifier: &str, real_path: Option<&str>) -> Option<&Layer> {
-        let slots = self.slots.as_ref().expect("a read holds its borrow until it drops");
+        let slots = self.slots();
         let entry = slots.slots[slots.find(identifier, real_path)? as usize]
             .entry
             .as_ref()?;
@@ -916,9 +960,7 @@ impl StoreRead<'_> {
     /// The packages the layer `handle` names holds ([`held_packages`]).
     pub(crate) fn held_by(&self, handle: &LayerHandle) -> &[String] {
         &self
-            .slots
-            .as_ref()
-            .expect("a read holds its borrow until it drops")
+            .slots()
             .entry(handle.token.key)
             .expect("a handle keeps its slot filled in its own store")
             .packages
@@ -927,7 +969,7 @@ impl StoreRead<'_> {
     /// Every package the store holds that is one of `outermost` or lies in
     /// one of them.
     fn packages_within(&self, outermost: &HashSet<String>) -> Vec<String> {
-        let slots = self.slots.as_ref().expect("a read holds its borrow until it drops");
+        let slots = self.slots();
         slots
             .packages
             .keys()
@@ -938,7 +980,7 @@ impl StoreRead<'_> {
 
     /// The token of each live layer that holds one of `packages`.
     fn holders(&self, packages: &HashSet<String>) -> Vec<Rc<SlotToken>> {
-        let slots = self.slots.as_ref().expect("a read holds its borrow until it drops");
+        let slots = self.slots();
         let mut seen = HashSet::new();
         packages
             .iter()
@@ -951,10 +993,7 @@ impl StoreRead<'_> {
 
     /// The package `package`, while a live layer holds it.
     pub(crate) fn package(&self, package: &str) -> Option<&HeldPackage> {
-        self.slots
-            .as_ref()
-            .expect("a read holds its borrow until it drops")
-            .package(package)
+        self.packages().get(package)
     }
 }
 
@@ -977,6 +1016,7 @@ impl LayerStore {
         Ok(StoreRead {
             slots: Some(slots),
             store: self,
+            dead: OnceCell::new(),
         })
     }
 
@@ -1222,7 +1262,7 @@ impl LayerStore {
                 break 'edit Err(LayerError::Busy.into());
             };
             let keys: Vec<SlotKey> = handles.iter().map(|handle| handle.token.key).collect();
-            let mut edited = Edited { slots, keys: &keys };
+            let mut edited = Edited::new(slots, &keys);
             // A single layer, the common edit, takes its slot directly, without
             // the scan that pairs several keys with their slots.
             if let [key] = keys[..] {
@@ -1375,7 +1415,6 @@ impl Slots {
     /// The layer the live slot `key` names, beside its subscribers, or `None`
     /// while a [`LayerGuard`] or live query borrows it.
     fn target(&mut self, key: SlotKey) -> Option<TargetLayer<'_>> {
-        self.withhold(key);
         let entry = self.entry_mut(key).expect("a handle keeps its slot filled");
         entry.target()
     }
@@ -1386,9 +1425,6 @@ impl Slots {
     fn targets(&mut self, keys: &[SlotKey]) -> Option<Vec<TargetLayer<'_>>> {
         // TODO(perf): pairing keys with slots scans the whole arena; walking
         // the slots in key-index order would visit only the named ones.
-        for &key in keys {
-            self.withhold(key);
-        }
         let position: HashMap<u32, usize> = keys.iter().enumerate().map(|(at, key)| (key.index, at)).collect();
         let mut found: Vec<(usize, &mut Entry)> = self
             .slots
@@ -1415,10 +1451,10 @@ impl Slots {
             return None;
         }
         let entry = slot.entry.take()?;
-        self.contents.0[key.index as usize] = None;
         // Every guard holds a handle: a slot no handle holds has no guard.
         debug_assert_eq!(Rc::strong_count(&entry.layer), 1, "no guard outlives the handles");
         slot.epoch = slot.epoch.wrapping_add(1);
+        self.withhold(key);
         self.free.push(key.index);
         let unindex = |map: &mut HashMap<String, u32>, name: &str| {
             if map.get(name) == Some(&key.index) {

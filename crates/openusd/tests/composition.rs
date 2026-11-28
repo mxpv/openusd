@@ -11,6 +11,8 @@ use std::path::Path;
 
 use openusd::usd::Object;
 use openusd::{pcp, usd};
+#[cfg(feature = "rayon")]
+use rayon::ThreadPoolBuilder;
 
 const ASSETS: &str = concat!(
     env!("CARGO_WORKSPACE_DIR"),
@@ -908,18 +910,55 @@ fn assert_dump_matches(name: &str, format: Format, test_dir: &Path, baseline: &p
             .replace("\r\n", "\n"),
     );
 
-    let stage = usd::Stage::builder()
-        .variant_fallbacks(variant_fallbacks())
-        .open(entry.to_str().unwrap())
-        .unwrap();
+    // Each case dumps two fresh stages: one whose prims compose as the dump
+    // reads them, one composed first by a default traversal, which composes
+    // the sibling prims it visits together. Under the `rayon` feature the
+    // traversal runs in a pool of two threads, so it composes them on the
+    // pool whatever the host's thread count.
+    for traversed in [false, true] {
+        let check = || {
+            let stage = usd::Stage::builder()
+                .variant_fallbacks(variant_fallbacks())
+                .open(entry.to_str().unwrap())
+                .unwrap();
+            if traversed {
+                stage.traverse(usd::PrimPredicate::DEFAULT, |_| {}).unwrap();
+            }
+            let label = if traversed {
+                format!("{format}.traversed")
+            } else {
+                format!("{format}")
+            };
+            assert_stage_dump(name, &label, &expected, baseline, entry, &stage);
+        };
+        #[cfg(feature = "rayon")]
+        if traversed {
+            ThreadPoolBuilder::new().num_threads(2).build().unwrap().install(check);
+            continue;
+        }
+        check();
+    }
+}
+
+/// Asserts the dump of `stage`, opened on `entry`, matches `expected`, the
+/// case's collapsed baseline. `label` names the run in a failure and the
+/// dump file it writes.
+fn assert_stage_dump(
+    name: &str,
+    label: &str,
+    expected: &str,
+    baseline: &pcp_json::Baseline,
+    entry: &Path,
+    stage: &usd::Stage,
+) {
     let base = entry.parent().expect("entry has a parent directory");
     // `pcp_dump` runs the queries that surface the errors into `errors`, so the
     // trailer is appended afterward.
-    let mut actual = pcp_txt::pcp_dump(name, &baseline.entry, base, &stage);
+    let mut actual = pcp_txt::pcp_dump(name, &baseline.entry, base, stage);
     let canonical_base = std::fs::canonicalize(base).ok();
     // Order the per-prim error sections by traversal order (matching the dump
     // body), since errors may be collected in a different order.
-    let order = pcp_txt::composed_prims(&stage);
+    let order = pcp_txt::composed_prims(stage);
     actual.push_str(&pcp_txt::error_trailer(
         name,
         &stage.composition_errors(),
@@ -939,12 +978,12 @@ fn assert_dump_matches(name: &str, format: Format, test_dir: &Path, baseline: &p
         // the first few differing lines to keep test output readable.
         let dir = Path::new("target").join("pcp_out");
         let _ = std::fs::create_dir_all(&dir);
-        let actual_path = dir.join(format!("{name}.{format}.actual.txt"));
+        let actual_path = dir.join(format!("{name}.{label}.actual.txt"));
         let _ = std::fs::write(&actual_path, &actual);
         panic!(
-            "composition pcp mismatch for {name} ({format})\n  wrote {}\n{}",
+            "composition pcp mismatch for {name} ({label})\n  wrote {}\n{}",
             actual_path.display(),
-            pcp_txt::first_diff_lines(&actual, &expected, 6),
+            pcp_txt::first_diff_lines(&actual, expected, 6),
         );
     }
 }

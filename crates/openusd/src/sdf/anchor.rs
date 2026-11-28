@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::{Layer, LayerRegistry, LayerStore, PackageListings, Packages};
+use super::{Layer, LayerRegistry, LayerStore, LivePackages, PackageListings};
 use crate::{ar, usdz};
 
 /// What the anchoring rules read of a package: whether a location is one,
@@ -30,7 +30,7 @@ pub(crate) trait Listing {
 /// A layer read from a package holds the packages it lies in and those its
 /// innermost package's root descends through ([`held_packages`]), the only
 /// packages the anchoring rules read for a path that layer authors.
-pub(crate) struct HeldListing<'a>(pub(crate) &'a Packages);
+pub(crate) struct HeldListing<'a>(pub(crate) LivePackages<'a>);
 
 impl Listing for HeldListing<'_> {
     fn files(&mut self, package: &str) -> Option<Arc<ar::PackageFiles>> {
@@ -45,7 +45,7 @@ impl Listing for HeldListing<'_> {
     /// Whether the store holds `location` as a package: a layer holds every
     /// package it lies in, is anchored at, or whose root it descends to.
     fn is_package(&mut self, location: &str) -> bool {
-        self.0.contains_key(location)
+        self.0.get(location).is_some()
     }
 }
 

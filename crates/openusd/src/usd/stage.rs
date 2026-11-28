@@ -3581,7 +3581,8 @@ impl Stage {
     /// When a session layer is present, `defaultPrim` is still read from
     /// the root layer (not the session layer), matching C++ behavior.
     pub fn default_prim(&self) -> Option<Token> {
-        self.with_cache(|g, _| Ok(g.default_prim())).unwrap_or_default()
+        self.with_cache(|g, _| Ok(g.shared().default_prim()))
+            .unwrap_or_default()
     }
 
     /// Returns composed pseudo-root stage metadata, honoring a session-layer
@@ -3622,7 +3623,7 @@ impl Stage {
     /// states a value equal to the fallback, or blocks the field, from one
     /// that says nothing.
     pub fn has_authored_stage_metadata(&self, field: impl AsRef<str>) -> Result<bool> {
-        Ok(self.with_cache(|g, _| Ok(g.has_stage_metadata(field.as_ref())))?)
+        Ok(self.with_cache(|g, _| Ok(g.shared().has_stage_metadata(field.as_ref())))?)
     }
 
     /// The stage's `startTimeCode`, or `0.0` when unauthored. The session
@@ -4744,7 +4745,10 @@ impl Stage {
             && predicate.inherited_projection() == PrimPredicate::DEFAULT.inherited_projection()
             && tf::par::is_parallel()
         {
-            self.with_cache(|graph, cache| cache.prefetch(graph, &sdf::Path::abs_root()))?;
+            self.with_cache(|graph, cache| {
+                cache.prefetch(graph, &sdf::Path::abs_root());
+                Ok(())
+            })?;
         }
         // Each prim carries its parent's status and the population epoch it
         // was read under. While the population is unchanged the prim composes
