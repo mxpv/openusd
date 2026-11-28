@@ -25,14 +25,14 @@ use crate::sdf::{self, Path};
 
 use super::prim_index::{PrimIndex, registers_site};
 use super::prim_indexer::ExprVarDeps;
-use super::{GraphCore, LayerId, LayerStackId};
+use super::{GraphState, LayerId, LayerStackId};
 
 #[derive(Debug, Default)]
 pub(super) struct Dependencies {
     /// `per_stack[stack][site_path]` = prim index paths that read this site
     /// through a node composing against `stack`. A change to a layer reaches
     /// the sites of every stack holding it
-    /// ([`LayerGraph::stacks_using`]).
+    /// ([`stacks_using`](super::layer_graph::GraphState::stacks_using)).
     ///
     /// The inner map is an [`sdf::PathTable`] so
     /// [`subtree_lookup`](Self::subtree_lookup) is a subtree walk rather than a
@@ -291,7 +291,7 @@ impl Dependencies {
     /// `layer_id` is paired with it once per stack.
     pub(super) fn ancestor_sites<'a>(
         &'a self,
-        graph: &'a GraphCore,
+        graph: &'a GraphState,
         layer_id: LayerId,
         site_path: &'a Path,
     ) -> impl Iterator<Item = (&'a Path, &'a Path)> {
@@ -315,7 +315,7 @@ impl Dependencies {
     /// with no ancestor or subtree walk. The spec-tier rescan uses this to
     /// reach the nodes sitting at that precise site whose `has_specs` flag an
     /// inert spec add or remove can flip.
-    pub(super) fn exact_lookup(&self, graph: &GraphCore, layer_id: LayerId, site_path: &Path) -> Vec<Path> {
+    pub(super) fn exact_lookup(&self, graph: &GraphState, layer_id: LayerId, site_path: &Path) -> Vec<Path> {
         let per_stack = self
             .stack_tables(graph, layer_id)
             .filter_map(|map| map.get(site_path))
@@ -341,7 +341,7 @@ impl Dependencies {
     /// folded in here: a prim whose only registration is its own path under
     /// `prefix` is a namespace descendant of `prefix`, so the caller's
     /// literal-path subtree drop already reaches it.
-    pub(super) fn subtree_lookup(&self, graph: &GraphCore, layer_id: LayerId, prefix: &Path) -> Vec<Path> {
+    pub(super) fn subtree_lookup(&self, graph: &GraphState, layer_id: LayerId, prefix: &Path) -> Vec<Path> {
         Self::dedup_paths(
             self.stack_tables(graph, layer_id)
                 .flat_map(|map| map.subtree(prefix).flat_map(|(_, deps)| deps.as_slice())),
@@ -351,7 +351,7 @@ impl Dependencies {
     /// The site tables of the stacks holding `layer_id`.
     fn stack_tables<'a>(
         &'a self,
-        graph: &'a GraphCore,
+        graph: &'a GraphState,
         layer_id: LayerId,
     ) -> impl Iterator<Item = &'a sdf::PathTable<Vec<Path>>> {
         graph
@@ -367,7 +367,7 @@ impl Dependencies {
     /// names by layers that stay members of the stacks the change restructures.
     /// A referrer that only *skipped* a muted target reaches it through
     /// [`indices_for_mute_toggle`](Self::indices_for_mute_toggle).
-    pub(super) fn indices_for_layers(&self, graph: &GraphCore, affected: &HashSet<LayerId>) -> Vec<Path> {
+    pub(super) fn indices_for_layers(&self, graph: &GraphState, affected: &HashSet<LayerId>) -> Vec<Path> {
         let stacks: BTreeSet<LayerStackId> = affected.iter().flat_map(|&layer| graph.stacks_using(layer)).collect();
         Self::dedup_paths(self.stack_users(&stacks))
     }
@@ -501,7 +501,12 @@ impl Registration {
     /// The implicit "self" edge — a Root node whose path equals the prim's
     /// own path — is skipped to keep the map compact. C++
     /// `PcpDependencyTypeRoot` follows the same rule.
-    pub(super) fn of(prim_index_path: &Path, index: &PrimIndex, graph: &GraphCore, expr_var_deps: ExprVarDeps) -> Self {
+    pub(super) fn of(
+        prim_index_path: &Path,
+        index: &PrimIndex,
+        graph: &GraphState,
+        expr_var_deps: ExprVarDeps,
+    ) -> Self {
         // `seen` provides O(1) dedup as we walk graph nodes; `sites` keeps
         // insertion order (irrelevant to lookups, but it helps debugging).
         let mut seen: FxHashSet<(LayerStackId, Path)> = FxHashSet::default();
@@ -629,7 +634,7 @@ mod tests {
     }
 
     /// Registers `index`'s dependencies for `path`, as a cached build does.
-    fn add(deps: &mut Dependencies, path: &Path, index: &PrimIndex, graph: &GraphCore, vars: ExprVarDeps) {
+    fn add(deps: &mut Dependencies, path: &Path, index: &PrimIndex, graph: &GraphState, vars: ExprVarDeps) {
         deps.add(path, Registration::of(path, index, graph, vars));
     }
 
@@ -645,7 +650,7 @@ mod tests {
 
     /// The dependent paths `ancestor_sites` reports for a site, deduplicated
     /// in first-seen order — what the table knows before any translation.
-    fn dependents(deps: &Dependencies, graph: &GraphCore, layer: LayerId, site: &Path) -> Vec<Path> {
+    fn dependents(deps: &Dependencies, graph: &GraphState, layer: LayerId, site: &Path) -> Vec<Path> {
         let mut out: Vec<Path> = Vec::new();
         for (_, dep) in deps.ancestor_sites(graph, layer, site) {
             if !out.contains(dep) {

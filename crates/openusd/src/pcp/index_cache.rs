@@ -4425,10 +4425,11 @@ impl IndexCache {
     /// level at a time, the uncached prims of a level together: sibling
     /// prims compose independently once their parent is cached, so with the
     /// `rayon` feature a level's builds run on the thread pool. Each prim is
-    /// then admitted here in path order, as [`ensure_index`](Self::ensure_index)
-    /// admits it. Each build runs in a resolver cache scope sharing the one
-    /// open on the calling thread, or a cache of the prefetch's own when none
-    /// is (C++ `PcpCache::ComputePrimIndexesInParallel`).
+    /// then admitted here in the level's order, composed child order below
+    /// each parent, as [`ensure_index`](Self::ensure_index) admits it. Each
+    /// build runs in a resolver cache scope sharing the one open on the
+    /// calling thread, or a cache of the prefetch's own when none is (C++
+    /// `PcpCache::ComputePrimIndexesInParallel`).
     ///
     /// It descends below a prim that is active, loaded, defined, not
     /// abstract and not an instance. A prim whose build or status read
@@ -4473,11 +4474,12 @@ impl IndexCache {
             };
             let built: Vec<_> = jobs.maybe_par_iter().map(compose).collect();
             self.tally.builds += jobs.len() as u64;
-            // TODO(rayon): admission runs here, in path order, on the calling
-            // thread: filing the dependencies each build computed, the layers
-            // a build demands and instancing. The filings of one level's prims
-            // are independent per layer stack. The walk stops at an instance, so
-            // a prototype's subtree composes prim by prim when it is read.
+            // TODO(rayon): admission runs here, in the level's order, on the
+            // calling thread: filing the dependencies each build computed, the
+            // layers a build demands and instancing. The filings of one
+            // level's prims are independent per layer stack. The walk stops at
+            // an instance, so a prototype's subtree composes prim by prim when
+            // it is read.
             for ((path, context, _), built) in jobs.into_iter().zip(built) {
                 let Ok(built) = built else {
                     continue;
@@ -4539,8 +4541,9 @@ impl IndexCache {
     /// The paths of the child prims the stage holds below `path`.
     ///
     /// TODO(perf): the traversal that follows a prefetch composes the same
-    /// child names again; a memo beside the own-status one in `records`
-    /// would serve both.
+    /// child names again, and a prefetch after any population change walks
+    /// the stage from its root; a memo beside the own-status one in
+    /// `records` would serve both walks.
     fn child_paths(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<Vec<Path>, QueryError> {
         let names = self.populated_children(graph, path)?;
         Ok(names.iter().filter_map(|name| path.append_child(name).ok()).collect())
