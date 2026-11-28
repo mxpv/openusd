@@ -2272,9 +2272,8 @@ impl StageComposition {
         // within it shares one open of that package.
         let _scope = ar::CacheScope::begin();
         // The targets this pass opens are read together, ahead of the loop
-        // that opens each in turn. The guard is armed before the read, so a
-        // panic that unwinds out of a resolver or a decoder leaves the
-        // registry nothing read ahead.
+        // that opens each in turn. The guard forgets them when the pass ends
+        // or when a resolver or a decoder panics during the read.
         #[cfg(feature = "rayon")]
         let _ahead = {
             let graph = self.layers.borrow();

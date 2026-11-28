@@ -6,8 +6,12 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::io;
+#[cfg(feature = "rayon")]
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+#[cfg(feature = "rayon")]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
@@ -3142,5 +3146,83 @@ fn save_through_resolver() -> openusd::Result<()> {
         "the store gives a plain path no location"
     );
     assert!(!plain.exists());
+    Ok(())
+}
+
+/// A [`Store`] whose resolve of one location panics while armed.
+#[cfg(feature = "rayon")]
+struct Trap {
+    store: Store,
+    location: &'static str,
+    armed: Arc<AtomicBool>,
+}
+
+#[cfg(feature = "rayon")]
+impl ar::Resolver for Trap {
+    fn create_identifier(&self, asset_path: &str, anchor: Option<&ar::ResolvedPath>) -> String {
+        self.store.create_identifier(asset_path, anchor)
+    }
+
+    fn resolve(&self, asset_path: &str) -> Option<ar::ResolvedPath> {
+        assert!(
+            asset_path != self.location || !self.armed.load(Ordering::Relaxed),
+            "resolving {asset_path}"
+        );
+        self.store.resolve(asset_path)
+    }
+
+    fn resolve_for_new_asset(&self, asset_path: &str) -> Option<ar::ResolvedPath> {
+        self.store.resolve_for_new_asset(asset_path)
+    }
+
+    fn open_asset(&self, resolved_path: &ar::ResolvedPath) -> io::Result<Box<dyn ar::Asset>> {
+        self.store.open_asset(resolved_path)
+    }
+
+    fn open_asset_for_write(&self, resolved_path: &ar::ResolvedPath) -> io::Result<Box<dyn ar::AssetWrite>> {
+        self.store.open_asset_for_write(resolved_path)
+    }
+}
+
+/// A stage opened on a registry after a load pass whose resolver panicked on
+/// a sublayer of a referenced layer composes that layer as its asset then
+/// stands.
+#[cfg(feature = "rayon")]
+#[test]
+fn read_ahead_forgotten_on_panic() -> openusd::Result<()> {
+    let store = Store::default();
+    let put = |location: &str, text: &str| {
+        store
+            .0
+            .lock()
+            .unwrap()
+            .insert(location.to_owned(), text.as_bytes().to_vec());
+    };
+    put(
+        "store:/root.usda",
+        "#usda 1.0\ndef \"Shot\" (\n    references = @store:/model.usda@</Model>\n)\n{\n}\n",
+    );
+    put(
+        "store:/model.usda",
+        "#usda 1.0\n(\n    subLayers = [@store:/sub.usda@]\n)\ndef \"Model\" {\n    double x = 1\n}\n",
+    );
+    put("store:/sub.usda", "#usda 1.0\n");
+    let armed = Arc::new(AtomicBool::new(true));
+    let registry = sdf::LayerRegistry::new(Box::new(Trap {
+        store: store.clone(),
+        location: "store:/sub.usda",
+        armed: armed.clone(),
+    }));
+
+    let unwound = panic::catch_unwind(AssertUnwindSafe(|| {
+        let stage = Stage::builder().registry(registry.clone()).open("store:/root.usda")?;
+        stage.attribute("/Shot.x")?.get::<f64>()
+    }));
+    assert!(unwound.is_err(), "the resolver panics on the sublayer");
+
+    armed.store(false, Ordering::Relaxed);
+    put("store:/model.usda", "#usda 1.0\ndef \"Model\" {\n    double x = 2\n}\n");
+    let stage = Stage::builder().registry(registry).open("store:/root.usda")?;
+    assert_eq!(double_at(&stage, "/Shot.x"), Some(2.0));
     Ok(())
 }
