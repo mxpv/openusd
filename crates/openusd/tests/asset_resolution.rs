@@ -6,11 +6,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::io;
-#[cfg(feature = "rayon")]
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-#[cfg(feature = "rayon")]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
@@ -3150,14 +3148,12 @@ fn save_through_resolver() -> openusd::Result<()> {
 }
 
 /// A [`Store`] whose resolve of one location panics while armed.
-#[cfg(feature = "rayon")]
 struct Trap {
     store: Store,
     location: &'static str,
     armed: Arc<AtomicBool>,
 }
 
-#[cfg(feature = "rayon")]
 impl ar::Resolver for Trap {
     fn create_identifier(&self, asset_path: &str, anchor: Option<&ar::ResolvedPath>) -> String {
         self.store.create_identifier(asset_path, anchor)
@@ -3186,10 +3182,22 @@ impl ar::Resolver for Trap {
 
 /// A stage opened on a registry after a load pass whose resolver panicked on
 /// a sublayer of a referenced layer composes that layer as its asset then
-/// stands.
-#[cfg(feature = "rayon")]
+/// stands. Under the `rayon` feature the stages open in a pool of two
+/// threads, so the pass reads ahead whatever the host's thread count.
 #[test]
 fn read_ahead_forgotten_on_panic() -> openusd::Result<()> {
+    #[cfg(feature = "rayon")]
+    return rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .unwrap()
+        .install(forgotten_on_panic);
+    #[cfg(not(feature = "rayon"))]
+    forgotten_on_panic()
+}
+
+/// The body of [`read_ahead_forgotten_on_panic`], run on the pool it picks.
+fn forgotten_on_panic() -> openusd::Result<()> {
     let store = Store::default();
     let put = |location: &str, text: &str| {
         store

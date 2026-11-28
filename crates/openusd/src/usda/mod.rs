@@ -74,6 +74,10 @@ impl sdf::FileFormat for UsdaFileFormat {
         prefix[start..].starts_with(MAGIC)
     }
 
+    fn reads_own_bytes(&self) -> bool {
+        true
+    }
+
     fn read_bytes(&self, bytes: ar::AssetBuffer, source_name: &str) -> Result<sdf::LayerData, sdf::FormatError> {
         // The parse copies out everything it keeps and never copies `bytes`
         // wholesale, whether they are compiled into the program, owned, or
