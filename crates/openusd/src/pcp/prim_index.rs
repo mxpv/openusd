@@ -22,7 +22,7 @@ use super::layer_stack::LayerStackId;
 use super::mapping::MapFunction;
 use super::prim_graph::{ArcType, Node, NodeFlags, NodeId, PrimIndexGraph, RelocateKind, SpecSite, extend_reversed};
 use super::prim_indexer::{BuildResult, ExprVarDeps};
-use super::{GraphCore, LayerGraph, LayerId, LayerRead, LayerView, QueryError, VariantFallbackMap};
+use super::{GraphState, LayerGraph, LayerId, LayerRead, LayerView, QueryError, VariantFallbackMap};
 
 /// How much of the composition graph a value-resolution walk visits
 /// ([`PrimIndex::live_sites`]) — C++ `Usd_Resolver`'s `skipEmptyNodes`.
@@ -329,7 +329,7 @@ impl PrimIndex {
     /// among those that contribute opinions, at `path` whose layer stack
     /// holds `layer` (C++ `PcpPrimIndex::GetNodeProvidingSpec`); `graph`
     /// holds the stacks. `None` where no node does.
-    pub(crate) fn node_providing_spec(&self, graph: &GraphCore, layer: LayerId, path: &Path) -> Option<Node<'_>> {
+    pub(crate) fn node_providing_spec(&self, graph: &GraphState, layer: LayerId, path: &Path) -> Option<Node<'_>> {
         self.nodes()
             .find(|node| node.path() == path && graph.stack_contains(node.layer_stack_id(), layer))
     }
@@ -435,7 +435,7 @@ impl PrimIndex {
         prim_path: &Path,
         layer: LayerId,
         path: &Path,
-        graph: &GraphCore,
+        graph: &GraphState,
         out: &mut Vec<NodeId>,
     ) {
         out.clear();
@@ -2955,7 +2955,7 @@ def "Prim" (
     /// memoized spec stack — which keeps only spec-authoring members — this lists
     /// every member, so [`offset_stack`] can assert the offset folding on layers
     /// that author no spec at the node's path.
-    fn node_layer_offsets(node: Node<'_>, graph: &GraphCore) -> Vec<(LayerId, LayerOffset)> {
+    fn node_layer_offsets(node: Node<'_>, graph: &GraphState) -> Vec<(LayerId, LayerOffset)> {
         let arc_offset = node.map_to_root().time_offset();
         graph
             .layer_stack(node.layer_stack_id())

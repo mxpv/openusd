@@ -29,7 +29,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
 use std::mem;
-use std::ops::{Deref, DerefMut};
+use std::ops::Deref;
 use std::ptr;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -206,11 +206,21 @@ impl LayerNode {
 ///
 /// Corresponds to a simplified C++ `PcpLayerStack`: it owns the layers but not
 /// the composed prim indices. Composition queries reach a layer by its
-/// [`LayerId`] in O(1). It derefs to its [`GraphCore`], which holds what
+/// [`LayerId`] in O(1). It derefs to its [`GraphState`], which holds what
 /// composition reads.
 pub(crate) struct LayerGraph {
-    /// The structure composition reads.
-    core: GraphCore,
+    /// What composition reads.
+    state: GraphState,
+    /// Next id to mint. Monotonic for the life of the graph, so a removed id is
+    /// never reused for a different layer within a session.
+    next_id: u32,
+    /// Whether a stack sweep removed a stack, or a clip set released a
+    /// layer ([`mark_reclaim_due`](Self::mark_reclaim_due)), since the layers
+    /// were last reclaimed.
+    reclaim_due: bool,
+    /// The layers the last reclaim kept only for a pin that can lapse
+    /// ([`Reclaimable::lapsing`]): a reclaim is due once one lapses.
+    lapsing: Vec<LayerId>,
     /// The layers the graph holds open, by id: one for each node.
     held: HashMap<LayerId, HeldLayer>,
     /// Loads layers: the resolver that anchors relative asset paths and the
@@ -226,7 +236,7 @@ pub(crate) struct LayerGraph {
 /// What composition reads of a [`LayerGraph`]: the layers' sublayer DAG and
 /// the layer stacks, with no hold on a layer. It is `Send + Sync`, so builds
 /// on several threads share one.
-pub(crate) struct GraphCore {
+pub(crate) struct GraphState {
     /// Every layer, keyed by id.
     nodes: HashMap<LayerId, LayerNode>,
     /// Exact `identifier → id` index, so a layer is resolved by its canonical
@@ -240,9 +250,6 @@ pub(crate) struct GraphCore {
     /// consulted by `SdfLayer::Find` after the identifier). The first layer
     /// interned at a real path keeps it.
     by_real_path: HashMap<String, LayerId>,
-    /// Next id to mint. Monotonic for the life of the graph, so a removed id is
-    /// never reused for a different layer within a session.
-    next_id: u32,
     /// All layer ids in collection order. Iteration order is deterministic, so
     /// identifier listing and sublayer-stack composition are stable. The
     /// first [`session_layer_count`](Self::session_layer_count) entries are the
@@ -269,11 +276,11 @@ pub(crate) struct GraphCore {
     /// `Pcp_MutedLayers` keeps every request as a string; here a request that
     /// names a loaded layer goes straight into [`muted`](Self::muted)). A path
     /// is reduced to this canonical form by
-    /// [`canonical_muted_id`](Self::canonical_muted_id), anchored against the
-    /// root layer, so a not-yet-loaded reference/payload target
-    /// matches the identifier it will be interned under, and the entry moves to
-    /// `muted` the moment such a layer is interned
-    /// ([`resolve_muted_ids`](Self::resolve_muted_ids)).
+    /// [`canonical_muted_id`](LayerGraph::canonical_muted_id), anchored against
+    /// the root layer, so a not-yet-loaded reference/payload target matches the
+    /// identifier it will be interned under, and the entry moves to `muted` the
+    /// moment such a layer is interned
+    /// ([`resolve_muted_ids`](LayerGraph::resolve_muted_ids)).
     pending_mutes: HashSet<String>,
     /// Every other spelling of each muted layer that left the graph, its
     /// other registered identifiers and its real path, to the identifier its
@@ -300,7 +307,7 @@ pub(crate) struct GraphCore {
     /// context and the failure's reason) rather than re-demanded every pass —
     /// without it the demanding prim's index would never cache — and at
     /// sublayer-demand derivation
-    /// ([`file_stack_discoveries`](Self::file_stack_discoveries)), which
+    /// ([`file_stack_discoveries`](LayerGraph::file_stack_discoveries)), which
     /// regenerates a failed entry's per-referrer diagnostic instead of a
     /// demand. Written only at the stage's load barrier through `&mut self`;
     /// read during composition, and cleared when an edit changes the layers so
@@ -317,25 +324,19 @@ pub(crate) struct GraphCore {
     /// carry beyond the composed edges themselves (see [`SublayerState`]).
     sublayers: SublayerState,
     /// The sublayer-DAG-root stacks minted once at finalize
-    /// ([`mint_eager_target_stacks`](Self::mint_eager_target_stacks)),
+    /// ([`mint_eager_target_stacks`](LayerGraph::mint_eager_target_stacks)),
     /// permanently marked in every sweep: their layers stay open for the
     /// graph's life and nothing else re-mints them.
     eager_stacks: Vec<LayerStackId>,
-    /// Whether a stack sweep removed a stack, or a clip set released a
-    /// layer ([`mark_reclaim_due`](Self::mark_reclaim_due)), since the layers
-    /// were last reclaimed.
-    reclaim_due: bool,
-    /// The layers the last reclaim kept only for a pin that can lapse
-    /// ([`Reclaimable::lapsing`]): a reclaim is due once one lapses.
-    lapsing: Vec<LayerId>,
     /// The layers the graph holds only for value clips, which take no part in
     /// composition: no stack holds one, its `subLayers` are not resolved, and
-    /// its relocates are neither validated nor reported. A layer joins this
-    /// set when a clip opens it ([`join_clip`](Self::join_clip)) or when a
+    /// its relocates are neither validated nor reported. A layer joins this set
+    /// when a clip opens it ([`join_clip`](LayerGraph::join_clip)) or when a
     /// reclaim finds composition no longer uses it while a clip set reads it
-    /// ([`remove_layers`](Self::remove_layers)). It leaves when a composition
-    /// join reaches it ([`ensure_layer`](Self::ensure_layer)), which wires it
-    /// like a layer newly loaded, or when it leaves the graph.
+    /// ([`remove_layers`](LayerGraph::remove_layers)). It leaves when a
+    /// composition join reaches it
+    /// ([`ensure_layer`](LayerGraph::ensure_layer)), which wires it like a
+    /// layer newly loaded, or when it leaves the graph.
     clip_only: HashSet<LayerId>,
 }
 
@@ -389,11 +390,11 @@ struct SublayerState {
     /// relative `subLayers` entry against its parent through the resolver — a
     /// filesystem canonicalize — and re-runs the whole walk on every
     /// `LayerGraph::build_sublayer_edges`, i.e. every `subLayers` edit. Only a
-    /// stable identifier is memoized — an absolute one naming an interned
-    /// layer — so it is computed once and reused, and looked up live with
-    /// [`LayerGraph::id_of`], which misses once the layer leaves the graph. A
-    /// search-path or unresolved entry is never memoized: its identifier
-    /// follows the filesystem beside its parent, so
+    /// stable identifier is memoized — an absolute one naming an interned layer
+    /// — so it is computed once and reused, and looked up live with
+    /// [`id_of`](GraphState::id_of), which misses once the layer leaves the
+    /// graph. A search-path or unresolved entry is never memoized: its
+    /// identifier follows the filesystem beside its parent, so
     /// `LayerGraph::resolve_sublayer` derives it afresh on every rebuild, as
     /// C++ `_BuildLayerStack` derives every entry.
     resolution: HashMap<LayerId, HashMap<String, String>>,
@@ -568,9 +569,9 @@ pub(crate) struct MuteChange {
 }
 
 /// The layer stack a reference/payload arc to an external target should compose
-/// against, the result of [`LayerGraph::external_stack_id`]. Centralizes the
-/// stack-selection decision so the indexer and the load barrier do not each
-/// re-encode it.
+/// against, the result of [`external_stack_id`](GraphState::external_stack_id).
+/// Centralizes the stack-selection decision so the indexer and the load barrier
+/// do not each re-encode it.
 pub(crate) enum ExternalStack {
     /// The stack is composed and ready; compose the arc against this handle.
     Ready(LayerStackId),
@@ -617,7 +618,7 @@ pub(crate) struct SublayerRecompute {
 }
 
 /// Why a prior on-demand open of an asset failed, memoized in
-/// [`failed_loads`](LayerGraph::failed_loads) so composition stops retrying
+/// [`failed_loads`](GraphState::failed_loads) so composition stops retrying
 /// the asset and every referrer's diagnostic can be re-derived from it. An
 /// [`Unreadable`](Self::Unreadable) failure is terminal until a retry, a
 /// reload, or an edit that composes a prim naming the asset again clears
@@ -757,11 +758,10 @@ impl LayerGraph {
     /// so it can attach a change sink to each layer as it joins;
     /// [`from_layers`](Self::from_layers) is the all-at-once convenience.
     pub(crate) fn new(registry: sdf::LayerRegistry) -> Self {
-        let core = GraphCore {
+        let state = GraphState {
             nodes: HashMap::new(),
             by_identifier: HashMap::new(),
             by_real_path: HashMap::new(),
-            next_id: 0,
             order: Vec::new(),
             session_layer_count: 0,
             root: None,
@@ -775,12 +775,13 @@ impl LayerGraph {
             stacks: LayerStackRegistry::default(),
             sublayers: SublayerState::default(),
             eager_stacks: Vec::new(),
-            reclaim_due: false,
-            lapsing: Vec::new(),
             clip_only: HashSet::new(),
         };
         Self {
-            core,
+            state,
+            next_id: 0,
+            reclaim_due: false,
+            lapsing: Vec::new(),
             held: HashMap::new(),
             store: registry.store(),
             registry,
@@ -795,15 +796,16 @@ impl LayerGraph {
     /// and the stage builder, which adds layers one at a time.
     ///
     /// `session_count` counts only the distinct session-region layers that
-    /// survive into [`order`](Self::order), so [`session_layers`](Self::session_layers)
-    /// (which slices the prefix) never over-reads when the caller passed duplicate
-    /// identifiers (the same dependency reached through both the session and root
-    /// collections). `root` is captured at the original root slot rather than
-    /// derived from `order`, so a root identifier that already appeared in the
-    /// session collection still points at the right layer.
+    /// survive into [`order`](GraphState::order), so
+    /// [`session_layers`](GraphState::session_layers) (which slices the prefix)
+    /// never over-reads when the caller passed duplicate identifiers (the same
+    /// dependency reached through both the session and root collections).
+    /// `root` is captured at the original root slot rather than derived from
+    /// `order`, so a root identifier that already appeared in the session
+    /// collection still points at the right layer.
     pub(crate) fn finalize(&mut self, session_layer_count: usize, root: Option<LayerId>) {
-        self.session_layer_count = session_layer_count;
-        self.root = root;
+        self.state.session_layer_count = session_layer_count;
+        self.state.root = root;
         // A full pass returns no scoped set; finalize re-resolves every stack.
         // The first composition's vars deltas are discarded too — nothing is
         // cached yet, so there is nothing to invalidate against them.
@@ -812,17 +814,17 @@ impl LayerGraph {
         self.recompute_relocates();
     }
 
-    /// Adds the layer `handle` names as a node, minting a fresh [`LayerId`]
-    /// and recording it in [`by_identifier`](Self::by_identifier) and
-    /// [`order`](Self::order). Returns `(id, fresh)`: an identifier already
-    /// present is left untouched (its existing node, children, and relocates
-    /// survive) and reported as not fresh, so a re-added layer collapses onto
-    /// its existing id. Callers key one-time per-layer setup (e.g. subscribing
-    /// the stage's recorder) off `fresh` so a re-added identifier is not set
-    /// up twice. A layer held only for value clips joins composition here
-    /// ([`clip_only`](Self::clip_only)) and is reported fresh, so the caller
-    /// wires it as a layer newly loaded; it is subscribed already
-    /// ([`is_subscribed`](Self::is_subscribed)).
+    /// Adds the layer `handle` names as a node, minting a fresh [`LayerId`] and
+    /// recording it in [`by_identifier`](GraphState::by_identifier) and
+    /// [`order`](GraphState::order). Returns `(id, fresh)`: an identifier
+    /// already present is left untouched (its existing node, children, and
+    /// relocates survive) and reported as not fresh, so a re-added layer
+    /// collapses onto its existing id. Callers key one-time per-layer setup
+    /// (e.g. subscribing the stage's recorder) off `fresh` so a re-added
+    /// identifier is not set up twice. A layer held only for value clips joins
+    /// composition here ([`clip_only`](GraphState::clip_only)) and is reported
+    /// fresh, so the caller wires it as a layer newly loaded; it is subscribed
+    /// already ([`is_subscribed`](Self::is_subscribed)).
     ///
     /// The node must exist before a `subLayers` edit naming its asset path is
     /// rebuilt, so that [`build_sublayer_edges`](Self::build_sublayer_edges)'s
@@ -838,7 +840,7 @@ impl LayerGraph {
             "a layer joins the graph under its canonical identifier"
         );
         if let Some(&id) = self.by_identifier.get(&requested) {
-            return (id, self.clip_only.remove(&id));
+            return (id, self.state.clip_only.remove(&id));
         }
         // A second identifier for a file already interned names that layer (C++
         // `Sdf_LayerRegistry::_Layers::Insert` collides on real path): the new
@@ -856,19 +858,19 @@ impl LayerGraph {
             .copied()
             .or_else(|| self.id_of(real_path?));
         if let Some(id) = existing {
-            self.by_identifier.insert(requested, id);
-            return (id, self.clip_only.remove(&id));
+            self.state.by_identifier.insert(requested, id);
+            return (id, self.state.clip_only.remove(&id));
         }
         let id = LayerId::from_raw(self.next_id);
         self.next_id += 1;
         if let Some(real_path) = real_path {
-            self.by_real_path.entry(real_path.to_owned()).or_insert(id);
+            self.state.by_real_path.entry(real_path.to_owned()).or_insert(id);
         }
         if requested != identifier {
-            self.by_identifier.insert(identifier.to_owned(), id);
+            self.state.by_identifier.insert(identifier.to_owned(), id);
         }
-        self.by_identifier.insert(requested, id);
-        self.nodes.insert(id, LayerNode::new(&handle));
+        self.state.by_identifier.insert(requested, id);
+        self.state.nodes.insert(id, LayerNode::new(&handle));
         self.held.insert(
             id,
             HeldLayer {
@@ -876,7 +878,7 @@ impl LayerGraph {
                 handle,
             },
         );
-        self.order.push(id);
+        self.state.order.push(id);
         (id, true)
     }
 
@@ -931,7 +933,7 @@ impl LayerGraph {
         // Take the resolution cache out so `resolve_edges` (which borrows `self`
         // immutably) can fill it; it carries forward across rebuilds, so a
         // `subLayers` edit only resolves paths it has not seen before.
-        let mut resolution = mem::take(&mut self.sublayers.resolution);
+        let mut resolution = mem::take(&mut self.state.sublayers.resolution);
 
         // Each layer's context-free edges depend only on its own `subLayers`
         // resolved against the empty variable set, so one per-layer pass builds them
@@ -950,8 +952,8 @@ impl LayerGraph {
             let edges = self.resolve_edges(id, &empty, &mut resolution, Some(&mut plain_sink));
             all_edges.push((id, edges));
         }
-        self.sublayers.resolution = resolution;
-        self.sublayers.set_plain_misses(resolved.as_ref(), plain_sink);
+        self.state.sublayers.resolution = resolution;
+        self.state.sublayers.set_plain_misses(resolved.as_ref(), plain_sink);
 
         // Apply the composed edges. A full pass (`None`, at finalize or after a load
         // that can extend a stack with a newly opened member) re-resolves every
@@ -964,14 +966,14 @@ impl LayerGraph {
         let affected = match scope {
             EdgeScope::All => {
                 for (id, edges) in all_edges {
-                    self.nodes.get_mut(&id).expect("edge source exists").children = edges;
+                    self.state.nodes.get_mut(&id).expect("edge source exists").children = edges;
                 }
                 None
             }
             EdgeScope::Edited(touched) | EdgeScope::Joined(touched) => {
                 let mut changed: HashSet<LayerId> = HashSet::new();
                 for (id, edges) in all_edges {
-                    let node = self.nodes.get_mut(&id).expect("edge source exists");
+                    let node = self.state.nodes.get_mut(&id).expect("edge source exists");
                     if node.children != edges {
                         node.children = edges;
                         changed.insert(id);
@@ -1179,10 +1181,10 @@ impl LayerGraph {
         for root in region_roots {
             let mut ancestors: HashSet<LayerId> = HashSet::new();
             if self.has_expr_sublayer(root) {
-                let mut resolution = mem::take(&mut self.sublayers.resolution);
+                let mut resolution = mem::take(&mut self.state.sublayers.resolution);
                 let stack_vars = self.stacks.expression_variables(LayerStackId::ROOT);
                 let edges = self.compose_stack_edges(root, stack_vars, &mut resolution, None);
-                self.sublayers.resolution = resolution;
+                self.state.sublayers.resolution = resolution;
                 self.detect_cycles(
                     root,
                     |id| edges.get(&id).map_or(&[][..], |e| e.as_slice()),
@@ -1202,13 +1204,13 @@ impl LayerGraph {
         // A sublayer reached twice off-path (a diamond), or from both region
         // roots, reaches the same cycle twice; the `(root_layer, seen_layer)`
         // pair is the whole diagnostic, so it is reported once.
-        self.diagnostics.cycles = errors;
+        self.state.diagnostics.cycles = errors;
     }
 
-    /// Refreshes the registry's composed stacks from the current edges. Run after
-    /// any edge mutation so [`layer_stack`](Self::layer_stack) and its callers read
-    /// up-to-date members, keeping every [`LayerStackId`] stable so a handle held by
-    /// a surviving prim index stays valid.
+    /// Refreshes the registry's composed stacks from the current edges. Run
+    /// after any edge mutation so [`layer_stack`](GraphState::layer_stack) and
+    /// its callers read up-to-date members, keeping every [`LayerStackId`]
+    /// stable so a handle held by a surviving prim index stays valid.
     ///
     /// The stage root stack (registry instance 0) and every already-interned target
     /// stack — plain and contextual — are re-resolved in place. A reference/payload
@@ -1276,7 +1278,7 @@ impl LayerGraph {
                 None => session_vars,
             };
             let mut sink = EdgeSink::contextual();
-            let mut resolution = mem::take(&mut self.sublayers.resolution);
+            let mut resolution = mem::take(&mut self.state.sublayers.resolution);
             let mut root_members: Vec<(LayerId, LayerOffset)> = Vec::new();
             if let Some(&session_root) = self.session_layers().first() {
                 root_members.extend(self.stack_members_uncached(
@@ -1289,8 +1291,8 @@ impl LayerGraph {
             if let Some(root) = self.root {
                 root_members.extend(self.stack_members_uncached(root, &stack_vars, &mut resolution, Some(&mut sink)));
             }
-            self.sublayers.resolution = resolution;
-            if let Some(delta) = self.stacks.set_root(root_members, stack_vars) {
+            self.state.sublayers.resolution = resolution;
+            if let Some(delta) = self.state.stacks.set_root(root_members, stack_vars) {
                 vars_deltas.push(delta);
             }
             self.file_stack_discoveries(LayerStackId::ROOT, sink);
@@ -1334,7 +1336,7 @@ impl LayerGraph {
             let seed_vars = self.stacks.expression_variables(source.referent()).clone();
             let mut sink = EdgeSink::contextual();
             let (members, expr_vars) = self.build_stack_members(root, &seed_vars, Some(&mut sink));
-            if let Some(delta) = self.stacks.set_composed(id, members, expr_vars) {
+            if let Some(delta) = self.state.stacks.set_composed(id, members, expr_vars) {
                 vars_deltas.push(delta);
             }
             self.file_stack_discoveries(id, sink);
@@ -1367,7 +1369,7 @@ impl LayerGraph {
         let (demands, mut errors, used_vars) = sink.drain(stack, members);
         // The names this composition's `${VAR}` entries read replace the stack's
         // recorded sublayer dependencies, superseding a fixed or removed entry's.
-        self.stacks.set_sublayer_var_deps(stack, used_vars);
+        self.state.stacks.set_sublayer_var_deps(stack, used_vars);
         let muted = self.has_muted_layers();
         let mut pending = Vec::new();
         // Canonical identifiers already reported for a parent this pass, so a
@@ -1398,7 +1400,7 @@ impl LayerGraph {
                     .absolute_path(demand.parent, &demand.evaluated);
                 match self.failed_loads.get(&anchored) {
                     Some(LoadFailure::Unresolved) if self.registry.resolver().resolve(&anchored).is_some() => {
-                        self.failed_loads.remove(&anchored);
+                        self.state.failed_loads.remove(&anchored);
                     }
                     Some(failure) => {
                         if seen.insert((demand.parent, anchored.clone())) {
@@ -1412,18 +1414,18 @@ impl LayerGraph {
             pending.push(demand);
         }
         if unsettled {
-            self.sublayers.unsettled.insert(stack);
+            self.state.sublayers.unsettled.insert(stack);
         } else {
-            self.sublayers.unsettled.remove(&stack);
+            self.state.sublayers.unsettled.remove(&stack);
         }
-        self.sublayers.replace_stack(stack, pending, errors);
+        self.state.sublayers.replace_stack(stack, pending, errors);
     }
 
     /// Appends a sublayer diagnostic to `stack`'s bucket
     /// ([`SublayerState::record_error`]) — the load barrier's channel for a
     /// failure discovered between rebuilds.
     pub(crate) fn record_sublayer_error(&mut self, stack: LayerStackId, error: CompositionDiagnostic) {
-        self.sublayers.record_error(stack, error);
+        self.state.sublayers.record_error(stack, error);
     }
 
     /// Drains the pending [`SublayerDemand`]s the last recompose or mint
@@ -1431,7 +1433,7 @@ impl LayerGraph {
     /// (`StageComposition::resolve_sublayer_demands`), opening each demanded
     /// layer under its stack's composed variables and recomposing.
     pub(crate) fn take_sublayer_demands(&mut self) -> Vec<SublayerDemand> {
-        self.sublayers.take_demands()
+        self.state.sublayers.take_demands()
     }
 
     /// The sublayer load-failure diagnostics re-derived as fresh
@@ -1494,15 +1496,16 @@ impl LayerGraph {
         // An eager stack whose root is muted composes nothing. It is left
         // unmarked, and the next arc to it mints it again through the demand
         // path.
-        let core = &mut self.core;
-        let (stacks, muted) = (&core.stacks, &core.muted);
-        core.eager_stacks
+        let state = &mut self.state;
+        let (stacks, muted) = (&state.stacks, &state.muted);
+        state
+            .eager_stacks
             .retain(|&id| stacks.target_key(id).is_none_or(|(root, _)| !muted.contains(&root)));
         for &id in &self.eager_stacks {
             marks.mark(id);
         }
-        let removed = self.stacks.sweep(marks);
-        self.sublayers.retire_stacks(&removed);
+        let removed = self.state.stacks.sweep(marks);
+        self.state.sublayers.retire_stacks(&removed);
         self.reclaim_due |= !removed.is_empty();
     }
 
@@ -1641,8 +1644,8 @@ impl LayerGraph {
     /// identifiers with them, and returns them as [`DepartedLayers`] with the
     /// identifiers that named them. Takes the layers in `demoted`, which
     /// composition no longer uses but a clip set still reads, out of
-    /// composition ([`clip_only`](Self::clip_only)): each keeps its node and
-    /// drops its sublayer edges and relocates until a composition join
+    /// composition ([`clip_only`](GraphState::clip_only)): each keeps its node
+    /// and drops its sublayer edges and relocates until a composition join
     /// promotes it again. With `retry`, the next reclaim runs whether or not a
     /// sweep removes a stack; one runs too once a layer in `lapsing` lapses
     /// ([`reclaim_due`](Self::reclaim_due)).
@@ -1667,9 +1670,9 @@ impl LayerGraph {
         // Every spelling that named each departing muted layer, its identifiers
         // and its real path.
         let mut spellings: HashMap<LayerId, Vec<String>> = HashMap::new();
-        let core = &mut self.core;
-        let muted = &core.muted;
-        core.by_identifier.retain(|identifier, id| {
+        let state = &mut self.state;
+        let muted = &state.muted;
+        state.by_identifier.retain(|identifier, id| {
             let keep = !dead.contains(id);
             if !keep {
                 identifiers.push(identifier.clone());
@@ -1679,28 +1682,28 @@ impl LayerGraph {
             }
             keep
         });
-        core.by_real_path.retain(|real_path, id| {
+        state.by_real_path.retain(|real_path, id| {
             let keep = !dead.contains(id);
             if !keep && muted.contains(id) {
                 spellings.entry(*id).or_default().push(real_path.clone());
             }
             keep
         });
-        self.order.retain(|id| !dead.contains(id));
-        self.clip_only.retain(|id| !dead.contains(id));
+        self.state.order.retain(|id| !dead.contains(id));
+        self.state.clip_only.retain(|id| !dead.contains(id));
         // A muted layer leaving the graph stays muted under its identifier and
         // answers to every other spelling that named it.
         for id in dead {
-            if !self.muted.remove(id) {
+            if !self.state.muted.remove(id) {
                 continue;
             }
             let identifier = self.identity(*id);
             for spelling in spellings.remove(id).into_iter().flatten() {
                 if spelling != identifier {
-                    self.freed_aliases.insert(spelling, identifier.clone());
+                    self.state.freed_aliases.insert(spelling, identifier.clone());
                 }
             }
-            self.pending_mutes.insert(identifier);
+            self.state.pending_mutes.insert(identifier);
         }
         // The parents of a departing or demoted layer re-resolve their
         // `subLayers` once it is gone from composition: the entry reads as
@@ -1717,28 +1720,28 @@ impl LayerGraph {
             .collect();
         let (mut relocates, mut expr) = (false, false);
         for &id in demoted {
-            if !self.clip_only.insert(id) {
+            if !self.state.clip_only.insert(id) {
                 continue;
             }
-            let node = self.nodes.get_mut(&id).expect("a demoted layer is in the graph");
+            let node = self.state.nodes.get_mut(&id).expect("a demoted layer is in the graph");
             node.children = SublayerEdges::default();
             relocates |= !node.relocates.is_empty();
             expr |= mem::take(&mut node.has_expr_sublayer);
-            self.sublayers.unresolved_plain.remove(&id);
-            self.sublayers.fallback_plain.remove(&id);
+            self.state.sublayers.unresolved_plain.remove(&id);
+            self.state.sublayers.fallback_plain.remove(&id);
         }
         let mut held = Vec::new();
         for id in dead {
-            if let Some(node) = self.nodes.remove(id) {
+            if let Some(node) = self.state.nodes.remove(id) {
                 relocates |= !node.relocates.is_empty();
                 expr |= node.has_expr_sublayer;
             }
             held.extend(self.held.remove(id));
         }
         if expr {
-            self.sublayers.any_expr = self.nodes.values().any(|node| node.has_expr_sublayer);
+            self.state.sublayers.any_expr = self.nodes.values().any(|node| node.has_expr_sublayer);
         }
-        self.sublayers.forget(dead);
+        self.state.sublayers.forget(dead);
         // A departed or demoted layer's relocate errors leave the diagnostics
         // with it, those of a layer whose every relocate is invalid included.
         if !parents.is_empty() {
@@ -1792,7 +1795,7 @@ impl LayerGraph {
             .collect();
         for root in dag_roots {
             let (id, _) = self.intern_target_stack(root, VarsSource::Root);
-            self.eager_stacks.push(id);
+            self.state.eager_stacks.push(id);
         }
     }
 
@@ -1909,14 +1912,14 @@ impl LayerGraph {
 
     /// The identifier of the layer with the given id, or `None` when the id
     /// names no layer in this graph — the presence-checking counterpart of
-    /// [`identifier`](Self::identifier), for a caller holding an id that may
-    /// have outlived its layer.
+    /// [`identifier`](GraphState::identifier), for a caller holding an id that
+    /// may have outlived its layer.
     pub(crate) fn try_identifier(&self, id: LayerId) -> Option<&str> {
         self.nodes.get(&id).map(|node| node.identifier.as_str())
     }
 
     /// Every identifier and real path that names one of the layers `ids`
-    /// ([`id_of`](Self::id_of) answers to each).
+    /// ([`id_of`](GraphState::id_of) answers to each).
     pub(crate) fn spellings<'a>(&'a self, ids: &'a HashSet<LayerId>) -> impl Iterator<Item = &'a str> {
         self.by_identifier
             .iter()
@@ -1930,7 +1933,7 @@ impl LayerGraph {
     /// at a reference/payload arc, a per-referrer sublayer diagnostic at each
     /// stack rebuild. Called from the stage's load barriers.
     pub(crate) fn mark_load_failed(&mut self, asset_path: &str, failure: LoadFailure) {
-        self.failed_loads.insert(asset_path.to_string(), failure);
+        self.state.failed_loads.insert(asset_path.to_string(), failure);
     }
 
     /// Forgets each recorded resolve failure whose asset the resolver now
@@ -1945,17 +1948,19 @@ impl LayerGraph {
             })
             .map(|(asset_path, _)| asset_path.clone())
             .collect();
-        self.failed_loads
+        self.state
+            .failed_loads
             .retain(|asset_path, _| !resolvable.contains(asset_path));
         resolvable
     }
 
     /// Builds and interns the layer stack for a reference/payload arc to `root`
     /// demanded under the context of the stack `context` (the `&mut self`
-    /// counterpart to [`external_stack_id`](Self::external_stack_id)), returning
-    /// its handle and whether a new instance was created so the load barrier can
-    /// drive a re-run. Idempotent. Called from the load barrier once the target
-    /// and the sublayers its context resolves have been interned.
+    /// counterpart to [`external_stack_id`](GraphState::external_stack_id)),
+    /// returning its handle and whether a new instance was created so the load
+    /// barrier can drive a re-run. Idempotent. Called from the load barrier
+    /// once the target and the sublayers its context resolves have been
+    /// interned.
     pub(crate) fn intern_external(&mut self, root: LayerId, context: LayerStackId) -> (LayerStackId, bool) {
         self.intern_target_stack(root, self.stacks.vars_source(context))
     }
@@ -2022,8 +2027,9 @@ impl LayerGraph {
     }
 
     /// The single mint policy for an external target stack: resolve through the
-    /// shared policy ([`resolve_target_stack`](Self::resolve_target_stack)) and,
-    /// on [`ExternalStack::Demand`], compose the members and variables under the
+    /// shared policy
+    /// ([`resolve_target_stack`](GraphState::resolve_target_stack)) and, on
+    /// [`ExternalStack::Demand`], compose the members and variables under the
     /// source referent's composed set and intern a fresh instance. Distinct
     /// sources to the same target intern distinct instances even when their
     /// composed maps and members are equal — the source is the identity, so
@@ -2038,7 +2044,7 @@ impl LayerGraph {
         // files demands like a rebuild does.
         let mut sink = EdgeSink::contextual();
         let (members, expr_vars) = self.build_stack_members(root, &seed_vars, Some(&mut sink));
-        let id = self.stacks.intern_target(root, source, members, expr_vars);
+        let id = self.state.stacks.intern_target(root, source, members, expr_vars);
         self.file_stack_discoveries(id, sink);
         (id, true)
     }
@@ -2110,21 +2116,21 @@ impl LayerGraph {
                 Ok(Some(subs)) if matches!(&*subs, Value::StringVec(paths) if paths.iter().any(|p| expr::is_expression(p)))
             )
         };
-        let core = &mut self.core;
+        let state = &mut self.state;
         match only {
             None => {
                 let mut any = false;
-                for (id, node) in &mut core.nodes {
-                    node.has_expr_sublayer = !core.clip_only.contains(id) && has_expr(node);
+                for (id, node) in &mut state.nodes {
+                    node.has_expr_sublayer = !state.clip_only.contains(id) && has_expr(node);
                     any |= node.has_expr_sublayer;
                 }
-                core.sublayers.any_expr = any;
+                state.sublayers.any_expr = any;
             }
             Some(only) => {
                 for id in only {
-                    let node = core.nodes.get_mut(id).expect("a refreshed layer is live");
+                    let node = state.nodes.get_mut(id).expect("a refreshed layer is live");
                     node.has_expr_sublayer = has_expr(node);
-                    core.sublayers.any_expr |= node.has_expr_sublayer;
+                    state.sublayers.any_expr |= node.has_expr_sublayer;
                 }
             }
         }
@@ -2148,9 +2154,9 @@ impl LayerGraph {
         sink: Option<&mut EdgeSink>,
     ) -> (Vec<(LayerId, LayerOffset)>, HashMap<String, Value>) {
         let stack_vars = self.composed_stack_vars(root, seed_vars);
-        let mut resolution = mem::take(&mut self.sublayers.resolution);
+        let mut resolution = mem::take(&mut self.state.sublayers.resolution);
         let members = self.stack_members_uncached(root, &stack_vars, &mut resolution, sink);
-        self.sublayers.resolution = resolution;
+        self.state.sublayers.resolution = resolution;
         (members, stack_vars)
     }
 
@@ -2276,7 +2282,7 @@ impl LayerGraph {
     /// regions of a single stack, C++ `PcpExpressionVariables`), so muting a layer
     /// leaves the walk's edges unchanged: the ancestor set is identical before a mute
     /// and after the matching unmute. The composition context a muted session root
-    /// drops out of is [`stack_variables`](Self::stack_variables).
+    /// drops out of is [`stack_variables`](GraphState::stack_variables).
     fn root_stack_structural_vars(&self) -> HashMap<String, Value> {
         let session = match self.session_layers().first() {
             Some(&session_root) => expr::read_variables(self.read_view().layer(session_root).data())
@@ -2339,7 +2345,7 @@ impl LayerGraph {
     /// again names, so its rebuild opens them again.
     pub(crate) fn forget_load_failures(&mut self, assets: impl IntoIterator<Item = String>) {
         for asset in assets {
-            self.failed_loads.remove(&asset);
+            self.state.failed_loads.remove(&asset);
         }
     }
 
@@ -2360,7 +2366,7 @@ impl LayerGraph {
                 .read_view()
                 .shared()
                 .absolute_path(demand.parent, &demand.evaluated);
-            if self.failed_loads.remove(&asset).is_some() {
+            if self.state.failed_loads.remove(&asset).is_some() {
                 forgotten.insert(asset);
             }
         }
@@ -2374,7 +2380,7 @@ impl LayerGraph {
         if self.failed_loads.is_empty() {
             return false;
         }
-        self.failed_loads.clear();
+        self.state.failed_loads.clear();
         true
     }
 
@@ -2579,19 +2585,19 @@ impl LayerGraph {
     /// the node cache.
     pub(crate) fn recompute_relocates(&mut self) -> HashSet<LayerId> {
         let (mut relocates, errors) = validate_layer_relocates(&self.read_view());
-        let core = &mut self.core;
-        core.has_relocates = false;
+        let state = &mut self.state;
+        state.has_relocates = false;
         let mut changed = HashSet::new();
-        for &id in &core.order {
+        for &id in &state.order {
             let pairs = relocates.remove(&id).unwrap_or_default();
-            core.has_relocates |= !pairs.is_empty();
-            let node = core.nodes.get_mut(&id).expect("layer node exists");
+            state.has_relocates |= !pairs.is_empty();
+            let node = state.nodes.get_mut(&id).expect("layer node exists");
             if node.relocates != pairs {
                 changed.insert(id);
             }
             node.relocates = pairs;
         }
-        self.diagnostics.relocates = errors;
+        self.state.diagnostics.relocates = errors;
         changed
     }
 
@@ -2664,7 +2670,7 @@ impl LayerGraph {
         }
         let (id, fresh) = self.ensure_layer(layer);
         if fresh {
-            self.clip_only.insert(id);
+            self.state.clip_only.insert(id);
             // A mute recorded while the layer was not held takes hold now, so
             // a later open leaves it out.
             self.resolve_muted_ids();
@@ -2675,7 +2681,7 @@ impl LayerGraph {
     /// Forgets the recorded failure to open `asset_path`, returning whether
     /// there was one: the asset has since opened.
     pub(crate) fn forget_load_failure(&mut self, asset_path: &str) -> bool {
-        self.failed_loads.remove(asset_path).is_some()
+        self.state.failed_loads.remove(asset_path).is_some()
     }
 
     /// Resolves `asset_path` as authored in `anchor`, anchoring it through the
@@ -2714,9 +2720,9 @@ impl LayerGraph {
     /// ([`SublayerState::resolution`]): the entry resolves to the layer the
     /// barrier already interned, or yields the anchored identifier to open.
     pub(crate) fn refresh_demanded_sublayer(&mut self, parent: LayerId, sub_path: &str) -> Result<LayerId, String> {
-        let mut resolution = mem::take(&mut self.sublayers.resolution);
+        let mut resolution = mem::take(&mut self.state.sublayers.resolution);
         let resolved = self.resolve_sublayer(parent, sub_path, &mut resolution);
-        self.sublayers.resolution = resolution;
+        self.state.sublayers.resolution = resolution;
         resolved.map(|(id, _)| id)
     }
 
@@ -2739,13 +2745,13 @@ impl LayerGraph {
         let changed = if let Some(id) = named {
             // The muted layer leaves every stack, and the graph at the mute's
             // reclaim.
-            self.muted.insert(id).then(|| self.identity(id))?
+            self.state.muted.insert(id).then(|| self.identity(id))?
         } else {
             if self.pending_of(&canonical, self.anchor_location(self.root)).is_some() {
                 return None;
             }
             let key = self.pending_key(&canonical).to_owned();
-            self.pending_mutes.insert(key.clone()).then_some(key)?
+            self.state.pending_mutes.insert(key.clone()).then_some(key)?
         };
         Some(self.recompose_for_mute_with_fanout(changed))
     }
@@ -2759,10 +2765,10 @@ impl LayerGraph {
         let anchor = self.anchor_location(self.root);
         let canonical = self.canonical_muted_id(identifier, anchor);
         let changed = match self.named_layer(&canonical, anchor) {
-            Some(id) if self.muted.remove(&id) => self.identity(id),
+            Some(id) if self.state.muted.remove(&id) => self.identity(id),
             _ => {
                 let key = self.pending_of(&canonical, self.anchor_location(self.root))?;
-                self.pending_mutes.remove(&key);
+                self.state.pending_mutes.remove(&key);
                 self.forget_aliases(&key);
                 key
             }
@@ -2773,7 +2779,7 @@ impl LayerGraph {
     /// Drops the other spellings of the freed muted layer `identifier`, whose
     /// pending mute just ended.
     fn forget_aliases(&mut self, identifier: &str) {
-        self.freed_aliases.retain(|_, muted| muted != identifier);
+        self.state.freed_aliases.retain(|_, muted| muted != identifier);
     }
 
     /// Recomposes the muting-dependent graph state for a just-changed muted set
@@ -2923,10 +2929,10 @@ impl LayerGraph {
             }
             match named {
                 Some(id) => {
-                    self.muted.insert(id);
+                    self.state.muted.insert(id);
                 }
                 None if self.pending_of(&canonical, root_anchor.as_ref()).is_none() => {
-                    self.pending_mutes.insert(canonical);
+                    self.state.pending_mutes.insert(canonical);
                 }
                 None => {}
             }
@@ -2937,7 +2943,7 @@ impl LayerGraph {
     /// Whether the layer named by this identifier is muted, matching by canonical
     /// identifier anchored against the root layer (C++ `PcpCache::IsLayerMuted`),
     /// so any spelling of one layer reads alike — including, for a loaded layer,
-    /// its identifier and its real path (see [`id_of`](Self::id_of)).
+    /// its identifier and its real path (see [`id_of`](GraphState::id_of)).
     pub(crate) fn is_layer_muted(&self, identifier: &str) -> bool {
         self.has_muted_layers()
             && self
@@ -3015,8 +3021,8 @@ impl LayerGraph {
     /// the layer anchored at `anchor`, names (see
     /// [`muted_identity`](Self::muted_identity); C++
     /// `Pcp_MutedLayers::IsLayerMuted`), or `None` when it names no muted
-    /// layer. Unlike [`is_muted`](Self::is_muted), this matches before the
-    /// layer is interned, so the on-demand loader can recognize a muted
+    /// layer. Unlike [`is_muted`](GraphState::is_muted), this matches before
+    /// the layer is interned, so the on-demand loader can recognize a muted
     /// sublayer and skip opening it.
     pub(crate) fn muted_asset_id(&self, asset_path: &str, anchor: Option<&ResolvedPath>) -> Option<String> {
         if !self.has_muted_layers() {
@@ -3128,10 +3134,10 @@ impl LayerGraph {
     }
 
     /// Moves every pending mute that now names a loaded layer into
-    /// [`muted`](Self::muted), at the start of every stack rebuild, so a layer
-    /// muted before it was loaded takes effect the moment a later edit interns
-    /// it. The root is never present: its identifier is rejected before any
-    /// entry is recorded (see [`is_root`](Self::is_root)).
+    /// [`muted`](GraphState::muted), at the start of every stack rebuild, so a
+    /// layer muted before it was loaded takes effect the moment a later edit
+    /// interns it. The root is never present: its identifier is rejected before
+    /// any entry is recorded (see [`is_root`](Self::is_root)).
     fn resolve_muted_ids(&mut self) {
         if self.pending_mutes.is_empty() {
             return;
@@ -3146,9 +3152,9 @@ impl LayerGraph {
             .filter_map(|(spelling, key)| self.id_of(spelling).map(|id| (key.clone(), id)))
             .collect();
         for (canonical, id) in promoted {
-            self.pending_mutes.remove(&canonical);
+            self.state.pending_mutes.remove(&canonical);
             self.forget_aliases(&canonical);
-            self.muted.insert(id);
+            self.state.muted.insert(id);
         }
     }
 
@@ -3232,7 +3238,7 @@ enum GraphBorrow<'a> {
     Cell(sdf::Held<'a, LayerGraph>),
 }
 
-impl GraphCore {
+impl GraphState {
     /// The location that anchors the relative asset paths authored in the layer
     /// `anchor`: its resolved real path, recorded when the loader opened it.
     /// Returns `None` when there is no anchor layer or it is anonymous (no
@@ -3623,16 +3629,10 @@ impl GraphCore {
 }
 
 impl Deref for LayerGraph {
-    type Target = GraphCore;
+    type Target = GraphState;
 
-    fn deref(&self) -> &GraphCore {
-        &self.core
-    }
-}
-
-impl DerefMut for LayerGraph {
-    fn deref_mut(&mut self) -> &mut GraphCore {
-        &mut self.core
+    fn deref(&self) -> &GraphState {
+        &self.state
     }
 }
 
@@ -3665,7 +3665,7 @@ impl LayerView<'_> {
     /// builds on other threads to share.
     pub(crate) fn shared(&self) -> LayerRead<'_> {
         LayerRead {
-            core: &self.core,
+            state: &self.state,
             contents: self.store.contents(),
             packages: self.store.packages(),
         }
@@ -3693,13 +3693,13 @@ impl LayerView<'_> {
 
 /// A [`LayerGraph`]'s structure with its layers' content, as a plain borrow
 /// of each: what a prim build reads layers through, on whichever thread it
-/// runs. It derefs to the [`GraphCore`] for the structure (stacks, edges,
+/// runs. It derefs to the [`GraphState`] for the structure (stacks, edges,
 /// identifiers) and adds [`layer`](Self::layer) for the content. A
 /// [`LayerView`] lends one ([`LayerView::shared`]).
 #[derive(Clone, Copy)]
 pub(crate) struct LayerRead<'a> {
     /// The graph's structure.
-    core: &'a GraphCore,
+    state: &'a GraphState,
     /// The content of every layer the graph's store holds.
     contents: &'a sdf::Contents,
     /// The packages the live layers among them were read from.
@@ -3707,10 +3707,10 @@ pub(crate) struct LayerRead<'a> {
 }
 
 impl Deref for LayerRead<'_> {
-    type Target = GraphCore;
+    type Target = GraphState;
 
-    fn deref(&self) -> &GraphCore {
-        self.core
+    fn deref(&self) -> &GraphState {
+        self.state
     }
 }
 
@@ -3721,8 +3721,8 @@ impl<'a> LayerRead<'a> {
     /// no asset is read.
     pub(crate) fn absolute_path(&self, anchor: LayerId, asset_path: &str) -> String {
         sdf::absolute_path_with(
-            self.core.resolver.as_ref(),
-            self.core.anchor_location(Some(anchor)),
+            self.state.resolver.as_ref(),
+            self.state.anchor_location(Some(anchor)),
             asset_path,
             &mut sdf::HeldListing(self.packages),
         )
@@ -3730,14 +3730,14 @@ impl<'a> LayerRead<'a> {
 
     /// The layer with the given id. Panics if the id is unknown.
     pub(crate) fn layer(&self, id: LayerId) -> &'a sdf::Content {
-        self.contents.get(self.core.nodes[&id].slot)
+        self.contents.get(self.state.nodes[&id].slot)
     }
 
     /// The layer with the given id, or `None` when the id names no layer in
     /// this graph: the presence-checking counterpart of
     /// [`layer`](Self::layer).
     pub(crate) fn try_layer(&self, id: LayerId) -> Option<&'a sdf::Content> {
-        Some(self.contents.get(self.core.nodes.get(&id)?.slot))
+        Some(self.contents.get(self.state.nodes.get(&id)?.slot))
     }
 
     /// The root layer (the first non-session layer), if any. Per spec 12.2.7,
@@ -3837,12 +3837,12 @@ fn collect_sublayers<'a>(
     }
 }
 
-/// Builds on several threads share one [`GraphCore`] and the
+/// Builds on several threads share one [`GraphState`] and the
 /// [`LayerRead`] over it, in every build: without the `rayon` feature
 /// nothing else asks for these bounds.
 const _: () = {
     const fn shared<T: Send + Sync>() {}
-    shared::<GraphCore>();
+    shared::<GraphState>();
     shared::<LayerRead<'static>>();
 };
 

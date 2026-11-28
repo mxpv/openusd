@@ -6,10 +6,11 @@
 //! ([`effective_relocates`]), chaining transitive relocates
 //! ([`chain_through_relocates`]), and folding relocated child names
 //! ([`apply_child_relocates`]). Layer authored pairs live on the
-//! [`LayerGraph`]; stack-effective queries apply duplicate-source and conflict
-//! rules for the layer stack being composed. All external data (layer graph,
-//! cached indices) is passed in through parameters, and nothing references
-//! [`IndexCache`](super::index_cache::IndexCache) directly.
+//! [`LayerGraph`](super::LayerGraph); stack-effective queries apply
+//! duplicate-source and conflict rules for the layer stack being composed. All
+//! external data (layer graph, cached indices) is passed in through parameters,
+//! and nothing references [`IndexCache`](super::index_cache::IndexCache)
+//! directly.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -18,7 +19,7 @@ use crate::sdf::{self, Path, RelocateList, element_cmp};
 use crate::tf::Token;
 
 use super::diagnostics::Diagnostics;
-use super::layer_graph::{GraphCore, LayerView};
+use super::layer_graph::{GraphState, LayerView};
 use super::layer_stack::LayerStackId;
 use super::mapping::MapFunction;
 use super::prim_graph::ArcType;
@@ -173,11 +174,13 @@ pub(crate) fn apply_child_relocates(
 }
 
 /// Validates each layer's authored `layerRelocates` against the
-/// [`LayerGraph`]: structurally valid pairs `(source, target)` are returned
-/// keyed by layer id (layers without valid relocates are omitted), and each
-/// invalid pair becomes a [`CompositionDiagnostic::InvalidRelocate`] reported in authored order
-/// (C++ `PcpErrorInvalidAuthoredRelocates`). Conflicts are scoped to a single
-/// layer stack via [`LayerGraph::relocate_conflict_scopes`].
+/// [`LayerGraph`](super::LayerGraph): structurally valid pairs `(source,
+/// target)` are returned keyed by layer id (layers without valid relocates are
+/// omitted), and each invalid pair becomes a
+/// [`CompositionDiagnostic::InvalidRelocate`] reported in authored order (C++
+/// `PcpErrorInvalidAuthoredRelocates`). Conflicts are scoped to a single layer
+/// stack via
+/// [`relocate_conflict_scopes`](super::layer_graph::LayerGraph::relocate_conflict_scopes).
 pub(crate) fn validate_layer_relocates(graph: &LayerView<'_>) -> (LayerRelocates, Diagnostics) {
     let mut errors = Diagnostics::default();
     // Collect every structurally valid authored relocate, recording its layer.
@@ -532,7 +535,11 @@ fn relocate_invalid_reason(source: &Path, target: &Path) -> Option<InvalidReloca
 /// rename. Used to apply relocates to a relationship/connection's *deleted*
 /// target paths, which have no per-node origin to translate through (resolved
 /// targets translate through their node's own map instead).
-pub(crate) fn effective_relocates(graph: &GraphCore, path: &Path, indices: &sdf::PathTable<PrimEntry>) -> RelocateList {
+pub(crate) fn effective_relocates(
+    graph: &GraphState,
+    path: &Path,
+    indices: &sdf::PathTable<PrimEntry>,
+) -> RelocateList {
     let stack_maps = collect_stack_maps(graph, path, indices);
     let mut result: RelocateList = Vec::new();
 
@@ -582,7 +589,7 @@ pub(crate) fn effective_relocates(graph: &GraphCore, path: &Path, indices: &sdf:
 /// other cached prims in the same root subtree that have layers with
 /// relocates.
 fn collect_stack_maps(
-    graph: &GraphCore,
+    graph: &GraphState,
     path: &Path,
     indices: &sdf::PathTable<PrimEntry>,
 ) -> Vec<(LayerStackId, MapFunction)> {

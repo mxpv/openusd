@@ -170,9 +170,9 @@ impl<'a> Node<'a> {
 
     /// Handle to this node's layer stack (C++ `PcpNodeRef::GetLayerStack`).
     /// Resolve it to members through the owning
-    /// [`LayerGraph::layer_stack`](crate::pcp::LayerGraph::layer_stack); for
-    /// value resolution fold each member's sublayer offset onto this node's arc
-    /// offset (`map_to_root.time_offset()`).
+    /// [`GraphState::layer_stack`](crate::pcp::layer_graph::GraphState::layer_stack);
+    /// for value resolution fold each member's sublayer offset onto this node's
+    /// arc offset (`map_to_root.time_offset()`).
     pub(crate) fn layer_stack_id(self) -> LayerStackId {
         self.data().layer_stack
     }
@@ -379,9 +379,10 @@ impl NodeDesc {
 #[derive(Debug, Clone)]
 struct NodeData {
     /// Handle to the layer stack contributing opinions at this site (C++
-    /// `PcpNode::GetLayerStack`). Resolve it to members through the owning layer
-    /// graph's [`layer_stack`](crate::pcp::LayerGraph::layer_stack) rather than
-    /// storing them on each node. The stack also carries the composed
+    /// `PcpNode::GetLayerStack`). Resolve it to members through the owning
+    /// layer graph's
+    /// [`layer_stack`](crate::pcp::layer_graph::GraphState::layer_stack) rather
+    /// than storing them on each node. The stack also carries the composed
     /// expression variables this node's opinions resolve against
     /// (`LayerGraph::stack_variables`).
     layer_stack: LayerStackId,

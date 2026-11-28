@@ -383,7 +383,7 @@ pub(crate) use index_store::{Owner, PrimRevision};
 pub(crate) use instancing::is_prototype_namespace;
 pub use layer_graph::StackIdentity;
 pub(crate) use layer_graph::{
-    GraphCore, LayerGraph, LayerRead, LayerView, LoadFailure, MuteChange, Reclaim, SublayerDemand,
+    GraphState, LayerGraph, LayerRead, LayerView, LoadFailure, MuteChange, Reclaim, SublayerDemand,
 };
 pub use layer_graph::{LayerId, LayerStackIdentifier};
 pub(crate) use layer_stack::{LayerStackId, StackMarks};

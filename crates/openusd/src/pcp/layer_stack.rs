@@ -34,18 +34,19 @@ use super::layer_graph::LayerId;
 /// [`LayerGraph`](super::layer_graph::LayerGraph) — a key into its
 /// [`LayerStackRegistry`].
 ///
-/// Every composition [`Node`](super::prim_graph::Node) stores this `Copy` handle
-/// instead of cloning the stack's members; resolve it back to them with
-/// [`LayerGraph::layer_stack`](super::layer_graph::LayerGraph::layer_stack). The
-/// handle is weak: it stays valid while anything live references its instance —
-/// a mute or `subLayers` rebuild changes the resolved members in place — and is
-/// never reused. Once a sweep reclaims an unreferenced instance, the handle's
-/// members read empty (`None` through the presence-aware reads), and
-/// re-composing the same inputs mints a successor under a new id, so a stale
-/// handle can never alias a later instance. It is not a cross-stage identity key
-/// (contrast `LayerStackIdentifier`); it is meaningful only within the graph that
-/// minted it. Handles order by mint order — for a target stack this is
-/// dependency order, since a key's source referent always precedes its owner.
+/// Every composition [`Node`](super::prim_graph::Node) stores this `Copy`
+/// handle instead of cloning the stack's members; resolve it back to them with
+/// [`GraphState::layer_stack`](super::layer_graph::GraphState::layer_stack).
+/// The handle is weak: it stays valid while anything live references its
+/// instance — a mute or `subLayers` rebuild changes the resolved members in
+/// place — and is never reused. Once a sweep reclaims an unreferenced instance,
+/// the handle's members read empty (`None` through the presence-aware reads),
+/// and re-composing the same inputs mints a successor under a new id, so a
+/// stale handle can never alias a later instance. It is not a cross-stage
+/// identity key (contrast `LayerStackIdentifier`); it is meaningful only within
+/// the graph that minted it. Handles order by mint order — for a target stack
+/// this is dependency order, since a key's source referent always precedes its
+/// owner.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub(crate) struct LayerStackId(u32);
 

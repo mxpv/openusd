@@ -24,7 +24,7 @@ use crate::sdf::{self, Path};
 use super::dependencies::{Dependencies, Registration};
 use super::diagnostics::Diagnostics;
 use super::instancing::RetiredPrototype;
-use super::layer_graph::{GraphCore, LayerView};
+use super::layer_graph::{GraphState, LayerView};
 use super::layer_stack::{LayerStackId, StackMarks};
 use super::prim_index::{CompositionContext, NodeRuns, PrimEntry, PrimIndex, TargetMemo, TargetMemoKey};
 use super::{CompositionDiagnostic, LayerId, QueryError};
@@ -747,7 +747,7 @@ impl IndexStore {
     /// path on a layer its graph does not yet touch. Such a registration
     /// observes exactly its own path, so what it contributes is the changed path
     /// itself, whatever depth the registration sits at.
-    pub(super) fn lookup_with_ancestors(&self, graph: &GraphCore, layer_id: LayerId, site_path: &Path) -> Vec<Path> {
+    pub(super) fn lookup_with_ancestors(&self, graph: &GraphState, layer_id: LayerId, site_path: &Path) -> Vec<Path> {
         let mut found = self.translated_sites(graph, layer_id, site_path, Ancestry::AtOrAbove);
         if self.deps.has_path_ancestor(site_path) {
             found.push(site_path.clone());
@@ -762,7 +762,7 @@ impl IndexStore {
     /// ones its graph never touched, which is right for invalidation and wrong
     /// for a report about one layer's site: a prim merely cached at `/Source`
     /// would answer a question about `/Source` in a layer it does not read.
-    pub(super) fn graph_ancestor_lookup(&self, graph: &GraphCore, layer_id: LayerId, site_path: &Path) -> Vec<Path> {
+    pub(super) fn graph_ancestor_lookup(&self, graph: &GraphState, layer_id: LayerId, site_path: &Path) -> Vec<Path> {
         dedup_owned(self.translated_sites(graph, layer_id, site_path, Ancestry::AtOrAbove))
     }
 
@@ -773,7 +773,7 @@ impl IndexStore {
     /// whose dependents read the change at their own path.
     pub(super) fn translated_ancestor_dependents(
         &self,
-        graph: &GraphCore,
+        graph: &GraphState,
         layer_id: LayerId,
         site_path: &Path,
     ) -> Vec<Path> {
@@ -789,7 +789,7 @@ impl IndexStore {
     /// One dependent can be reached through several of its own nodes — two
     /// references to the same prim — and each names its own composed path, so
     /// this yields a path per node rather than one per dependent.
-    fn translated_sites(&self, graph: &GraphCore, layer_id: LayerId, site_path: &Path, reach: Ancestry) -> Vec<Path> {
+    fn translated_sites(&self, graph: &GraphState, layer_id: LayerId, site_path: &Path, reach: Ancestry) -> Vec<Path> {
         let mut out = Vec::new();
         // One scratch buffer for the whole walk: a site typically names a single
         // node, and a fresh vector per pair would be the round's only allocation

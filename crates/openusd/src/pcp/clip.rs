@@ -36,7 +36,7 @@ use crate::vt::Value;
 use super::asset_resolve::{self, AssetMode, AssetSite};
 use super::clip_manifest::{self, ClipSetKey};
 use super::diagnostics::Diagnostics;
-use super::layer_graph::{GraphCore, LayerView, LoadFailure};
+use super::layer_graph::{GraphState, LayerView, LoadFailure};
 use super::prim_graph::Node;
 use super::prim_resolve::Supplied;
 use super::value_resolve::{self, ValueState};
@@ -873,7 +873,7 @@ impl ClipCache {
     /// nothing: the prim resolves its sets afresh when it next composes.
     pub(crate) fn mark_live_layers(
         &self,
-        graph: &GraphCore,
+        graph: &GraphState,
         kept: &mut HashSet<LayerId>,
         clips: &mut HashSet<LayerId>,
         cached: impl Fn(&Path) -> bool,
