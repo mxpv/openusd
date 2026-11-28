@@ -357,6 +357,13 @@ impl IndexStore {
         }
     }
 
+    /// Registers the dependencies of the entries a batch of
+    /// [`insert_unregistered`](Self::insert_unregistered) calls cached, in
+    /// the order they were cached.
+    pub(super) fn register_all(&mut self, batch: Vec<(Path, Registration)>) {
+        self.deps.add_all(batch);
+    }
+
     /// Caches `index` at `path` with the `context` its children inherit and its
     /// build `errors`, registering its dependencies: the `registration`
     /// derived from the index and its build ([`Registration::of`]). The
@@ -370,6 +377,21 @@ impl IndexStore {
         errors: Diagnostics,
         registration: Registration,
     ) -> bool {
+        let settled = self.insert_unregistered(path, index, context, errors);
+        self.deps.add(path, registration);
+        settled
+    }
+
+    /// [`insert`](Self::insert) less the registration of the index's
+    /// dependencies, which the caller files for a batch of entries at once
+    /// ([`register_all`](Self::register_all)) before anything reads them.
+    pub(super) fn insert_unregistered(
+        &mut self,
+        path: &Path,
+        index: PrimIndex,
+        context: CompositionContext,
+        errors: Diagnostics,
+    ) -> bool {
         // Owner counts pair one increment per entry with one decrement at its
         // removal; a silent overwrite would double-count.
         debug_assert!(!self.entries.contains_key(path), "insert over a cached entry");
@@ -377,7 +399,6 @@ impl IndexStore {
         // A prim the work set held is rebuilt: the new entry counts its own
         // stacks, so the dropped index's stop being owned.
         let settled = self.settle(path);
-        self.deps.add(path, registration);
         let revision = self.mint_revision();
         self.entries.insert(
             path.clone(),

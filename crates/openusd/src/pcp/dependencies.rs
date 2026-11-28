@@ -19,6 +19,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
 use std::mem;
 
+#[cfg(feature = "rayon")]
+use rayon::iter::{IntoParallelRefMutIterator, ParallelIterator};
 use rustc_hash::FxHashSet;
 
 use crate::sdf::{self, Path};
@@ -117,7 +119,51 @@ impl Dependencies {
     pub(super) fn add(&mut self, prim_index_path: &Path, registration: Registration) {
         // Clear any previous registration before adding the new one.
         self.remove(prim_index_path);
+        for (stack, site) in &registration.sites {
+            self.per_stack
+                .entry(*stack)
+                .or_default()
+                .get_or_insert_default(site)
+                .push(prim_index_path.clone());
+        }
+        self.file(prim_index_path, registration);
+    }
 
+    /// [`add`](Self::add) for each prim of `batch`, in order. A site's
+    /// dependents are filed per layer stack, whose tables are independent,
+    /// so under the `rayon` feature the stacks are filed together on the
+    /// thread pool.
+    pub(super) fn add_all(&mut self, batch: Vec<(Path, Registration)>) {
+        let mut sites: HashMap<LayerStackId, Vec<(Path, Path)>> = HashMap::new();
+        for (prim, registration) in batch {
+            self.remove(&prim);
+            for (stack, site) in &registration.sites {
+                sites.entry(*stack).or_default().push((site.clone(), prim.clone()));
+            }
+            self.file(&prim, registration);
+        }
+        for stack in sites.keys() {
+            self.per_stack.entry(*stack).or_default();
+        }
+        let mut filing: Vec<_> = self
+            .per_stack
+            .iter_mut()
+            .filter_map(|(stack, table)| Some((table, sites.remove(stack)?)))
+            .collect();
+        let file = |(table, sites): &mut (&mut sdf::PathTable<Vec<Path>>, Vec<(Path, Path)>)| {
+            for (site, prim) in sites.drain(..) {
+                table.get_or_insert_default(&site).push(prim);
+            }
+        };
+        #[cfg(feature = "rayon")]
+        filing.par_iter_mut().for_each(file);
+        #[cfg(not(feature = "rayon"))]
+        filing.iter_mut().for_each(file);
+    }
+
+    /// Files everything `registration` holds for `prim_index_path` but its
+    /// entries in the per-site dependent lists.
+    fn file(&mut self, prim_index_path: &Path, registration: Registration) {
         let Registration {
             sites,
             root_user,
@@ -126,13 +172,6 @@ impl Dependencies {
             muted,
             defaults,
         } = registration;
-        for (stack, site) in &sites {
-            self.per_stack
-                .entry(*stack)
-                .or_default()
-                .get_or_insert_default(site)
-                .push(prim_index_path.clone());
-        }
         if root_user {
             self.root_users.insert(prim_index_path.clone());
         }
