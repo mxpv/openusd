@@ -24,7 +24,7 @@ use std::slice;
 use std::sync::Arc;
 use std::thread;
 
-use crate::ar;
+use crate::{ar, tf};
 
 use super::commit::{Committed, Dispatch, Subscriber, TxnContext};
 use super::layer::{Content, Due, Reload};
@@ -1181,7 +1181,11 @@ impl LayerStore {
         // drop reaches finds the store borrowed.
         let freed: Vec<Entry> = dead.into_iter().filter_map(|key| slots.free_slot(key)).collect();
         drop(slots);
+        // Each layer and its sinks drop here. Its content, the bulk of what
+        // it holds, is kept past that and freed off this thread.
+        let contents: Vec<Arc<Content>> = freed.iter().map(|entry| entry.layer.shared_content()).collect();
         drop(freed);
+        tf::drop_async(contents);
     }
 
     /// Run `f` over the layers `handles` name, in order, as one atomic

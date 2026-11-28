@@ -20,8 +20,8 @@ use crate::ar;
 use crate::sdf;
 use crate::sdf::schema::{ChildrenKey, FieldKey};
 use crate::sdf::{LayerOffset, Path, SpecType};
-use crate::tf::Token;
 use crate::tf::par::*;
+use crate::tf::{self, Token};
 use crate::ts;
 use crate::vt::{self, Value};
 
@@ -4941,6 +4941,14 @@ fn fold_property_children<'a>(
                 }
             }
         }
+    }
+}
+
+/// The cached indices and their dependency tables, the bulk of what the
+/// cache holds, are freed off the thread that drops it.
+impl Drop for IndexCache {
+    fn drop(&mut self) {
+        tf::drop_async(mem::take(&mut self.store));
     }
 }
 

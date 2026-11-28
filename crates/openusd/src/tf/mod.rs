@@ -636,6 +636,16 @@ fn dictionary_less(l: &[u8], r: &[u8]) -> bool {
     rb == b'0' || (lb != b'0' && lb < rb)
 }
 
+/// Drops `value` on the thread pool under the `rayon` feature, and here
+/// without it (C++ `WorkSwapDestroyAsync`): freeing a large structure does
+/// not hold up the thread that is done with it.
+pub(crate) fn drop_async<T: Send + 'static>(value: T) {
+    #[cfg(feature = "rayon")]
+    rayon::spawn(move || drop(value));
+    #[cfg(not(feature = "rayon"))]
+    drop(value);
+}
+
 /// Locks `mutex`, reading through a poisoned lock, for a lock whose state
 /// is whole after every statement that changes it.
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
