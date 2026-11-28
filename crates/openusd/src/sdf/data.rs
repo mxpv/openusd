@@ -6,6 +6,7 @@
 use std::{borrow::Cow, collections::HashSet, sync::Arc};
 
 use crate::sdf::{self, FieldKey, Path, PathMap, SpecData, SpecType, TimeSampleMap};
+use crate::tf;
 use crate::vt::{self, Value};
 
 /// The scene-description storage interface, mirroring C++ `SdfAbstractData`.
@@ -313,6 +314,21 @@ impl Data {
     /// Returns `true` if the container holds no specs.
     pub fn is_empty(&self) -> bool {
         self.specs.is_empty()
+    }
+}
+
+/// Data holding more specs than this is freed off the thread that drops it.
+/// Below it, the transactions' copies and the small layers authoring makes
+/// free faster in place than handed to another thread.
+const ASYNC_DROP_SPECS: usize = 1024;
+
+/// Many specs are freed off the thread that drops the data (C++
+/// `SdfData::~SdfData`), past a thousand or so.
+impl Drop for Data {
+    fn drop(&mut self) {
+        if self.specs.len() > ASYNC_DROP_SPECS {
+            tf::drop_async(&mut self.specs);
+        }
     }
 }
 

@@ -4916,6 +4916,14 @@ impl IndexCache {
     }
 }
 
+/// The cached indices and their dependency tables, the bulk of what the
+/// cache holds, are freed off the thread that drops it.
+impl Drop for IndexCache {
+    fn drop(&mut self) {
+        tf::drop_async(&mut self.store);
+    }
+}
+
 /// Calls `visit` with each name a prim's contributing sites list in
 /// `propertyChildren`, with the node and site listing it, weakest to strongest:
 /// contributing nodes in reverse strength order and, within each, its
@@ -4941,14 +4949,6 @@ fn fold_property_children<'a>(
                 }
             }
         }
-    }
-}
-
-/// The cached indices and their dependency tables, the bulk of what the
-/// cache holds, are freed off the thread that drops it.
-impl Drop for IndexCache {
-    fn drop(&mut self) {
-        tf::drop_async(mem::take(&mut self.store));
     }
 }
 

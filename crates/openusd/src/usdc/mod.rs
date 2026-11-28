@@ -258,6 +258,16 @@ impl CrateData {
     }
 }
 
+/// The decoded specs are freed off the thread that drops the data, and the
+/// file it was read from, a mapping of it included, closes here as the data
+/// drops (C++ `Sdf_CrateDataImpl` closes its file and frees its data
+/// asynchronously), so the file is free once the layer is.
+impl Drop for CrateData {
+    fn drop(&mut self) {
+        tf::drop_async(&mut self.data);
+    }
+}
+
 impl sdf::AbstractData for CrateData {
     #[inline]
     fn has_spec(&self, path: &sdf::Path) -> bool {

@@ -8,6 +8,8 @@
 mod hash;
 pub(crate) mod par;
 
+pub use par::drop_async;
+
 use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::convert::Infallible;
@@ -634,16 +636,6 @@ fn dictionary_less(l: &[u8], r: &[u8]) -> bool {
     let (i, j) = mismatch(0, 0, l.len().min(r.len()));
     let (lb, rb) = (l.get(i).copied().unwrap_or(0), r.get(j).copied().unwrap_or(0));
     rb == b'0' || (lb != b'0' && lb < rb)
-}
-
-/// Drops `value` on the thread pool under the `rayon` feature, and here
-/// without it (C++ `WorkSwapDestroyAsync`): freeing a large structure does
-/// not hold up the thread that is done with it.
-pub(crate) fn drop_async<T: Send + 'static>(value: T) {
-    #[cfg(feature = "rayon")]
-    rayon::spawn(move || drop(value));
-    #[cfg(not(feature = "rayon"))]
-    drop(value);
 }
 
 /// Locks `mutex`, reading through a poisoned lock, for a lock whose state
