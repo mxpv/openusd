@@ -11696,6 +11696,55 @@ def \"B\" (references = @lib.usda@</P>) {}
         Ok(())
     }
 
+    /// A text layer of `megabytes` at `path`, holding the prim `/Big` with
+    /// one child, and one comment line that makes its size.
+    fn large_layer(path: &FsPath, megabytes: usize) -> Result<()> {
+        let mut text = String::from("#usda 1.0\ndef \"Big\" {\n    def \"Child\" {}\n}\n# ");
+        text.push_str(&"x".repeat(megabytes << 20));
+        text.push('\n');
+        fs::write(path, text)?;
+        Ok(())
+    }
+
+    /// A reference to a large text layer composes like any other when the
+    /// traversal that reaches it reaches other targets too: the load pass
+    /// that leaves the large one decoding opens it in a later pass.
+    #[test]
+    fn large_layer_beside_others() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        large_layer(&dir.path().join("big.usda"), 9)?;
+        fs::write(
+            dir.path().join("small.usda"),
+            "#usda 1.0\ndef \"Small\" {\n    def \"Child\" {}\n}\n",
+        )?;
+        fs::write(
+            dir.path().join("root.usda"),
+            "#usda 1.0\ndef \"A\" (references = @big.usda@</Big>) {}\ndef \"B\" (references = @small.usda@</Small>) {}\n",
+        )?;
+        let stage = Stage::open(&dir.path().join("root.usda").to_string_lossy())?;
+        let mut visited = Vec::new();
+        stage.traverse(PrimPredicate::DEFAULT, |path| visited.push(path.to_string()))?;
+        assert_eq!(visited, ["/A", "/A/Child", "/B", "/B/Child"]);
+        Ok(())
+    }
+
+    /// A large text layer that is all a load pass has to open is opened by
+    /// that pass.
+    #[test]
+    fn large_layer_alone() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        large_layer(&dir.path().join("big.usda"), 9)?;
+        fs::write(
+            dir.path().join("root.usda"),
+            "#usda 1.0\ndef \"A\" (references = @big.usda@</Big>) {}\ndef \"C\" (references = @big.usda@</Big>) {}\n",
+        )?;
+        let stage = Stage::open(&dir.path().join("root.usda").to_string_lossy())?;
+        let mut visited = Vec::new();
+        stage.traverse(PrimPredicate::DEFAULT, |path| visited.push(path.to_string()))?;
+        assert_eq!(visited, ["/A", "/A/Child", "/C", "/C/Child"]);
+        Ok(())
+    }
+
     /// A resolver that commits on every open of an asset that cannot be read
     /// does not keep a read retrying it: the edit was committed before the
     /// failure it would clear.

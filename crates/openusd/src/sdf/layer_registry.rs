@@ -21,11 +21,12 @@
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::panic::{self, AssertUnwindSafe};
 use std::rc::{Rc, Weak};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, LazyLock};
 
 use crate::sdf::{self, expr};
-use crate::tf::par::*;
 use crate::usda::UsdaFileFormat;
 use crate::usdc::UsdcFileFormat;
 use crate::usdz::UsdzFileFormat;
@@ -215,9 +216,9 @@ pub struct LayerRegistry {
     /// registry. Weak: the handles own the store, and the registry starts a
     /// new one when it next holds a layer after the last handle has dropped.
     store: Rc<Cell<Weak<sdf::LayerStore>>>,
-    /// The layers a [`ReadAhead`] read that no load has taken yet, by
-    /// identifier, shared by every clone of the registry.
-    ahead: Rc<RefCell<HashMap<String, AheadLayer>>>,
+    /// The layers a [`ReadAhead`] read that no load has taken yet, shared by
+    /// every clone of the registry.
+    ahead: Rc<RefCell<Ahead>>,
 }
 
 /// Where a [`LayerRegistry`] lookup of an asset path ends.
@@ -739,7 +740,7 @@ impl LayerRegistry {
     pub(crate) fn read_layer(&self, identifier: &str, resolved: ar::ResolvedPath) -> Result<sdf::Layer, LoadError> {
         // TODO(perf): one more stat of the file per layer read; the asset the
         // read opens could carry its modification time.
-        let ahead = self.ahead.borrow_mut().remove(identifier);
+        let ahead = self.ahead.borrow_mut().take(identifier);
         let prepared = if let Some(ahead) = ahead.filter(|ahead| ahead.resolved == resolved) {
             ahead.layer?
         } else {
@@ -1112,6 +1113,9 @@ pub(crate) struct ReadAhead {
     /// The identifiers this pass read layers for. A load pass can run inside
     /// another on the same registry, so a pass forgets only its own layers.
     read: Vec<String>,
+    /// The large layers among them the pass leaves decoding for a later pass
+    /// to take ([`defer`](Self::defer)).
+    deferred: HashSet<String>,
 }
 
 impl ReadAhead {
@@ -1120,16 +1124,21 @@ impl ReadAhead {
         Self {
             registry,
             read: Vec::new(),
+            deferred: HashSet::new(),
         }
     }
 
     /// Reads the layers `identifiers` name and the sublayers below them that
     /// the registry does not hold, when there are threads to decode them on
     /// ([`tf::par::is_parallel`]). Each asset is resolved and opened here,
-    /// on the calling thread, as a load opens it, and the bytes of a batch of
-    /// as many layers as the pool has threads are decoded together. The
-    /// sublayers the decoded layers name by a literal path make the next
-    /// wave.
+    /// on the calling thread, as a load opens it, and its bytes are decoded
+    /// on the thread pool. The sublayers the decoded layers name by a literal
+    /// path make the next wave.
+    ///
+    /// It returns once every layer but the large text ones has decoded: a
+    /// large one decodes on, for this pass or a later one to take
+    /// ([`is_deferred`](Self::is_deferred)), and the sublayers it names are
+    /// read by the load that takes it.
     ///
     /// `presence` is how the caller holds a layer, and only a layer it
     /// reports [`Absent`](Presence::Absent) and the registry does not hold
@@ -1138,7 +1147,8 @@ impl ReadAhead {
     /// the one [`LayerRegistry::read`] would choose. A layer that does not
     /// resolve or cannot be opened is left for the load that asks for it to
     /// report, and one that does not decode is kept with its failure, which
-    /// that load reports.
+    /// that load reports. One whose decode panics is read by the load that
+    /// asks for it.
     pub(crate) fn read<'a>(
         &mut self,
         identifiers: impl IntoIterator<Item = &'a str>,
@@ -1153,38 +1163,73 @@ impl ReadAhead {
         let mut wave: Vec<String> = identifiers.into_iter().map(str::to_owned).collect();
         while !wave.is_empty() {
             wave.retain(|identifier| {
+                let ahead = registry.ahead.borrow();
                 presence(identifier) == Presence::Absent
-                    && !registry.ahead.borrow().contains_key(identifier)
+                    && !ahead.ready.contains_key(identifier)
+                    && !ahead.decoding.contains(identifier)
                     && seen.insert(identifier.clone())
             });
-            let mut next = Vec::new();
-            // TODO(rayon): a batch opens on the calling thread while the pool
-            // waits, then waits for its slowest decode before the next batch
-            // opens. Opening on, spawning each decode as its asset opens and
-            // capping the decodes in flight would overlap the two and keep
-            // the bound on the bytes held.
-            for batch in wave.chunks(tf::par::threads()) {
-                let opened: Vec<AheadSource> = batch
-                    .iter()
-                    .filter_map(|identifier| AheadSource::open(registry, &formats, identifier))
-                    .collect();
-                let decoded: Vec<(String, AheadLayer)> =
-                    opened.maybe_into_par_iter().map(AheadSource::decode).collect();
-                for (identifier, ahead) in decoded {
-                    if let Ok(prepared) = &ahead.layer {
-                        next.extend(
-                            LayerRegistry::sublayer_paths(prepared.data.as_ref())
-                                .iter()
-                                .filter(|sublayer| !expr::is_expression(sublayer))
-                                .map(|sublayer| registry.absolute_path(Some(&prepared.resolved), sublayer)),
-                        );
+            // The layers of this wave the pass waits for.
+            let mut awaited = HashSet::new();
+            for identifier in wave.drain(..) {
+                let Some(source) = AheadSource::open(registry, &formats, &identifier) else {
+                    continue;
+                };
+                let large = source.bytes.len() >= LARGE_TEXT_LAYER && source.bytes.starts_with(b"#usda");
+                let decoded = {
+                    let mut ahead = registry.ahead.borrow_mut();
+                    ahead.decoding.insert(source.identifier.clone());
+                    if large {
+                        ahead.large.insert(source.identifier.clone());
+                    } else {
+                        awaited.insert(source.identifier.clone());
                     }
-                    registry.ahead.borrow_mut().insert(identifier.clone(), ahead);
-                    self.read.push(identifier);
-                }
+                    ahead.decoded.clone()
+                };
+                self.read.push(source.identifier.clone());
+                let task = move || {
+                    let identifier = source.identifier.clone();
+                    let read = panic::catch_unwind(AssertUnwindSafe(|| source.decode().1)).ok();
+                    // The registry may have dropped, with nothing left to
+                    // take the layer.
+                    let _ = decoded.send((identifier, read));
+                };
+                #[cfg(feature = "rayon")]
+                rayon::spawn(task);
+                #[cfg(not(feature = "rayon"))]
+                task();
             }
-            wave = next;
+            while !awaited.is_empty() {
+                let mut ahead = registry.ahead.borrow_mut();
+                let Ok((identifier, read)) = ahead.collected.recv() else {
+                    ahead.decoding.clear();
+                    return;
+                };
+                if awaited.remove(&identifier)
+                    && let Some(Ok(prepared)) = read.as_ref().map(|read| &read.layer)
+                {
+                    wave.extend(
+                        LayerRegistry::sublayer_paths(prepared.data.as_ref())
+                            .iter()
+                            .filter(|sublayer| !expr::is_expression(sublayer))
+                            .map(|sublayer| registry.absolute_path(Some(&prepared.resolved), sublayer)),
+                    );
+                }
+                ahead.keep(identifier, read);
+            }
         }
+    }
+
+    /// Whether `identifier` names a large layer read ahead that no load has
+    /// taken: one a load pass with other layers to open leaves decoding.
+    pub(crate) fn is_deferred(&self, identifier: &str) -> bool {
+        self.registry.ahead.borrow().large.contains(identifier)
+    }
+
+    /// Leaves the large layers `identifiers` names decoding for a later pass
+    /// to take: dropped, the read-ahead keeps them.
+    pub(crate) fn defer(&mut self, identifiers: HashSet<String>) {
+        self.deferred = identifiers;
     }
 }
 
@@ -1192,15 +1237,77 @@ impl Drop for ReadAhead {
     fn drop(&mut self) {
         // The layers drop at the end, once the map is released, so a layer
         // whose drop reaches the registry finds the map free.
+        // One still decoding is waited for, so no layer it sends later is left
+        // without an owner.
         let _forgotten: Vec<AheadLayer> = {
             let mut ahead = self.registry.ahead.borrow_mut();
             self.read
                 .iter()
-                .filter_map(|identifier| ahead.remove(identifier))
+                .filter(|identifier| !self.deferred.contains(*identifier))
+                .filter_map(|identifier| ahead.take(identifier))
                 .collect()
         };
     }
 }
+
+/// The layers a registry reads ahead of the loads that take them.
+struct Ahead {
+    /// The layers decoded and not yet taken, by identifier.
+    ready: HashMap<String, AheadLayer>,
+    /// The identifiers of the layers still decoding on the thread pool.
+    decoding: HashSet<String>,
+    /// The identifiers of the large layers among both, which a load pass
+    /// does not wait for while it has other layers to open
+    /// ([`ReadAhead::is_deferred`]).
+    large: HashSet<String>,
+    /// Where a decode sends its layer, or `None` when it panicked.
+    decoded: Sender<(String, Option<AheadLayer>)>,
+    /// Where the registry collects the layers decoded.
+    collected: Receiver<(String, Option<AheadLayer>)>,
+}
+
+impl Default for Ahead {
+    fn default() -> Self {
+        let (decoded, collected) = mpsc::channel();
+        Self {
+            ready: HashMap::new(),
+            decoding: HashSet::new(),
+            large: HashSet::new(),
+            decoded,
+            collected,
+        }
+    }
+}
+
+impl Ahead {
+    /// Moves a decoded layer to those ready to take. One whose decode
+    /// panicked is read by the load that asks for it.
+    fn keep(&mut self, identifier: String, read: Option<AheadLayer>) {
+        self.decoding.remove(&identifier);
+        if let Some(read) = read {
+            self.ready.insert(identifier, read);
+        }
+    }
+
+    /// Takes the layer read ahead for `identifier`, waiting for it while it
+    /// decodes, or `None` when none was read.
+    fn take(&mut self, identifier: &str) -> Option<AheadLayer> {
+        while self.decoding.contains(identifier) {
+            // The registry holds a sender, so the channel stays open.
+            let Ok((decoded, read)) = self.collected.recv() else {
+                self.decoding.clear();
+                break;
+            };
+            self.keep(decoded, read);
+        }
+        self.large.remove(identifier);
+        self.ready.remove(identifier)
+    }
+}
+
+/// The size in bytes from which a text layer is large: a load pass with
+/// other layers to open leaves one decoding and composes what it has.
+const LARGE_TEXT_LAYER: usize = 8 << 20;
 
 /// What a [`ReadAhead`] read of one layer, for the load that asks for the
 /// layer to take.
