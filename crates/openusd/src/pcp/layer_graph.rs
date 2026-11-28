@@ -5691,6 +5691,10 @@ mod tests {
         fn in_memory_identifier<'a>(&self, asset_path: &'a str) -> Cow<'a, str> {
             Cow::Borrowed(asset_path.trim_start_matches("./"))
         }
+
+        fn open_asset_for_write(&self, _resolved_path: &ar::ResolvedPath) -> io::Result<Box<dyn ar::AssetWrite>> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
     }
 
     /// A resolver whose `create_identifier` aliases an authored `link.usda` to a
@@ -5726,6 +5730,10 @@ mod tests {
         }
         fn modification_timestamp(&self, asset_path: &str, resolved_path: &ResolvedPath) -> Option<SystemTime> {
             self.inner.modification_timestamp(asset_path, resolved_path)
+        }
+
+        fn open_asset_for_write(&self, resolved_path: &ar::ResolvedPath) -> io::Result<Box<dyn ar::AssetWrite>> {
+            self.inner.open_asset_for_write(resolved_path)
         }
     }
 }

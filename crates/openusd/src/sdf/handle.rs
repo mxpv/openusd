@@ -771,9 +771,10 @@ def \"P\"
         let (live, borrowed) = (dir.path().join("live.usda"), dir.path().join("borrowed.usda"));
         handle.export(live.to_string_lossy())?;
         guard.export(borrowed.to_string_lossy())?;
-        assert_eq!(fs::read_to_string(live)?, fs::read_to_string(borrowed)?);
-        let missing = dir.path().join("missing").join("out.usda");
-        let failed = crate::Error::from(handle.export(missing.to_string_lossy()).unwrap_err());
+        assert_eq!(fs::read_to_string(&live)?, fs::read_to_string(borrowed)?);
+        // A directory the destination lies in is a file.
+        let blocked = live.join("out.usda");
+        let failed = crate::Error::from(handle.export(blocked.to_string_lossy()).unwrap_err());
         assert!(matches!(failed, crate::Error::Export(_)), "{failed:?}");
         Ok(())
     }

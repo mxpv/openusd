@@ -404,6 +404,10 @@ mod tests {
             fn uri_schemes(&self) -> &[&str] {
                 &["https"]
             }
+
+            fn open_asset_for_write(&self, _resolved_path: &ar::ResolvedPath) -> io::Result<Box<dyn ar::AssetWrite>> {
+                Err(io::ErrorKind::Unsupported.into())
+            }
         }
 
         let packaged = ar::ResolvedPath::new("pkg.usdz[dir/root.usda]");

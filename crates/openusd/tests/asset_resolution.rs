@@ -8,7 +8,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use openusd::pcp;
@@ -1505,6 +1505,10 @@ impl ar::Resolver for EchoAnchorResolver {
     fn open_asset(&self, _resolved_path: &ar::ResolvedPath) -> io::Result<Box<dyn ar::Asset>> {
         Ok(Box::new(io::Cursor::new(self.0.clone())))
     }
+
+    fn open_asset_for_write(&self, _resolved_path: &ar::ResolvedPath) -> io::Result<Box<dyn ar::AssetWrite>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }
 
 /// Class-prim schematics declaring `Widget.inputs:file` with `default` as its
@@ -2516,6 +2520,10 @@ impl ar::Resolver for Mem {
     fn identity(&self) -> String {
         "mem".to_owned()
     }
+
+    fn open_asset_for_write(&self, _resolved_path: &ar::ResolvedPath) -> io::Result<Box<dyn ar::AssetWrite>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }
 
 /// The bytes of a usdz package holding `entries`, in order.
@@ -3002,6 +3010,10 @@ impl ar::Resolver for Catalog {
         let layer = b"#usda 1.0\ndef \"P\" {\n    def \"Catalog\" {}\n}\n".to_vec();
         Ok(Box::new(io::Cursor::new(layer)))
     }
+
+    fn open_asset_for_write(&self, _resolved_path: &ar::ResolvedPath) -> io::Result<Box<dyn ar::AssetWrite>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }
 
 /// With a catalog as the primary resolver and the filesystem beside it, a
@@ -3020,5 +3032,115 @@ fn file_uri_keeps_owner() -> openusd::Result<()> {
         assert!(stage.prim(prim)?.is_valid()?, "{prim} composes from disk");
     }
     assert!(!stage.prim("/S/Catalog")?.is_valid()?, "the catalog answers for no URI");
+    Ok(())
+}
+
+/// A primary resolver of assets kept in memory, by `store:` location, that
+/// writes them too: an asset it opens for writing is stored at commit.
+#[derive(Clone, Default)]
+struct Store(Arc<Mutex<HashMap<String, Vec<u8>>>>);
+
+/// An asset a [`Store`] writes: its bytes, stored at `location` at commit.
+struct StoreWrite {
+    store: Store,
+    location: String,
+    bytes: io::Cursor<Vec<u8>>,
+}
+
+impl io::Write for StoreWrite {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.bytes.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl io::Seek for StoreWrite {
+    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+        self.bytes.seek(pos)
+    }
+}
+
+impl ar::AssetWrite for StoreWrite {
+    fn commit(self: Box<Self>) -> io::Result<()> {
+        let mut files = self.store.0.lock().unwrap();
+        files.insert(self.location, self.bytes.into_inner());
+        Ok(())
+    }
+}
+
+impl Store {
+    fn get(&self, location: &str) -> Option<Vec<u8>> {
+        self.0.lock().unwrap().get(location).cloned()
+    }
+}
+
+impl ar::Resolver for Store {
+    fn create_identifier(&self, asset_path: &str, _anchor: Option<&ar::ResolvedPath>) -> String {
+        asset_path.to_owned()
+    }
+
+    fn resolve(&self, asset_path: &str) -> Option<ar::ResolvedPath> {
+        self.0
+            .lock()
+            .unwrap()
+            .contains_key(asset_path)
+            .then(|| ar::ResolvedPath::new(asset_path))
+    }
+
+    fn resolve_for_new_asset(&self, asset_path: &str) -> Option<ar::ResolvedPath> {
+        asset_path
+            .starts_with("store:")
+            .then(|| ar::ResolvedPath::new(asset_path))
+    }
+
+    fn open_asset(&self, resolved_path: &ar::ResolvedPath) -> io::Result<Box<dyn ar::Asset>> {
+        let bytes = self.get(resolved_path.as_str()).ok_or(io::ErrorKind::NotFound)?;
+        Ok(Box::new(io::Cursor::new(bytes)))
+    }
+
+    fn open_asset_for_write(&self, resolved_path: &ar::ResolvedPath) -> io::Result<Box<dyn ar::AssetWrite>> {
+        if !resolved_path.as_str().starts_with("store:") {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        Ok(Box::new(StoreWrite {
+            store: self.clone(),
+            location: resolved_path.as_str().to_owned(),
+            bytes: io::Cursor::new(Vec::new()),
+        }))
+    }
+}
+
+/// A layer read through a resolver that writes its own assets is saved and
+/// exported through it, and a plain path is that resolver's to place.
+#[test]
+fn save_through_resolver() -> openusd::Result<()> {
+    let store = Store::default();
+    store.0.lock().unwrap().insert(
+        "store:/root.usda".to_owned(),
+        b"#usda 1.0\ndef \"A\" {\n    int probe = 1\n}\n".to_vec(),
+    );
+    let mut layer = sdf::Layer::open_with(store.clone(), "store:/root.usda")?;
+    let probe = sdf::path("/A.probe")?;
+    layer.edit(|edit| {
+        edit.data_mut()
+            .set_field(&probe, sdf::FieldKey::Default.as_str(), vt::Value::Int(42));
+        Ok(())
+    })?;
+    layer.save()?;
+    let saved = String::from_utf8(store.get("store:/root.usda").unwrap()).unwrap();
+    assert!(saved.contains("int probe = 42"), "{saved}");
+
+    layer.export("store:/copy.usda")?;
+    assert_eq!(store.get("store:/copy.usda"), store.get("store:/root.usda"));
+    let dir = tempfile::tempdir()?;
+    let plain = dir.path().join("copy.usda");
+    assert!(
+        layer.export(plain.to_string_lossy()).is_err(),
+        "the store gives a plain path no location"
+    );
+    assert!(!plain.exists());
     Ok(())
 }

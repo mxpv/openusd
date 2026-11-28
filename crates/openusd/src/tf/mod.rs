@@ -13,7 +13,7 @@ use std::error;
 use std::fmt::{self, Write as _};
 use std::fs;
 use std::hash::{Hash, Hasher};
-use std::io;
+use std::io::{self, Seek, SeekFrom, Write};
 use std::iter;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -284,6 +284,22 @@ impl SafeOutputFile {
     }
 }
 
+impl Write for SafeOutputFile {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.file().write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file().flush()
+    }
+}
+
+impl Seek for SafeOutputFile {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.file().seek(pos)
+    }
+}
+
 impl Drop for SafeOutputFile {
     fn drop(&mut self) {
         if !self.persisted {
@@ -375,7 +391,7 @@ fn copy_access_control(from: &Path, to: &Path) -> io::Result<()> {
 /// filesystem's canonical form when the path exists, otherwise the chain of
 /// links followed as far as it goes, so a link to a file not yet written
 /// still names the file. A path that is no link is returned as it is.
-fn real_path(path: &Path) -> PathBuf {
+pub(crate) fn real_path(path: &Path) -> PathBuf {
     if let Ok(real) = fs::canonicalize(path) {
         return real;
     }

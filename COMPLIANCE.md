@@ -64,7 +64,7 @@ that broader spec behavior can be considered fully covered.
 | Resource identifiers (URI) | `9.2` | :white_check_mark: | `0.1.1` | Asset paths via `sdf::AssetPath` (`asset` / `asset[]`) |
 | Relative resource identifiers (anchored) | `9.4.1` | :white_check_mark: | `0.2.0` | `sdf::Layer::absolute_path`<br>Remaining — file format arguments (`:SDF_FORMAT_ARGS:`) are anchored as part of the path |
 | Non-anchored identifiers (search paths) | `9.4.2` | :white_check_mark: | `0.2.0` | `DefaultResolver` with search paths |
-| Resolving identifiers to locations | `9.5` | :white_check_mark: | `0.2.0` | `Resolver` trait; a path opening with a URI scheme goes to the resolver declaring it (`usd::StageBuilder::uri_resolver`) |
+| Resolving identifiers to locations | `9.5` | :white_check_mark: | `main` | `Resolver` trait; a path opening with a URI scheme goes to the resolver declaring it (`usd::StageBuilder::uri_resolver`); a layer saves and exports through its resolver (`ar::Resolver::open_asset_for_write`) |
 | Resolving extensions | `9.6` | :white_check_mark: | `main` | `.usd` / `.usda` / `.usdc` / `.usdz` dispatch; formats added at run time through `sdf::LayerRegistry::add_format`, a package format with its reader (`sdf::FileFormat::package_resolver`) |
 | Packaged resources | `9.7` | :white_check_mark: | `0.9.0` | `asset.usdz[sublayer.usd]` syntax and nested packages; `ar::PackageFiles` |
 | `file` URI scheme ([RFC 8089](https://datatracker.ietf.org/doc/html/rfc8089)) | `9.8` | :white_check_mark: | `main` | `ar::DefaultResolver` identifies and resolves a `file:` URI as the file it names: a local file, a drive path or a Windows share; beside another primary resolver, `ar::FileResolver` keeps the scheme |

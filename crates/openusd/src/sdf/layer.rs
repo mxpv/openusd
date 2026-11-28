@@ -44,7 +44,6 @@ use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, Cursor, Write};
 use std::mem;
-use std::path::Path as FsPath;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -324,11 +323,14 @@ impl Layer {
     /// `IsSupportedExtension` of the layer's format first), or else the first
     /// of its formats that does.
     fn export_format(&self, filename: &str) -> Result<&'static dyn super::FileFormat, ExportError> {
+        // The resolver reads the extension, so a `file` URI's query is no
+        // part of it.
+        let extension = self.asset_resolver().extension(filename);
         let own = self.format.as_slice();
-        if super::layer_registry::by_extension(own, ar::extension(filename)).is_some() {
-            return super::LayerRegistry::export_format(own, filename);
+        if super::layer_registry::by_extension(own, &extension).is_some() {
+            return super::LayerRegistry::export_format(own, filename, &extension);
         }
-        super::LayerRegistry::export_format(&self.formats(), filename)
+        super::LayerRegistry::export_format(&self.formats(), filename, &extension)
     }
 
     /// Shared constructor backing [`new`](Self::new) and
@@ -590,21 +592,28 @@ impl Layer {
     /// also written in the formats added to that registry, and the format the
     /// layer was read in is the first asked.
     ///
-    /// The file is written beside the destination and renamed over it once
-    /// complete, keeping the destination's permissions. The destination is
-    /// therefore never a half-written file, and a file a layer reads from is
-    /// never written into. A destination this layer
-    /// itself reads from is written through [`save`](Self::save), which also
-    /// rebinds the layer to what it wrote.
+    /// `filename` is the location written, through the layer's resolver,
+    /// else the default resolver of the filesystem
+    /// ([`open_asset_for_write`](ar::Resolver::open_asset_for_write)), as
+    /// C++ `SdfLayer::Export` writes the file name it is given. A plain path
+    /// goes to the primary resolver, as a dispatcher routes it. The
+    /// destination is replaced only once the whole layer is written: an
+    /// [`ar::DefaultResolver`] writes the file beside it and renames it over
+    /// it, keeping its permissions, so a file a layer reads from is never
+    /// written into. A destination this layer itself reads from is
+    /// replaced without the layer rebinding to what was written, which
+    /// [`save`](Self::save) does.
     pub fn export(&self, filename: impl AsRef<str>) -> Result<(), ExportError> {
         let filename = filename.as_ref();
         let format = self.export_format(filename)?;
-        let mut temp = tf::SafeOutputFile::create(FsPath::new(filename)).map_err(|source| ExportError::Create {
+        let create = |source| ExportError::Create {
             filename: filename.to_owned(),
             source,
-        })?;
-        format.write(self.data(), temp.file())?;
-        temp.persist().map_err(|source| ExportError::Replace {
+        };
+        let location = ar::ResolvedPath::new(filename);
+        let mut asset = self.asset_resolver().open_asset_for_write(&location).map_err(create)?;
+        format.write(self.data(), &mut asset)?;
+        asset.commit().map_err(|source| ExportError::Replace {
             filename: filename.to_owned(),
             source,
         })
@@ -621,20 +630,23 @@ impl Layer {
         Ok(String::from_utf8(buf.into_inner()).expect("the usda writer emits UTF-8 text"))
     }
 
-    /// Write this layer to its own [`identifier`](Self::identifier), choosing
-    /// the format from the identifier's extension (C++ `SdfLayer::Save`).
-    ///
-    /// The identifier must be an absolute filesystem path — the canonical form
-    /// the resolver produces for layers loaded from disk.
-    /// Anonymous layers ([`is_anonymous`](Self::is_anonymous)) and layers whose
-    /// identifier is a relative path or a non-filesystem asset identifier (e.g.
-    /// `scheme://…`) have no persistent location here; save them with
+    /// Write this layer to the location it was read from, in the format it
+    /// was read in, else the one its identifier's extension names (C++
+    /// `SdfLayer::Save`, which writes the layer's resolved path). The
+    /// layer's resolver writes it
+    /// ([`open_asset_for_write`](ar::Resolver::open_asset_for_write)); a
+    /// layer with none, built in memory under its identifier, is written
+    /// there through the default resolver of the filesystem. A location that
+    /// is a relative path names no file to save to
+    /// ([`ExportError::NoLocation`]), and an anonymous layer
+    /// ([`is_anonymous`](Self::is_anonymous)) has none: save either with
     /// [`export`](Self::export) and an explicit destination instead.
     ///
     /// A save is three steps, each leaving the layer whole if it fails. The
-    /// layer is serialized in memory and written to a temporary file beside
-    /// its own; a failure there changes nothing. The temporary file is then
-    /// renamed over the layer's own, which replaces it atomically. Last, a
+    /// layer is serialized in memory and written to the asset the resolver
+    /// opens, which an [`ar::DefaultResolver`] writes as a temporary file
+    /// beside the layer's own; a failure there changes nothing. The asset is
+    /// then committed, which replaces the layer's own atomically. Last, a
     /// layer whose data decodes from its bytes on demand (the crate format)
     /// rebinds to the data its format built over the bytes it serialized
     /// ([`FileFormat::write_bytes`](super::FileFormat::write_bytes)),
@@ -642,11 +654,11 @@ impl Layer {
     /// file it held. Data that copied everything out of its bytes stays as
     /// it is.
     ///
-    /// A rename that fails (a destination that is no longer a file, a
-    /// filesystem that refuses it) is [`ExportError::Replace`]: the temporary
-    /// file is removed and the layer still rebinds, which holds its edits in
-    /// memory for a later save to retry. Rebinding is not an edit: no change
-    /// list is derived and no sink fires.
+    /// A commit that fails (a destination that is no longer a file, a
+    /// filesystem that refuses the rename) is [`ExportError::Replace`]: the
+    /// asset is left as it was and the layer still rebinds, which holds its
+    /// edits in memory for a later save to retry. Rebinding is not an edit:
+    /// no change list is derived and no sink fires.
     ///
     /// A layer opened through a resolver that maps files goes back onto a
     /// mapping of the file it saved, and holds no heap copy of it (C++
@@ -669,62 +681,55 @@ impl Layer {
                 identifier: self.identifier.clone(),
             });
         }
-        let path = FsPath::new(&self.identifier);
-        if !path.is_absolute() {
-            return Err(ExportError::NotAFilePath {
+        let location = self.real_path();
+        if ar::uri_scheme(location).is_none() && ar::is_relative_path(location) {
+            return Err(ExportError::NoLocation {
                 identifier: self.identifier.clone(),
             });
         }
         // The layer is written back in the format it was read in (C++
-        // `SdfLayer::Save` writes through the layer's own `_fileFormat`), so a
-        // text `.usd` stays text. A layer built in memory has none and takes
-        // the one its identifier's extension names.
+        // `SdfLayer::Save` writes through the layer's own `_fileFormat`), so
+        // a text `.usd` stays text. A layer built in memory has none and
+        // takes the one its identifier's extension names.
         //
-        // The destination is the file the identifier names, whatever the layer
-        // was read in: its extension must name a format, and that format must
-        // support in-place editing — unlike `export`, which only writes a copy.
-        // A package is writable as a fresh archive but not editable in
-        // place, even when its format claims in-place editing: its other assets
-        // (textures, sibling layers) are not held by the layer, so saving
-        // over it would discard them. That holds for a layer opened from the
-        // package too, which reads in its root layer's format while its
-        // identifier names the archive, and when that format claims the
-        // archive's extension as well.
-        let destination = self.export_format(&self.identifier)?;
-        let reader = super::layer_registry::by_extension(&self.formats(), ar::extension(&self.identifier));
-        // A layer read from a package: its real path lies inside one, or its
-        // resolver reads its identifier as one.
-        let opened_from_package = ar::is_package_relative_path(self.real_path())
+        // That format must support in-place editing, unlike `export`, which
+        // only writes a copy. A package is writable as a fresh archive but
+        // not editable in place, even when its format claims in-place
+        // editing: its other assets (textures, sibling layers) are not held
+        // by the layer, so saving over it would discard them. That holds for
+        // a layer read from a package too: its real path lies inside one, or
+        // its resolver reads its identifier as one.
+        let format = match self.format {
+            Some(format) => format,
+            None => self.export_format(&self.identifier)?,
+        };
+        let opened_from_package = ar::is_package_relative_path(location)
             || self
                 .resolver
                 .as_ref()
                 .is_some_and(|resolver| resolver.package(&self.identifier).is_some());
-        let package =
-            destination.is_package() || reader.is_some_and(|format| format.is_package()) || opened_from_package;
-        if !destination.caps().can_edit() || package {
-            return Err(ExportError::NotEditable {
-                identifier: self.identifier.clone(),
-                format: destination.format_id(),
+        if !format.caps().can_write() {
+            return Err(ExportError::NotWritable {
+                format: format.format_id(),
             });
         }
-        let format = self.format.unwrap_or(destination);
-        // TODO(layer-registry): save writes to `identifier` as a literal
-        // filesystem path. A layer loaded through a custom resolver may carry a
-        // logical identifier (e.g. `scheme://…`); save should resolve it through
-        // the owning resolver and write via a resolver write API. The
-        // absolute-path guard above refuses such identifiers for now. With
-        // the write and the reopen going through the one resolver, as C++
-        // `OpenAssetForWrite` then `OpenAsset` do, the reopen below would
-        // know the asset it opens is the one it wrote, and its byte
-        // comparison would have nothing left to prove.
+        if !format.caps().can_edit() || format.is_package() || opened_from_package {
+            return Err(ExportError::NotEditable {
+                identifier: self.identifier.clone(),
+                format: format.format_id(),
+            });
+        }
         let written = format.write_bytes(self.data())?;
         let create = |source| ExportError::Create {
             filename: self.identifier.clone(),
             source,
         };
-        let mut temp = tf::SafeOutputFile::create(path).map_err(create)?;
-        temp.file().write_all(&written.bytes).map_err(create)?;
-        let replaced = temp.persist().map_err(|source| ExportError::Replace {
+        let location = ar::ResolvedPath::new(location);
+        let mut asset = self.asset_resolver().open_asset_for_write(&location).map_err(create)?;
+        asset.write_all(&written.bytes).map_err(create)?;
+        // A resolver need not open the asset it just wrote, so the reopen
+        // below compares what it reads with what was written.
+        let replaced = asset.commit().map_err(|source| ExportError::Replace {
             filename: self.identifier.clone(),
             source,
         });
@@ -909,13 +914,10 @@ pub enum ExportError {
         identifier: String,
     },
 
-    /// [`Layer::save`] on a layer whose identifier is not an absolute
-    /// filesystem path, so it names no writable location.
-    #[error(
-        "cannot save layer {identifier}: identifier is not an absolute file path; \
-         use Layer::export(path) to choose a destination"
-    )]
-    NotAFilePath {
+    /// [`Layer::save`] on a layer whose location is a relative path, which
+    /// names no file until it is anchored somewhere.
+    #[error("cannot save layer {identifier}: its location is a relative path; use Layer::export(path) to choose one")]
+    NoLocation {
         /// The layer's identifier.
         identifier: String,
     },
@@ -1821,6 +1823,7 @@ pub(crate) mod tests {
     use std::cell::{Cell, RefCell};
     use std::fs;
     use std::io;
+    use std::path::Path as FsPath;
     use std::path::PathBuf;
     use std::rc::Rc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1965,6 +1968,10 @@ pub(crate) mod tests {
             }
             fn open_asset(&self, resolved_path: &ar::ResolvedPath) -> io::Result<Box<dyn ar::Asset>> {
                 self.0.open_asset(resolved_path)
+            }
+
+            fn open_asset_for_write(&self, resolved_path: &ar::ResolvedPath) -> io::Result<Box<dyn ar::AssetWrite>> {
+                self.0.open_asset_for_write(resolved_path)
             }
         }
 
@@ -2277,8 +2284,31 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    /// An export to a `file` URI takes the format its file name's extension
+    /// names, whatever a query says, and one to a path inside a package
+    /// writes nothing.
+    #[test]
+    fn export_by_location() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = crate_fixture(dir.path())?;
+        let layer = Layer::open(path.to_string_lossy())?;
+        let text = dir.path().canonicalize()?.join("scene.usda");
+        let uri = format!("{}?copy=.usdc", ar::file_uri(&text).unwrap());
+        layer.export(&uri)?;
+        assert!(fs::read_to_string(&text)?.starts_with("#usda"), "written as text");
+
+        let packaged = dir.path().join("bundle.usdz[root.usda]");
+        let error = layer
+            .export(packaged.to_string_lossy())
+            .expect_err("a path inside a package");
+        assert!(matches!(error, ExportError::Create { .. }), "{error:?}");
+        assert!(!packaged.exists());
+        Ok(())
+    }
+
     /// An export over an existing file leaves only that file behind, and one
-    /// that cannot create its temporary file leaves nothing.
+    /// that cannot create its temporary file, under a directory that is a
+    /// file, leaves nothing.
     #[test]
     fn export_leaves_no_temp() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -2286,8 +2316,8 @@ pub(crate) mod tests {
         let layer = Layer::open(path.to_string_lossy())?;
         layer.export(path.to_string_lossy())?;
         assert_eq!(fs::read_dir(dir.path())?.count(), 1);
-        let missing = dir.path().join("missing").join("scene.usdc");
-        let error = layer.export(missing.to_string_lossy()).expect_err("no such directory");
+        let blocked = path.join("scene.usdc");
+        let error = layer.export(blocked.to_string_lossy()).expect_err("a parent is a file");
         assert!(matches!(error, ExportError::Create { .. }), "{error:?}");
         assert_eq!(fs::read_dir(dir.path())?.count(), 1);
         Ok(())
@@ -2866,11 +2896,20 @@ pub(crate) mod tests {
         use crate::sdf::{self, SpecType};
         let mut data = sdf::Data::new();
         data.create_spec(sdf::Path::abs_root(), SpecType::PseudoRoot);
-        // A non-anonymous layer whose identifier is not an absolute file path
-        // (a scheme-style asset identifier) cannot be saved to its identifier.
+        // A layer with no resolver is written through a DefaultResolver,
+        // which writes no location of another scheme.
         let mut layer = sdf::Layer::new("scheme://host/x.usda", Box::new(data));
         let err = layer.save().unwrap_err();
-        assert!(err.to_string().contains("absolute file path"));
+        assert!(
+            matches!(&err, ExportError::Create { source, .. } if source.kind() == io::ErrorKind::Unsupported),
+            "{err:?}"
+        );
+
+        let mut data = sdf::Data::new();
+        data.create_spec(sdf::Path::abs_root(), SpecType::PseudoRoot);
+        let mut relative = sdf::Layer::new("rel/x.usda", Box::new(data));
+        let err = relative.save().unwrap_err();
+        assert!(matches!(&err, ExportError::NoLocation { .. }), "{err:?}");
     }
 
     #[test]

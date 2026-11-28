@@ -630,10 +630,9 @@ impl LayerRegistry {
     }
 
     /// The format that writes a layer at `filename`: the first of `formats`
-    /// claiming its extension, which must be able to write, with the error an
-    /// export reports otherwise.
-    pub(crate) fn export_format(formats: &[Format], filename: &str) -> Result<Format, sdf::ExportError> {
-        let ext = ar::extension(filename);
+    /// claiming `ext`, the extension read from it, which must be able to
+    /// write, with the error an export reports otherwise.
+    pub(crate) fn export_format(formats: &[Format], filename: &str, ext: &str) -> Result<Format, sdf::ExportError> {
         let format = by_extension(formats, ext).ok_or_else(|| match ext {
             "" => sdf::ExportError::NoExtension {
                 filename: filename.to_owned(),
@@ -1250,6 +1249,10 @@ pub(crate) mod tests {
         fn modification_timestamp(&self, asset_path: &str, resolved_path: &ar::ResolvedPath) -> Option<SystemTime> {
             self.inner.modification_timestamp(asset_path, resolved_path)
         }
+
+        fn open_asset_for_write(&self, resolved_path: &ar::ResolvedPath) -> io::Result<Box<dyn ar::AssetWrite>> {
+            self.inner.open_asset_for_write(resolved_path)
+        }
     }
 
     /// Opens a root layer and the full transitive closure of its sublayers,
@@ -1779,6 +1782,10 @@ pub(crate) mod tests {
                     self.0.extension(asset_path)
                 }
             }
+
+            fn open_asset_for_write(&self, resolved_path: &ar::ResolvedPath) -> io::Result<Box<dyn ar::AssetWrite>> {
+                self.0.open_asset_for_write(resolved_path)
+            }
         }
 
         let dir = tempfile::tempdir()?;
@@ -1853,6 +1860,10 @@ pub(crate) mod tests {
             Cow::Borrowed(ar::extension(
                 asset_path.split_once('?').map_or(asset_path, |(path, _)| path),
             ))
+        }
+
+        fn open_asset_for_write(&self, _resolved_path: &ar::ResolvedPath) -> io::Result<Box<dyn ar::AssetWrite>> {
+            Err(io::ErrorKind::Unsupported.into())
         }
     }
 

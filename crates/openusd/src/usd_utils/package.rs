@@ -333,7 +333,10 @@ fn source_bytes(
             let edits = visit_asset_paths(kinds, layer.data(), layer.identifier(), Visit::DISCOVER, |asset| {
                 Ok(rewrite(location, asset.path, uses, entries))
             })?;
-            if edits.is_empty() && !layer.is_dirty() && sdf::LayerRegistry::export_format(&formats, location).is_err() {
+            if edits.is_empty()
+                && !layer.is_dirty()
+                && sdf::LayerRegistry::export_format(&formats, location, ar::extension(location)).is_err()
+            {
                 // A layer its format cannot write, unedited and with no path to
                 // rewrite, is stored as it was read, as C++ copies an unmodified
                 // layer from its real path.
@@ -553,7 +556,7 @@ fn read_asset(graph: &pcp::LayerGraph, resolved: &ar::ResolvedPath) -> Result<Ve
 fn serialize(graph: &pcp::LayerGraph, data: &dyn AbstractData, location: &str) -> Result<Vec<u8>> {
     let mut bytes = Cursor::new(Vec::new());
     let formats = graph.layer_registry().formats();
-    sdf::LayerRegistry::export_format(&formats, location)?.write(data, &mut bytes)?;
+    sdf::LayerRegistry::export_format(&formats, location, ar::extension(location))?.write(data, &mut bytes)?;
     Ok(bytes.into_inner())
 }
 

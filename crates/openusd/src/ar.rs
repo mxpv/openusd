@@ -38,7 +38,7 @@ use std::env;
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
-use std::io::{self, Read, Seek};
+use std::io::{self, Read, Seek, Write};
 use std::iter;
 use std::marker::PhantomData;
 use std::ops::{Deref, Range, RangeInclusive};
@@ -411,6 +411,16 @@ impl Asset for io::Cursor<AssetBuffer> {
     }
 }
 
+/// An asset open for writing ([`Resolver::open_asset_for_write`], C++
+/// `ArWritableAsset`). What is written replaces the asset's content only at
+/// [`commit`](Self::commit): an asset dropped without it is left as it was.
+pub trait AssetWrite: Write + Seek + Send {
+    /// Makes what was written the asset's content, the one step that
+    /// replaces it (C++ `ArWritableAsset::Close`). A failure leaves the
+    /// asset as it was.
+    fn commit(self: Box<Self>) -> io::Result<()>;
+}
+
 /// Interface for resolving asset paths to physical locations.
 ///
 /// Implementations of this trait map logical asset paths (as authored in USD
@@ -449,6 +459,13 @@ pub trait Resolver: Send + Sync {
 
     /// Opens a resolved asset for reading.
     fn open_asset(&self, resolved_path: &ResolvedPath) -> io::Result<Box<dyn Asset>>;
+
+    /// Opens the asset at `resolved_path` for writing, its content to be
+    /// replaced when the asset is [committed](AssetWrite::commit), and
+    /// created if it does not exist (C++ `ArResolver::OpenAssetForWrite` with
+    /// `WriteMode::Replace`). A resolver that writes no assets refuses with
+    /// [`io::ErrorKind::Unsupported`]; one that wraps another forwards it.
+    fn open_asset_for_write(&self, resolved_path: &ResolvedPath) -> io::Result<Box<dyn AssetWrite>>;
 
     /// The file extension of `asset_path`, without the leading dot, or `""`
     /// when it has none. The path is a plain one, not package-relative (C++
@@ -587,7 +604,7 @@ pub trait Resolver: Send + Sync {
 /// scheme counts only before `//`, since one letter and a colon open a
 /// Windows drive (AOUSD core spec 9.9): `x://catalog/a.usda` opens with the
 /// scheme `x`, and `C:\tex\a.png` and `C:/tex/a.png` with a drive.
-fn uri_scheme(asset_path: &str) -> Option<&str> {
+pub(crate) fn uri_scheme(asset_path: &str) -> Option<&str> {
     let (scheme, rest) = asset_path.split_once(':')?;
     let drive = scheme.len() == 1 && !rest.starts_with("//");
     (is_scheme(scheme) && !drive).then_some(scheme)
@@ -865,6 +882,20 @@ impl Resolver for Dispatcher {
         };
         let package = self.route(&package).resolve_for_new_asset(&package)?;
         Some(ResolvedPath::new(nest_packaged_path(package.as_str(), &packaged)))
+    }
+
+    /// Writes a plain resolved location through the resolver its scheme
+    /// picks. An asset inside a package is not written in place: the
+    /// package is written whole.
+    fn open_asset_for_write(&self, resolved_path: &ResolvedPath) -> io::Result<Box<dyn AssetWrite>> {
+        let path = resolved_path.as_str();
+        if is_package_relative_path(path) {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("{path} is inside a package, which is written whole"),
+            ));
+        }
+        self.route(path).open_asset_for_write(resolved_path)
     }
 
     /// Opens a plain resolved location through the resolver its scheme
@@ -1399,6 +1430,39 @@ impl Resolver for DefaultResolver {
         }
         Ok(Box::new(fs::File::open(path)?))
     }
+
+    /// Writes the file beside its own and renames it over the file at
+    /// [commit](AssetWrite::commit), which keeps the file's permissions
+    /// (C++ `ArFilesystemWritableAsset`, over `TfSafeOutputFile`). The file
+    /// is therefore never half written, and a view a reader holds of it is
+    /// never written into. Directories the file lies in are created, where
+    /// a link it is reaches, and stay when the write fails, as C++
+    /// `TfMakeDirs` leaves them. The location is a path, relative to the
+    /// current working directory or absolute, or a `file` URI. One of
+    /// another scheme, or one inside a package, is not a file this resolver
+    /// writes.
+    fn open_asset_for_write(&self, resolved_path: &ResolvedPath) -> io::Result<Box<dyn AssetWrite>> {
+        let location = resolved_path.as_str();
+        let foreign = is_package_relative_path(location) || (!is_file_uri(location) && uri_scheme(location).is_some());
+        // Absolute, so the file stays where it was opened if the current
+        // directory changes before the commit.
+        let path = file_location(resolved_path)
+            .filter(|_| !foreign)
+            .and_then(|path| path::absolute(path).ok())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, format!("{location} names no file to write")))?;
+        let destination = tf::real_path(&path);
+        if let Some(dir) = destination.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+            fs::create_dir_all(dir)?;
+        }
+        Ok(Box::new(tf::SafeOutputFile::create(&path)?))
+    }
+}
+
+/// A file a [`DefaultResolver`] writes ([`Resolver::open_asset_for_write`]).
+impl AssetWrite for tf::SafeOutputFile {
+    fn commit(self: Box<Self>) -> io::Result<()> {
+        self.persist()
+    }
 }
 
 /// The resolver of `file` URIs over a [`DefaultResolver`]'s files, as a
@@ -1499,6 +1563,10 @@ impl Resolver for FileResolver {
 
     fn open_asset(&self, resolved_path: &ResolvedPath) -> io::Result<Box<dyn Asset>> {
         self.0.open_asset(resolved_path)
+    }
+
+    fn open_asset_for_write(&self, resolved_path: &ResolvedPath) -> io::Result<Box<dyn AssetWrite>> {
+        self.0.open_asset_for_write(resolved_path)
     }
 }
 
@@ -2401,6 +2469,10 @@ pub(crate) mod tests {
         fn open_asset(&self, _resolved_path: &ResolvedPath) -> io::Result<Box<dyn Asset>> {
             (self.0)()
         }
+
+        fn open_asset_for_write(&self, resolved_path: &ResolvedPath) -> io::Result<Box<dyn AssetWrite>> {
+            DefaultResolver::new().open_asset_for_write(resolved_path)
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -2992,6 +3064,10 @@ pub(crate) mod tests {
         fn open_asset(&self, _resolved_path: &ResolvedPath) -> io::Result<Box<dyn Asset>> {
             Err(io::ErrorKind::NotFound.into())
         }
+
+        fn open_asset_for_write(&self, _resolved_path: &ResolvedPath) -> io::Result<Box<dyn AssetWrite>> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
     }
 
     /// A new asset inside a package the primary resolver places in a
@@ -3032,6 +3108,10 @@ pub(crate) mod tests {
 
         fn cache_id(&self, location: &str) -> Option<u64> {
             (location != "mem://node/volatile.usdz").then_some(1)
+        }
+
+        fn open_asset_for_write(&self, _resolved_path: &ResolvedPath) -> io::Result<Box<dyn AssetWrite>> {
+            Err(io::ErrorKind::Unsupported.into())
         }
     }
 
@@ -3670,6 +3750,10 @@ pub(crate) mod tests {
         fn open_asset(&self, _resolved_path: &ResolvedPath) -> io::Result<Box<dyn Asset>> {
             Err(io::ErrorKind::NotFound.into())
         }
+
+        fn open_asset_for_write(&self, _resolved_path: &ResolvedPath) -> io::Result<Box<dyn AssetWrite>> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
     }
 
     /// A UDIM path resolves where its resolved tile ends with the suffix as
@@ -3724,6 +3808,10 @@ pub(crate) mod tests {
             fn open_asset(&self, _resolved_path: &ResolvedPath) -> io::Result<Box<dyn Asset>> {
                 Err(io::Error::other("nothing to open"))
             }
+
+            fn open_asset_for_write(&self, _resolved_path: &ResolvedPath) -> io::Result<Box<dyn AssetWrite>> {
+                Err(io::ErrorKind::Unsupported.into())
+            }
         }
 
         let udim = UdimPath::parse("t.<UDIM>.exr").expect("a UDIM path");
@@ -3731,6 +3819,54 @@ pub(crate) mod tests {
             udim.resolve(&Nested, None).as_deref(),
             Some("outer.usdz[inner.usdz[t.<UDIM>.exr]]")
         );
+    }
+
+    /// A file written through a [`DefaultResolver`] holds what was written
+    /// only once committed, in directories the write creates. One dropped
+    /// uncommitted is left as it was.
+    #[test]
+    fn write_commits() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub/a.usda");
+        let resolver = DefaultResolver::new();
+        let mut asset = resolver.open_asset_for_write(&location(&path)).unwrap();
+        asset.write_all(b"first").unwrap();
+        assert!(!path.exists(), "nothing replaces the file before the commit");
+        asset.commit().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"first");
+
+        let mut abandoned = resolver.open_asset_for_write(&location(&path)).unwrap();
+        abandoned.write_all(b"second").unwrap();
+        drop(abandoned);
+        assert_eq!(fs::read(&path).unwrap(), b"first");
+        assert_eq!(
+            fs::read_dir(path.parent().unwrap()).unwrap().count(),
+            1,
+            "no temporary file is left"
+        );
+    }
+
+    /// A dispatcher writes a `file` URI through the resolver of its scheme
+    /// and refuses a location inside a package; a resolver that writes no
+    /// assets refuses too.
+    #[test]
+    fn write_routes() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = FileResolver::new(DefaultResolver::new());
+        let uri = format!("{}/b.usda", uri_of(dir.path()));
+        let mut asset = files.open_asset_for_write(&ResolvedPath::new(uri)).unwrap();
+        asset.write_all(b"uri").unwrap();
+        asset.commit().unwrap();
+        assert_eq!(fs::read(dir.path().join("b.usda")).unwrap(), b"uri");
+
+        let packaged = location(dir.path().join("p.usdz[a.usda]"));
+        let refused = dispatcher().open_asset_for_write(&packaged).err().unwrap();
+        assert_eq!(refused.kind(), io::ErrorKind::Unsupported);
+        let refused = Revised
+            .open_asset_for_write(&location(dir.path().join("c.usda")))
+            .err()
+            .unwrap();
+        assert_eq!(refused.kind(), io::ErrorKind::Unsupported);
     }
 
     /// The location of the file at the UTF-8 `path`.

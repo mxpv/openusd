@@ -7,6 +7,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fs;
+use std::io;
 use std::path::Path as FsPath;
 use std::rc::Rc;
 use std::slice;
@@ -5649,6 +5650,10 @@ impl ar::Resolver for RecordingResolver {
     }
     fn modification_timestamp(&self, asset_path: &str, resolved_path: &ar::ResolvedPath) -> Option<SystemTime> {
         self.inner.modification_timestamp(asset_path, resolved_path)
+    }
+
+    fn open_asset_for_write(&self, resolved_path: &ar::ResolvedPath) -> io::Result<Box<dyn ar::AssetWrite>> {
+        self.inner.open_asset_for_write(resolved_path)
     }
 }
 
