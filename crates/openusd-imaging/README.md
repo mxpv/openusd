@@ -18,13 +18,14 @@ index follow. See [issue #200](https://github.com/mxpv/openusd/issues/200).
 
 | C++ | Here | Notes |
 |-----|------|-------|
-| `HdDataSourceLocator`, `HdDataSourceLocatorSet` | `hd::locator::{Locator, LocatorSet}` | A set is kept minimal: a locator covered by another is dropped |
-| `HdContainerDataSource`, `HdVectorDataSource`, `HdSampledDataSource`, `HdBlockDataSource` | `hd::data_source::{Container, Vector, Sampled, DataSource}` | `Rc` handles; values are `vt::Value`s |
-| `HdOverlayContainerDataSource` | `hd::data_source::Overlay` | A block hides weaker data |
-| `HdRetainedContainerDataSource`, `HdRetainedSmallVectorDataSource`, `HdRetainedTypedSampledDataSource` | `hd::data_source::retained::{RetainedContainer, RetainedVector, RetainedSampled}` | A retained value may also hold samples, read held between them |
-| `HdSceneIndexBase`, `HdSceneIndexObserver` | `hd::scene_index::{SceneIndex, Observer}` | Added, removed, dirtied and renamed notices |
-| `HdRetainedSceneIndex` | `hd::scene_index::RetainedSceneIndex` | |
-| Schemas | `hd::schema` | Xform, mesh, mesh topology, subdivision tags, primvars, visibility, purpose, extent, dependencies, coordinate systems, render settings and products |
+| `HdDataSourceLocator`, `HdDataSourceLocatorSet` | `hd::{Locator, LocatorSet}` | A set is kept minimal: a locator covered by another is dropped |
+| `HdContainerDataSource`, `HdVectorDataSource`, `HdSampledDataSource`, `HdBlockDataSource` | `hd::{Container, Vector, Sampled, DataSource}` | `Rc` handles; values are `vt::Value`s |
+| `HdOverlayContainerDataSource` | `hd::Overlay` | A block hides weaker data |
+| `HdRetainedContainerDataSource`, `HdRetainedSmallVectorDataSource`, `HdRetainedTypedSampledDataSource`, `HdRetainedTypedMultisampledDataSource` | `hd::data_source::retained::{RetainedContainer, RetainedVector, RetainedSampled}` | |
+| `HdGetContributingSampleTimesForInterval`, `HdGetMergedContributingSampleTimesForInterval` | `hd::data_source::{contributing_sample_times, merged_sample_times}` | |
+| `HdSceneIndexBase`, `HdSceneIndexObserver` | `hd::{SceneIndex, Observer}` | Added, removed, dirtied and renamed notices |
+| `HdRetainedSceneIndex` | `hd::RetainedSceneIndex` | |
+| Schemas | `hd::schema` | Xform, mesh, mesh topology, subdivision tags, primvars (flattened as Hydra flattens them), visibility, purpose, extent, dependencies, coordinate systems, render settings and products. Remaining — a product's render vars (`HdRenderVarSchema`) |
 | `HdPrimTypeTokens` and the schemas' tokens | `hd::tokens` | |
 
 A scene index and its data sources stay on the thread that owns the index.

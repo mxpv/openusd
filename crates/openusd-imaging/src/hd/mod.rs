@@ -11,3 +11,12 @@ pub mod locator;
 pub mod scene_index;
 pub mod schema;
 pub mod tokens;
+
+pub use data_source::{
+    Container, ContainerHandle, DataSource, Overlay, Sampled, SampledHandle, Vector, VectorHandle, locate,
+};
+pub use locator::{Locator, LocatorSet};
+pub use scene_index::{
+    Added, Dirtied, Observer, Observers, Prim, Removed, Renamed, RetainedSceneIndex, SceneIndex, SceneIndexHandle,
+    renamed_as_removed_and_added,
+};

@@ -1,10 +1,6 @@
 //! Data sources: the lazily read tree of data a prim holds (containers,
 //! vectors and sampled values), as `HdDataSource` in Hydra.
 //!
-//! Handles are `Rc`: a scene index and its data sources stay on the thread
-//! that owns the index. The values they hand out are openusd values, which
-//! can cross threads.
-//!
 //! # Path values
 //!
 //! A Hydra field typed as one `SdfPath` (`materialBindings/<purpose>/path`,
@@ -16,19 +12,19 @@
 //! any length. A `Value::Path` is in memory only: openusd's writers refuse
 //! it.
 
+use std::fmt;
 use std::rc::Rc;
 
-use openusd::tf::Token;
-use openusd::vt::Value;
+use openusd::{tf, vt};
 
 use crate::hd::locator::Locator;
 
 /// Named children, read on demand (`HdContainerDataSource`).
 pub trait Container {
     /// The names this container answers.
-    fn names(&self) -> Vec<Token>;
+    fn names(&self) -> Vec<tf::Token>;
     /// The child named `name`, or `None` when it has none.
-    fn get(&self, name: &Token) -> Option<DataSource>;
+    fn get(&self, name: &tf::Token) -> Option<DataSource>;
 }
 
 /// Indexed elements, read on demand (`HdVectorDataSource`).
@@ -48,10 +44,10 @@ pub trait Vector {
 /// Times are offsets from the owning scene index's current time.
 pub trait Sampled {
     /// The value at `offset` from the index's time.
-    fn value(&self, offset: f32) -> Option<Value>;
-    /// The offsets to sample to cover `[start, end]`, including the samples
-    /// that bracket the interval's edges, or `None` when the value is
-    /// uniform over it (read it at offset 0).
+    fn value(&self, offset: f32) -> Option<vt::Value>;
+    /// The offsets to sample to cover `[start, end]`, or `None` when the
+    /// value is uniform over it (read it at offset 0)
+    /// (`GetContributingSampleTimesForInterval`).
     fn sample_times(&self, start: f32, end: f32) -> Option<Vec<f32>>;
 }
 
@@ -70,12 +66,14 @@ pub type SampledHandle = Rc<dyn Sampled>;
 /// Any data source.
 #[derive(Clone)]
 pub enum DataSource {
+    /// Named children.
     Container(ContainerHandle),
+    /// Indexed elements.
     Vector(VectorHandle),
+    /// A value over time.
     Sampled(SampledHandle),
     /// A block (`HdBlockDataSource`): in an [`Overlay`], it hides what
-    /// weaker containers give at its name. Read on its own, it is no data:
-    /// [`locate`] answers `None` for it.
+    /// weaker containers give at its name.
     Block,
 }
 
@@ -110,13 +108,13 @@ impl DataSource {
     }
 
     /// The value at offset 0, for a sampled data source.
-    pub fn value(&self) -> Option<Value> {
+    pub fn value(&self) -> Option<vt::Value> {
         self.as_sampled().and_then(|s| s.value(0.0))
     }
 }
 
-impl std::fmt::Debug for DataSource {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for DataSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             DataSource::Container(c) => f.debug_tuple("Container").field(&c.names()).finish(),
             DataSource::Vector(v) => f.debug_tuple("Vector").field(&v.len()).finish(),
@@ -127,13 +125,14 @@ impl std::fmt::Debug for DataSource {
 }
 
 /// The data source `locator` names under `container`, or the container
-/// itself for the empty locator. A block is no data: it answers `None`.
+/// itself for the empty locator (`HdContainerDataSource::Get`). A block at
+/// the locator is answered as it is.
 pub fn locate(container: &ContainerHandle, locator: &Locator) -> Option<DataSource> {
     let mut current = DataSource::Container(container.clone());
     for element in locator.elements() {
         current = current.as_container()?.get(element)?;
     }
-    (!current.is_block()).then_some(current)
+    Some(current)
 }
 
 /// Containers overlaid, stronger first, as `HdOverlayContainerDataSource`.
@@ -166,8 +165,10 @@ impl Overlay {
 }
 
 impl Container for Overlay {
-    fn names(&self) -> Vec<Token> {
-        let mut names: Vec<Token> = Vec::new();
+    // TODO(perf): the union scans the names gathered so far for each name.
+    // A hash set of the names seen, as Hydra keeps one, would not.
+    fn names(&self) -> Vec<tf::Token> {
+        let mut names: Vec<tf::Token> = Vec::new();
         for c in &self.0 {
             for name in c.names() {
                 if !names.contains(&name) {
@@ -178,7 +179,10 @@ impl Container for Overlay {
         names
     }
 
-    fn get(&self, name: &Token) -> Option<DataSource> {
+    // TODO(perf): one container found allocates the vector that
+    // `Overlay::handle` unwraps at once; it could be kept apart until a
+    // second one is found.
+    fn get(&self, name: &tf::Token) -> Option<DataSource> {
         let mut containers: Vec<ContainerHandle> = Vec::new();
         for c in &self.0 {
             let Some(child) = c.get(name) else {
@@ -192,28 +196,52 @@ impl Container for Overlay {
                 other => return Some(other),
             }
         }
-        match containers.len() {
-            0 => None,
-            _ => Some(DataSource::Container(Overlay::handle(containers))),
-        }
+        (!containers.is_empty()).then(|| DataSource::Container(Overlay::handle(containers)))
     }
 }
 
-/// The offsets to sample over `[start, end]`, given every sample offset in
-/// increasing order: the samples inside the interval, plus the nearest
-/// sample before `start` and after `end` (or the edge itself when there is
-/// none), as UsdImaging's attribute data source answers. `None` when there
-/// are fewer than two samples, so the value is uniform.
-pub fn bracketing_sample_times(samples: &[f32], start: f32, end: f32) -> Option<Vec<f32>> {
-    if samples.len() < 2 {
-        return None;
-    }
+/// The offsets among `samples`, in increasing order, to sample to cover
+/// `[start, end]`: those inside it, with the nearest sample before `start`
+/// and after `end` (`HdGetContributingSampleTimesForInterval`). `None` when
+/// fewer than two samples contribute: the value is uniform over it.
+pub fn contributing_sample_times(samples: &[f32], start: f32, end: f32) -> Option<Vec<f32>> {
     let mut times = Vec::new();
-    times.push(samples.iter().rev().find(|&&t| t <= start).copied().unwrap_or(start));
-    times.extend(samples.iter().copied().filter(|&t| t > start && t < end));
-    times.push(samples.iter().find(|&&t| t >= end).copied().unwrap_or(end));
-    times.dedup();
-    Some(times)
+    for (i, &t) in samples.iter().enumerate() {
+        if times.is_empty() {
+            if t > start && i > 0 {
+                times.push(samples[i - 1]);
+            }
+            if t >= start {
+                times.push(t);
+            }
+        } else {
+            times.push(t);
+        }
+        if t >= end {
+            break;
+        }
+    }
+    (times.len() > 1).then_some(times)
+}
+
+/// The offsets to sample to cover `[start, end]` for a value computed from
+/// `sources`: the union of theirs, clamped to the interval as
+/// [`contributing_sample_times`] clamps it
+/// (`HdGetMergedContributingSampleTimesForInterval`). `None` when every
+/// source is uniform over it.
+pub fn merged_sample_times<'a>(
+    sources: impl IntoIterator<Item = &'a SampledHandle>,
+    start: f32,
+    end: f32,
+) -> Option<Vec<f32>> {
+    let mut merged: Option<Vec<f32>> = None;
+    for times in sources.into_iter().filter_map(|s| s.sample_times(start, end)) {
+        merged.get_or_insert_with(Vec::new).extend(times);
+    }
+    let mut merged = merged?;
+    merged.sort_by(f32::total_cmp);
+    merged.dedup();
+    contributing_sample_times(&merged, start, end)
 }
 
 /// In-memory data sources, for tests and for filters that compute data.
@@ -222,12 +250,12 @@ pub mod retained {
 
     /// A container holding its children.
     #[derive(Clone, Default)]
-    pub struct RetainedContainer(Vec<(Token, DataSource)>);
+    pub struct RetainedContainer(Vec<(tf::Token, DataSource)>);
 
     impl RetainedContainer {
         /// A container of `entries`, in order. A later entry replaces an
         /// earlier one of the same name.
-        pub fn new(entries: impl IntoIterator<Item = (impl Into<Token>, DataSource)>) -> Self {
+        pub fn new(entries: impl IntoIterator<Item = (impl Into<tf::Token>, DataSource)>) -> Self {
             let mut container = Self(Vec::new());
             for (name, source) in entries {
                 container.set(name, source);
@@ -236,7 +264,7 @@ pub mod retained {
         }
 
         /// Sets the child `name`.
-        pub fn set(&mut self, name: impl Into<Token>, source: DataSource) {
+        pub fn set(&mut self, name: impl Into<tf::Token>, source: DataSource) {
             let name = name.into();
             match self.0.iter_mut().find(|(n, _)| *n == name) {
                 Some(entry) => entry.1 = source,
@@ -256,11 +284,11 @@ pub mod retained {
     }
 
     impl Container for RetainedContainer {
-        fn names(&self) -> Vec<Token> {
+        fn names(&self) -> Vec<tf::Token> {
             self.0.iter().map(|(n, _)| n.clone()).collect()
         }
 
-        fn get(&self, name: &Token) -> Option<DataSource> {
+        fn get(&self, name: &tf::Token) -> Option<DataSource> {
             self.0.iter().find(|(n, _)| n == name).map(|(_, s)| s.clone())
         }
     }
@@ -291,20 +319,27 @@ pub mod retained {
         }
     }
 
-    /// A value held at sample offsets: one sample is a uniform value.
-    /// Between samples it reads the nearest earlier sample (held), which is
-    /// enough for tests and computed data.
+    /// A value held at sample offsets (`HdRetainedTypedSampledDataSource`
+    /// for one sample, `HdRetainedTypedMultisampledDataSource` for several).
+    ///
+    /// Read between samples, it answers the nearer one, the earlier on a
+    /// tie; read outside them, the first or last. It reports every sample
+    /// to cover any interval.
     #[derive(Clone)]
-    pub struct RetainedSampled(Vec<(f32, Value)>);
+    pub struct RetainedSampled(Vec<(f32, vt::Value)>);
 
     impl RetainedSampled {
+        /// How close a read must be to a sample to answer it exactly, as
+        /// Hydra's multisampled data source rounds.
+        const EPSILON: f32 = 0.0001;
+
         /// A uniform value.
-        pub fn uniform(value: impl Into<Value>) -> Self {
+        pub fn uniform(value: impl Into<vt::Value>) -> Self {
             Self(vec![(0.0, value.into())])
         }
 
-        /// A value at each offset, in increasing order.
-        pub fn samples(samples: impl IntoIterator<Item = (f32, Value)>) -> Self {
+        /// A value at each offset, sorted by offset.
+        pub fn samples(samples: impl IntoIterator<Item = (f32, vt::Value)>) -> Self {
             let mut samples: Vec<_> = samples.into_iter().collect();
             samples.sort_by(|a, b| a.0.total_cmp(&b.0));
             Self(samples)
@@ -317,24 +352,36 @@ pub mod retained {
     }
 
     impl Sampled for RetainedSampled {
-        fn value(&self, offset: f32) -> Option<Value> {
-            let held = self.0.iter().rev().find(|(t, _)| *t <= offset).or(self.0.first());
-            held.map(|(_, v)| v.clone())
+        fn value(&self, offset: f32) -> Option<vt::Value> {
+            for (i, (t, v)) in self.0.iter().enumerate() {
+                if *t > offset {
+                    let delta = t - offset;
+                    if i == 0 || delta < Self::EPSILON {
+                        return Some(v.clone());
+                    }
+                    let (earlier, earlier_value) = &self.0[i - 1];
+                    let picked = if offset - earlier <= delta { earlier_value } else { v };
+                    return Some(picked.clone());
+                }
+                if (t - offset).abs() < Self::EPSILON {
+                    return Some(v.clone());
+                }
+            }
+            self.0.last().map(|(_, v)| v.clone())
         }
 
-        fn sample_times(&self, start: f32, end: f32) -> Option<Vec<f32>> {
-            let times: Vec<f32> = self.0.iter().map(|(t, _)| *t).collect();
-            bracketing_sample_times(&times, start, end)
+        fn sample_times(&self, _start: f32, _end: f32) -> Option<Vec<f32>> {
+            (self.0.len() > 1).then(|| self.0.iter().map(|(t, _)| *t).collect())
         }
     }
 
     /// A uniform value as a data source.
-    pub fn value(value: impl Into<Value>) -> DataSource {
+    pub fn value(value: impl Into<vt::Value>) -> DataSource {
         RetainedSampled::uniform(value).into_data_source()
     }
 
     /// A container of `entries` as a data source.
-    pub fn container(entries: impl IntoIterator<Item = (impl Into<Token>, DataSource)>) -> DataSource {
+    pub fn container(entries: impl IntoIterator<Item = (impl Into<tf::Token>, DataSource)>) -> DataSource {
         RetainedContainer::new(entries).into_data_source()
     }
 
@@ -346,17 +393,19 @@ pub mod retained {
 
 #[cfg(test)]
 mod tests {
+    use openusd::sdf;
+
     use super::retained::*;
     use super::*;
 
     #[test]
     fn container_names_only() {
-        let c = RetainedContainer::new([("radius", value(1.0f64)), ("axis", value(Token::from("Y")))]);
-        assert_eq!(c.names(), [Token::from("radius"), Token::from("axis")]);
+        let c = RetainedContainer::new([("radius", value(1.0f64)), ("axis", value(tf::Token::from("Y")))]);
+        assert_eq!(c.names(), [tf::Token::from("radius"), tf::Token::from("axis")]);
         for name in c.names() {
             assert!(c.get(&name).is_some());
         }
-        assert!(c.get(&Token::from("height")).is_none());
+        assert!(c.get(&tf::Token::from("height")).is_none());
     }
 
     #[test]
@@ -364,10 +413,10 @@ mod tests {
         let mesh = container([("topology", container([("faceVertexCounts", value(vec![4i32]))]))]);
         let prim = RetainedContainer::new([("mesh", mesh)]).into_handle();
         let counts = locate(&prim, &Locator::parse("mesh/topology/faceVertexCounts")).and_then(|d| d.value());
-        assert_eq!(counts, Some(Value::IntVec(vec![4])));
+        assert_eq!(counts, Some(vt::Value::IntVec(vec![4])));
         assert!(locate(&prim, &Locator::parse("mesh/missing")).is_none());
         assert!(
-            locate(&prim, &Locator::empty())
+            locate(&prim, &Locator::default())
                 .and_then(|d| d.as_container().cloned())
                 .is_some()
         );
@@ -377,33 +426,59 @@ mod tests {
     fn uniform_no_sample_times() {
         let v = RetainedSampled::uniform(2.0f32);
         assert_eq!(v.sample_times(-0.25, 0.25), None);
-        assert_eq!(v.value(0.0), Some(Value::Float(2.0)));
+        assert_eq!(v.value(0.0), Some(vt::Value::Float(2.0)));
     }
 
     #[test]
-    fn bracket_interval() {
-        // Samples at times 1, 2 and 3, with the index at 2: offsets -1, 0, 1.
+    fn multisampled_reads_nearest() {
+        let v = RetainedSampled::samples([(0.0, vt::Value::Float(1.0)), (1.0, vt::Value::Float(2.0))]);
+        assert_eq!(v.value(0.25), Some(vt::Value::Float(1.0)));
+        assert_eq!(v.value(0.75), Some(vt::Value::Float(2.0)));
+        assert_eq!(v.value(0.5), Some(vt::Value::Float(1.0)), "a tie reads the earlier");
+        assert_eq!(v.value(-1.0), Some(vt::Value::Float(1.0)));
+        assert_eq!(v.value(2.0), Some(vt::Value::Float(2.0)));
+        assert_eq!(v.value(0.99995), Some(vt::Value::Float(2.0)));
+    }
+
+    #[test]
+    fn multisampled_all_times() {
         let v = RetainedSampled::samples([
-            (-1.0, Value::Float(1.0)),
-            (0.0, Value::Float(2.0)),
-            (1.0, Value::Float(3.0)),
+            (-1.0, vt::Value::Float(1.0)),
+            (0.0, vt::Value::Float(2.0)),
+            (1.0, vt::Value::Float(3.0)),
         ]);
-        assert_eq!(v.sample_times(-0.25, 0.25), Some(vec![-1.0, 0.0, 1.0]));
-        assert_eq!(v.sample_times(-1.0, 1.0), Some(vec![-1.0, 0.0, 1.0]));
-        assert_eq!(v.value(0.5), Some(Value::Float(2.0)));
+        assert_eq!(v.sample_times(0.25, 0.5), Some(vec![-1.0, 0.0, 1.0]));
     }
 
     #[test]
-    fn bracket_edges() {
+    fn contributing_clamps() {
+        let samples = [-1.0, 0.0, 1.0, 2.0];
         assert_eq!(
-            bracketing_sample_times(&[0.0, 1.0], -0.5, 0.5),
-            Some(vec![-0.5, 0.0, 1.0])
+            contributing_sample_times(&samples, -0.5, 0.5),
+            Some(vec![-1.0, 0.0, 1.0])
         );
+        assert_eq!(contributing_sample_times(&samples, 0.0, 1.0), Some(vec![0.0, 1.0]));
+        assert_eq!(contributing_sample_times(&samples, 3.0, 4.0), None);
+        assert_eq!(contributing_sample_times(&samples, -3.0, -2.0), None);
+        assert_eq!(contributing_sample_times(&[0.0], -1.0, 1.0), None);
+    }
+
+    #[test]
+    fn merged_unions_sources() {
+        let a: SampledHandle = Rc::new(RetainedSampled::samples([
+            (-1.0, vt::Value::Float(0.0)),
+            (1.0, vt::Value::Float(0.0)),
+        ]));
+        let b: SampledHandle = Rc::new(RetainedSampled::samples([
+            (0.0, vt::Value::Float(0.0)),
+            (2.0, vt::Value::Float(0.0)),
+        ]));
+        let uniform: SampledHandle = Rc::new(RetainedSampled::uniform(0.0f32));
         assert_eq!(
-            bracketing_sample_times(&[0.0, 1.0], 0.5, 2.0),
-            Some(vec![0.0, 1.0, 2.0])
+            merged_sample_times([&a, &b, &uniform], -0.5, 0.5),
+            Some(vec![-1.0, 0.0, 1.0])
         );
-        assert_eq!(bracketing_sample_times(&[0.0], -1.0, 1.0), None);
+        assert_eq!(merged_sample_times([&uniform], -0.5, 0.5), None);
     }
 
     #[test]
@@ -413,8 +488,8 @@ mod tests {
         let weaker = RetainedContainer::new([(
             "__usdPrimInfo",
             container([
-                ("niPrototypePath", value(Value::Path(openusd::sdf::Path::abs_root()))),
-                ("kind", value(Token::from("component"))),
+                ("niPrototypePath", value(vt::Value::Path(sdf::Path::abs_root()))),
+                ("kind", value(tf::Token::from("component"))),
             ]),
         )])
         .into_handle();
@@ -422,7 +497,7 @@ mod tests {
         assert!(locate(&overlay, &Locator::parse("__usdPrimInfo/niPrototypePath")).is_none());
         assert_eq!(
             locate(&overlay, &Locator::parse("__usdPrimInfo/kind")).and_then(|d| d.value()),
-            Some(Value::Token(Token::from("component"))),
+            Some(vt::Value::Token(tf::Token::from("component"))),
             "a sibling of the block still reads through"
         );
     }
@@ -438,30 +513,35 @@ mod tests {
         ])
         .into_handle();
         let overlay = Overlay::handle([stronger, weaker]);
-        assert_eq!(overlay.names(), [Token::from("a"), Token::from("c"), Token::from("b")]);
         assert_eq!(
-            overlay.get(&Token::from("a")).and_then(|d| d.value()),
-            Some(Value::Int(1))
+            overlay.names(),
+            [tf::Token::from("a"), tf::Token::from("c"), tf::Token::from("b")]
         );
         assert_eq!(
-            overlay.get(&Token::from("b")).and_then(|d| d.value()),
-            Some(Value::Int(3))
+            overlay.get(&tf::Token::from("a")).and_then(|d| d.value()),
+            Some(vt::Value::Int(1))
+        );
+        assert_eq!(
+            overlay.get(&tf::Token::from("b")).and_then(|d| d.value()),
+            Some(vt::Value::Int(3))
         );
         assert!(locate(&overlay, &Locator::parse("c/x")).is_some());
         assert!(locate(&overlay, &Locator::parse("c/y")).is_some());
     }
 
     #[test]
-    fn located_block_no_data() {
+    fn located_block_answered() {
         let prim = RetainedContainer::new([("visibility", block())]).into_handle();
-        assert!(locate(&prim, &Locator::parse("visibility")).is_none());
+        let located = locate(&prim, &Locator::parse("visibility"));
+        assert!(located.as_ref().is_some_and(DataSource::is_block));
+        assert_eq!(located.and_then(|d| d.value()), None, "a block holds no value");
     }
 
     #[test]
     fn vector_elements() {
         let v = RetainedVector::new([value(1i32), value(2i32)]);
         assert_eq!(v.len(), 2);
-        assert_eq!(v.get(1).and_then(|d| d.value()), Some(Value::Int(2)));
+        assert_eq!(v.get(1).and_then(|d| d.value()), Some(vt::Value::Int(2)));
         assert!(v.get(2).is_none());
     }
 }

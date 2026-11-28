@@ -5,35 +5,14 @@
 //! by name, as Hydra's schema classes do. Every accessor answers `None` when
 //! the member is absent.
 
-use openusd::gf;
-use openusd::sdf;
-use openusd::tf::Token;
-use openusd::vt::Value;
+use std::rc::Rc;
+
+use openusd::{gf, sdf, tf, vt};
 
 use crate::hd::data_source::retained::{container, value};
-use crate::hd::data_source::{ContainerHandle, DataSource, SampledHandle};
+use crate::hd::data_source::{ContainerHandle, DataSource, Sampled, SampledHandle, merged_sample_times};
 use crate::hd::locator::Locator;
 use crate::hd::tokens;
-
-/// The data source named `name` in `container`.
-pub fn member(container: &ContainerHandle, name: &str) -> Option<DataSource> {
-    container.get(&Token::from(name))
-}
-
-/// The value of the sampled member `name` at offset 0.
-pub fn member_value(container: &ContainerHandle, name: &str) -> Option<Value> {
-    member(container, name)?.value()
-}
-
-/// The sampled member `name`.
-pub fn member_sampled(container: &ContainerHandle, name: &str) -> Option<SampledHandle> {
-    member(container, name)?.as_sampled().cloned()
-}
-
-/// The container member `name`.
-pub fn member_container(container: &ContainerHandle, name: &str) -> Option<ContainerHandle> {
-    member(container, name)?.as_container().cloned()
-}
 
 /// `HdXformSchema`: a prim's local transform.
 pub struct XformSchema(ContainerHandle);
@@ -51,133 +30,112 @@ impl XformSchema {
 
     /// The local matrix at the index's time.
     pub fn matrix_value(&self) -> Option<gf::Mat4d> {
-        match self.matrix()?.value(0.0)? {
-            Value::Matrix4d(m) => Some(m),
-            _ => None,
-        }
+        self.matrix()?.value(0.0)?.try_as_matrix_4d()
     }
 
     /// Whether the prim ignores its parent's transform.
     pub fn reset_xform_stack(&self) -> Option<bool> {
-        match member_value(&self.0, tokens::xform::RESET_XFORM_STACK)? {
-            Value::Bool(b) => Some(b),
-            _ => None,
-        }
+        member_value(&self.0, tokens::xform::RESET_XFORM_STACK)?.try_as_bool()
     }
 }
 
-/// The token a value holds.
-pub fn as_token(value: Value) -> Option<Token> {
-    match value {
-        Value::Token(t) => Some(t),
-        _ => None,
-    }
-}
-
-/// The ints a value holds.
-pub fn as_ints(value: Value) -> Option<Vec<i32>> {
-    match value {
-        Value::IntVec(v) => Some(v),
-        _ => None,
-    }
-}
-
-/// The floats a value holds.
-pub fn as_floats(value: Value) -> Option<Vec<f32>> {
-    match value {
-        Value::FloatVec(v) => Some(v),
-        _ => None,
-    }
-}
-
-/// The bool a value holds.
-pub fn as_bool(value: Value) -> Option<bool> {
-    match value {
-        Value::Bool(b) => Some(b),
-        _ => None,
-    }
-}
-
-/// `HdMeshSchema`.
+/// `HdMeshSchema`: a mesh's topology and how it subdivides.
 pub struct MeshSchema(ContainerHandle);
 
 impl MeshSchema {
+    /// The `mesh` schema of a prim's container.
     pub fn get(prim: &ContainerHandle) -> Option<Self> {
         member_container(prim, tokens::mesh::MESH).map(Self)
     }
 
+    /// The faces and their vertices.
     pub fn topology(&self) -> Option<MeshTopologySchema> {
         member_container(&self.0, tokens::mesh::TOPOLOGY).map(MeshTopologySchema)
     }
 
-    pub fn subdivision_scheme(&self) -> Option<Token> {
-        member_value(&self.0, tokens::mesh::SUBDIVISION_SCHEME).and_then(as_token)
+    /// The subdivision scheme (`catmullClark`, `none`, ...).
+    pub fn subdivision_scheme(&self) -> Option<tf::Token> {
+        member_value(&self.0, tokens::mesh::SUBDIVISION_SCHEME)?.try_as_token()
     }
 
+    /// The creases, corners and rules subdivision follows.
     pub fn subdivision_tags(&self) -> Option<SubdivisionTagsSchema> {
         member_container(&self.0, tokens::mesh::SUBDIVISION_TAGS).map(SubdivisionTagsSchema)
     }
 
+    /// Whether both sides of each face render.
     pub fn double_sided(&self) -> Option<bool> {
-        member_value(&self.0, tokens::mesh::DOUBLE_SIDED).and_then(as_bool)
+        member_value(&self.0, tokens::mesh::DOUBLE_SIDED)?.try_as_bool()
     }
 }
 
-/// `HdMeshTopologySchema`.
+/// `HdMeshTopologySchema`: a mesh's faces.
 pub struct MeshTopologySchema(ContainerHandle);
 
 impl MeshTopologySchema {
+    /// The number of vertices of each face.
     pub fn face_vertex_counts(&self) -> Option<Vec<i32>> {
-        member_value(&self.0, tokens::mesh::FACE_VERTEX_COUNTS).and_then(as_ints)
+        member_value(&self.0, tokens::mesh::FACE_VERTEX_COUNTS)?.try_as_int_vec()
     }
 
+    /// The point index of each face's vertices, face after face.
     pub fn face_vertex_indices(&self) -> Option<Vec<i32>> {
-        member_value(&self.0, tokens::mesh::FACE_VERTEX_INDICES).and_then(as_ints)
+        member_value(&self.0, tokens::mesh::FACE_VERTEX_INDICES)?.try_as_int_vec()
     }
 
+    /// The faces that are holes.
     pub fn hole_indices(&self) -> Option<Vec<i32>> {
-        member_value(&self.0, tokens::mesh::HOLE_INDICES).and_then(as_ints)
+        member_value(&self.0, tokens::mesh::HOLE_INDICES)?.try_as_int_vec()
     }
 
-    pub fn orientation(&self) -> Option<Token> {
-        member_value(&self.0, tokens::mesh::ORIENTATION).and_then(as_token)
+    /// The winding order (`rightHanded` or `leftHanded`).
+    pub fn orientation(&self) -> Option<tf::Token> {
+        member_value(&self.0, tokens::mesh::ORIENTATION)?.try_as_token()
     }
 }
 
-/// `HdSubdivisionTagsSchema`.
+/// `HdSubdivisionTagsSchema`: what subdivision keeps sharp, and its rules.
 pub struct SubdivisionTagsSchema(ContainerHandle);
 
 impl SubdivisionTagsSchema {
-    pub fn interpolate_boundary(&self) -> Option<Token> {
-        member_value(&self.0, tokens::mesh::INTERPOLATE_BOUNDARY).and_then(as_token)
+    /// How boundary edges and corners interpolate.
+    pub fn interpolate_boundary(&self) -> Option<tf::Token> {
+        member_value(&self.0, tokens::mesh::INTERPOLATE_BOUNDARY)?.try_as_token()
     }
 
-    pub fn face_varying_linear_interpolation(&self) -> Option<Token> {
-        member_value(&self.0, tokens::mesh::FACE_VARYING_LINEAR_INTERPOLATION).and_then(as_token)
+    /// How face-varying data interpolates.
+    pub fn face_varying_linear_interpolation(&self) -> Option<tf::Token> {
+        member_value(&self.0, tokens::mesh::FACE_VARYING_LINEAR_INTERPOLATION)?.try_as_token()
     }
 
-    pub fn triangle_subdivision_rule(&self) -> Option<Token> {
-        member_value(&self.0, tokens::mesh::TRIANGLE_SUBDIVISION_RULE).and_then(as_token)
+    /// The rule for triangles under Catmull-Clark.
+    pub fn triangle_subdivision_rule(&self) -> Option<tf::Token> {
+        member_value(&self.0, tokens::mesh::TRIANGLE_SUBDIVISION_RULE)?.try_as_token()
     }
 
+    /// The points that are sharp corners.
     pub fn corner_indices(&self) -> Option<Vec<i32>> {
-        member_value(&self.0, tokens::mesh::CORNER_INDICES).and_then(as_ints)
+        member_value(&self.0, tokens::mesh::CORNER_INDICES)?.try_as_int_vec()
     }
 
+    /// The sharpness of each corner.
     pub fn corner_sharpnesses(&self) -> Option<Vec<f32>> {
-        member_value(&self.0, tokens::mesh::CORNER_SHARPNESSES).and_then(as_floats)
+        member_value(&self.0, tokens::mesh::CORNER_SHARPNESSES)?.try_as_float_vec()
     }
 
+    /// The points of each crease, crease after crease.
     pub fn crease_indices(&self) -> Option<Vec<i32>> {
-        member_value(&self.0, tokens::mesh::CREASE_INDICES).and_then(as_ints)
+        member_value(&self.0, tokens::mesh::CREASE_INDICES)?.try_as_int_vec()
     }
 
+    /// The number of points of each crease.
     pub fn crease_lengths(&self) -> Option<Vec<i32>> {
-        member_value(&self.0, tokens::mesh::CREASE_LENGTHS).and_then(as_ints)
+        member_value(&self.0, tokens::mesh::CREASE_LENGTHS)?.try_as_int_vec()
     }
 
+    /// The sharpness of each crease, or of each of its edges.
     pub fn crease_sharpnesses(&self) -> Option<Vec<f32>> {
-        member_value(&self.0, tokens::mesh::CREASE_SHARPNESSES).and_then(as_floats)
+        member_value(&self.0, tokens::mesh::CREASE_SHARPNESSES)?.try_as_float_vec()
     }
 }
 
@@ -185,18 +143,20 @@ impl SubdivisionTagsSchema {
 pub struct PrimvarsSchema(ContainerHandle);
 
 impl PrimvarsSchema {
+    /// The `primvars` schema of a prim's container.
     pub fn get(prim: &ContainerHandle) -> Option<Self> {
         member_container(prim, tokens::primvars::PRIMVARS).map(Self)
     }
 
     /// The names of the prim's primvars.
-    pub fn names(&self) -> Vec<Token> {
+    pub fn names(&self) -> Vec<tf::Token> {
         self.0.names()
     }
 
     /// The primvar `name`.
     pub fn primvar(&self, name: &str) -> Option<PrimvarSchema> {
-        member_container(&self.0, name).map(PrimvarSchema)
+        let primvar = self.0.get(&tf::Token::from(name))?;
+        primvar.as_container().cloned().map(PrimvarSchema)
     }
 }
 
@@ -204,120 +164,116 @@ impl PrimvarsSchema {
 pub struct PrimvarSchema(ContainerHandle);
 
 impl PrimvarSchema {
-    /// The value of an unindexed primvar.
+    /// Whether the primvar holds its values and the indices into them
+    /// (`IsIndexed`).
+    pub fn is_indexed(&self) -> bool {
+        member(&self.0, tokens::primvars::INDEXED_PRIMVAR_VALUE).is_some()
+            && member(&self.0, tokens::primvars::INDICES).is_some()
+    }
+
+    /// The primvar's value with its indices applied (`GetPrimvarValue`,
+    /// `GetFlattenedPrimvarValue`): `primvarValue` when present, else
+    /// `indexedPrimvarValue` read through `indices`, one element per index.
+    /// An index out of range reads the element type's value-initialized
+    /// element ([`vt::Value::gather_or_init`]), and empty indices leave the
+    /// values as they are. `None` when `indices` does not hold an int array.
     pub fn primvar_value(&self) -> Option<SampledHandle> {
-        member_sampled(&self.0, tokens::primvars::PRIMVAR_VALUE)
+        if let Some(value) = member_sampled(&self.0, tokens::primvars::PRIMVAR_VALUE) {
+            return Some(value);
+        }
+        let values = member_sampled(&self.0, tokens::primvars::INDEXED_PRIMVAR_VALUE)?;
+        let indices = member_sampled(&self.0, tokens::primvars::INDICES)?;
+        // Hydra flattens only through int-array indices.
+        // TODO(perf): Hydra tells the indices' type from the data source's
+        // static type (`HdIntArrayDataSource::Cast`). A `Sampled` that
+        // reports its value kind would answer this without reading, and
+        // copying, the indices.
+        if !indices.value(0.0).is_some_and(|i| i.is_int_vec()) {
+            return None;
+        }
+        Some(Rc::new(Flattened { values, indices }))
     }
 
-    /// The values of an indexed primvar, before its indices apply.
+    /// The values before indices apply (`GetIndexedPrimvarValue`): those of
+    /// `indexedPrimvarValue` for an indexed primvar, else `primvarValue`.
     pub fn indexed_primvar_value(&self) -> Option<SampledHandle> {
-        member_sampled(&self.0, tokens::primvars::INDEXED_PRIMVAR_VALUE)
+        let name = if self.is_indexed() {
+            tokens::primvars::INDEXED_PRIMVAR_VALUE
+        } else {
+            tokens::primvars::PRIMVAR_VALUE
+        };
+        member_sampled(&self.0, name)
     }
 
+    /// The position in the values of each element.
     pub fn indices(&self) -> Option<Vec<i32>> {
-        member_value(&self.0, tokens::primvars::INDICES).and_then(as_ints)
+        member_value(&self.0, tokens::primvars::INDICES)?.try_as_int_vec()
     }
 
-    pub fn interpolation(&self) -> Option<Token> {
-        member_value(&self.0, tokens::primvars::INTERPOLATION).and_then(as_token)
+    /// How the values spread over the prim (`vertex`, `faceVarying`, ...).
+    pub fn interpolation(&self) -> Option<tf::Token> {
+        member_value(&self.0, tokens::primvars::INTERPOLATION)?.try_as_token()
     }
 
-    pub fn role(&self) -> Option<Token> {
-        member_value(&self.0, tokens::primvars::ROLE).and_then(as_token)
+    /// What the values mean (`point`, `normal`, `color`, ...).
+    pub fn role(&self) -> Option<tf::Token> {
+        member_value(&self.0, tokens::primvars::ROLE)?.try_as_token()
     }
 
+    /// The number of values each element has.
     pub fn element_size(&self) -> Option<i32> {
-        match member_value(&self.0, tokens::primvars::ELEMENT_SIZE)? {
-            Value::Int(i) => Some(i),
-            _ => None,
-        }
+        member_value(&self.0, tokens::primvars::ELEMENT_SIZE)?.try_as_int()
     }
 
-    pub fn color_space(&self) -> Option<Value> {
-        member_value(&self.0, tokens::primvars::COLOR_SPACE)
-    }
-
-    /// The value with its indices applied (Hydra's
-    /// `GetFlattenedPrimvarValue`), at the index's time plus `offset`: the
-    /// plain value of an unindexed primvar, else, for each index, the
-    /// `elementSize` values it selects. `None` when an index is out of
-    /// range.
-    pub fn flattened_value(&self, offset: f32) -> Option<Value> {
-        if let Some(value) = self.primvar_value() {
-            return value.value(offset);
-        }
-        let values = self.indexed_primvar_value()?.value(offset)?;
-        let indices = member_sampled(&self.0, tokens::primvars::INDICES)?
-            .value(offset)
-            .and_then(as_ints)?;
-        let size = usize::try_from(self.element_size().unwrap_or(1)).ok()?.max(1);
-        gather(values, &indices, size)
+    /// The color space the values are in.
+    pub fn color_space(&self) -> Option<tf::Token> {
+        member_value(&self.0, tokens::primvars::COLOR_SPACE)?.try_as_token()
     }
 }
 
-/// `values` gathered through `indices`, `size` elements per index.
-fn gather(values: Value, indices: &[i32], size: usize) -> Option<Value> {
-    fn pick<T: Clone>(v: &[T], indices: &[i32], size: usize) -> Option<Vec<T>> {
-        let mut out = Vec::with_capacity(indices.len() * size);
-        for &i in indices {
-            let start = usize::try_from(i).ok()? * size;
-            out.extend_from_slice(v.get(start..start + size)?);
+/// An indexed primvar's values read through its indices, as C++ Hydra's
+/// `_HdDataSourceFlattenedPrimvarValue` reads them.
+struct Flattened {
+    values: SampledHandle,
+    indices: SampledHandle,
+}
+
+impl Sampled for Flattened {
+    /// The values at each index. `None` when the indices are not an int
+    /// array, as Hydra builds no flattened value over them.
+    ///
+    /// A value that is not an array, or not of a type Hydra's `VtVisitValue`
+    /// dispatches on ([`vt::ValueKind::is_vt_value_type`]), is answered as
+    /// it is.
+    fn value(&self, offset: f32) -> Option<vt::Value> {
+        let values = self.values.value(offset)?;
+        let indices = self.indices.value(offset)?.try_as_int_vec()?;
+        if indices.is_empty() || !vt::ValueKind::from(&values).is_vt_value_type() {
+            return Some(values);
         }
-        Some(out)
+        // A negative index is out of range, as one past the end is.
+        let positions = indices.iter().map(|&i| usize::try_from(i).unwrap_or(usize::MAX));
+        Some(values.gather_or_init(positions).unwrap_or(values))
     }
-    macro_rules! gather {
-        ($($variant:ident),*) => {
-            match values {
-                $(Value::$variant(v) => pick(&v, indices, size).map(Value::$variant),)*
-                other => Some(other),
-            }
-        };
+
+    fn sample_times(&self, start: f32, end: f32) -> Option<Vec<f32>> {
+        merged_sample_times([&self.values, &self.indices], start, end)
     }
-    gather!(
-        BoolVec,
-        UcharVec,
-        IntVec,
-        UintVec,
-        Int64Vec,
-        Uint64Vec,
-        HalfVec,
-        FloatVec,
-        DoubleVec,
-        StringVec,
-        TokenVec,
-        AssetPathVec,
-        QuathVec,
-        QuatfVec,
-        QuatdVec,
-        Vec2hVec,
-        Vec2fVec,
-        Vec2dVec,
-        Vec2iVec,
-        Vec3hVec,
-        Vec3fVec,
-        Vec3dVec,
-        Vec3iVec,
-        Vec4hVec,
-        Vec4fVec,
-        Vec4dVec,
-        Vec4iVec,
-        Matrix2dVec,
-        Matrix3dVec,
-        Matrix4dVec
-    )
 }
 
 /// `HdVisibilitySchema`.
 pub struct VisibilitySchema(ContainerHandle);
 
 impl VisibilitySchema {
+    /// The `visibility` schema of a prim's container.
     pub fn get(prim: &ContainerHandle) -> Option<Self> {
         member_container(prim, tokens::imageable::VISIBILITY).map(Self)
     }
 
-    /// `false` when the prim authors `invisible`, `None` otherwise.
+    /// Whether the prim is visible. Absent, it inherits its parent's
+    /// visibility, which a flattening scene index resolves.
     pub fn visibility(&self) -> Option<bool> {
-        member_value(&self.0, tokens::imageable::VISIBILITY).and_then(as_bool)
+        member_value(&self.0, tokens::imageable::VISIBILITY)?.try_as_bool()
     }
 }
 
@@ -325,20 +281,24 @@ impl VisibilitySchema {
 pub struct PurposeSchema(ContainerHandle);
 
 impl PurposeSchema {
+    /// The `purpose` schema of a prim's container.
     pub fn get(prim: &ContainerHandle) -> Option<Self> {
         member_container(prim, tokens::imageable::PURPOSE).map(Self)
     }
 
-    pub fn purpose(&self) -> Option<Token> {
-        member_value(&self.0, tokens::imageable::PURPOSE).and_then(as_token)
+    /// The purpose (`default`, `render`, `proxy`, `guide`).
+    pub fn purpose(&self) -> Option<tf::Token> {
+        member_value(&self.0, tokens::imageable::PURPOSE)?.try_as_token()
     }
 
+    /// Whether descendants without a purpose of their own take this one.
     pub fn inheritable(&self) -> Option<bool> {
-        member_value(&self.0, tokens::imageable::INHERITABLE).and_then(as_bool)
+        member_value(&self.0, tokens::imageable::INHERITABLE)?.try_as_bool()
     }
 
-    pub fn fallback(&self) -> Option<Token> {
-        member_value(&self.0, tokens::imageable::FALLBACK).and_then(as_token)
+    /// The purpose to use when nothing up the hierarchy gives one.
+    pub fn fallback(&self) -> Option<tf::Token> {
+        member_value(&self.0, tokens::imageable::FALLBACK)?.try_as_token()
     }
 }
 
@@ -346,40 +306,19 @@ impl PurposeSchema {
 pub struct ExtentSchema(ContainerHandle);
 
 impl ExtentSchema {
+    /// The `extent` schema of a prim's container.
     pub fn get(prim: &ContainerHandle) -> Option<Self> {
         member_container(prim, tokens::imageable::EXTENT).map(Self)
     }
 
+    /// The bounds' lower corner, in the prim's space.
     pub fn min(&self) -> Option<gf::Vec3d> {
-        match member_value(&self.0, tokens::imageable::MIN)? {
-            Value::Vec3d(v) => Some(v),
-            _ => None,
-        }
+        member_value(&self.0, tokens::imageable::MIN)?.try_as_vec_3d()
     }
 
+    /// The bounds' upper corner, in the prim's space.
     pub fn max(&self) -> Option<gf::Vec3d> {
-        match member_value(&self.0, tokens::imageable::MAX)? {
-            Value::Vec3d(v) => Some(v),
-            _ => None,
-        }
-    }
-}
-
-/// A locator as a value: its elements, outermost first, as a
-/// `Value::TokenVec`.
-///
-/// Hydra types a locator-valued field (`HdDependencySchema`'s) as
-/// `HdTypedSampledDataSource<HdDataSourceLocator>`. openusd's `vt::Value`
-/// has no locator variant, so a locator is carried as its elements.
-pub fn locator_value(locator: &Locator) -> Value {
-    Value::TokenVec(locator.elements().to_vec())
-}
-
-/// The locator a value holds (see [`locator_value`]).
-pub fn as_locator(value: Value) -> Option<Locator> {
-    match value {
-        Value::TokenVec(elements) => Some(Locator::new(elements)),
-        _ => None,
+        member_value(&self.0, tokens::imageable::MAX)?.try_as_vec_3d()
     }
 }
 
@@ -397,37 +336,35 @@ impl DependencySchema {
         if let Some(path) = depended_on_prim_path {
             entries.push((
                 tokens::dependencies::DEPENDED_ON_PRIM_PATH,
-                value(Value::Path(path.clone())),
+                value(vt::Value::Path(path.clone())),
             ));
         }
         entries.push((
             tokens::dependencies::DEPENDED_ON_DATA_SOURCE_LOCATOR,
-            value(locator_value(depended_on)),
+            value(depended_on.to_value()),
         ));
         entries.push((
             tokens::dependencies::AFFECTED_DATA_SOURCE_LOCATOR,
-            value(locator_value(affected)),
+            value(affected.to_value()),
         ));
         container(entries)
     }
 
     /// The depended-on prim, `None` for the declaring prim itself.
     pub fn depended_on_prim_path(&self) -> Option<sdf::Path> {
-        match member_value(&self.0, tokens::dependencies::DEPENDED_ON_PRIM_PATH)? {
-            Value::Path(path) => Some(path),
-            _ => None,
-        }
+        member_value(&self.0, tokens::dependencies::DEPENDED_ON_PRIM_PATH)?.try_as_path()
     }
 
-    /// The depended-on locator (the empty locator when absent, as Hydra
-    /// reads it).
+    /// The depended-on locator. Where it is absent, Hydra's dependency
+    /// forwarding reads the empty locator.
     pub fn depended_on_data_source_locator(&self) -> Option<Locator> {
-        member_value(&self.0, tokens::dependencies::DEPENDED_ON_DATA_SOURCE_LOCATOR).and_then(as_locator)
+        member_value(&self.0, tokens::dependencies::DEPENDED_ON_DATA_SOURCE_LOCATOR).and_then(Locator::from_value)
     }
 
-    /// The affected locator on the declaring prim.
+    /// The affected locator on the declaring prim. Where it is absent,
+    /// Hydra's dependency forwarding reads the empty locator.
     pub fn affected_data_source_locator(&self) -> Option<Locator> {
-        member_value(&self.0, tokens::dependencies::AFFECTED_DATA_SOURCE_LOCATOR).and_then(as_locator)
+        member_value(&self.0, tokens::dependencies::AFFECTED_DATA_SOURCE_LOCATOR).and_then(Locator::from_value)
     }
 }
 
@@ -442,12 +379,12 @@ impl DependenciesSchema {
 
     /// Each named dependency that is a container, in name order of the
     /// container (`GetEntries`).
-    pub fn entries(&self) -> Vec<(Token, DependencySchema)> {
+    pub fn entries(&self) -> Vec<(tf::Token, DependencySchema)> {
         self.0
             .names()
             .into_iter()
             .filter_map(|name| {
-                let entry = member_container(&self.0, name.as_str())?;
+                let entry = self.0.get(&name)?.as_container()?.clone();
                 Some((name, DependencySchema(entry)))
             })
             .collect()
@@ -465,21 +402,21 @@ impl CoordSysBindingSchema {
     }
 
     /// The names bound, in the container's order.
-    pub fn names(&self) -> Vec<Token> {
+    pub fn names(&self) -> Vec<tf::Token> {
         self.0.names()
     }
 
     /// The path the binding of `name` designates (`GetCoordSysBinding`).
-    pub fn coord_sys_binding(&self, name: &str) -> Option<sdf::Path> {
-        member_value(&self.0, name).and_then(as_path)
+    pub fn binding(&self, name: &str) -> Option<sdf::Path> {
+        self.0.get(&tf::Token::from(name))?.value()?.try_as_path()
     }
 
     /// Every binding that names a path, in the container's order.
-    pub fn bindings(&self) -> Vec<(Token, sdf::Path)> {
+    pub fn bindings(&self) -> Vec<(tf::Token, sdf::Path)> {
         self.names()
             .into_iter()
             .filter_map(|name| {
-                let path = self.coord_sys_binding(name.as_str())?;
+                let path = self.0.get(&name)?.value()?.try_as_path()?;
                 Some((name, path))
             })
             .collect()
@@ -496,51 +433,14 @@ impl CoordSysSchema {
     }
 
     /// The coordinate system's name.
-    pub fn name(&self) -> Option<Token> {
-        member_value(&self.0, tokens::coord_sys::NAME).and_then(as_token)
-    }
-}
-
-/// The path a Hydra `SdfPath` field holds.
-fn as_path(value: Value) -> Option<sdf::Path> {
-    match value {
-        Value::Path(path) => Some(path),
-        _ => None,
-    }
-}
-
-fn as_vec2i(value: Value) -> Option<gf::Vec2i> {
-    match value {
-        Value::Vec2i(v) => Some(v),
-        _ => None,
-    }
-}
-
-fn as_vec4f(value: Value) -> Option<gf::Vec4f> {
-    match value {
-        Value::Vec4f(v) => Some(v),
-        _ => None,
-    }
-}
-
-fn as_float(value: Value) -> Option<f32> {
-    match value {
-        Value::Float(v) => Some(v),
-        _ => None,
-    }
-}
-
-fn as_tokens(value: Value) -> Option<Vec<Token>> {
-    match value {
-        Value::TokenVec(v) => Some(v),
-        _ => None,
+    pub fn name(&self) -> Option<tf::Token> {
+        member_value(&self.0, tokens::coord_sys::NAME)?.try_as_token()
     }
 }
 
 /// `HdRenderSettingsSchema` (`renderSettings`): a render settings prim's
-/// flattened settings. Hydra keeps the camera here and the image settings
-/// (resolution, pixel aspect ratio, conform policy, data window) on each
-/// product ([`RenderProductSchema`]), resolved over the settings'.
+/// flattened settings: the camera, what renders, the renderer's settings
+/// and the products.
 pub struct RenderSettingsSchema(ContainerHandle);
 
 impl RenderSettingsSchema {
@@ -549,8 +449,14 @@ impl RenderSettingsSchema {
         member_container(prim, tokens::render::RENDER_SETTINGS).map(Self)
     }
 
+    /// Whether these are the settings the scene renders with.
+    pub fn active(&self) -> Option<bool> {
+        member_value(&self.0, tokens::render::ACTIVE)?.try_as_bool()
+    }
+
+    /// The camera prim.
     pub fn camera(&self) -> Option<sdf::Path> {
-        member_value(&self.0, tokens::render::CAMERA).and_then(as_path)
+        member_value(&self.0, tokens::render::CAMERA)?.try_as_path()
     }
 
     /// Renderer settings by full name (`myRenderer:samplesPerPixel`).
@@ -558,24 +464,34 @@ impl RenderSettingsSchema {
         member_container(&self.0, tokens::render::NAMESPACED_SETTINGS)
     }
 
-    pub fn included_purposes(&self) -> Option<Vec<Token>> {
-        member_value(&self.0, tokens::render::INCLUDED_PURPOSES).and_then(as_tokens)
+    /// The purposes of the prims that render.
+    pub fn included_purposes(&self) -> Option<Vec<tf::Token>> {
+        member_value(&self.0, tokens::render::INCLUDED_PURPOSES)?.try_as_token_vec()
     }
 
-    pub fn material_binding_purposes(&self) -> Option<Vec<Token>> {
-        member_value(&self.0, tokens::render::MATERIAL_BINDING_PURPOSES).and_then(as_tokens)
+    /// The material binding purposes to resolve, strongest first.
+    pub fn material_binding_purposes(&self) -> Option<Vec<tf::Token>> {
+        member_value(&self.0, tokens::render::MATERIAL_BINDING_PURPOSES)?.try_as_token_vec()
     }
 
-    pub fn rendering_color_space(&self) -> Option<Token> {
-        member_value(&self.0, tokens::render::RENDERING_COLOR_SPACE).and_then(as_token)
+    /// The color space rendering happens in.
+    pub fn rendering_color_space(&self) -> Option<tf::Token> {
+        member_value(&self.0, tokens::render::RENDERING_COLOR_SPACE)?.try_as_token()
     }
 
+    /// The union of the products' shutter intervals, in frames.
+    pub fn unioned_sampling_interval(&self) -> Option<gf::Vec2d> {
+        member_value(&self.0, tokens::render::UNIONED_SAMPLING_INTERVAL)?.try_as_vec_2d()
+    }
+
+    /// Whether motion blur is off.
     pub fn disable_motion_blur(&self) -> Option<bool> {
-        member_value(&self.0, tokens::render::DISABLE_MOTION_BLUR).and_then(as_bool)
+        member_value(&self.0, tokens::render::DISABLE_MOTION_BLUR)?.try_as_bool()
     }
 
+    /// Whether depth of field is off.
     pub fn disable_depth_of_field(&self) -> Option<bool> {
-        member_value(&self.0, tokens::render::DISABLE_DEPTH_OF_FIELD).and_then(as_bool)
+        member_value(&self.0, tokens::render::DISABLE_DEPTH_OF_FIELD)?.try_as_bool()
     }
 
     /// The products, in the settings' order.
@@ -591,62 +507,111 @@ impl RenderSettingsSchema {
 }
 
 /// `HdRenderProductSchema`: one entry of `renderSettings/renderProducts`,
-/// each field the product's own opinion or else the settings'.
+/// each field the product's own opinion or else the settings'. The image
+/// settings (resolution, pixel aspect ratio, conform policy, data window)
+/// live here, resolved over the settings'.
 pub struct RenderProductSchema(ContainerHandle);
 
 impl RenderProductSchema {
     /// The product prim.
     pub fn path(&self) -> Option<sdf::Path> {
-        member_value(&self.0, tokens::render::PATH).and_then(as_path)
+        member_value(&self.0, tokens::render::PATH)?.try_as_path()
     }
 
     /// The product type (`raster`, ...).
-    pub fn product_type(&self) -> Option<Token> {
-        member_value(&self.0, tokens::render::TYPE).and_then(as_token)
+    pub fn product_type(&self) -> Option<tf::Token> {
+        member_value(&self.0, tokens::render::TYPE)?.try_as_token()
     }
 
     /// The product name (`beauty.exr`).
-    pub fn name(&self) -> Option<Token> {
-        member_value(&self.0, tokens::render::NAME).and_then(as_token)
+    pub fn name(&self) -> Option<tf::Token> {
+        member_value(&self.0, tokens::render::NAME)?.try_as_token()
     }
 
+    /// The camera the product renders from.
     pub fn camera_prim(&self) -> Option<sdf::Path> {
-        member_value(&self.0, tokens::render::CAMERA_PRIM).and_then(as_path)
+        member_value(&self.0, tokens::render::CAMERA_PRIM)?.try_as_path()
     }
 
+    /// The image size in pixels.
     pub fn resolution(&self) -> Option<gf::Vec2i> {
-        member_value(&self.0, tokens::render::RESOLUTION).and_then(as_vec2i)
+        member_value(&self.0, tokens::render::RESOLUTION)?.try_as_vec_2i()
     }
 
+    /// The width of a pixel over its height.
     pub fn pixel_aspect_ratio(&self) -> Option<f32> {
-        member_value(&self.0, tokens::render::PIXEL_ASPECT_RATIO).and_then(as_float)
+        member_value(&self.0, tokens::render::PIXEL_ASPECT_RATIO)?.try_as_float()
     }
 
-    pub fn aspect_ratio_conform_policy(&self) -> Option<Token> {
-        member_value(&self.0, tokens::render::ASPECT_RATIO_CONFORM_POLICY).and_then(as_token)
+    /// How the camera's aperture fits an image of another aspect ratio.
+    pub fn aspect_ratio_conform_policy(&self) -> Option<tf::Token> {
+        member_value(&self.0, tokens::render::ASPECT_RATIO_CONFORM_POLICY)?.try_as_token()
     }
 
+    /// The camera aperture, conformed to the image's aspect ratio.
+    pub fn aperture_size(&self) -> Option<gf::Vec2f> {
+        member_value(&self.0, tokens::render::APERTURE_SIZE)?.try_as_vec_2f()
+    }
+
+    /// The region of the image to render, in normalized coordinates.
     pub fn data_window_ndc(&self) -> Option<gf::Vec4f> {
-        member_value(&self.0, tokens::render::DATA_WINDOW_NDC).and_then(as_vec4f)
+        member_value(&self.0, tokens::render::DATA_WINDOW_NDC)?.try_as_vec_4f()
     }
 
+    /// Whether motion blur is off.
     pub fn disable_motion_blur(&self) -> Option<bool> {
-        member_value(&self.0, tokens::render::DISABLE_MOTION_BLUR).and_then(as_bool)
+        member_value(&self.0, tokens::render::DISABLE_MOTION_BLUR)?.try_as_bool()
     }
 
+    /// Whether depth of field is off.
     pub fn disable_depth_of_field(&self) -> Option<bool> {
-        member_value(&self.0, tokens::render::DISABLE_DEPTH_OF_FIELD).and_then(as_bool)
+        member_value(&self.0, tokens::render::DISABLE_DEPTH_OF_FIELD)?.try_as_bool()
     }
 
+    /// Renderer settings by full name, the product's own.
     pub fn namespaced_settings(&self) -> Option<ContainerHandle> {
         member_container(&self.0, tokens::render::NAMESPACED_SETTINGS)
     }
 }
 
+/// The data source named `name`, one of the [`tokens`], in `container`.
+pub fn member(container: &ContainerHandle, name: &'static str) -> Option<DataSource> {
+    container.get(&tf::Token::new(name))
+}
+
+/// The value of the sampled member `name` at offset 0.
+pub fn member_value(container: &ContainerHandle, name: &'static str) -> Option<vt::Value> {
+    member(container, name)?.value()
+}
+
+/// The sampled member `name`.
+pub fn member_sampled(container: &ContainerHandle, name: &'static str) -> Option<SampledHandle> {
+    member(container, name)?.as_sampled().cloned()
+}
+
+/// The container member `name`.
+pub fn member_container(container: &ContainerHandle, name: &'static str) -> Option<ContainerHandle> {
+    member(container, name)?.as_container().cloned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hd::data_source::retained::RetainedContainer;
+    use crate::hd::data_source::retained::{RetainedContainer, RetainedSampled};
+
+    fn indexed(values: vt::Value, indices: Vec<i32>) -> PrimvarSchema {
+        PrimvarSchema(
+            RetainedContainer::new([
+                (tokens::primvars::INDEXED_PRIMVAR_VALUE, value(values)),
+                (tokens::primvars::INDICES, value(vt::Value::IntVec(indices))),
+            ])
+            .into_handle(),
+        )
+    }
+
+    fn flattened(primvar: &PrimvarSchema) -> Option<vt::Value> {
+        primvar.primvar_value()?.value(0.0)
+    }
 
     #[test]
     fn dependency_round_trip() {
@@ -666,33 +631,102 @@ mod tests {
     }
 
     #[test]
-    fn indexed_primvar_flattens() {
-        let primvar = RetainedContainer::new([
-            (
-                tokens::primvars::INDEXED_PRIMVAR_VALUE,
-                value(Value::FloatVec(vec![1.0, 2.0, 3.0, 4.0])),
-            ),
-            (tokens::primvars::INDICES, value(Value::IntVec(vec![1, 0, 1]))),
-            (tokens::primvars::ELEMENT_SIZE, value(Value::Int(2))),
-        ])
-        .into_handle();
-        let primvar = PrimvarSchema(primvar);
-        assert_eq!(
-            primvar.flattened_value(0.0),
-            Some(Value::FloatVec(vec![3.0, 4.0, 1.0, 2.0, 3.0, 4.0]))
+    fn indexed_one_per_index() {
+        let mut primvar = indexed(vt::Value::FloatVec(vec![1.0, 2.0, 3.0, 4.0]), vec![1, 0, 1]);
+        assert_eq!(flattened(&primvar), Some(vt::Value::FloatVec(vec![2.0, 1.0, 2.0])));
+        // elementSize does not stride the indices.
+        primvar = PrimvarSchema(
+            RetainedContainer::new([
+                (
+                    tokens::primvars::INDEXED_PRIMVAR_VALUE,
+                    value(vt::Value::FloatVec(vec![1.0, 2.0, 3.0, 4.0])),
+                ),
+                (tokens::primvars::INDICES, value(vt::Value::IntVec(vec![1]))),
+                (tokens::primvars::ELEMENT_SIZE, value(vt::Value::Int(2))),
+            ])
+            .into_handle(),
         );
+        assert_eq!(flattened(&primvar), Some(vt::Value::FloatVec(vec![2.0])));
     }
 
     #[test]
-    fn indexed_primvar_out_of_range() {
-        let primvar = RetainedContainer::new([
-            (
-                tokens::primvars::INDEXED_PRIMVAR_VALUE,
-                value(Value::FloatVec(vec![1.0])),
-            ),
-            (tokens::primvars::INDICES, value(Value::IntVec(vec![1]))),
-        ])
-        .into_handle();
-        assert_eq!(PrimvarSchema(primvar).flattened_value(0.0), None);
+    fn indexed_out_of_range() {
+        let primvar = indexed(vt::Value::FloatVec(vec![1.0]), vec![0, 1, -1]);
+        assert_eq!(flattened(&primvar), Some(vt::Value::FloatVec(vec![1.0, 0.0, 0.0])));
+        let zero = gf::Mat4d::from([[0.0; 4]; 4]);
+        let primvar = indexed(vt::Value::Matrix4dVec(vec![gf::Mat4d::default()]), vec![2]);
+        assert_eq!(flattened(&primvar), Some(vt::Value::Matrix4dVec(vec![zero])));
+    }
+
+    #[test]
+    fn indexed_empty_indices() {
+        let primvar = indexed(vt::Value::FloatVec(vec![1.0, 2.0]), Vec::new());
+        assert_eq!(flattened(&primvar), Some(vt::Value::FloatVec(vec![1.0, 2.0])));
+    }
+
+    #[test]
+    fn indexed_non_array() {
+        let primvar = indexed(vt::Value::Float(3.0), vec![0, 0]);
+        assert_eq!(flattened(&primvar), Some(vt::Value::Float(3.0)));
+    }
+
+    #[test]
+    fn indexed_sdf_array_unchanged() {
+        let times = vt::Value::TimeCodeVec(vec![1.0.into(), 2.0.into()]);
+        assert_eq!(flattened(&indexed(times.clone(), vec![1, 0])), Some(times));
+        let assets = vt::Value::AssetPathVec(vec![sdf::AssetPath::new("a.png"), sdf::AssetPath::new("b.png")]);
+        assert_eq!(flattened(&indexed(assets.clone(), vec![1])), Some(assets));
+    }
+
+    #[test]
+    fn indexed_bad_indices() {
+        let primvar = PrimvarSchema(
+            RetainedContainer::new([
+                (
+                    tokens::primvars::INDEXED_PRIMVAR_VALUE,
+                    value(vt::Value::FloatVec(vec![1.0])),
+                ),
+                (tokens::primvars::INDICES, value(vt::Value::FloatVec(vec![0.0]))),
+            ])
+            .into_handle(),
+        );
+        assert!(primvar.primvar_value().is_none());
+    }
+
+    #[test]
+    fn flattened_merges_times() {
+        let values = RetainedSampled::samples([
+            (0.0, vt::Value::FloatVec(vec![1.0, 2.0])),
+            (1.0, vt::Value::FloatVec(vec![3.0, 4.0])),
+        ]);
+        let primvar = PrimvarSchema(
+            RetainedContainer::new([
+                (tokens::primvars::INDEXED_PRIMVAR_VALUE, values.into_data_source()),
+                (tokens::primvars::INDICES, value(vt::Value::IntVec(vec![1]))),
+            ])
+            .into_handle(),
+        );
+        let flat = primvar.primvar_value().expect("indexed primvar flattens");
+        assert_eq!(flat.sample_times(0.0, 1.0), Some(vec![0.0, 1.0]));
+        assert_eq!(flat.value(1.0), Some(vt::Value::FloatVec(vec![4.0])));
+    }
+
+    #[test]
+    fn indexed_value_fallback() {
+        let plain = PrimvarSchema(
+            RetainedContainer::new([(tokens::primvars::PRIMVAR_VALUE, value(vt::Value::IntVec(vec![7])))])
+                .into_handle(),
+        );
+        assert!(!plain.is_indexed());
+        assert_eq!(
+            plain.indexed_primvar_value().and_then(|v| v.value(0.0)),
+            Some(vt::Value::IntVec(vec![7]))
+        );
+        let primvar = indexed(vt::Value::IntVec(vec![5, 6]), vec![1]);
+        assert!(primvar.is_indexed());
+        assert_eq!(
+            primvar.indexed_primvar_value().and_then(|v| v.value(0.0)),
+            Some(vt::Value::IntVec(vec![5, 6]))
+        );
     }
 }

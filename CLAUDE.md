@@ -15,7 +15,8 @@ and writing USD files.
 The repository is a Cargo workspace. `crates/openusd` is the core library,
 `crates/openusd-schemas` the domain schemas layered on it,
 `crates/openusd-build` the schema view generator that `openusd-schemas` runs as
-a build dependency, and `crates/openusd-mtlx` the MaterialX file format;
+a build dependency, `crates/openusd-mtlx` the MaterialX file format, and
+`crates/openusd-imaging` the Hydra-style scene indices over a stage;
 shared package properties, dependency versions, and the
 lint table live in the root `Cargo.toml`. Module paths in the bullets below are
 relative to a crate's `src/`.
@@ -182,6 +183,15 @@ source of truth for specifics.
   `openusd`, so the core never references it. It embeds MaterialX's nodedef
   libraries under `libraries/` (Apache-2.0); its goldens under
   `tests/expected/` regenerate with `UPDATE_EXPECTED=1`.
+
+- **`openusd-imaging`** - A separate crate (`crates/openusd-imaging`): scene
+  indices over a stage, as C++ Hydra 2.0 and UsdImaging build them. It depends
+  on `openusd`, so the core never references it. `hd/` is Hydra's core (C++
+  `Hd`): the `hd::SceneIndex` contract and its `hd::Observer`, the data
+  sources a prim's data is read through (`hd::DataSource`, `hd::Overlay`),
+  `hd::Locator`s naming that data, and the schema views and tokens. Its
+  handles are `Rc`, so a scene index stays on the thread that owns it. See the
+  table in its README.
 
 - **`kind`** - Kinds (C++ `Kind`): `kind::Registry` (C++ `KindRegistry`) is
   the table of known kinds and their base kinds, holding the built-in model
