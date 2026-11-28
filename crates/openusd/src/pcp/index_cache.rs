@@ -4359,7 +4359,7 @@ impl IndexCache {
             self.store.entries(),
             load_payloads,
         )?;
-        self.admit(graph, path, &parent_ctx, pending_before, built)
+        self.admit(graph, path, &parent_ctx, pending_before, built, None)
     }
 
     /// Caches what a build of `path` under `parent_ctx` produced, unless the
@@ -4372,6 +4372,7 @@ impl IndexCache {
         parent_ctx: &CompositionContext,
         pending_before: usize,
         built: Built,
+        batch: Option<&mut Vec<(Path, Registration)>>,
     ) -> Result<(), QueryError> {
         let Built {
             index,
@@ -4411,7 +4412,16 @@ impl IndexCache {
         // `errors` holds every error for this prim and is carried into the
         // prim's cache entry, replacing any prior entry, so a rebuild never
         // duplicates and a fixed prim drops its stale errors.
-        self.cache_index(path, index, child_context, errors, registration);
+        match batch {
+            // The caller registers the batch's dependencies together.
+            Some(batch) => {
+                if self.store.insert_unregistered(path, index, child_context, errors) {
+                    self.clip_cache.mark_rebuilt(path);
+                }
+                batch.push((path.clone(), registration));
+            }
+            None => self.cache_index(path, index, child_context, errors, registration),
+        }
         self.store.seed_instanceable(path, is_instance);
         // Report inconsistent property types at prim composition (C++
         // `PcpErrorInconsistentPropertyType`) so the conflict is visible without
@@ -4475,20 +4485,23 @@ impl IndexCache {
             let built: Vec<_> = jobs.maybe_par_iter().map(compose).collect();
             self.tally.builds += jobs.len() as u64;
             // TODO(rayon): admission runs here, in the level's order, on the
-            // calling thread: filing the dependencies each build computed, the
-            // layers a build demands and instancing. The filings of one
-            // level's prims are independent per layer stack. The walk stops at
-            // an instance, so a prototype's subtree composes prim by prim when
-            // it is read.
+            // calling thread: the layers a build demands and instancing. The
+            // walk stops at an instance, so a prototype's subtree composes
+            // prim by prim when it is read.
+            let mut batch = Vec::new();
             for ((path, context, _), built) in jobs.into_iter().zip(built) {
                 let Ok(built) = built else {
                     continue;
                 };
                 let pending_before = self.pending_loads.len();
-                if self.admit(graph, path, &context, pending_before, built).is_ok() && !self.is_indexed(path) {
+                let admitted = self.admit(graph, path, &context, pending_before, built, Some(&mut batch));
+                if admitted.is_ok() && !self.is_indexed(path) {
                     waiting.push(path.clone());
                 }
             }
+            // The level's dependencies are registered before anything reads
+            // them, whether or not every prim was admitted.
+            self.store.register_all(batch);
             let mut next = Vec::new();
             for path in &level {
                 if !self.is_indexed(path) {
