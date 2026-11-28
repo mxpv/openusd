@@ -3,33 +3,28 @@
 
 use std::fmt;
 
-use openusd::tf::Token;
+use openusd::{tf, vt};
 
 /// A path of tokens into a prim's data, such as `primvars/points/primvarValue`.
 ///
 /// A locator covers every locator it is a prefix of. The empty locator covers
 /// everything a prim holds.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Locator(Vec<Token>);
+pub struct Locator(Vec<tf::Token>);
 
 impl Locator {
-    /// The empty locator, which covers all of a prim's data.
-    pub fn empty() -> Self {
-        Self(Vec::new())
-    }
-
     /// A locator from its elements, outermost first.
-    pub fn new(elements: impl IntoIterator<Item = impl Into<Token>>) -> Self {
+    pub fn new(elements: impl IntoIterator<Item = impl Into<tf::Token>>) -> Self {
         Self(elements.into_iter().map(Into::into).collect())
     }
 
     /// A locator from `a/b/c`. The empty string is the empty locator.
     pub fn parse(path: &str) -> Self {
-        Self(path.split('/').filter(|e| !e.is_empty()).map(Token::from).collect())
+        Self(path.split('/').filter(|e| !e.is_empty()).map(tf::Token::from).collect())
     }
 
     /// The elements, outermost first.
-    pub fn elements(&self) -> &[Token] {
+    pub fn elements(&self) -> &[tf::Token] {
         &self.0
     }
 
@@ -39,18 +34,30 @@ impl Locator {
     }
 
     /// This locator with `element` appended.
-    pub fn append(&self, element: impl Into<Token>) -> Self {
-        let mut elements = self.0.clone();
+    pub fn append(&self, element: impl Into<tf::Token>) -> Self {
+        let mut elements = Vec::with_capacity(self.0.len() + 1);
+        elements.extend_from_slice(&self.0);
         elements.push(element.into());
         Self(elements)
     }
 
-    /// Whether `self` covers `other`: it is a prefix of it, or equal.
-    pub fn has_prefix_of(&self, other: &Locator) -> bool {
-        other.0.starts_with(&self.0)
+    /// This locator as a value: its elements, outermost first, as a
+    /// `Value::TokenVec`.
+    ///
+    /// Hydra types a locator-valued field (`HdDependencySchema`'s) as
+    /// `HdTypedSampledDataSource<HdDataSourceLocator>`. openusd's `vt::Value`
+    /// has no locator variant: a locator is carried as its elements.
+    pub fn to_value(&self) -> vt::Value {
+        vt::Value::TokenVec(self.0.clone())
     }
 
-    /// Whether `self` begins with `prefix`.
+    /// The locator a value holds, as [`to_value`](Locator::to_value) writes
+    /// it.
+    pub fn from_value(value: vt::Value) -> Option<Self> {
+        value.try_as_token_vec().map(Self)
+    }
+
+    /// Whether `self` begins with `prefix`: `prefix` covers it.
     pub fn has_prefix(&self, prefix: &Locator) -> bool {
         self.0.starts_with(&prefix.0)
     }
@@ -94,16 +101,21 @@ impl LocatorSet {
 
     /// The set covering all of a prim's data.
     pub fn universal() -> Self {
-        Self(vec![Locator::empty()])
+        Self(vec![Locator::default()])
     }
 
     /// Adds `locator`, unless a member already covers it, and drops the
     /// members it covers.
+    ///
+    /// TODO(perf): every insert scans the members, which makes building a
+    /// set quadratic. The members are sorted: only the member before the
+    /// insertion point can cover `locator`, and the members it covers follow
+    /// that point. A binary search and a drain would do.
     pub fn insert(&mut self, locator: Locator) {
-        if self.0.iter().any(|member| member.has_prefix_of(&locator)) {
+        if self.0.iter().any(|member| locator.has_prefix(member)) {
             return;
         }
-        self.0.retain(|member| !locator.has_prefix_of(member));
+        self.0.retain(|member| !member.has_prefix(&locator));
         let at = self.0.binary_search(&locator).unwrap_or_else(|at| at);
         self.0.insert(at, locator);
     }
@@ -127,7 +139,7 @@ impl LocatorSet {
 
     /// Whether some member covers `locator`.
     pub fn contains(&self, locator: &Locator) -> bool {
-        self.0.iter().any(|member| member.has_prefix_of(locator))
+        self.0.iter().any(|member| locator.has_prefix(member))
     }
 
     /// Whether the set covers everything.
@@ -229,7 +241,7 @@ mod tests {
     #[test]
     fn empty_locator_universal() {
         let mut set = LocatorSet::from(l("xform"));
-        set.insert(Locator::empty());
+        set.insert(Locator::default());
         assert!(set.is_universal());
         assert_eq!(set.iter().count(), 1);
         assert!(set.intersects(&l("anything/at/all")));
