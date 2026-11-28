@@ -316,8 +316,10 @@
 //!   prims a default traversal visits together, on a thread pool under the
 //!   `rayon` feature, each computing the dependencies its index registers.
 //!   Each prim is then admitted on the calling thread, where filing those
-//!   dependencies, layer loading and instancing stay serial (`TODO(rayon)`),
-//!   and a prototype's subtree composes prim by prim.
+//!   dependencies and instancing stay serial (`TODO(rayon)`), and a
+//!   prototype's subtree composes prim by prim. The layers a pass demands
+//!   are decoded together (`sdf::LayerRegistry::read_ahead`), each opened on
+//!   the calling thread.
 //! - Releasing a muted layer's memory: `LayerGraph` keeps a muted layer's node
 //!   interned so unmute is a rebuild; C++ drops its references. The node and its
 //!   backing data are retained for the life of the graph.
