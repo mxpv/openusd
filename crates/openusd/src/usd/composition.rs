@@ -2274,19 +2274,52 @@ impl StageComposition {
         // The targets this pass opens are read together, ahead of the loop
         // that opens each in turn. The read-ahead forgets what no load took
         // when the pass ends, or when a resolver or a decoder panics during
-        // the read.
-        let _ahead = {
+        // the read. A large text layer among them decodes on while the pass
+        // opens the others, and its demand is left for a later pass, so the
+        // prims that do not wait on it compose meanwhile. Which layers are
+        // left depends on what the pass demands and on their sizes, never on
+        // how far a decode has got.
+        let ahead = {
             let graph = self.layers.borrow();
             let mut ahead = sdf::ReadAhead::new(graph.layer_registry().clone());
-            ahead.read(
-                pending
-                    .iter()
-                    .map(|demand| demand.asset_path.as_str())
-                    .filter(|path| graph.blocking_failure(path).is_none() && graph.composing_id(path).is_none()),
-                &|id| graph.presence(id),
-            );
-            ahead
+            let opened: HashSet<&str> = pending
+                .iter()
+                .map(|demand| demand.asset_path.as_str())
+                .filter(|path| graph.blocking_failure(path).is_none() && graph.composing_id(path).is_none())
+                .collect();
+            ahead.read(opened.iter().copied(), &|id| graph.presence(id));
+            let mut left: HashSet<String> = opened
+                .iter()
+                .filter(|path| ahead.is_deferred(path))
+                .map(|path| (*path).to_owned())
+                .collect();
+            // A pass with nothing else to open takes them.
+            if left.len() == opened.len() {
+                left.clear();
+            }
+            ahead.defer(left.clone());
+            (ahead, left)
         };
+        let (_ahead, left) = &ahead;
+        let progress = self.open_demanded(pending, left, hooks, found);
+        // The layers left decoding were the pass's to open if the others
+        // came to nothing.
+        if !progress && !left.is_empty() {
+            return self.open_demanded(pending, &HashSet::new(), hooks, found);
+        }
+        progress
+    }
+
+    /// Opens the targets `pending` demands, but those `left` names, and mints
+    /// the layer stacks the demands resolve against. Returns whether it made
+    /// progress.
+    fn open_demanded(
+        &self,
+        pending: &[pcp::Demand],
+        left: &HashSet<String>,
+        hooks: &dyn CompositionHooks,
+        found: &mut Vec<sdf::Path>,
+    ) -> bool {
         // The layers that join the graph this pass.
         let mut joined: HashSet<pcp::LayerId> = HashSet::new();
         let mut newly_failed = false;
@@ -2301,6 +2334,9 @@ impl StageComposition {
         let mut opened_this_pass = vec![false; pending.len()];
         for (demand, opened_flag) in pending.iter().zip(&mut opened_this_pass) {
             let asset_path = demand.asset_path.as_str();
+            if left.contains(asset_path) {
+                continue;
+            }
             // Whether the target needs opening, and `reload` whether it is a re-open
             // of an already-interned target reached by a new expression-variable
             // context with no contextual instance yet. A re-open (re)loads the
