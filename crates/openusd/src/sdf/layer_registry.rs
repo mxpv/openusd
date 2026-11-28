@@ -305,7 +305,8 @@ impl LayerRegistry {
     /// A registry resolving asset paths through `resolver`, and each path
     /// that opens with a URI scheme one of `uri_resolvers` declares
     /// ([`uri_schemes`](ar::Resolver::uri_schemes)) through that one. Fails
-    /// with [`ar::SchemeError`].
+    /// with [`ar::SchemeError`], also for a scheme `resolver` serves itself,
+    /// as [`ar::DefaultResolver`] serves `file`.
     pub fn with_uri_resolvers(
         resolver: Box<dyn ar::Resolver>,
         uri_resolvers: Vec<Box<dyn ar::Resolver>>,
@@ -467,8 +468,20 @@ impl LayerRegistry {
     /// its identifier, or read from its file, is already open here, and with
     /// [`LayerError::Busy`](sdf::LayerError::Busy) from inside an edit on this
     /// registry, or from a resolver a stage calls while it reads the registry's
-    /// layers.
+    /// layers, and with [`LayerError::Misnamed`](sdf::LayerError::Misnamed)
+    /// when the registry's resolver spells its identifier otherwise.
     pub fn adopt(&self, mut layer: sdf::Layer) -> Result<sdf::LayerHandle, sdf::AdoptError> {
+        let named = self.in_memory_identifier(layer.identifier());
+        if named != layer.identifier() {
+            let error = sdf::LayerError::Misnamed {
+                identifier: layer.identifier().to_owned(),
+                named: named.into_owned(),
+            };
+            return Err(sdf::AdoptError {
+                error,
+                layer: Box::new(layer),
+            });
+        }
         let (resolver, formats) = layer.set_registry(Some(self.resolver.clone()), Some(self.formats.clone()));
         let packages = self.package_listings(layer.real_path());
         self.store().insert(layer, packages).map_err(|mut refused| {
@@ -581,7 +594,7 @@ impl LayerRegistry {
         identifier: &str,
     ) -> Option<ar::ResolvedPath> {
         let resolved = resolver.resolve(identifier)?;
-        match by_extension(formats, resolver.extension(&resolved.to_string_lossy())) {
+        match by_extension(formats, &resolver.extension(&resolved.to_string_lossy())) {
             Some(format) => format.resolve_layer(resolver, &resolved),
             None => Some(resolved),
         }
@@ -904,7 +917,7 @@ impl LayerRegistry {
                 .map_err(sdf::FormatError::from)?;
             read_bytes_in(BUILTIN_FORMATS, bytes, &path)?
         } else {
-            let format = by_extension(formats, ext).ok_or_else(|| LoadError::UnsupportedFormat {
+            let format = by_extension(formats, &ext).ok_or_else(|| LoadError::UnsupportedFormat {
                 resolved: path.to_string(),
             })?;
             (format.read(resolver, &resolved)?, format)
@@ -1759,9 +1772,9 @@ pub(crate) mod tests {
                 self.0.open_asset(resolved_path)
             }
 
-            fn extension<'a>(&self, asset_path: &'a str) -> &'a str {
+            fn extension<'a>(&self, asset_path: &'a str) -> Cow<'a, str> {
                 if asset_path.ends_with("masked.usda") {
-                    "bundle"
+                    Cow::Borrowed("bundle")
                 } else {
                     self.0.extension(asset_path)
                 }
@@ -1836,8 +1849,10 @@ pub(crate) mod tests {
             Ok(Box::new(io::Cursor::new(self.0.clone())))
         }
 
-        fn extension<'a>(&self, asset_path: &'a str) -> &'a str {
-            ar::extension(asset_path.split_once('?').map_or(asset_path, |(path, _)| path))
+        fn extension<'a>(&self, asset_path: &'a str) -> Cow<'a, str> {
+            Cow::Borrowed(ar::extension(
+                asset_path.split_once('?').map_or(asset_path, |(path, _)| path),
+            ))
         }
     }
 

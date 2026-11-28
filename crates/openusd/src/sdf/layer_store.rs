@@ -55,6 +55,18 @@ pub enum LayerError {
         identifier: String,
     },
 
+    /// The registry's resolver spells the layer's identifier otherwise, so
+    /// the layer would be held under a name no lookup of it finds: a layer
+    /// opened at a `file` URI through [`ar::FileResolver`] has a URI the
+    /// [`ar::DefaultResolver`] reads as the path it names.
+    #[error("layer {identifier} is named {named} in this registry")]
+    Misnamed {
+        /// The layer's identifier.
+        identifier: String,
+        /// The identifier as the registry's resolver spells it.
+        named: String,
+    },
+
     /// One edit named the same layer twice.
     #[error("layer {identifier} is named twice in one edit")]
     Repeated {

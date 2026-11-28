@@ -700,20 +700,6 @@ pub enum StageAuthoringError {
         layer: String,
     },
 
-    /// The layer's identifier is not the spelling the stage's resolver gives
-    /// a layer of that name
-    /// ([`in_memory_identifier`](ar::Resolver::in_memory_identifier)), so no
-    /// asset path authored in the stage would reach the layer under it.
-    #[error(
-        "layer identifier {identifier:?} is not canonical under the stage's resolver, which spells it {expected:?}"
-    )]
-    IncompatibleLayerIdentifier {
-        /// The layer's identifier.
-        identifier: String,
-        /// The spelling the stage's resolver gives it.
-        expected: String,
-    },
-
     /// The edit target moved while a [`StageEdit`](super::StageEdit) was open.
     /// Every queued property resolved its spec path, its value and its sample
     /// time through the target the batch planned against, so committing them
@@ -4549,10 +4535,9 @@ impl Stage {
     /// [`LayerRegistry::adopt`](sdf::LayerRegistry::adopt) does.
     ///
     /// Returns [`StageAuthoringError::LayerNotFound`] if `parent` is not in the
-    /// stage, [`StageAuthoringError::IncompatibleLayerIdentifier`] if the
-    /// stage's resolver spells `layer`'s identifier another way, and
-    /// [`StageAuthoringError::Layer`] if `parent` is read-only, and
-    /// [`StageAuthoringError::Registry`] with
+    /// stage, [`StageAuthoringError::Layer`] if `parent` is read-only, and
+    /// [`StageAuthoringError::Registry`] with [`sdf::LayerError::Misnamed`]
+    /// when the stage's resolver spells `layer`'s identifier another way, with
     /// [`sdf::LayerError::Duplicate`] when the registry already holds a layer
     /// with `layer`'s identifier or read from its file, or with
     /// [`sdf::LayerError::Busy`] when `parent` cannot be edited now (a
@@ -4584,13 +4569,6 @@ impl Stage {
             let parent_id = layers.id_of(parent).ok_or_else(|| StageAuthoringError::LayerNotFound {
                 layer: parent.to_string(),
             })?;
-            let expected = layers.layer_registry().in_memory_identifier(&identifier);
-            if expected != identifier {
-                return Err(StageAuthoringError::IncompatibleLayerIdentifier {
-                    expected: expected.into_owned(),
-                    identifier,
-                });
-            }
             let adopted = layers.layer_registry().adopt(layer);
             let joined = match adopted {
                 Ok(handle) => sdf::LoadedLayer::from(handle),
@@ -4965,7 +4943,8 @@ impl StageBuilder {
     /// it too. Calls add up.
     ///
     /// The open fails with [`ar::SchemeError`] on schemes that cannot be
-    /// routed, and with [`StageBuilderError::UriResolversOverRegistry`] over
+    /// routed, such as `file`, which the default primary resolver serves
+    /// itself, and with [`StageBuilderError::UriResolversOverRegistry`] over
     /// a [`registry`](Self::registry) handed to the builder.
     pub fn uri_resolver<R: ar::Resolver + 'static>(mut self, resolver: R) -> Self {
         self.uri_resolvers.push(Box::new(resolver));

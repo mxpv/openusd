@@ -87,12 +87,22 @@ pub fn create_usdz_package<'a>(
                 reason: "is missing: a root read from nowhere needs first_layer_name to name the package's default layer",
             })?;
         let resolver = graph.layer_registry().resolver();
-        with_extension(ar::split_file_name(location).1.to_owned(), resolver.extension(location))
+        entry_name(with_extension(
+            ar::file_name_of(location, ar::split_file_name(location).1).into_owned(),
+            &resolver.extension(location),
+        ))
     };
     if !usdz::is_layer_name(&name) {
         return Err(usdz::ArchiveError::InvalidEntryName {
             name,
             reason: "must name a native USD layer (.usd, .usda or .usdc) to be the package's default layer",
+        }
+        .into());
+    }
+    if !ar::is_entry_path(&name) {
+        return Err(usdz::ArchiveError::InvalidEntryName {
+            name,
+            reason: "has brackets a package path would read as its own",
         }
         .into());
     }
@@ -145,8 +155,8 @@ fn assign_entries(
             Placement::Root => first_name.to_owned(),
             Placement::Entry(name) => name.clone(),
             Placement::Named { by, path } => kept_entry(&entries[*by], path)
-                .map(|entry| with_extension(entry, resolver.extension(located(source))))
-                .filter(|entry| free(entry))
+                .map(|entry| with_extension(entry, &resolver.extension(located(source))))
+                .filter(|entry| ar::is_entry_path(entry) && free(entry))
                 .unwrap_or_else(|| moved_entry(&mut directories, moved_name(resolver, source), free)),
             Placement::Tile { of, number } => ar::UdimPath::parse(&entries[*of])
                 .expect("a set's entry keeps its pattern")
@@ -202,7 +212,7 @@ fn free(source: &Source<'_>, entry: &str, entries: &[String], taken: &HashSet<St
 /// in a directory with the name. For a source inside a package, the split and
 /// the name fall within its innermost packaged path. The name ends in the
 /// extension `resolver` reads in the source's location, which tells the
-/// entry's format where the package is read.
+/// entry's format where the package is read, and is an [`entry_name`].
 fn moved_name<'s>(resolver: &dyn ar::Resolver, source: &'s Source<'_>) -> (&'s str, String) {
     let identifier = source.identifier.as_str();
     let span = ar::innermost_span(identifier);
@@ -214,11 +224,21 @@ fn moved_name<'s>(resolver: &dyn ar::Resolver, source: &'s Source<'_>) -> (&'s s
     };
     let (directory, _) = ar::split_file_name(&identifier[span.start..before]);
     let split = span.start + directory.len();
-    let name = identifier[split..span.end].replace('\\', "/");
+    let name = ar::file_name_of(identifier, &identifier[split..span.end]).replace('\\', "/");
     (
         &identifier[..split],
-        with_extension(name, resolver.extension(located(source))),
+        entry_name(with_extension(name, &resolver.extension(located(source)))),
     )
+}
+
+/// `name`, with its brackets replaced with `_` where a package path would
+/// read them as its own ([`ar::is_entry_path`]): `texture[1]` is
+/// `texture_1_`.
+fn entry_name(name: String) -> String {
+    if ar::is_entry_path(&name) {
+        return name;
+    }
+    name.replace(['[', ']'], "_")
 }
 
 /// Where `source` was read from, or its identifier for one read from
@@ -372,8 +392,8 @@ fn rebuild_package(
             return Ok(bytes);
         }
         let extension = registry.resolver().extension(&location);
-        let format = sdf::layer_registry::by_extension(&registry.formats(), extension)
-            .map_or_else(|| tf::Token::from(extension), |format| format.format_id());
+        let format = sdf::layer_registry::by_extension(&registry.formats(), &extension)
+            .map_or_else(|| tf::Token::from(&*extension), |format| format.format_id());
         return Err(sdf::ExportError::NotWritable { format }.into());
     }
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes.as_slice())).map_err(usdz::ArchiveError::from)?;
@@ -1457,6 +1477,68 @@ def "T"
         Ok(())
     }
 
+    /// A file named by a `file` URI whose name would read as a
+    /// package-relative path is packaged under a name that does not.
+    #[test]
+    fn bracket_file_name_packaged() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        write(dir.path(), "texture[1]", "PNG");
+        let texture = ar::file_uri(&dir.path().canonicalize()?.join("texture[1]")).unwrap();
+        write(
+            dir.path(),
+            "root.usda",
+            &format!("#usda 1.0\ndef \"A\" {{\n    asset tex = @{texture}@\n}}\n"),
+        );
+        let (root, stage) = open(dir.path(), "root.usda")?;
+        assert!(all_dependencies(&stage, &root)?.unresolved.is_empty());
+
+        let output = dir.path().join("out.usdz");
+        create_usdz_package(&stage, &root, &output, None)?;
+        assert_eq!(entries(&output).0, ["root.usda", "0/texture_1_"]);
+        let packaged = Stage::open(output.to_str().unwrap())?;
+        let dependencies = all_dependencies(&packaged, output.to_str().unwrap())?;
+        assert!(dependencies.unresolved.is_empty(), "{:?}", dependencies.unresolved);
+        assert_eq!(dependencies.assets.len(), 1, "{:?}", dependencies.assets);
+        Ok(())
+    }
+
+    /// A root layer and the files it names whose names hold brackets a
+    /// package path would read as its own are packaged under names that do
+    /// not, so the package reopens with every asset.
+    #[test]
+    fn unmatched_brackets_packaged() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        write(dir.path(), "left[.png", "PNG");
+        write(dir.path(), "right].png", "PNG");
+        write(
+            dir.path(),
+            "scene[.usda",
+            "#usda 1.0
+def \"A\" {
+    asset l = @./left[.png@
+    asset r = @./right].png@
+}
+",
+        );
+        let (root, stage) = open(dir.path(), "scene[.usda")?;
+        assert!(all_dependencies(&stage, &root)?.unresolved.is_empty());
+
+        let output = dir.path().join("out.usdz");
+        create_usdz_package(&stage, &root, &output, None)?;
+        let names = entries(&output).0;
+        assert_eq!(names[0], "scene_.usda");
+        assert!(names.iter().all(|name| ar::is_entry_path(name)), "{names:?}");
+        let packaged = Stage::open(output.to_str().unwrap())?;
+        let dependencies = all_dependencies(&packaged, output.to_str().unwrap())?;
+        assert!(dependencies.unresolved.is_empty(), "{:?}", dependencies.unresolved);
+        assert_eq!(dependencies.assets.len(), 2, "{:?}", dependencies.assets);
+        assert!(matches!(
+            create_usdz_package(&stage, &root, &output, Some("a[.usda")),
+            Err(Error::Archive(error)) if matches!(*error, usdz::ArchiveError::InvalidEntryName { .. })
+        ));
+        Ok(())
+    }
+
     /// A rebuilt package keeps its entries in the order they are stored, so
     /// its root layer stays first though its central directory lists a
     /// texture first.
@@ -1818,6 +1900,32 @@ def "T"
                     "{error}"
                 );
             }
+        }
+        Ok(())
+    }
+
+    /// A UDIM path spelled as a `file` URI packages each of its tiles,
+    /// however the URI escapes the name: the tiles are matched against the
+    /// path as its identifier spells it.
+    #[test]
+    fn udim_file_uri_packaged() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        for number in [1001, 1002] {
+            write(dir.path(), &format!("tex/body.{number} color raw.png"), "PNG");
+        }
+        let base = ar::file_uri(&dir.path().join("tex").canonicalize()?).expect("the directory has a URI");
+        write(
+            dir.path(),
+            "root.usda",
+            &format!("#usda 1.0\ndef \"A\" {{\n    asset t = @{base}/body.<UDIM>%20%63olor raw.png@\n}}\n"),
+        );
+        let (root, stage) = open(dir.path(), "root.usda")?;
+        let output = dir.path().join("out.usdz");
+        create_usdz_package(&stage, &root, &output, None)?;
+        let (names, _) = entries(&output);
+        for number in [1001, 1002] {
+            let tile = format!("body.{number} color raw.png");
+            assert!(names.iter().any(|name| name.ends_with(&tile)), "{tile} in {names:?}");
         }
         Ok(())
     }

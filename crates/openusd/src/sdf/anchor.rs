@@ -416,7 +416,7 @@ mod tests {
         );
         assert!(
             !ar::Resolver::is_uri(&ar::DefaultResolver::new(), "https://host/tex.png"),
-            "the default resolver handles no URI scheme"
+            "the default resolver does not handle `https`"
         );
     }
 }

@@ -1,6 +1,7 @@
 //! Value resolution anchors and resolves `asset` / `asset[]` paths against
 //! the layer of the strongest opinion, populating `AssetPath::resolved_path`.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
@@ -2405,8 +2406,8 @@ fn insert_layer_incompatible_identifier() {
         assert!(
             matches!(
                 &error,
-                usd::StageAuthoringError::IncompatibleLayerIdentifier { identifier: found, expected }
-                    if found == identifier && expected == canonical
+                usd::StageAuthoringError::Registry(sdf::LayerError::Misnamed { identifier: found, named })
+                    if found == identifier && named == canonical
             ),
             "{identifier}: {error}"
         );
@@ -2502,12 +2503,14 @@ impl ar::Resolver for Mem {
     }
 
     /// The extension up to the query a location may carry.
-    fn extension<'a>(&self, asset_path: &'a str) -> &'a str {
+    fn extension<'a>(&self, asset_path: &'a str) -> Cow<'a, str> {
         let path = asset_path.split_once('?').map_or(asset_path, |(path, _)| path);
-        Path::new(path)
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .unwrap_or_default()
+        Cow::Borrowed(
+            Path::new(path)
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .unwrap_or_default(),
+        )
     }
 
     fn modification_timestamp(&self, _asset_path: &str, _resolved_path: &ar::ResolvedPath) -> Option<SystemTime> {
@@ -2879,4 +2882,147 @@ fn uri_resolver_given_registry() {
             "{refused:?}"
         );
     }
+}
+
+/// The `file` URI of the absolute host path `path`, spelled with `/`, a root
+/// before a drive letter, and each byte outside the unreserved characters of
+/// a segment escaped.
+fn file_uri(path: &Path) -> String {
+    let path = path.to_string_lossy().replace('\\', "/");
+    let rooted = if path.starts_with('/') {
+        path
+    } else {
+        format!("/{path}")
+    };
+    let mut uri = String::from("file://");
+    for byte in rooted.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~/:".contains(&byte) {
+            uri.push(char::from(byte));
+        } else {
+            uri.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    uri
+}
+
+/// Writes `child.usda`, whose `/P` holds `/P/Disk`, and `root.usda`, whose
+/// `/S` references it by its `file` URI and `/T` by a relative path, under
+/// `dir`. Returns their paths.
+fn file_uri_scene(dir: &Path) -> io::Result<(PathBuf, PathBuf)> {
+    let child = dir.join("child.usda");
+    fs::write(&child, "#usda 1.0\ndef \"P\" {\n    def \"Disk\" {}\n}\n")?;
+    let root = dir.join("root.usda");
+    fs::write(
+        &root,
+        format!(
+            "#usda 1.0\ndef \"S\" (\n    references = @{}@</P>\n)\n{{\n}}\ndef \"T\" (\n    references = @./child.usda@</P>\n)\n{{\n}}\n",
+            file_uri(&child)
+        ),
+    )?;
+    Ok((child, root))
+}
+
+/// A stage opens at a `file` URI, and a reference spelled as one composes
+/// the same layer its path names.
+#[test]
+fn file_uri_composes() -> openusd::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (child, root) = file_uri_scene(dir.path())?;
+    let registry = sdf::LayerRegistry::default();
+    let stage = Stage::builder().registry(registry.clone()).open(&file_uri(&root))?;
+    assert!(stage.prim("/S/Disk")?.is_valid()?, "the URI reference composes");
+    assert!(
+        stage.prim("/T/Disk")?.is_valid()?,
+        "a relative path anchors beside the root"
+    );
+    let by_uri = registry.find(&file_uri(&child))?.expect("the URI names the layer");
+    let by_path = registry
+        .find(&child.to_string_lossy())?
+        .expect("the path names the layer");
+    assert_eq!(by_uri.borrow().identifier(), by_path.borrow().identifier());
+    Ok(())
+}
+
+/// A stage opens into a package whose directory name holds brackets, at the
+/// package's `file` URI and at its path: the package path ends at the `[`
+/// matching the final `]`.
+#[test]
+fn package_bracket_dir() -> openusd::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let shot = dir.path().join("shot[1]");
+    fs::create_dir(&shot)?;
+    let package = shot.join("model.usdz");
+    fs::write(
+        &package,
+        usdz(&[(
+            "root.usda",
+            b"#usda 1.0
+def \"M\" {}
+",
+        )]),
+    )?;
+    for location in [file_uri(&package), package.to_string_lossy().into_owned()] {
+        let stage = Stage::builder().open(&format!("{location}[root.usda]"))?;
+        assert!(stage.prim("/M")?.is_valid()?, "{location}");
+    }
+    Ok(())
+}
+
+/// A layer opened through a [`ar::FileResolver`] keeps its `file` URI, which
+/// a stage over the default resolver names otherwise: the stage refuses it.
+#[test]
+fn file_uri_layer_misnamed() -> openusd::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (_, root) = file_uri_scene(dir.path())?;
+    let layer = sdf::Layer::open_with(ar::FileResolver::new(ar::DefaultResolver::new()), file_uri(&root))?;
+    assert!(layer.identifier().starts_with("file:"), "{}", layer.identifier());
+    let opened = Stage::builder().open_layer(layer);
+    assert!(
+        matches!(opened, Err(openusd::Error::Layer(sdf::LayerError::Misnamed { .. }))),
+        "{:?}",
+        opened.err()
+    );
+    Ok(())
+}
+
+/// A primary resolver of an asset catalog that knows every path, serving
+/// each as a layer whose `/P` holds `Catalog`.
+struct Catalog;
+
+impl ar::Resolver for Catalog {
+    fn create_identifier(&self, asset_path: &str, _anchor: Option<&ar::ResolvedPath>) -> String {
+        asset_path.to_owned()
+    }
+
+    fn resolve(&self, asset_path: &str) -> Option<ar::ResolvedPath> {
+        Some(ar::ResolvedPath::new(asset_path))
+    }
+
+    fn resolve_for_new_asset(&self, _asset_path: &str) -> Option<ar::ResolvedPath> {
+        None
+    }
+
+    fn open_asset(&self, _resolved_path: &ar::ResolvedPath) -> io::Result<Box<dyn ar::Asset>> {
+        let layer = b"#usda 1.0\ndef \"P\" {\n    def \"Catalog\" {}\n}\n".to_vec();
+        Ok(Box::new(io::Cursor::new(layer)))
+    }
+}
+
+/// With a catalog as the primary resolver and the filesystem beside it, a
+/// `file` URI stays with the filesystem through every open: the root, a
+/// reference spelled as a URI and a relative one compose the files on disk,
+/// though the catalog would answer for each of their paths.
+#[test]
+fn file_uri_keeps_owner() -> openusd::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (_, root) = file_uri_scene(dir.path())?;
+    let stage = Stage::builder()
+        .resolver(Catalog)
+        .uri_resolver(ar::DefaultResolver::new())
+        .open(&file_uri(&root))?;
+    for prim in ["/S/Disk", "/T/Disk"] {
+        assert!(stage.prim(prim)?.is_valid()?, "{prim} composes from disk");
+    }
+    assert!(!stage.prim("/S/Catalog")?.is_valid()?, "the catalog answers for no URI");
+    Ok(())
 }

@@ -42,9 +42,11 @@ use std::io::{self, Read, Seek};
 use std::iter;
 use std::marker::PhantomData;
 use std::ops::{Deref, Range, RangeInclusive};
-use std::path::{Component, Path, PathBuf};
+use std::path::{self, Component, Path, PathBuf, Prefix};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::SystemTime;
+
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 
 use crate::tf;
 
@@ -458,8 +460,8 @@ pub trait Resolver: Send + Sync {
     /// when it has none. The path is a plain one, not package-relative (C++
     /// `ArResolver::_GetExtension`): a [`Dispatcher`] asks about the
     /// innermost packaged path of one.
-    fn extension<'a>(&self, asset_path: &'a str) -> &'a str {
-        file_extension(asset_path)
+    fn extension<'a>(&self, asset_path: &'a str) -> Cow<'a, str> {
+        Cow::Borrowed(file_extension(asset_path))
     }
 
     /// The URI schemes the resolver itself declares, lowercase and without
@@ -471,6 +473,17 @@ pub trait Resolver: Send + Sync {
     /// this to it.
     fn uri_schemes(&self) -> &[&str] {
         &[]
+    }
+
+    /// The resolver this one serves its [`uri_schemes`](Self::uri_schemes)
+    /// through when a [`Dispatcher`] holds it beside another primary
+    /// resolver, or `None` to serve them itself. A resolver that rewrites a
+    /// URI into a path of no scheme, which the dispatcher would hand to its
+    /// primary resolver, returns one whose identifiers and resolved
+    /// locations keep the scheme, as [`DefaultResolver`] returns a
+    /// [`FileResolver`].
+    fn scheme_resolver(&self) -> Option<Box<dyn Resolver>> {
+        None
     }
 
     /// Whether `asset_path` opens with one of the
@@ -701,6 +714,10 @@ impl Dispatcher {
         schemed: Vec<Box<dyn Resolver>>,
         packages: &[(&str, &'static dyn PackageResolver)],
     ) -> Result<Self, SchemeError> {
+        let schemed: Vec<Box<dyn Resolver>> = schemed
+            .into_iter()
+            .map(|resolver| resolver.scheme_resolver().unwrap_or(resolver))
+            .collect();
         let mut declared: Vec<&str> = primary.uri_schemes().to_vec();
         for resolver in &schemed {
             if resolver.uri_schemes().is_empty() {
@@ -891,7 +908,7 @@ impl Resolver for Dispatcher {
 
     /// The extension of the innermost packaged path, as the resolver the
     /// path's scheme picks reads it.
-    fn extension<'a>(&self, asset_path: &'a str) -> &'a str {
+    fn extension<'a>(&self, asset_path: &'a str) -> Cow<'a, str> {
         self.route(asset_path)
             .extension(&asset_path[innermost_span(asset_path)])
     }
@@ -903,7 +920,7 @@ impl Resolver for Dispatcher {
         packages
             .bindings
             .iter()
-            .find(|(served, _)| served.eq_ignore_ascii_case(extension))
+            .find(|(served, _)| served.eq_ignore_ascii_case(&extension))
             .map(|&(_, reader)| reader)
     }
 
@@ -1147,6 +1164,15 @@ impl CacheHandle {
 /// A file asset is read into memory unless the resolver was told to map
 /// files ([`map_files`](Self::map_files)), in which case it is served from a
 /// read-only memory mapping and a layer holds no copy of its file.
+///
+/// The resolver serves the `file` URI scheme of
+/// [RFC 8089](https://datatracker.ietf.org/doc/html/rfc8089), which the
+/// specification recommends: `file:///scene/a.usda`, `file:/scene/a.usda`
+/// and `file://localhost/scene/a.usda` name the file `/scene/a.usda`, and
+/// `file:///C:/scene/a.usda` a file on drive `C:`. A URI is identified and
+/// resolved as the file it names, so it opens the same layer as the
+/// file's path. Beside another primary resolver, it serves `file` URIs
+/// through its [`scheme_resolver`](Resolver::scheme_resolver).
 pub struct DefaultResolver {
     search_paths: Vec<PathBuf>,
     /// This resolver's [`cache_id`](Resolver::cache_id).
@@ -1248,9 +1274,26 @@ impl Resolver for DefaultResolver {
     /// The anchor is a plain path, as the trait has it: a layer inside a
     /// package is anchored through a [`Dispatcher`], which anchors at its
     /// package file.
+    ///
+    /// A `file` URI is identified as the rooted path it names would be.
+    ///
+    /// A file whose path would read as a package-relative one (`/tex/a[1]`)
+    /// is spelled as its `file` URI (`file:///tex/a%5B1%5D`) in an
+    /// identifier and in the location it resolves to.
     fn create_identifier(&self, asset_path: &str, anchor: Option<&ResolvedPath>) -> String {
         if asset_path.is_empty() {
             return String::new();
+        }
+        let anchor = anchor.and_then(file_location);
+        let anchor = anchor.as_deref();
+        if is_file_uri(asset_path) {
+            return match file_uri_path(asset_path) {
+                Some(path) => {
+                    let identifier = self.create_identifier(&path.to_string_lossy(), anchor);
+                    kept_uri(Path::new(&identifier)).unwrap_or(identifier)
+                }
+                None => asset_path.to_string(),
+            };
         }
 
         let Some(path) = host_path(asset_path) else {
@@ -1287,17 +1330,13 @@ impl Resolver for DefaultResolver {
 
         // If the path is absolute, just check existence.
         if rel_path.is_absolute() {
-            return if rel_path.exists() {
-                Some(ResolvedPath::new(rel_path.canonicalize().ok()?))
-            } else {
-                None
-            };
+            return rel_path.canonicalize().ok().map(file_location_of);
         }
 
         for dir in &self.search_paths {
             let candidate = dir.join(rel_path);
             if candidate.exists() {
-                return Some(ResolvedPath::new(candidate.canonicalize().ok()?));
+                return candidate.canonicalize().ok().map(file_location_of);
             }
         }
 
@@ -1305,7 +1344,7 @@ impl Resolver for DefaultResolver {
         if let Ok(cwd) = env::current_dir() {
             let candidate = cwd.join(rel_path);
             if candidate.exists() {
-                return Some(ResolvedPath::new(candidate.canonicalize().ok()?));
+                return candidate.canonicalize().ok().map(file_location_of);
             }
         }
 
@@ -1319,12 +1358,16 @@ impl Resolver for DefaultResolver {
 
         let path = host_path(asset_path)?;
 
-        if path.is_absolute() {
-            return Some(ResolvedPath::new(path.into_owned()));
+        let path = if path.is_absolute() {
+            path.into_owned()
+        } else {
+            // Resolve relative to the current working directory.
+            env::current_dir().ok()?.join(path)
+        };
+        if is_file_uri(asset_path) {
+            return Some(file_location_of(path));
         }
-
-        // Resolve relative to the current working directory.
-        env::current_dir().ok().map(|cwd| ResolvedPath::new(cwd.join(path)))
+        Some(ResolvedPath::new(path))
     }
 
     /// Whether `asset_path` is a search path, the one form whose identifier
@@ -1332,16 +1375,48 @@ impl Resolver for DefaultResolver {
     /// the layer that authors it (C++
     /// `ArDefaultResolver::_IsContextDependentPath`).
     fn is_context_dependent_path(&self, asset_path: &str) -> bool {
-        is_search_path(asset_path)
+        !is_file_uri(asset_path) && is_search_path(asset_path)
     }
 
     /// A relative `asset_path` in its normalized spelling (`\` read as a
     /// separator, `.` segments and repeated separators dropped). So
     /// `sub\layer.usda`, `./sub/layer.usda` and `sub/layer.usda` all name
     /// the in-memory layer `sub/layer.usda`. An absolute path is returned
-    /// unchanged.
+    /// unchanged, and a `file` URI is the path it names.
     fn in_memory_identifier<'a>(&self, asset_path: &'a str) -> Cow<'a, str> {
+        if is_file_uri(asset_path) {
+            let Some(path) = file_uri_path(asset_path) else {
+                return Cow::Borrowed(asset_path);
+            };
+            let absolute = path::absolute(&path).map(|path| lexically_normalize(&path));
+            let kept = absolute.ok().and_then(|absolute| kept_uri(&absolute));
+            return Cow::Owned(kept.unwrap_or_else(|| path.to_string_lossy().into_owned()));
+        }
         normalize_if_relative(asset_path)
+    }
+
+    /// The extension of a `file` URI is read from the file name it names.
+    fn extension<'a>(&self, asset_path: &'a str) -> Cow<'a, str> {
+        if is_file_uri(asset_path) {
+            return file_uri_extension(asset_path);
+        }
+        Cow::Borrowed(file_extension(asset_path))
+    }
+
+    /// A [`FileResolver`] over a resolver of this one's search paths and
+    /// file reads, under a [`cache_id`](Resolver::cache_id) of its own.
+    fn scheme_resolver(&self) -> Option<Box<dyn Resolver>> {
+        Some(Box::new(FileResolver(Self {
+            search_paths: self.search_paths.clone(),
+            id: crate::next_id(),
+            #[cfg(feature = "mmap")]
+            map_files: self.map_files,
+        })))
+    }
+
+    /// The `file` scheme.
+    fn uri_schemes(&self) -> &[&str] {
+        &[FILE_SCHEME]
     }
 
     /// Renders the canonicalized search paths as the resolver's identity token,
@@ -1363,18 +1438,179 @@ impl Resolver for DefaultResolver {
     /// The file's modification time, as C++ `ArDefaultResolver` reads it
     /// through `ArFilesystemAsset::GetModificationTimestamp`.
     fn modification_timestamp(&self, _asset_path: &str, resolved_path: &ResolvedPath) -> Option<SystemTime> {
-        fs::metadata(&**resolved_path).and_then(|m| m.modified()).ok()
+        let path = file_location(resolved_path)?;
+        fs::metadata(&*path).and_then(|m| m.modified()).ok()
     }
 
     /// Opens the file as an asset: over a mapping of it when the resolver
     /// maps files, over the file itself otherwise. A package is opened the
     /// same way, so its entries are views of the mapping too.
     fn open_asset(&self, resolved_path: &ResolvedPath) -> io::Result<Box<dyn Asset>> {
+        let path = file_location(resolved_path).ok_or(io::ErrorKind::NotFound)?;
         #[cfg(feature = "mmap")]
         if self.map_files {
-            return open_mapped(resolved_path);
+            return open_mapped(&path);
         }
-        Ok(Box::new(fs::File::open(&**resolved_path)?))
+        Ok(Box::new(fs::File::open(&*path)?))
+    }
+}
+
+/// The resolver of `file` URIs over a [`DefaultResolver`]'s files, as a
+/// scheme resolver beside a primary resolver of other paths
+/// ([`Resolver::scheme_resolver`]). Its identifiers and the locations it
+/// resolves keep the scheme, spelled as RFC 3986 normalizes them, so the
+/// dispatcher hands each back to it: a `file` URI never reaches the primary
+/// resolver, whatever that one makes of the path. A path authored in a layer
+/// at a `file` URI is anchored in that layer's directory.
+pub struct FileResolver(DefaultResolver);
+
+impl FileResolver {
+    /// The resolver of `file` URIs naming the files `files` reads.
+    pub fn new(files: DefaultResolver) -> Self {
+        Self(files)
+    }
+}
+
+impl Resolver for FileResolver {
+    /// A `file` URI in its normalized spelling, or a path authored in a
+    /// layer at one as the URI of the file it names. A rooted path with no
+    /// drive is on the drive of the layer at `anchor`, a `file` URI or an
+    /// absolute path, else on the current one. A path relative to the layer
+    /// is in the layer's directory. A search path is too where a file is
+    /// there, else it is the file the
+    /// [`DefaultResolver`] under this one finds through its search
+    /// directories, as that resolver's look-here-first rule has it.
+    fn create_identifier(&self, asset_path: &str, anchor: Option<&ResolvedPath>) -> String {
+        let dir = anchor.and_then(|anchor| {
+            let anchor = anchor.to_string_lossy();
+            let anchor = host_path(&anchor).filter(|anchor| anchor.is_absolute())?;
+            anchor.parent().map(Path::to_path_buf)
+        });
+        let identifier = if is_file_uri(asset_path) {
+            file_uri_path(asset_path).and_then(|path| uri_identifier(path, dir.as_deref()))
+        } else {
+            dir.zip(host_path(asset_path)).and_then(|(dir, path)| {
+                let beside = dir.join(path);
+                let found = (is_search_path(asset_path) && !beside.exists())
+                    .then(|| self.0.resolve(asset_path))
+                    .flatten();
+                match found.as_ref().and_then(file_location) {
+                    Some(found) => file_uri(&found),
+                    None => uri_identifier(beside, None),
+                }
+            })
+        };
+        identifier.unwrap_or_else(|| asset_path.to_owned())
+    }
+
+    /// A search path, whose identifier follows what the filesystem holds
+    /// beside the layer and in the search directories.
+    fn is_context_dependent_path(&self, asset_path: &str) -> bool {
+        self.0.is_context_dependent_path(asset_path)
+    }
+
+    fn resolve(&self, asset_path: &str) -> Option<ResolvedPath> {
+        let path = file_uri_host_path(asset_path)?.canonicalize().ok()?;
+        file_uri(&path).map(ResolvedPath::new)
+    }
+
+    /// The URI of the file in its parent directory as the filesystem finds
+    /// that directory, so a `..` after a link climbs from the link's target.
+    fn resolve_for_new_asset(&self, asset_path: &str) -> Option<ResolvedPath> {
+        file_uri(&real_path(file_uri_host_path(asset_path)?)).map(ResolvedPath::new)
+    }
+
+    /// A `file` URI in its normalized spelling.
+    fn in_memory_identifier<'a>(&self, asset_path: &'a str) -> Cow<'a, str> {
+        file_uri_host_path(asset_path)
+            .and_then(|path| file_uri(&lexically_normalize(&path)))
+            .map_or(Cow::Borrowed(asset_path), Cow::Owned)
+    }
+
+    fn extension<'a>(&self, asset_path: &'a str) -> Cow<'a, str> {
+        self.0.extension(asset_path)
+    }
+
+    fn uri_schemes(&self) -> &[&str] {
+        &[FILE_SCHEME]
+    }
+
+    /// The identity of the [`DefaultResolver`] under it, marked as this
+    /// resolver's: it serves `file` URIs alone, and keeps their scheme.
+    fn identity(&self) -> String {
+        format!("{FILE_SCHEME}:{}", self.0.identity())
+    }
+
+    fn cache_id(&self, location: &str) -> Option<u64> {
+        self.0.cache_id(location)
+    }
+
+    /// The [`DefaultResolver`] under this one reads the file a `file` URI
+    /// names.
+    fn modification_timestamp(&self, asset_path: &str, resolved_path: &ResolvedPath) -> Option<SystemTime> {
+        self.0.modification_timestamp(asset_path, resolved_path)
+    }
+
+    fn open_asset(&self, resolved_path: &ResolvedPath) -> io::Result<Box<dyn Asset>> {
+        self.0.open_asset(resolved_path)
+    }
+}
+
+/// The file at the location `resolved_path`: the location itself, or the
+/// path a `file` URI names.
+fn file_location(resolved_path: &ResolvedPath) -> Option<Cow<'_, ResolvedPath>> {
+    let location = resolved_path.to_string_lossy();
+    if is_file_uri(&location) {
+        return file_uri_host_path(&location).map(|path| Cow::Owned(ResolvedPath::new(path)));
+    }
+    Some(Cow::Borrowed(resolved_path))
+}
+
+/// The `file` URI of the file at `path` where the path would read as a
+/// package-relative one, the spelling a [`DefaultResolver`] gives that file.
+fn kept_uri(path: &Path) -> Option<String> {
+    is_package_relative_path(&path.to_string_lossy())
+        .then(|| file_uri(path))
+        .flatten()
+}
+
+/// The location a [`DefaultResolver`] gives the file at the absolute `path`:
+/// the path, or its [`kept_uri`].
+fn file_location_of(path: PathBuf) -> ResolvedPath {
+    match kept_uri(&path) {
+        Some(uri) => ResolvedPath::new(uri),
+        None => ResolvedPath::new(path),
+    }
+}
+
+/// The identifier a [`DefaultResolver`] gives the file at `path`: the path,
+/// or its [`kept_uri`].
+fn file_identifier(path: &Path) -> String {
+    kept_uri(path).unwrap_or_else(|| path.to_string_lossy().into_owned())
+}
+
+/// The `file` URI identifying the file at `path`: its [`real_path`], in
+/// `dir` where the path is relative or rooted on no drive (so on that
+/// directory's drive), else on the current drive.
+fn uri_identifier(path: PathBuf, dir: Option<&Path>) -> Option<String> {
+    let path = match dir {
+        Some(dir) => dir.join(path),
+        None => path::absolute(path).ok()?,
+    };
+    file_uri(&real_path(path))
+}
+
+/// The absolute `path` as the filesystem finds it: the file's canonical
+/// path, else its parent's joined with its name, else `path` with its `.`
+/// segments dropped. A `..` stays until a directory the filesystem finds,
+/// so it climbs from the target of a link before it.
+fn real_path(path: PathBuf) -> PathBuf {
+    if let Ok(found) = path.canonicalize() {
+        return found;
+    }
+    match (path.parent().map(Path::canonicalize), path.file_name()) {
+        (Some(Ok(dir)), Some(name)) => dir.join(name),
+        _ => lexically_normalize(&path),
     }
 }
 
@@ -1479,8 +1715,12 @@ fn normalize_if_relative(asset_path: &str) -> Cow<'_, str> {
 /// is absolute for another platform and names no location here: `C:\tex\a.png`
 /// and `\\server\share\a.png` on Unix, which the host's [`Path`] would read as
 /// a single file name. A relative path comes back normalized
-/// ([`normalize_asset_path`]), and one the host roots keeps its spelling.
+/// ([`normalize_asset_path`]), one the host roots keeps its spelling, and a
+/// `file` URI is the path it names ([`file_uri_path`]).
 fn host_path(asset_path: &str) -> Option<Cow<'_, Path>> {
+    if is_file_uri(asset_path) {
+        return file_uri_host_path(asset_path).map(Cow::Owned);
+    }
     if is_relative_path(asset_path) {
         return Some(match normalize_asset_path(asset_path) {
             Cow::Borrowed(path) => Cow::Borrowed(Path::new(path)),
@@ -1495,6 +1735,210 @@ fn host_path(asset_path: &str) -> Option<Cow<'_, Path>> {
     .then_some(Cow::Borrowed(path))
 }
 
+/// The URI scheme of files
+/// ([RFC 8089](https://datatracker.ietf.org/doc/html/rfc8089)).
+const FILE_SCHEME: &str = "file";
+
+/// Whether `asset_path` is a `file` URI.
+fn is_file_uri(asset_path: &str) -> bool {
+    uri_scheme(asset_path).is_some_and(|scheme| scheme.eq_ignore_ascii_case(FILE_SCHEME))
+}
+
+/// The characters a path segment of a `file` URI spells as they are: the
+/// unreserved ones, the sub-delimiters, `:` and `@` (RFC 3986 `pchar`).
+const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~')
+    .remove(b'!')
+    .remove(b'$')
+    .remove(b'&')
+    .remove(b'\'')
+    .remove(b'(')
+    .remove(b')')
+    .remove(b'*')
+    .remove(b'+')
+    .remove(b',')
+    .remove(b';')
+    .remove(b'=')
+    .remove(b':')
+    .remove(b'@');
+
+/// Appends `segment` to `uri`, each character escaped where [`SEGMENT`] does
+/// not spell it, but for a UDIM pattern (`<UDIM>`), which stays one.
+fn push_segment(uri: &mut String, segment: &str) {
+    for (index, part) in segment.split(UDIM_PATTERN).enumerate() {
+        if index > 0 {
+            uri.push_str(UDIM_PATTERN);
+        }
+        uri.extend(utf8_percent_encode(part, SEGMENT));
+    }
+}
+
+/// The path on this host the `file` URI `uri` names, or `None` for one that
+/// names no location here or is no `file` URI. The authority is empty or
+/// `localhost` for a local file, and any other host names a UNC share on
+/// Windows
+/// (`file://server/share/a.usda` is `\\server\share\a.usda`). A drive letter
+/// may follow the root or stand in its place (`file:///C:/a.usda`,
+/// `file:C:/a.usda`), and names no location off Windows. A query or fragment
+/// is dropped. The authority and each segment are decoded on their own
+/// ([`decode_segment`]), so an escaped separator never splits a segment.
+fn file_uri_path(uri: &str) -> Option<PathBuf> {
+    if !is_file_uri(uri) {
+        return None;
+    }
+    let rest = without_query(&uri[FILE_SCHEME.len() + 1..]);
+    let (host, path) = match rest.strip_prefix("//") {
+        Some(authority) if is_drive(authority) => ("", authority),
+        Some(authority) => authority.split_at(authority.find('/').unwrap_or(authority.len())),
+        None => ("", rest),
+    };
+    let host = decode_segment(host)?;
+    let path = decode_path(path)?;
+    if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
+        if !cfg!(windows) || path.is_empty() {
+            return None;
+        }
+        return rooted(PathBuf::from(format!(r"\\{host}{}", path.replace('/', "\\"))));
+    }
+    let unrooted = path.strip_prefix('/').unwrap_or(&path);
+    if is_drive(unrooted) {
+        let tail = Some(&unrooted[2..]).filter(|tail| !tail.is_empty()).unwrap_or("/");
+        return cfg!(windows)
+            .then(|| PathBuf::from(format!("{}:{tail}", &unrooted[..1])))
+            .and_then(rooted);
+    }
+    path.starts_with('/').then(|| PathBuf::from(path)).and_then(rooted)
+}
+
+/// `path` where it opens with the root, a drive, or a share with a server
+/// and a name. A path opening with a device or verbatim prefix, as
+/// `\\.\` and `\\?\` do on Windows, names no file a `file` URI can name.
+fn rooted(path: PathBuf) -> Option<PathBuf> {
+    let rooted = match path.components().next() {
+        Some(Component::RootDir) => true,
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::Disk(_) => true,
+            Prefix::UNC(server, name) => !server.is_empty() && !name.is_empty(),
+            _ => false,
+        },
+        _ => false,
+    };
+    rooted.then_some(path)
+}
+
+/// Whether the path of a `file` URI opens with a drive letter, `C:` or the
+/// legacy `C|`, followed by its root or nothing (RFC 8089 Appendix E.2).
+/// The non-standard `file://C:/a.usda` puts it where the authority would be.
+fn is_drive(path: &str) -> bool {
+    matches!(path.as_bytes(), [letter, b':' | b'|', rest @ ..]
+        if letter.is_ascii_alphabetic() && rest.first().is_none_or(|&byte| byte == b'/'))
+}
+
+/// The absolute path the `file` URI `uri` names ([`file_uri_path`]). A path
+/// with a root but no drive is on the current drive on Windows.
+fn file_uri_host_path(uri: &str) -> Option<PathBuf> {
+    let path = file_uri_path(uri)?;
+    if path.is_absolute() {
+        return Some(path);
+    }
+    path::absolute(path).ok()
+}
+
+/// The `file` URI of the absolute `path`, each segment escaped where
+/// [`SEGMENT`] does not spell it ([`push_segment`]) and `.` segments
+/// dropped, or `None` for a path that is relative, names a device, or is not
+/// UTF-8. A `..` segment stays, as the filesystem reads it.
+pub(crate) fn file_uri(path: &Path) -> Option<String> {
+    let mut uri = String::from("file://");
+    let mut segments: Vec<&str> = Vec::new();
+    let mut rooted = false;
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => match prefix.kind() {
+                Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+                    uri.push('/');
+                    uri.push(char::from(letter).to_ascii_uppercase());
+                    uri.push(':');
+                }
+                Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
+                    push_segment(&mut uri, server.to_str()?);
+                    uri.push('/');
+                    push_segment(&mut uri, share.to_str()?);
+                }
+                _ => return None,
+            },
+            Component::RootDir => rooted = true,
+            Component::Normal(name) => segments.push(name.to_str()?),
+            Component::CurDir => {}
+            Component::ParentDir => segments.push(".."),
+        }
+    }
+    if !rooted {
+        return None;
+    }
+    if segments.is_empty() {
+        uri.push('/');
+    }
+    for segment in segments {
+        uri.push('/');
+        push_segment(&mut uri, segment);
+    }
+    Some(uri)
+}
+
+/// The file name `name`, cut from the plain location `location`, as the file
+/// is named: its percent escapes decoded where the location is a `file` URI.
+pub(crate) fn file_name_of<'a>(location: &str, name: &'a str) -> Cow<'a, str> {
+    if !is_file_uri(location) || is_package_relative_path(location) {
+        return Cow::Borrowed(name);
+    }
+    decode_path(name).map_or(Cow::Borrowed(name), Cow::Owned)
+}
+
+/// The `/`-separated `path` of a `file` URI with each segment decoded on its
+/// own ([`decode_segment`]), or `None` where one names no file name.
+fn decode_path(path: &str) -> Option<String> {
+    let segments: Vec<Cow<'_, str>> = path.split('/').map(decode_segment).collect::<Option<_>>()?;
+    Some(segments.join("/"))
+}
+
+/// The extension of the file the `file` URI `uri` names, read from its
+/// decoded name, so `look%2Eusda` and `look.us%64a` are both `usda`.
+fn file_uri_extension(uri: &str) -> Cow<'_, str> {
+    let path = without_query(uri);
+    let name = &path[path.rfind('/').map_or(0, |slash| slash + 1)..];
+    if !name.contains('%') {
+        return Cow::Borrowed(file_extension(name));
+    }
+    decode_segment(name).map_or(Cow::Borrowed(""), |name| Cow::Owned(file_extension(&name).to_owned()))
+}
+
+/// `uri` up to its query or fragment.
+fn without_query(uri: &str) -> &str {
+    uri.find(['?', '#']).map_or(uri, |end| &uri[..end])
+}
+
+/// The segment of a `file` URI with its percent escapes decoded, or `None`
+/// for a malformed escape, bytes that are not UTF-8, or a segment that
+/// decodes to a separator or a NUL and so names no single file name.
+fn decode_segment(segment: &str) -> Option<Cow<'_, str>> {
+    let escapes_whole = segment.split('%').skip(1).all(|after| {
+        after
+            .as_bytes()
+            .get(..2)
+            .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+    });
+    if !escapes_whole {
+        return None;
+    }
+    let decoded = percent_decode_str(segment).decode_utf8().ok()?;
+    let separator = |c: char| c == '/' || c == '\0' || (cfg!(windows) && c == '\\');
+    (!decoded.contains(separator)).then_some(decoded)
+}
+
 /// The identifier of the relative `path` (the host spelling of `asset_path`)
 /// anchored in `dir`, under the look-here-first rule: a search path keeps its
 /// bare spelling unless the asset exists in `dir`. Resolving the bare
@@ -1503,7 +1947,7 @@ fn anchor_in(dir: &Path, path: &Path, asset_path: &str) -> String {
     let anchored = dir.join(path);
     if is_search_path(asset_path) {
         return match anchored.canonicalize() {
-            Ok(found) => found.to_string_lossy().into_owned(),
+            Ok(found) => file_identifier(&found),
             Err(_) => path.to_string_lossy().into_owned(),
         };
     }
@@ -1512,7 +1956,8 @@ fn anchor_in(dir: &Path, path: &Path, asset_path: &str) -> String {
 
 /// Renders `path` as a stable layer identifier: its filesystem-canonical
 /// spelling when it resolves (collapsing equivalent spellings and following
-/// symlinks), else the [`lexically_normalize`]d path.
+/// symlinks) as a [`file_identifier`], else the [`lexically_normalize`]d
+/// path.
 ///
 /// `.` components are dropped either way, matching C++
 /// [`ArResolver::CreateIdentifier`], which normalizes via `TfNormPath` without
@@ -1522,10 +1967,10 @@ fn anchor_in(dir: &Path, path: &Path, asset_path: &str) -> String {
 ///
 /// [`ArResolver::CreateIdentifier`]: https://openusd.org/release/api/class_ar_resolver.html
 fn canonical_identifier(path: PathBuf) -> String {
-    path.canonicalize()
-        .unwrap_or_else(|_| lexically_normalize(&path))
-        .to_string_lossy()
-        .into_owned()
+    match path.canonicalize() {
+        Ok(found) => file_identifier(&found),
+        Err(_) => lexically_normalize(&path).to_string_lossy().into_owned(),
+    }
 }
 
 /// Canonicalizes a search-path spelling for [`DefaultResolver`].
@@ -1619,12 +2064,39 @@ impl UdimPath {
     /// pattern put back where its number is, inside the packaged part where
     /// a plain path resolved into a package (C++ `ResolveUdimPath`). Each
     /// tile is probed as [`resolve_tiles`](Self::resolve_tiles) probes it,
-    /// through `anchored` where one is given. `None` where no tile resolves,
-    /// or where the first tile's resolved path does not end with the suffix.
+    /// through `anchored` where one is given. The resolved path is matched
+    /// against the path as its identifier spells it, else as authored. `None`
+    /// where no tile resolves, or where the first tile's resolved path ends
+    /// with neither suffix.
     pub fn resolve(&self, resolver: &dyn Resolver, anchored: Option<&dyn Fn(&str) -> String>) -> Option<String> {
         let _scope = CacheScope::begin();
         let first = self.tiles(resolver, anchored).next()?;
-        self.with_pattern(first.path.to_str()?)
+        self.identified_pattern(&self.identified(resolver, anchored), first.path.to_str()?)
+    }
+
+    /// The path as its identifier spells it, through `anchored` where one is
+    /// given, with the pattern in place: the spelling an identified or
+    /// resolved tile path ends with, where a resolver normalizes it (a
+    /// `file` URI's escapes). The path itself where the identifier has no
+    /// pattern.
+    pub(crate) fn identified(&self, resolver: &dyn Resolver, anchored: Option<&dyn Fn(&str) -> String>) -> Self {
+        let pattern = format!("{}{UDIM_PATTERN}{}", self.prefix, self.suffix);
+        let identifier = match anchored {
+            Some(anchored) => anchored(&pattern),
+            None => resolver.create_identifier(&pattern, None),
+        };
+        Self::parse(&identifier).unwrap_or_else(|| self.clone())
+    }
+
+    /// [`with_pattern`](Self::with_pattern) through the path as `identified`
+    /// spells it ([`identified`](Self::identified)), else as authored: a
+    /// resolver may spell an identified or resolved tile path either way (a
+    /// `file` URI with its escapes normalized, a location with no query the
+    /// identifier carries).
+    pub(crate) fn identified_pattern(&self, identified: &Self, tile_path: &str) -> Option<String> {
+        identified
+            .with_pattern(tile_path)
+            .or_else(|| self.with_pattern(tile_path))
     }
 
     /// `tile_path`, the path of one tile, with the pattern put back where
@@ -1687,6 +2159,16 @@ impl UdimPath {
 /// that a `[` matches (C++ `ArIsPackageRelativePath`).
 pub fn is_package_relative_path(path: &str) -> bool {
     outermost_brackets(path).is_some()
+}
+
+/// Whether `path` reads back as itself as the packaged path of a package:
+/// it is not package-relative, and a package path around it splits back
+/// into that package and `path`. `a[1]`, `a[.png` and `a].png` are not.
+pub(crate) fn is_entry_path(path: &str) -> bool {
+    const PACKAGE: &str = "p.usdz";
+    !is_package_relative_path(path)
+        && split_package_relative_path_outer(&join_package_relative_path(PACKAGE, path))
+            .is_some_and(|(package, packaged)| package == PACKAGE && packaged == path)
 }
 
 /// The byte offsets of the `[` and `]` around the outermost packaged path of
@@ -1892,6 +2374,8 @@ pub(crate) mod tests {
     use super::*;
     use crate::sdf::layer_registry::tests::dispatcher;
     use crate::usdz;
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
     use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
     /// A resolver under which every asset path resolves to itself and opens
@@ -2031,6 +2515,10 @@ pub(crate) mod tests {
         let path = "a.usdz[tile[0].png]";
         assert_eq!(&path[innermost_span(path)], "tile[0].png");
         assert!(!is_package_relative_path("x[y]]"), "the final `]` has no `[`");
+        assert!(is_entry_path("tex[0].png") && is_entry_path("a.png"));
+        for name in ["a[1]", "a[.png", "a].png", "a]b[.png"] {
+            assert!(!is_entry_path(name), "{name}");
+        }
         let unmatched = "x[y.usdz]]";
         assert_eq!(
             &unmatched[innermost_span(unmatched)],
@@ -3137,8 +3625,43 @@ pub(crate) mod tests {
         );
         assert_eq!(fixture.resolved("./missing.<UDIM>.exr"), None);
     }
-    /// A plain path whose tiles resolve into a nested package keeps the
-    /// pattern inside the innermost one.
+
+    /// A resolver whose identifiers carry a revision query that the
+    /// locations they resolve to do not, and under which tile 1001 alone
+    /// exists.
+    struct Revised;
+
+    impl Resolver for Revised {
+        fn create_identifier(&self, asset_path: &str, _anchor: Option<&ResolvedPath>) -> String {
+            format!("{asset_path}?rev=7")
+        }
+
+        fn resolve(&self, asset_path: &str) -> Option<ResolvedPath> {
+            let path = asset_path.strip_suffix("?rev=7").unwrap_or(asset_path);
+            path.contains("1001").then(|| ResolvedPath::new(path))
+        }
+
+        fn resolve_for_new_asset(&self, _asset_path: &str) -> Option<ResolvedPath> {
+            None
+        }
+
+        fn open_asset(&self, _resolved_path: &ResolvedPath) -> io::Result<Box<dyn Asset>> {
+            Err(io::ErrorKind::NotFound.into())
+        }
+    }
+
+    /// A UDIM path resolves where its resolved tile ends with the suffix as
+    /// authored, though the identifier spells it with a query.
+    #[test]
+    fn udim_query_identifier() {
+        let udim = UdimPath::parse("tex/a.<UDIM>.png").unwrap();
+        let anchored: &dyn Fn(&str) -> String = &|path| Revised.create_identifier(path, None);
+        assert_eq!(
+            udim.resolve(&Revised, Some(anchored)).as_deref(),
+            Some("tex/a.<UDIM>.png")
+        );
+    }
+
     /// A set authored as a path into a package, resolved inside another,
     /// takes the pattern back at the depth it was authored at.
     #[test]
@@ -3155,6 +3678,8 @@ pub(crate) mod tests {
         assert_eq!(udim.with_pattern("o.usdz[p.usdz[t.png]]"), None);
     }
 
+    /// A plain path whose tiles resolve into a nested package keeps the
+    /// pattern inside the innermost one.
     #[test]
     fn udim_nested_package() {
         struct Nested;
@@ -3184,5 +3709,384 @@ pub(crate) mod tests {
             udim.resolve(&Nested, None).as_deref(),
             Some("outer.usdz[inner.usdz[t.<UDIM>.exr]]")
         );
+    }
+
+    /// The `file` URI of the existing `path`.
+    fn uri_of(path: &Path) -> String {
+        file_uri(&path.canonicalize().unwrap()).expect("the path has a URI")
+    }
+
+    /// A `file` URI names the file it spells, in each of its forms: it
+    /// resolves there, is identified as the file's path whatever the anchor,
+    /// and is a URI, not a search path.
+    #[test]
+    fn file_uri_forms() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a b.usda");
+        fs::write(&path, "#usda 1.0\n").unwrap();
+        let resolver = DefaultResolver::new();
+        let plain = resolver.resolve(&path.to_string_lossy()).expect("the file resolves");
+        let uri = uri_of(&path);
+        let rooted = uri.strip_prefix("file://").unwrap();
+        let forms = [
+            uri.clone(),
+            format!("FILE://{rooted}"),
+            format!("file:{rooted}"),
+            format!("file://localhost{rooted}"),
+            format!("{uri}?query#fragment"),
+            uri.replace("%20", " "),
+        ];
+        let anchor = ResolvedPath::new(dir.path().join("elsewhere/layer.usda"));
+        for form in &forms {
+            assert_eq!(resolver.resolve(form).as_ref(), Some(&plain), "{form}");
+            assert_eq!(
+                resolver.create_identifier(form, Some(&anchor)),
+                resolver.create_identifier(&path.to_string_lossy(), None),
+                "{form}"
+            );
+            assert!(resolver.is_uri(form), "{form}");
+            assert!(!resolver.is_context_dependent_path(form), "{form}");
+        }
+        for form in [&uri, &forms[4]] {
+            assert_eq!(resolver.extension(form), "usda", "{form}");
+        }
+    }
+
+    /// A `file` URI with no drive is identified as its rooted path, whether
+    /// or not the file exists: on Windows, on the anchor's drive.
+    #[test]
+    fn file_uri_rooted() {
+        let resolver = DefaultResolver::new();
+        let dir = tempfile::tempdir().unwrap();
+        let anchor = ResolvedPath::new(dir.path().join("layer.usda"));
+        assert_eq!(
+            resolver.create_identifier("file:///scene/missing.usda", Some(&anchor)),
+            resolver.create_identifier("/scene/missing.usda", Some(&anchor))
+        );
+        assert!(!resolver.is_context_dependent_path("file:///scene/missing.usda"));
+        assert_eq!(
+            resolver.in_memory_identifier("file:///scene/a%20b.usda"),
+            "/scene/a b.usda"
+        );
+    }
+
+    /// Each segment of a `file` URI is decoded on its own, the authority too:
+    /// an escaped separator names no file, and an escaped letter is the
+    /// letter. The extension is read from the decoded name.
+    #[test]
+    fn file_uri_escapes() {
+        assert_eq!(file_uri_path("file:///assets/a%2Fb.usda"), None);
+        assert_eq!(file_uri_path("file:///assets/a%00b.usda"), None);
+        assert_eq!(file_uri_path("file:///assets/a%5Cb.usda").is_none(), cfg!(windows));
+        assert_eq!(
+            file_uri_path("file://%6Cocalhost/assets/a.usda"),
+            file_uri_path("file:///assets/a.usda")
+        );
+        assert_eq!(file_uri_path("file://./share/a.usda"), None, "a device, not a share");
+        assert_eq!(
+            file_uri_path("file:////./share/a.usda").is_none(),
+            cfg!(windows),
+            "a device"
+        );
+        assert!(
+            file_uri_path("file:////server/share/a.usda").is_some(),
+            "a share, as RFC 8089 Appendix E.3.2 spells one"
+        );
+        assert_eq!(
+            file_uri_path("file://%3F/C:/a.usda"),
+            None,
+            "a verbatim path, not a share"
+        );
+        assert_eq!(
+            file_uri_path("file://C:/scene/a.usda"),
+            cfg!(windows).then(|| PathBuf::from("C:/scene/a.usda"))
+        );
+        assert_eq!(file_name_of("file:///tex/a%20b.png", "a%20b.png"), "a b.png");
+        assert_eq!(file_name_of("file:///p.usdz[a%20b.png]", "a%20b.png"), "a%20b.png");
+        assert_eq!(file_name_of("/tex/a%20b.png", "a%20b.png"), "a%20b.png");
+        assert_eq!(
+            FileResolver::new(DefaultResolver::new()).extension("look%2Eusda"),
+            "",
+            "an entry name is no URI"
+        );
+        let resolver = DefaultResolver::new();
+        for uri in ["file:///assets/look%2Eusda", "file:///assets/look.us%64a?v=1"] {
+            assert_eq!(resolver.extension(uri), "usda", "{uri}");
+            assert_eq!(
+                FileResolver::new(DefaultResolver::new()).extension(uri),
+                "usda",
+                "{uri}"
+            );
+        }
+    }
+
+    /// A [`FileResolver`] keeps the scheme on what it identifies and
+    /// resolves, spelled as RFC 3986 normalizes it, anchors a path authored
+    /// in a layer at a `file` URI beside it, and opens the file the URI
+    /// names.
+    #[test]
+    fn file_resolver_keeps_scheme() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("sub dir")).unwrap();
+        let path = dir.path().join("sub dir/a b.usda");
+        fs::write(&path, "#usda 1.0\n").unwrap();
+        fs::write(dir.path().join("sub dir/c.usda"), "#usda 1.0\n").unwrap();
+        let files = FileResolver::new(DefaultResolver::new());
+        let uri = uri_of(&path);
+        assert!(
+            uri.starts_with("file:///") && uri.ends_with("/sub%20dir/a%20b.usda"),
+            "{uri}"
+        );
+        let spelled = uri.replace("%20b", " %62");
+        assert_eq!(files.create_identifier(&spelled, None), uri);
+        let resolved = files.resolve(&uri).expect("the URI resolves");
+        assert_eq!(resolved.to_string_lossy(), uri);
+        assert_eq!(files.open_asset(&resolved).unwrap().read_all().unwrap(), b"#usda 1.0\n");
+        assert!(files.modification_timestamp(&uri, &resolved).is_some());
+        assert_eq!(
+            files.create_identifier("./c.usda", Some(&resolved)),
+            uri_of(&dir.path().join("sub dir/c.usda"))
+        );
+        let missing = files.create_identifier("../missing.usda", Some(&resolved));
+        let parent = file_uri(&dir.path().canonicalize().unwrap().join("missing.usda")).unwrap();
+        assert_eq!(missing, parent, "a `..` path to no file keeps the scheme");
+        let new = files
+            .resolve_for_new_asset(&uri.replace("a%20b", "new"))
+            .expect("a new asset has a location");
+        assert!(new.to_string_lossy().starts_with("file:///"), "{new:?}");
+        assert_eq!(files.in_memory_identifier(&spelled), uri);
+        assert!(files.is_uri(&uri) && !files.is_context_dependent_path(&uri));
+        let other = uri.replacen("file", "catalog", 1);
+        assert!(files.resolve(&other).is_none(), "another scheme names no file");
+        assert_eq!(files.create_identifier(&other, None), other);
+    }
+
+    /// A `file` URI naming a file whose name would read as a package-relative
+    /// path keeps its URI through the default resolver, which resolves and
+    /// opens the file it names.
+    #[test]
+    fn file_uri_bracket_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a[1]");
+        fs::write(&path, b"tile").unwrap();
+        let resolver = dispatcher();
+        let uri = uri_of(&path);
+        assert!(uri.ends_with("/a%5B1%5D"), "{uri}");
+        assert_eq!(resolver.create_identifier(&uri, None), uri);
+        assert_eq!(resolver.in_memory_identifier(&uri), uri);
+        let resolved = resolver.resolve(&uri).expect("the file resolves");
+        assert_eq!(resolved.to_string_lossy(), uri);
+        assert_eq!(resolver.open_asset(&resolved).unwrap().read_all().unwrap(), b"tile");
+        assert!(resolver.modification_timestamp(&uri, &resolved).is_some());
+        let packaged = dir.path().join("pkg.usdz[a.usda]");
+        let plain = DefaultResolver::new();
+        assert_eq!(
+            plain.create_identifier(&packaged.to_string_lossy(), None),
+            packaged.to_string_lossy()
+        );
+        assert_eq!(
+            plain.resolve_for_new_asset(&packaged.to_string_lossy()).unwrap(),
+            ResolvedPath::new(&packaged)
+        );
+    }
+
+    /// A `file` URI escapes `<` and `>` but in a UDIM pattern, and keeps a
+    /// `..` segment, which the filesystem reads past a link.
+    #[test]
+    fn file_uri_spelling() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let uri = file_uri(&base.join("look<final>.<UDIM>.usda")).unwrap();
+        assert!(uri.ends_with("/look%3Cfinal%3E.<UDIM>.usda"), "{uri}");
+        let uri = file_uri(&dir.path().join("x").join("..").join("y.usda")).unwrap();
+        assert!(uri.ends_with("/x/../y.usda"), "{uri}");
+        assert_ne!(
+            FileResolver::new(DefaultResolver::new()).identity(),
+            DefaultResolver::new().identity()
+        );
+    }
+
+    /// A new asset at a `file` URI whose `..` follows a link is placed where
+    /// the filesystem climbs to, from the link's target.
+    #[cfg(unix)]
+    #[test]
+    fn file_uri_new_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        fs::create_dir_all(base.join("library/sub")).unwrap();
+        fs::create_dir(base.join("work")).unwrap();
+        symlink(base.join("library/sub"), base.join("work/link")).unwrap();
+        let files = FileResolver::new(DefaultResolver::new());
+        let uri = format!("{}/../new.usda", file_uri(&base.join("work/link")).unwrap());
+        let new = files.resolve_for_new_asset(&uri).expect("a new asset has a location");
+        assert_eq!(new.to_string_lossy(), file_uri(&base.join("library/new.usda")).unwrap());
+    }
+
+    /// A [`FileResolver`] identifies a search path authored in a layer at a
+    /// `file` URI as the file beside the layer, else the one its search
+    /// directories hold, and a file-relative path beside the layer alone.
+    #[test]
+    fn file_uri_search_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        for sub in ["shot", "lib"] {
+            fs::create_dir(dir.path().join(sub)).unwrap();
+        }
+        fs::write(
+            dir.path().join("shot/root.usda"),
+            "#usda 1.0
+",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("lib/look.usda"),
+            "#usda 1.0
+",
+        )
+        .unwrap();
+        let files = FileResolver::new(DefaultResolver::with_search_paths([dir.path().join("lib")]));
+        let root = files.resolve(&uri_of(&dir.path().join("shot/root.usda"))).unwrap();
+        assert_eq!(
+            files.create_identifier("look.usda", Some(&root)),
+            uri_of(&dir.path().join("lib/look.usda"))
+        );
+        let shot = dir.path().join("shot").canonicalize().unwrap();
+        assert_eq!(
+            files.create_identifier("./look.usda", Some(&root)),
+            file_uri(&shot.join("look.usda")).unwrap()
+        );
+        fs::write(
+            shot.join("look.usda"),
+            "#usda 1.0
+",
+        )
+        .unwrap();
+        assert_eq!(
+            files.create_identifier("look.usda", Some(&root)),
+            uri_of(&shot.join("look.usda"))
+        );
+    }
+
+    /// A `file` URI rooted on no drive is on the drive of the layer that
+    /// authors it, whatever the current drive.
+    #[test]
+    fn file_uri_anchor_drive() {
+        let current = env::current_dir().unwrap();
+        let other = if current.to_string_lossy().starts_with(['Z', 'z']) {
+            "Y:"
+        } else {
+            "Z:"
+        };
+        let root = if cfg!(windows) {
+            format!("/{other}")
+        } else {
+            String::new()
+        };
+        let anchor = ResolvedPath::new(format!("file://{root}/shots/root.usda"));
+        let files = FileResolver::new(DefaultResolver::new());
+        assert_eq!(
+            files.create_identifier("file:///scene/a.usda", Some(&anchor)),
+            format!("file://{root}/scene/a.usda")
+        );
+        let native = ResolvedPath::new(format!("{}/shots/root.usda", &root[root.len().min(1)..]));
+        assert_eq!(
+            files.create_identifier("file:///scene/a.usda", Some(&native)),
+            format!("file://{root}/scene/a.usda"),
+            "a native anchor gives its drive too"
+        );
+    }
+
+    /// A [`FileResolver`] identifies a search path found through its search
+    /// directories as the file found, where that file's path would read as a
+    /// package-relative one too.
+    #[test]
+    fn file_uri_search_bracket() {
+        let search = tempfile::tempdir().unwrap();
+        let shot = tempfile::tempdir().unwrap();
+        fs::write(search.path().join("a[1]"), b"tile").unwrap();
+        let files = FileResolver::new(DefaultResolver::with_search_paths([search.path()]));
+        let anchor = ResolvedPath::new(format!("{}/root.usda", uri_of(shot.path())));
+        let identifier = files.create_identifier("a[1]", Some(&anchor));
+        assert_eq!(identifier, uri_of(&search.path().join("a[1]")));
+        assert!(files.resolve(&identifier).is_some());
+        assert!(files.is_context_dependent_path("a[1]"));
+    }
+
+    /// A file a link names keeps its `file` URI where the link's target
+    /// would read as a package-relative path, so its identifier resolves.
+    #[cfg(unix)]
+    #[test]
+    fn file_uri_link_bracket() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        fs::write(base.join("texture[1]"), b"tile").unwrap();
+        symlink(base.join("texture[1]"), base.join("friendly")).unwrap();
+        let resolver = dispatcher();
+        for path in [
+            uri_of(&base.join("friendly")),
+            base.join("friendly").to_string_lossy().into_owned(),
+        ] {
+            let identifier = resolver.create_identifier(&path, None);
+            assert_eq!(identifier, uri_of(&base.join("texture[1]")), "{path}");
+            let resolved = resolver.resolve(&identifier).expect("the identifier resolves");
+            assert_eq!(resolver.open_asset(&resolved).unwrap().read_all().unwrap(), b"tile");
+        }
+    }
+
+    /// A [`DefaultResolver`] beside another primary resolver serves `file`
+    /// URIs as a [`FileResolver`], so the dispatcher hands what it resolves
+    /// back to it.
+    #[test]
+    fn file_uri_beside_primary() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.usda");
+        fs::write(&path, "#usda 1.0\n").unwrap();
+        let dispatcher = Dispatcher::new(
+            Box::new(DefaultResolver::with_search_paths([dir.path()])),
+            vec![Box::new(DefaultResolver::new())],
+            &[],
+        );
+        assert!(dispatcher.is_err(), "the primary serves `file` already");
+        let files = DefaultResolver::new();
+        let scheme = files.scheme_resolver().expect("the files serve `file` URIs");
+        assert_ne!(scheme.cache_id("a.usda"), files.cache_id("a.usda"));
+        let dispatcher = Dispatcher::new(Box::new(Uncached), vec![Box::new(DefaultResolver::new())], &[]).unwrap();
+        let uri = uri_of(&path);
+        let resolved = dispatcher.resolve(&uri).expect("the URI resolves");
+        assert_eq!(resolved.to_string_lossy(), uri);
+        assert_eq!(
+            dispatcher.open_asset(&resolved).unwrap().read_all().unwrap(),
+            b"#usda 1.0\n"
+        );
+    }
+
+    /// A `file` URI that names no file here resolves to nothing: one with a
+    /// relative path, a malformed escape, or, off Windows, a remote host or
+    /// a drive letter.
+    #[test]
+    fn file_uri_elsewhere() {
+        let resolver = DefaultResolver::new();
+        for uri in [
+            "file:a.usda",
+            "file:///a%2.usda",
+            "file:///a%zz.usda",
+            "file:///%FF.usda",
+        ] {
+            assert!(resolver.resolve(uri).is_none(), "{uri}");
+            assert!(file_uri_path(uri).is_none(), "{uri}");
+        }
+        let remote = file_uri_path("file://server/share/a%20b.usda");
+        let drive = file_uri_path("file:///C:/scene/a.usda");
+        if cfg!(windows) {
+            assert_eq!(remote, Some(PathBuf::from(r"\\server\share\a b.usda")));
+            assert_eq!(drive, Some(PathBuf::from("C:/scene/a.usda")));
+            assert_eq!(file_uri_path("file:C|/a.usda"), Some(PathBuf::from("C:/a.usda")));
+        } else {
+            assert_eq!(remote, None);
+            assert_eq!(drive, None);
+            assert_eq!(
+                file_uri_path("file:///scene/a.usda"),
+                Some(PathBuf::from("/scene/a.usda"))
+            );
+        }
     }
 }

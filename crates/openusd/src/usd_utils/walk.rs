@@ -121,7 +121,7 @@ impl AssetKinds<'_> {
         if self.resolver.package(path).is_some() {
             return AssetKind::Package;
         }
-        match sdf::layer_registry::by_extension(self.formats, self.resolver.extension(path)) {
+        match sdf::layer_registry::by_extension(self.formats, &self.resolver.extension(path)) {
             Some(_) => AssetKind::Layer,
             None if arc => AssetKind::Layer,
             None => AssetKind::Asset,

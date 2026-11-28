@@ -478,8 +478,9 @@ impl<'a> Discoverer<'a> {
                 let first = udim
                     .tiles(registry.resolver(), anchor.as_ref().map(|_| anchored))
                     .next()?;
-                let identifier = udim.with_pattern(&anchored(&udim.tile(first.number)))?;
-                let resolved = udim.with_pattern(first.path.to_str()?)?;
+                let named = udim.identified(registry.resolver(), Some(anchored));
+                let identifier = udim.identified_pattern(&named, &anchored(&udim.tile(first.number)))?;
+                let resolved = udim.identified_pattern(&named, first.path.to_str()?)?;
                 let numbers = ar::UdimPath::parse(&resolved)?
                     .resolve_tiles(registry.resolver(), None)
                     .iter()
