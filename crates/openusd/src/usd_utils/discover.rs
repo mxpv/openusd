@@ -279,29 +279,31 @@ fn discover_scope<'a>(
 /// layers deeper down, each with its own scope; then what those layers reach
 /// outside the package. Empty when the stage holds no layer inside it.
 fn discover_inside<'a>(graph: &'a pcp::LayerView<'a>, policy: Discover, package: &str) -> Result<Discovery<'a>> {
-    let prefix = format!("{}[", package.trim_end_matches(']'));
+    let packages = nesting(package);
+    // A package nested in another closes its own brackets after its entries.
+    let base = package.trim_end_matches(']');
     let mut roots = Vec::new();
     let mut nested = BTreeSet::new();
     for &id in graph.all_ids() {
         let layer = graph.layer(id);
-        let Some(rest) = layer.resolved_path().and_then(|real| real.strip_prefix(&prefix)) else {
+        let Some(real) = layer.resolved_path().filter(|real| real.starts_with(base)) else {
             continue;
         };
-        let entry = rest.trim_end_matches(']');
-        match entry.split_once('[') {
-            Some((package, _)) => {
-                nested.insert(package.to_owned());
+        match nesting(real).strip_prefix(packages.as_slice()) {
+            Some([inner, _, ..]) => {
+                nested.insert(inner.clone());
             }
             // A layer is keyed by its entry's path, as a path leading back
             // to it is located, whatever identifier it opened under.
-            None => roots.push(Source {
+            Some([entry]) => roots.push(Source {
                 identifier: ar::nest_packaged_path(package, entry),
-                placement: Placement::Entry(entry.to_owned()),
+                placement: Placement::Entry(entry.clone()),
                 content: Content::Layer {
                     layer: SourceLayer::Live(layer),
                     uses: HashMap::new(),
                 },
             }),
+            _ => {}
         }
     }
     for name in nested {
@@ -317,6 +319,21 @@ fn discover_inside<'a>(graph: &'a pcp::LayerView<'a>, policy: Discover, package:
         });
     }
     discover_scope(graph, policy, roots, Some(package.to_owned()))
+}
+
+/// The packages a package-relative `path` nests in, outermost first, then
+/// its entry: `a.usdz[b.usdz[c.usda]]` gives `a.usdz`, `b.usdz` and
+/// `c.usda`. Each split is at the bracket matching the final one
+/// ([`ar::split_package_relative_path_outer`]).
+fn nesting(path: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut rest = path.to_owned();
+    while let Some((package, packaged)) = ar::split_package_relative_path_outer(&rest) {
+        parts.push(package);
+        rest = packaged;
+    }
+    parts.push(rest);
+    parts
 }
 
 /// The state of one [`discover_scope`] walk.

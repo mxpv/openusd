@@ -1683,9 +1683,42 @@ impl UdimPath {
 /// Returns `true` if the path contains a package-relative component (bracket syntax).
 ///
 /// Package-relative paths reference assets inside package files (e.g., USDZ archives)
-/// using bracket notation: `Model.usdz[Geom.usd]`.
+/// using bracket notation: `Model.usdz[Geom.usd]`. The path ends with a `]`
+/// that a `[` matches (C++ `ArIsPackageRelativePath`).
 pub fn is_package_relative_path(path: &str) -> bool {
-    path.contains('[') && path.ends_with(']')
+    outermost_brackets(path).is_some()
+}
+
+/// The byte offsets of the `[` and `]` around the outermost packaged path of
+/// `path`: its final `]` and the `[` matching it.
+fn outermost_brackets(path: &str) -> Option<(usize, usize)> {
+    let close = path.strip_suffix(']')?.len();
+    Some((matching_open(path, close)?, close))
+}
+
+/// The byte offsets of the `[` and `]` around the innermost packaged path of
+/// the package-relative `path`: the first `]` of the run that ends it and
+/// the `[` matching it.
+fn innermost_brackets(path: &str) -> Option<(usize, usize)> {
+    outermost_brackets(path)?;
+    let close = path.trim_end_matches(']').len();
+    Some((matching_open(path, close)?, close))
+}
+
+/// The byte offset of the `[` matching the `]` at `close`, counting the
+/// brackets between them back from it (C++ `_FindMatchingOpeningDelimiter`).
+/// A bracket in the package path before the match (`shot[1]/a.usdz[b.usda]`)
+/// is part of that path.
+fn matching_open(path: &str, close: usize) -> Option<usize> {
+    let mut open_needed = 1usize;
+    path.as_bytes()[..close].iter().rposition(|&byte| {
+        match byte {
+            b']' => open_needed += 1,
+            b'[' => open_needed -= 1,
+            _ => {}
+        }
+        open_needed == 0
+    })
 }
 
 /// Splits a package-relative path at the outermost bracket.
@@ -1704,13 +1737,8 @@ pub fn is_package_relative_path(path: &str) -> bool {
 /// assert_eq!(nested, Some(("Outer.usdz".to_string(), "Inner.usdz[Geom.usd]".to_string())));
 /// ```
 pub fn split_package_relative_path_outer(path: &str) -> Option<(String, String)> {
-    let bracket = path.find('[')?;
-    if !path.ends_with(']') {
-        return None;
-    }
-    let outer = &path[..bracket];
-    let inner = &path[bracket + 1..path.len() - 1];
-    Some((outer.to_string(), inner.to_string()))
+    let (open, close) = outermost_brackets(path)?;
+    Some((path[..open].to_string(), path[open + 1..close].to_string()))
 }
 
 /// Splits a package-relative path at the innermost bracket.
@@ -1730,23 +1758,10 @@ pub fn split_package_relative_path_outer(path: &str) -> Option<(String, String)>
 /// assert_eq!(nested, Some(("Outer.usdz[Inner.usdz]".to_string(), "Geom.usd".to_string())));
 /// ```
 pub fn split_package_relative_path_inner(path: &str) -> Option<(String, String)> {
-    if !path.ends_with(']') {
-        return None;
-    }
-
-    // Find the last '[' — this starts the innermost packaged path.
-    let open = path.rfind('[')?;
-
-    // Find the matching ']' — the first ']' after the last '['.
-    let close = path[open..].find(']').map(|i| open + i)?;
-
-    let inner = &path[open + 1..close];
+    let (open, close) = innermost_brackets(path)?;
     // Outer is everything before the '[' plus everything after the ']'.
-    let mut outer = path[..open].to_string();
-    let remainder = &path[close + 1..];
-    outer.push_str(remainder);
-
-    Some((outer, inner.to_string()))
+    let outer = format!("{}{}", &path[..open], &path[close + 1..]);
+    Some((outer, path[open + 1..close].to_string()))
 }
 
 /// The packages `path` lies in, outermost first: `outer.usdz[inner.usdz[a]]`
@@ -1779,14 +1794,7 @@ pub fn join_package_relative_path(package_path: &str, packaged_path: &str) -> St
 /// of `path` when it is not package-relative: the part a file extension or
 /// name is read from.
 pub(crate) fn innermost_span(path: &str) -> Range<usize> {
-    if !is_package_relative_path(path) {
-        return 0..path.len();
-    }
-    let Some(open) = path.rfind('[') else {
-        return 0..path.len();
-    };
-    let close = path[open..].find(']').map_or(path.len(), |i| open + i);
-    open + 1..close
+    innermost_brackets(path).map_or(0..path.len(), |(open, close)| open + 1..close)
 }
 
 /// The file extension of `path` without its leading dot, read inside the
@@ -2004,6 +2012,30 @@ pub(crate) mod tests {
         assert_eq!(
             result,
             Some(("Outer.usdz[Inner.usdz]".to_string(), "Geom.usd".to_string()))
+        );
+    }
+
+    /// A package-relative path splits at the `[` matching its `]`: a bracket
+    /// in the package path before it is part of that path, and one in an
+    /// entry name stays in the entry.
+    #[test]
+    fn split_matched_brackets() {
+        assert_eq!(
+            split_package_relative_path_outer("/shot[1]/m.usdz[root.usda]"),
+            Some(("/shot[1]/m.usdz".to_string(), "root.usda".to_string()))
+        );
+        assert_eq!(
+            split_package_relative_path_inner("/shot[1]/a.usdz[tile[0].png]"),
+            Some(("/shot[1]/a.usdz".to_string(), "tile[0].png".to_string()))
+        );
+        let path = "a.usdz[tile[0].png]";
+        assert_eq!(&path[innermost_span(path)], "tile[0].png");
+        assert!(!is_package_relative_path("x[y]]"), "the final `]` has no `[`");
+        let unmatched = "x[y.usdz]]";
+        assert_eq!(
+            &unmatched[innermost_span(unmatched)],
+            unmatched,
+            "no entry is read from it"
         );
     }
 

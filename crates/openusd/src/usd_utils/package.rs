@@ -1422,6 +1422,41 @@ def "T"
         Ok(())
     }
 
+    /// An edited layer at an entry whose name holds brackets is re-serialized
+    /// at that entry.
+    #[test]
+    fn bracket_entry_edit_kept() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut writer = ArchiveWriter::create(dir.path().join("pkg.usdz"))?;
+        writer.add_layer("first.usda", b"#usda 1.0\n")?;
+        writer.add_layer("mesh[1].usda", b"#usda 1.0\ndef \"R\" {\n    int probe = 1\n}\n")?;
+        writer.finish()?;
+        write(
+            dir.path(),
+            "root.usda",
+            "#usda 1.0\ndef \"A\" (\n    prepend references = @./pkg.usdz[mesh[1].usda]@</R>\n)\n{\n}\n",
+        );
+        let (root, stage) = open(dir.path(), "root.usda")?;
+        assert_eq!(attribute_value(&stage, "/A.probe"), Some(vt::Value::Int(1)));
+        let probe = sdf::path("/R.probe")?;
+        let dependencies = all_dependencies(&stage, &root)?;
+        let entry = dependencies
+            .layers
+            .iter()
+            .find(|layer| layer.ends_with("[mesh[1].usda]"));
+        stage.layer(entry.expect("the entry's layer"))?.unwrap().edit(|edit| {
+            edit.data_mut()
+                .set_field(&probe, sdf::FieldKey::Default.as_str(), vt::Value::Int(42));
+            Ok(())
+        })?;
+
+        let output = dir.path().join("out.usdz");
+        create_usdz_package(&stage, &root, &output, None)?;
+        let packaged = Stage::open(output.to_str().unwrap())?;
+        assert_eq!(attribute_value(&packaged, "/A.probe"), Some(vt::Value::Int(42)));
+        Ok(())
+    }
+
     /// A rebuilt package keeps its entries in the order they are stored, so
     /// its root layer stays first though its central directory lists a
     /// texture first.
