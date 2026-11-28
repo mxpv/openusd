@@ -150,6 +150,21 @@ struct Decoder<'a> {
     unpacking: Vec<ValueRep>,
 }
 
+/// The tables decoded from the file are freed off the thread that drops it,
+/// and its bytes, a mapping of the file included, here (C++
+/// `CrateFile::~CrateFile`).
+impl Drop for CrateFile {
+    fn drop(&mut self) {
+        let mut tables = (
+            mem::take(&mut self.tokens),
+            mem::take(&mut self.paths),
+            mem::take(&mut self.specs),
+            mem::take(&mut self.fields),
+        );
+        tf::drop_async(&mut tables);
+    }
+}
+
 impl CrateFile {
     /// Returns file's version extracted from bootstrap header.
     #[inline]

@@ -10,11 +10,8 @@
 //! ```
 
 #[cfg(feature = "rayon")]
-use rayon::current_num_threads;
-#[cfg(feature = "rayon")]
-use rayon::iter::IntoParallelRefIterator;
-#[cfg(feature = "rayon")]
 pub(crate) use rayon::iter::ParallelIterator as _;
+use std::mem;
 
 /// A collection iterated by reference, on the thread pool under the `rayon`
 /// feature and in order on the calling thread without it.
@@ -30,32 +27,72 @@ pub(crate) trait MaybeParIter<'a> {
     fn maybe_par_iter(&'a self) -> Self::Iter;
 }
 
-#[cfg(feature = "rayon")]
-impl<'a, T: IntoParallelRefIterator<'a> + ?Sized> MaybeParIter<'a> for T {
-    type Iter = T::Iter;
+impl<'a, T: ?Sized + 'a> MaybeParIter<'a> for T
+where
+    &'a T: MaybeIntoParIter,
+{
+    type Iter = <&'a T as MaybeIntoParIter>::Iter;
 
     fn maybe_par_iter(&'a self) -> Self::Iter {
-        self.par_iter()
+        self.maybe_into_par_iter()
     }
 }
 
-#[cfg(not(feature = "rayon"))]
-impl<'a, T: ?Sized + 'a> MaybeParIter<'a> for T
-where
-    &'a T: IntoIterator,
-{
-    type Iter = <&'a T as IntoIterator>::IntoIter;
+/// A collection iterated by value, on the thread pool under the `rayon`
+/// feature and in order on the calling thread without it, with the bounds
+/// [`MaybeParIter`] describes.
+pub(crate) trait MaybeIntoParIter {
+    /// The iterator over the collection's items.
+    type Iter;
 
-    fn maybe_par_iter(&'a self) -> Self::Iter {
-        self.into_iter()
+    /// Iterates the collection's items, consuming it.
+    fn maybe_into_par_iter(self) -> Self::Iter;
+}
+
+#[cfg(feature = "rayon")]
+use rayon::iter::IntoParallelIterator as IntoMaybePar;
+#[cfg(not(feature = "rayon"))]
+use std::iter::IntoIterator as IntoMaybePar;
+
+impl<T: IntoMaybePar> MaybeIntoParIter for T {
+    #[cfg(feature = "rayon")]
+    type Iter = T::Iter;
+    #[cfg(not(feature = "rayon"))]
+    type Iter = T::IntoIter;
+
+    fn maybe_into_par_iter(self) -> Self::Iter {
+        #[cfg(feature = "rayon")]
+        return self.into_par_iter();
+        #[cfg(not(feature = "rayon"))]
+        return self.into_iter();
     }
+}
+
+/// The threads work handed to [`MaybeParIter`] runs on: the pool's under the
+/// `rayon` feature, else the calling thread alone.
+pub(crate) fn threads() -> usize {
+    #[cfg(feature = "rayon")]
+    return rayon::current_num_threads();
+    #[cfg(not(feature = "rayon"))]
+    return 1;
 }
 
 /// Whether work handed to [`MaybeParIter`] runs on more than one thread:
 /// the `rayon` feature is on and its pool has more than one thread.
 pub(crate) fn is_parallel() -> bool {
+    threads() > 1
+}
+
+/// Takes what `value` holds, leaving it empty, and drops that on the thread
+/// pool when it has threads to share the work (C++ `WorkSwapDestroyAsync`),
+/// else here: freeing a large structure does not hold up the thread that is
+/// done with it.
+pub fn drop_async<T: Default + Send + 'static>(value: &mut T) {
+    let value = mem::take(value);
     #[cfg(feature = "rayon")]
-    return current_num_threads() > 1;
-    #[cfg(not(feature = "rayon"))]
-    return false;
+    if is_parallel() {
+        rayon::spawn(move || mem::drop(value));
+        return;
+    }
+    mem::drop(value);
 }
