@@ -24,6 +24,9 @@ use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, LazyLock};
 
+#[cfg(feature = "rayon")]
+use rayon::iter::{IntoParallelIterator, ParallelIterator};
+
 use crate::sdf::{self, expr};
 use crate::usda::UsdaFileFormat;
 use crate::usdc::UsdcFileFormat;
@@ -214,6 +217,9 @@ pub struct LayerRegistry {
     /// registry. Weak: the handles own the store, and the registry starts a
     /// new one when it next holds a layer after the last handle has dropped.
     store: Rc<Cell<Weak<sdf::LayerStore>>>,
+    /// The layers [`read_ahead`](Self::read_ahead) read that no load has
+    /// taken yet, by identifier, shared by every clone of the registry.
+    ahead: Rc<RefCell<HashMap<String, ReadAhead>>>,
 }
 
 /// Where a [`LayerRegistry`] lookup of an asset path ends.
@@ -248,6 +254,32 @@ pub(crate) struct PreparedLayer {
     /// When the asset was modified, taken before its content was read, so a
     /// change made while it was read is not mistaken for the content read.
     pub modified: sdf::layer::AssetTime,
+}
+
+/// What [`LayerRegistry::read_ahead`] read of one layer, for the load that
+/// asks for the layer to take.
+struct ReadAhead {
+    /// Where the layer was found.
+    resolved: ar::ResolvedPath,
+    /// The layer, or why its bytes did not decode.
+    layer: Result<PreparedLayer, sdf::FormatError>,
+}
+
+/// A layer [`LayerRegistry::read_ahead`] opened, ahead of decoding
+/// its bytes.
+#[cfg(feature = "rayon")]
+struct PreparedSource {
+    /// The layer's canonical identifier.
+    identifier: String,
+    /// Where the layer was found.
+    resolved: ar::ResolvedPath,
+    /// That location as text, which diagnostics quote.
+    path: String,
+    /// The format the layer's extension names, or `None` for one the bytes
+    /// decide.
+    format: Option<Format>,
+    /// When the asset was modified, taken before it was opened.
+    modified: sdf::layer::AssetTime,
 }
 
 /// A layer a load reached, with the identifier the load asked for it under.
@@ -320,6 +352,7 @@ impl LayerRegistry {
             resolver: Arc::new(dispatcher),
             formats: FormatSet::default(),
             store: Rc::default(),
+            ahead: Rc::default(),
         }
     }
 
@@ -729,19 +762,131 @@ impl LayerRegistry {
         self.read_layer(identifier, resolved).map(Some)
     }
 
-    /// The layer at `identifier`, which resolved to `resolved`, read from its
-    /// asset.
+    /// Reads the layers `identifiers` name and the sublayers below them that
+    /// the registry does not hold, for the loads that follow to take
+    /// ([`read_layer`](Self::read_layer)). Each asset is resolved and opened
+    /// here, on the calling thread, as a load opens it, and the bytes of a
+    /// wave of layers are decoded together on the thread pool. The sublayers
+    /// the decoded layers name by a literal path make the next wave.
+    ///
+    /// `presence` is how the caller holds a layer, and only a layer it
+    /// reports [`Absent`](Presence::Absent) is read. It reads the layers of
+    /// the built-in text and binary formats, which decode from their own
+    /// bytes alone. A layer that does not resolve or cannot be opened is
+    /// left for the load that asks for it to report, and one that does not
+    /// decode is kept with its failure, which that load reports.
+    /// [`forget_ahead`](Self::forget_ahead) drops what no load took.
+    #[cfg(feature = "rayon")]
+    pub(crate) fn read_ahead<'a>(
+        &self,
+        identifiers: impl IntoIterator<Item = &'a str>,
+        presence: &dyn Fn(&str) -> Presence,
+    ) {
+        let store = self.held();
+        let formats = self.formats.list();
+        let resolver = self.resolver();
+        let mut seen = HashSet::new();
+        let mut wave: Vec<String> = identifiers.into_iter().map(str::to_owned).collect();
+        loop {
+            wave.retain(|identifier| {
+                !sdf::Layer::is_anonymous_identifier(identifier)
+                    && presence(identifier) == Presence::Absent
+                    && !self.ahead.borrow().contains_key(identifier)
+                    && store
+                        .as_ref()
+                        .is_none_or(|store| matches!(store.find(identifier, None), Ok(None)))
+                    && seen.insert(identifier.clone())
+            });
+            if wave.is_empty() {
+                return;
+            }
+            let opened: Vec<(PreparedSource, ar::AssetBuffer)> = wave
+                .drain(..)
+                .filter_map(|identifier| {
+                    let resolved = Self::resolve_layer_with(&formats, resolver, &identifier)?;
+                    let path = resolved.as_str().to_owned();
+                    let extension = resolver.extension(&path);
+                    let format = if extension.eq_ignore_ascii_case("usd") {
+                        None
+                    } else if extension.eq_ignore_ascii_case("usda") || extension.eq_ignore_ascii_case("usdc") {
+                        Some(by_extension(&formats, &extension)?)
+                    } else {
+                        return None;
+                    };
+                    let modified = sdf::layer::asset_time(resolver, &identifier, &resolved);
+                    let bytes = resolver
+                        .open_asset(&resolved)
+                        .and_then(|asset| asset.into_buffer())
+                        .ok()?;
+                    let source = PreparedSource {
+                        identifier,
+                        resolved,
+                        path,
+                        format,
+                        modified,
+                    };
+                    Some((source, bytes))
+                })
+                .collect();
+            let decoded: Vec<(String, ReadAhead)> = opened
+                .into_par_iter()
+                .map(|(source, bytes)| {
+                    let read = match source.format {
+                        Some(format) => format.read_bytes(bytes, &source.path).map(|data| (data, format)),
+                        None => read_bytes_in(BUILTIN_FORMATS, bytes, &source.path),
+                    };
+                    let layer = read.map(|(data, format)| PreparedLayer {
+                        identifier: source.identifier.clone(),
+                        resolved: source.resolved.clone(),
+                        data,
+                        format: Some(format),
+                        modified: source.modified,
+                    });
+                    let ahead = ReadAhead {
+                        resolved: source.resolved,
+                        layer,
+                    };
+                    (source.identifier, ahead)
+                })
+                .collect();
+            for (identifier, ahead) in decoded {
+                if let Ok(prepared) = &ahead.layer {
+                    wave.extend(
+                        Self::sublayer_paths(prepared.data.as_ref())
+                            .iter()
+                            .filter(|sublayer| !expr::is_expression(sublayer))
+                            .map(|sublayer| self.absolute_path(Some(&prepared.resolved), sublayer)),
+                    );
+                }
+                self.ahead.borrow_mut().insert(identifier, ahead);
+            }
+        }
+    }
+
+    /// Drops the layers read ahead that no load took.
+    #[cfg(feature = "rayon")]
+    pub(crate) fn forget_ahead(&self) {
+        self.ahead.borrow_mut().clear();
+    }
+
+    /// The layer at `identifier`, which resolved to `resolved`: the one read
+    /// ahead for it, or else read from its asset.
     pub(crate) fn read_layer(&self, identifier: &str, resolved: ar::ResolvedPath) -> Result<sdf::Layer, LoadError> {
         // TODO(perf): one more stat of the file per layer read; the asset the
         // read opens could carry its modification time.
-        let modified = sdf::layer::asset_time(self.resolver.as_ref(), identifier, &resolved);
-        let prepared = Self::read(
-            &self.formats.list(),
-            self.resolver.as_ref(),
-            identifier.to_owned(),
-            resolved,
-            modified,
-        )?;
+        let ahead = self.ahead.borrow_mut().remove(identifier);
+        let prepared = if let Some(ahead) = ahead.filter(|ahead| ahead.resolved == resolved) {
+            ahead.layer?
+        } else {
+            let modified = sdf::layer::asset_time(self.resolver.as_ref(), identifier, &resolved);
+            Self::read(
+                &self.formats.list(),
+                self.resolver.as_ref(),
+                identifier.to_owned(),
+                resolved,
+                modified,
+            )?
+        };
         Ok(sdf::Layer::new_resolved(
             prepared,
             self.resolver.clone(),
