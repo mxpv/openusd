@@ -273,8 +273,6 @@ struct PreparedSource {
     identifier: String,
     /// Where the layer was found.
     resolved: ar::ResolvedPath,
-    /// That location as text, which diagnostics quote.
-    path: String,
     /// The format the layer's extension names, or `None` for one the bytes
     /// decide.
     format: Option<Format>,
@@ -804,8 +802,7 @@ impl LayerRegistry {
                 .drain(..)
                 .filter_map(|identifier| {
                     let resolved = Self::resolve_layer_with(&formats, resolver, &identifier)?;
-                    let path = resolved.as_str().to_owned();
-                    let extension = resolver.extension(&path);
+                    let extension = resolver.extension(resolved.as_str());
                     let format = if extension.eq_ignore_ascii_case("usd") {
                         None
                     } else if extension.eq_ignore_ascii_case("usda") || extension.eq_ignore_ascii_case("usdc") {
@@ -821,7 +818,6 @@ impl LayerRegistry {
                     let source = PreparedSource {
                         identifier,
                         resolved,
-                        path,
                         format,
                         modified,
                     };
@@ -831,9 +827,10 @@ impl LayerRegistry {
             let decoded: Vec<(String, ReadAhead)> = opened
                 .into_par_iter()
                 .map(|(source, bytes)| {
+                    let path = source.resolved.as_str();
                     let read = match source.format {
-                        Some(format) => format.read_bytes(bytes, &source.path).map(|data| (data, format)),
-                        None => read_bytes_in(BUILTIN_FORMATS, bytes, &source.path),
+                        Some(format) => format.read_bytes(bytes, path).map(|data| (data, format)),
+                        None => read_bytes_in(BUILTIN_FORMATS, bytes, path),
                     };
                     let layer = read.map(|(data, format)| PreparedLayer {
                         identifier: source.identifier.clone(),
