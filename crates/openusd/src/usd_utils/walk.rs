@@ -115,7 +115,7 @@ impl AssetKinds<'_> {
     pub(super) fn of(&self, path: &str, arc: bool) -> AssetKind {
         let anchored = self
             .anchor
-            .filter(|anchor| !self.resolver.is_uri(path) && self.resolver.is_uri(&anchor.to_string_lossy()))
+            .filter(|anchor| !self.resolver.is_uri(path) && self.resolver.is_uri(anchor.as_str()))
             .map(|anchor| self.resolver.create_identifier(path, Some(anchor)));
         let path = anchored.as_deref().unwrap_or(path);
         if self.resolver.package(path).is_some() {

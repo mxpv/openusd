@@ -191,8 +191,8 @@ impl sdf::FileFormat for UsdzFileFormat {
             let Some(root) = root else {
                 return Some(package);
             };
-            let nested = ar::ResolvedPath::new(ar::nest_packaged_path(&package.to_string_lossy(), &root));
-            if resolver.package(&nested.to_string_lossy()).is_none() {
+            let nested = ar::ResolvedPath::new(ar::nest_packaged_path(package.as_str(), &root));
+            if resolver.package(nested.as_str()).is_none() {
                 return Some(nested);
             }
             package = nested;
@@ -649,11 +649,11 @@ pub(crate) mod tests {
             &path,
             package(&[("inner.usdz", &inner), ("other.usda", b"#usda 1.0\n")]),
         )?;
-        let outer = ar::ResolvedPath::new(path.canonicalize()?);
+        let outer = ar::tests::location(path.canonicalize()?);
 
         let resolved = UsdzFileFormat.resolve_layer(&dispatcher(), &outer);
-        let expected = ar::join_package_relative_path(&outer.to_string_lossy(), "inner.usdz[root.usda]");
-        assert_eq!(resolved.map(|path| path.to_string_lossy().into_owned()), Some(expected));
+        let expected = ar::join_package_relative_path(outer.as_str(), "inner.usdz[root.usda]");
+        assert_eq!(resolved.map(|path| path.as_str().to_owned()), Some(expected));
         let stage = Stage::open(path.to_str().unwrap())?;
         assert_eq!(
             stage

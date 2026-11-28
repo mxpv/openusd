@@ -465,7 +465,7 @@ fn resolve_path(
     }
     let identifier = registry.absolute_path(anchor, asset.asset_path());
     if let Some(resolved) = registry.resolver().resolve(&identifier) {
-        asset.set_resolved_path(resolved.to_string_lossy().into_owned());
+        asset.set_resolved_path(String::from(resolved));
     }
     (asset, outcome)
 }
@@ -504,7 +504,7 @@ mod tests {
     #[test]
     fn anchor_relative_paths() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let anchor = ar::ResolvedPath::new(dir.path().join("root.usda"));
+        let anchor = ar::tests::location(dir.path().join("root.usda"));
         let registry = sdf::LayerRegistry::default();
         let variables = HashMap::from([
             ("V".to_string(), vt::Value::from("x")),

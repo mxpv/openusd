@@ -818,7 +818,7 @@ impl LayerGraph {
         let identifier = handle.identifier();
         let real_path = handle
             .anchor_location()
-            .and_then(|real_path| real_path.to_str())
+            .map(ResolvedPath::as_str)
             .filter(|real_path| *real_path != identifier);
         let existing = self
             .by_identifier
@@ -1107,7 +1107,7 @@ impl LayerGraph {
         let on_scheme = !resolver.is_uri(sub_path)
             && self
                 .anchor_location(Some(parent))
-                .is_some_and(|anchor| resolver.is_uri(&anchor.to_string_lossy()));
+                .is_some_and(|anchor| resolver.is_uri(anchor.as_str()));
         if !on_scheme && !self.registry.is_context_dependent_path(sub_path) {
             cache.entry(parent).or_default().insert(sub_path.to_string(), anchored);
         }

@@ -385,13 +385,13 @@ fn rebuild_package(
         return Ok(bytes);
     }
     let registry = graph.layer_registry();
-    let location = resolved.to_string_lossy();
-    let reader = registry.resolver().package(&location);
+    let location = resolved.as_str();
+    let reader = registry.resolver().package(location);
     if !reader.is_some_and(|reader| (reader as &dyn Any).is::<usdz::UsdzResolver>()) {
         if !carries(registry.resolver(), inside) {
             return Ok(bytes);
         }
-        let extension = registry.resolver().extension(&location);
+        let extension = registry.resolver().extension(location);
         let format = sdf::layer_registry::by_extension(&registry.formats(), &extension)
             .map_or_else(|| tf::Token::from(&*extension), |format| format.format_id());
         return Err(sdf::ExportError::NotWritable { format }.into());

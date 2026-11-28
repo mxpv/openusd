@@ -10930,7 +10930,7 @@ def \"I\" (references = </Lib/Q>) {{}}
         }
         HOOK.take();
         let resolver = sdf::layer_registry::tests::HookResolver::new(|resolved| {
-            if resolved.file_name().and_then(|file| file.to_str()) == Some("c.usda") {
+            if ar::split_file_name(resolved.as_str()).1 == "c.usda" {
                 run_hook();
             }
         });
@@ -11700,7 +11700,7 @@ def \"B\" (references = @lib.usda@</P>) {}
             static OPENS: Cell<usize> = const { Cell::new(0) };
         }
         let resolver = sdf::layer_registry::tests::HookResolver::new(|resolved| {
-            if resolved.file_name().is_some_and(|file| file == "broken.usda") {
+            if ar::split_file_name(resolved.as_str()).1 == "broken.usda" {
                 let opened = OPENS.get() + 1;
                 OPENS.set(opened);
                 assert!(opened < 10, "the read keeps retrying the asset");
@@ -11734,9 +11734,7 @@ def \"B\" (references = @lib.usda@</P>) {}
             fs::write(dir.join(file), content)?;
         }
         let resolver = sdf::layer_registry::tests::HookResolver::new(move |resolved| {
-            if let Some(file) = resolved.file_name().and_then(|file| file.to_str()) {
-                open(file);
-            }
+            open(ar::split_file_name(resolved.as_str()).1);
         })
         .on_identify(identify);
         Stage::builder()

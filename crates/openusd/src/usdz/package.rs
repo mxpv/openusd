@@ -100,10 +100,10 @@ type PackageSlot = Arc<OnceLock<Result<Package, PackageError>>>;
 /// to open still fails, until a reload of a layer read from it reads it
 /// again. A caller that rewrites a package ends the scope first.
 pub fn open_package(resolver: &dyn ar::Resolver, package: &ar::ResolvedPath) -> Result<Package, PackageError> {
-    let path = package.to_string_lossy();
+    let path = package.as_str();
     let open = || -> Result<Package, PackageError> {
         count(|stats| {
-            if !ar::is_package_relative_path(&path) {
+            if !ar::is_package_relative_path(path) {
                 stats.opens += 1;
             }
             stats.directory_parses += 1;
@@ -119,7 +119,7 @@ pub fn open_package(resolver: &dyn ar::Resolver, package: &ar::ResolvedPath) -> 
             })?;
         Ok(Package(Arc::new(Mutex::new(Archive::from_asset(asset)?))))
     };
-    let (Some(scope), Some(resolver_id)) = (ar::CacheScope::current(), resolver.cache_id(&path)) else {
+    let (Some(scope), Some(resolver_id)) = (ar::CacheScope::current(), resolver.cache_id(path)) else {
         return open();
     };
     // The slot map is locked only to find the package's slot. The open runs
@@ -129,7 +129,7 @@ pub fn open_package(resolver: &dyn ar::Resolver, package: &ar::ResolvedPath) -> 
     let slot = {
         let mut slots = tf::lock(&cache.slots);
         let of_resolver = slots.entry(resolver_id).or_default();
-        match of_resolver.get(path.as_ref()) {
+        match of_resolver.get(path) {
             Some(slot) => Arc::clone(slot),
             None => Arc::clone(of_resolver.entry(path.to_string()).or_default()),
         }

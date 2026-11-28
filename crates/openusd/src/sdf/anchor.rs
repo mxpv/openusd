@@ -146,7 +146,7 @@ pub(crate) fn absolute_path_with(
     // A URI the resolver handles names its asset whole, wherever it is
     // authored: C++ hands it that resolver once the packaged path it would
     // otherwise name fails to resolve.
-    if let Some(anchor) = anchor.map(|anchor| anchor.to_string_lossy())
+    if let Some(anchor) = anchor.map(ar::ResolvedPath::as_str)
         && ar::is_relative_path(asset_path)
         && !resolver.is_uri(asset_path)
     {
@@ -155,10 +155,10 @@ pub(crate) fn absolute_path_with(
         // (`outer.usdz[inner.usdz]`) included, or a layer inside a package.
         // A layer anchored at a package is its root layer already, so the
         // root's fallback is the same lookup.
-        let (site, at_root) = if listing.is_package(&anchor) {
-            (Some(expand_root(listing, anchor.into_owned())), true)
+        let (site, at_root) = if listing.is_package(anchor) {
+            (Some(expand_root(listing, anchor.to_owned())), true)
         } else {
-            (ar::split_package_relative_path_inner(&anchor), false)
+            (ar::split_package_relative_path_inner(anchor), false)
         };
         if let Some((package, layer)) = site {
             let entry = ar::join_packaged_path(parent(&layer), asset_path);

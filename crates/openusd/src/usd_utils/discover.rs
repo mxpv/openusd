@@ -186,7 +186,7 @@ impl Content<'_> {
     pub(super) fn location(&self) -> Option<&str> {
         match self {
             Self::Layer { layer, .. } => layer.resolved_path(),
-            Self::Package { resolved, .. } | Self::Asset(resolved) => resolved.to_str(),
+            Self::Package { resolved, .. } | Self::Asset(resolved) => Some(resolved.as_str()),
             Self::Tiles(_) => None,
         }
     }
@@ -480,7 +480,7 @@ impl<'a> Discoverer<'a> {
                     .next()?;
                 let named = udim.identified(registry.resolver(), Some(anchored));
                 let identifier = udim.identified_pattern(&named, &anchored(&udim.tile(first.number)))?;
-                let resolved = udim.identified_pattern(&named, first.path.to_str()?)?;
+                let resolved = udim.identified_pattern(&named, first.path.as_str())?;
                 let numbers = ar::UdimPath::parse(&resolved)?
                     .resolve_tiles(registry.resolver(), None)
                     .iter()
@@ -669,7 +669,7 @@ impl<'a> Discoverer<'a> {
                 };
                 // What the stage holds inside the package is found by the
                 // location it was read from, whatever identifier names it.
-                let inside = discover_inside(self.graph, self.policy, &resolved.to_string_lossy())?;
+                let inside = discover_inside(self.graph, self.policy, resolved.as_str())?;
                 Content::Package { resolved, inside }
             }
         };
@@ -760,7 +760,7 @@ impl<'a> SourceLayer<'a> {
         let Some(resolved) = registry.resolve_layer(identifier) else {
             return Ok(None);
         };
-        if let Some(layer) = graph.held(identifier, resolved.to_str()) {
+        if let Some(layer) = graph.held(identifier, Some(resolved.as_str())) {
             return Ok(Some(Self::Live(layer)));
         }
         Ok(Some(Self::Read(Box::new(registry.read_layer(identifier, resolved)?))))

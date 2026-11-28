@@ -427,7 +427,7 @@ impl LayerRegistry {
             return Ok(Located::Unresolved);
         };
         if let Some(store) = &store
-            && let Some(handle) = store.find(&identifier, resolved.to_str())?
+            && let Some(handle) = store.find(&identifier, Some(resolved.as_str()))?
         {
             return Ok(Located::Open(handle));
         }
@@ -594,7 +594,7 @@ impl LayerRegistry {
         identifier: &str,
     ) -> Option<ar::ResolvedPath> {
         let resolved = resolver.resolve(identifier)?;
-        match by_extension(formats, &resolver.extension(&resolved.to_string_lossy())) {
+        match by_extension(formats, &resolver.extension(resolved.as_str())) {
             Some(format) => format.resolve_layer(resolver, &resolved),
             None => Some(resolved),
         }
@@ -908,14 +908,14 @@ impl LayerRegistry {
         resolved: ar::ResolvedPath,
         modified: sdf::layer::AssetTime,
     ) -> Result<PreparedLayer, LoadError> {
-        let path = resolved.to_string_lossy();
-        let ext = resolver.extension(&path);
+        let path = resolved.as_str();
+        let ext = resolver.extension(path);
         let (data, format) = if ext.eq_ignore_ascii_case("usd") {
             let bytes = resolver
                 .open_asset(&resolved)
                 .and_then(|asset| asset.into_buffer())
                 .map_err(sdf::FormatError::from)?;
-            read_bytes_in(BUILTIN_FORMATS, bytes, &path)?
+            read_bytes_in(BUILTIN_FORMATS, bytes, path)?
         } else {
             let format = by_extension(formats, &ext).ok_or_else(|| LoadError::UnsupportedFormat {
                 resolved: path.to_string(),

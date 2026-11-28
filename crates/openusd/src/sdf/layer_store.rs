@@ -319,7 +319,7 @@ impl LayerHandle {
     /// for an anonymous layer. Fixed with the identifier, so it reads no
     /// content and never fails.
     pub fn resolved_path(&self) -> Option<&str> {
-        self.token.anchor.as_deref().and_then(|path| path.to_str())
+        self.token.anchor.as_ref().map(ar::ResolvedPath::as_str)
     }
 
     /// Whether the layer is anonymous (see [`Layer::is_anonymous`]). Reads
@@ -2483,7 +2483,7 @@ def (
         }
         let dir = tempfile::tempdir()?;
         let resolver = HookResolver::new(|resolved| {
-            let reading_b = resolved.to_str().is_some_and(|path| path.ends_with("b.usda"));
+            let reading_b = resolved.as_str().ends_with("b.usda");
             if reading_b && let Some(a) = TARGET.with_borrow(Clone::clone) {
                 TRIED.set(Some(document(&a, "from the resolver")));
             }
@@ -2525,7 +2525,7 @@ def (
         }
         let dir = tempfile::tempdir()?;
         let resolver = HookResolver::new(|resolved| {
-            if resolved.to_str().is_some_and(|path| path.ends_with("b.usda")) {
+            if resolved.as_str().ends_with("b.usda") {
                 DOOMED.take();
             }
         });

@@ -1489,7 +1489,7 @@ struct EchoAnchorResolver(Vec<u8>);
 impl ar::Resolver for EchoAnchorResolver {
     fn create_identifier(&self, asset_path: &str, anchor: Option<&ar::ResolvedPath>) -> String {
         match anchor {
-            Some(anchor) => format!("{}|{asset_path}", anchor.to_string_lossy()),
+            Some(anchor) => format!("{}|{asset_path}", anchor.as_str()),
             None => asset_path.to_string(),
         }
     }
@@ -2462,8 +2462,7 @@ impl ar::Resolver for Mem {
         if self.is_uri(asset_path) {
             return asset_path.to_owned();
         }
-        let anchor = anchor.map(|anchor| anchor.to_string_lossy().into_owned());
-        match anchor.as_deref().and_then(Mem::canonical) {
+        match anchor.map(ar::ResolvedPath::as_str).and_then(Mem::canonical) {
             Some(anchor) if !Path::new(asset_path).is_absolute() => {
                 let mut dir: Vec<&str> = anchor.rsplit_once('/').map_or("", |(dir, _)| dir).split('/').collect();
                 for part in asset_path.split('/') {
@@ -2491,10 +2490,7 @@ impl ar::Resolver for Mem {
     }
 
     fn open_asset(&self, resolved_path: &ar::ResolvedPath) -> io::Result<Box<dyn ar::Asset>> {
-        let bytes = self
-            .files
-            .get(&*resolved_path.to_string_lossy())
-            .ok_or(io::ErrorKind::NotFound)?;
+        let bytes = self.files.get(resolved_path.as_str()).ok_or(io::ErrorKind::NotFound)?;
         Ok(Box::new(io::Cursor::new(bytes.clone())))
     }
 

@@ -821,7 +821,7 @@ impl Layer {
         // a move needs them re-keyed, reported with the reload; until then a
         // moved asset is refused, a package whose first layer was renamed
         // among them.
-        if *resolved != *self.real_path() {
+        if resolved.as_str() != self.real_path() {
             return Err(super::LayerError::Moved {
                 identifier: self.identifier.clone(),
                 resolved: resolved.to_string(),
