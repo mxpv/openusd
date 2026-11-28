@@ -14,14 +14,13 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem;
 
-#[cfg(feature = "rayon")]
-use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use rustc_hash::FxHashMap;
 
 use crate::sdf;
 use crate::sdf::schema::{ChildrenKey, FieldKey};
 use crate::sdf::{LayerOffset, Path, SpecType};
 use crate::tf::Token;
+use crate::tf::par::*;
 use crate::ts;
 use crate::vt::{self, Value};
 
@@ -4369,10 +4368,7 @@ impl IndexCache {
             let compose = |(path, context, load_payloads): &(&Path, CompositionContext, bool)| {
                 Built::compose(path, layers, context, fallbacks, entries, *load_payloads)
             };
-            #[cfg(feature = "rayon")]
-            let built: Vec<_> = jobs.par_iter().map(compose).collect();
-            #[cfg(not(feature = "rayon"))]
-            let built: Vec<_> = jobs.iter().map(compose).collect();
+            let built: Vec<_> = jobs.maybe_par_iter().map(compose).collect();
             let jobs: Vec<(Path, CompositionContext)> = jobs
                 .into_iter()
                 .map(|(path, context, _)| (path.clone(), context))
