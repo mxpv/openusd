@@ -1,4 +1,7 @@
-//! A placeholder for the openusd project's proposed Hydra-style imaging layer.
+//! A Hydra-style imaging layer for openusd: scene indices over a USD stage,
+//! as C++ Hydra 2.0 and UsdImaging build them.
 //!
-//! This crate contains no imaging functionality and is not ready for use.
-//! See the [proposal](https://github.com/mxpv/openusd/issues/200).
+//! - [`hd`]: Hydra's core, the scene index contract, data sources,
+//!   locators, schemas and tokens.
+
+pub mod hd;
