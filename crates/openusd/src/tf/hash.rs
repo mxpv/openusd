@@ -12,6 +12,11 @@
 /// `std::string` appends its bytes, and a `std::map` of strings its entries
 /// in key order, each key then its value.
 ///
+/// C++ hashes a `TfToken` by the address of its registry entry and an
+/// `SdfPath` by its handles in the path node pools. The code of a value
+/// holding either, such as a `std::map<TfToken, TfToken>`, depends on what
+/// the process interned. No byte strings reproduce it.
+///
 /// C++ holds the state in a `size_t`, so the codes are those of a 64-bit
 /// build.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -38,16 +43,13 @@ impl HashState {
     }
 
     /// The code C++ `TfHash::Combine` gives the byte strings `parts`, each
-    /// appended in order. A `std::map<std::string, std::string>` is its
-    /// entries in key order, each key then its value:
+    /// appended in order:
     ///
     /// ```
-    /// use std::collections::BTreeMap;
-    /// use openusd::tf::HashState;
+    /// use openusd::tf;
     ///
-    /// let roles = BTreeMap::from([("displayColor", "Color"), ("st", "TextureCoordinate")]);
-    /// let code = HashState::combine(roles.iter().flat_map(|(key, role)| [*key, *role]));
-    /// assert_eq!(code, HashState::combine(["displayColor", "Color", "st", "TextureCoordinate"]));
+    /// let code = tf::HashState::combine(["/world/trees", "/"]);
+    /// assert_eq!(format!("ForInstancer{code:x}"), "ForInstancer27d4476d2fc5f07a");
     /// ```
     pub fn combine(parts: impl IntoIterator<Item: AsRef<[u8]>>) -> u64 {
         let mut state = Self::default();
@@ -266,6 +268,8 @@ mod spooky {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
 
     // The expected codes in these tests are C++ `TfHash::Combine`'s at
@@ -340,5 +344,15 @@ mod tests {
             0xde7ff2d00ca8c5c6
         );
         assert_eq!(HashState::combine(["foo", ""]), 0xddc3440b5e101171);
+
+        let map = BTreeMap::from([
+            ("st", "TextureCoordinate"),
+            ("displayColor", "Color"),
+            ("displayOpacity", ""),
+        ]);
+        assert_eq!(
+            HashState::combine(map.iter().flat_map(|(k, v)| [k, v])),
+            0xde7ff2d00ca8c5c6
+        );
     }
 }
