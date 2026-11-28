@@ -28,11 +28,9 @@ impl CacheScope {
     }
 
     /// Begins a scope on the calling thread that shares `handle`'s cache,
-    /// the cache of a scope open on another thread.
-    ///
-    /// TODO(rayon): nothing shares a cache across threads yet. A parallel
-    /// load would begin each worker's scope with the handle of the scope
-    /// its caller holds.
+    /// the cache of a scope open on another thread: each task of work the
+    /// scope's thread hands to others begins one, as C++ composes a prim
+    /// index task under `ArResolverScopedCache(parentCache)`.
     pub fn begin_shared(handle: &CacheHandle) -> Self {
         SCOPES.with_borrow_mut(|scopes| scopes.push(handle.clone()));
         CacheScope {

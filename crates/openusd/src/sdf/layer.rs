@@ -122,13 +122,13 @@ pub(crate) struct Content {
     /// in-package against the real path rather than the identifier, and a layer
     /// found through a resolver search directory keeps the search path as its
     /// identifier while its real path is the file that directory holds. Read
-    /// through [`real_path`](Self::real_path), which falls back to the
+    /// through [`real_path`](Layer::real_path), which falls back to the
     /// identifier.
     real_path: Option<String>,
     /// The parsed scene description data, under a copy-on-write [`CowData`]
     /// staging overlay. Every authoring write stages in the overlay; committing an
     /// edit derives the composition record and drains the overlay into the backend.
-    /// Private so external callers reach it only through [`data`](Self::data) for
+    /// Private so external callers reach it only through [`data`](Layer::data) for
     /// reads or a [`LayerEdit`] for authoring, keeping the authoring API's
     /// bookkeeping invariants (`primChildren`, `propertyChildren`, ancestor
     /// specifiers, …) in force.
