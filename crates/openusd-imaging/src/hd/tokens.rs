@@ -1,0 +1,164 @@
+//! The tokens Hydra names prim types, schemas and their members by, as C++
+//! `HdPrimTypeTokens` and each schema's tokens (`HdXformSchemaTokens`, ...)
+//! name them at OpenUSD 26.08.
+
+/// Hydra prim types (`HdPrimTypeTokens`, and the render product and render
+/// var schemas' own).
+pub mod prim_type {
+    pub const MESH: &str = "mesh";
+    pub const BASIS_CURVES: &str = "basisCurves";
+    pub const NURBS_CURVES: &str = "nurbsCurves";
+    pub const NURBS_PATCH: &str = "nurbsPatch";
+    pub const POINTS: &str = "points";
+    pub const SPHERE: &str = "sphere";
+    pub const CUBE: &str = "cube";
+    pub const CONE: &str = "cone";
+    pub const CYLINDER: &str = "cylinder";
+    pub const CAPSULE: &str = "capsule";
+    pub const PLANE: &str = "plane";
+    pub const GEOM_SUBSET: &str = "geomSubset";
+    pub const CAMERA: &str = "camera";
+    pub const MATERIAL: &str = "material";
+    pub const LIGHT: &str = "light";
+    pub const SPHERE_LIGHT: &str = "sphereLight";
+    pub const RECT_LIGHT: &str = "rectLight";
+    pub const DISK_LIGHT: &str = "diskLight";
+    pub const CYLINDER_LIGHT: &str = "cylinderLight";
+    pub const DISTANT_LIGHT: &str = "distantLight";
+    pub const DOME_LIGHT: &str = "domeLight";
+    pub const LIGHT_FILTER: &str = "lightFilter";
+    pub const INSTANCER: &str = "instancer";
+    pub const VOLUME: &str = "volume";
+    pub const PARTICLE_FIELD: &str = "particleField";
+    pub const RENDER_SETTINGS: &str = "renderSettings";
+    /// `HdRenderProductSchemaTokens->renderProduct`.
+    pub const RENDER_PRODUCT: &str = "renderProduct";
+    /// `HdRenderVarSchemaTokens->renderVar`.
+    pub const RENDER_VAR: &str = "renderVar";
+    pub const RENDER_PASS: &str = "renderPass";
+    pub const COORD_SYS: &str = "coordSys";
+}
+
+/// `HdXformSchemaTokens`.
+pub mod xform {
+    pub const XFORM: &str = "xform";
+    pub const MATRIX: &str = "matrix";
+    pub const RESET_XFORM_STACK: &str = "resetXformStack";
+}
+
+/// `HdMeshSchemaTokens`, `HdMeshTopologySchemaTokens` and
+/// `HdSubdivisionTagsSchemaTokens`.
+pub mod mesh {
+    pub const MESH: &str = "mesh";
+    pub const TOPOLOGY: &str = "topology";
+    pub const SUBDIVISION_SCHEME: &str = "subdivisionScheme";
+    pub const SUBDIVISION_TAGS: &str = "subdivisionTags";
+    pub const DOUBLE_SIDED: &str = "doubleSided";
+
+    pub const FACE_VERTEX_COUNTS: &str = "faceVertexCounts";
+    pub const FACE_VERTEX_INDICES: &str = "faceVertexIndices";
+    pub const HOLE_INDICES: &str = "holeIndices";
+    pub const ORIENTATION: &str = "orientation";
+    pub const LEFT_HANDED: &str = "leftHanded";
+    pub const RIGHT_HANDED: &str = "rightHanded";
+
+    pub const FACE_VARYING_LINEAR_INTERPOLATION: &str = "faceVaryingLinearInterpolation";
+    pub const INTERPOLATE_BOUNDARY: &str = "interpolateBoundary";
+    pub const TRIANGLE_SUBDIVISION_RULE: &str = "triangleSubdivisionRule";
+    pub const CORNER_INDICES: &str = "cornerIndices";
+    pub const CORNER_SHARPNESSES: &str = "cornerSharpnesses";
+    pub const CREASE_INDICES: &str = "creaseIndices";
+    pub const CREASE_LENGTHS: &str = "creaseLengths";
+    pub const CREASE_SHARPNESSES: &str = "creaseSharpnesses";
+}
+
+/// `HdPrimvarsSchemaTokens` and `HdPrimvarSchemaTokens`.
+pub mod primvars {
+    pub const PRIMVARS: &str = "primvars";
+    pub const POINTS: &str = "points";
+    pub const NORMALS: &str = "normals";
+    pub const WIDTHS: &str = "widths";
+
+    pub const PRIMVAR_VALUE: &str = "primvarValue";
+    pub const INDEXED_PRIMVAR_VALUE: &str = "indexedPrimvarValue";
+    pub const INDICES: &str = "indices";
+    pub const INTERPOLATION: &str = "interpolation";
+    pub const ROLE: &str = "role";
+    pub const ELEMENT_SIZE: &str = "elementSize";
+    pub const COLOR_SPACE: &str = "colorSpace";
+
+    /// Interpolations.
+    pub const CONSTANT: &str = "constant";
+    pub const UNIFORM: &str = "uniform";
+    pub const VARYING: &str = "varying";
+    pub const VERTEX: &str = "vertex";
+    pub const FACE_VARYING: &str = "faceVarying";
+    pub const INSTANCE: &str = "instance";
+
+    /// Roles.
+    pub const POINT: &str = "point";
+    pub const NORMAL: &str = "normal";
+    pub const VECTOR: &str = "vector";
+    pub const COLOR: &str = "color";
+    pub const POINT_INDEX: &str = "pointIndex";
+    pub const EDGE_INDEX: &str = "edgeIndex";
+    pub const FACE_INDEX: &str = "faceIndex";
+    pub const TEXTURE_COORDINATE: &str = "textureCoordinate";
+    pub const TRANSFORM: &str = "transform";
+}
+
+/// `HdVisibilitySchemaTokens`, `HdPurposeSchemaTokens` and
+/// `HdExtentSchemaTokens`.
+pub mod imageable {
+    pub const VISIBILITY: &str = "visibility";
+    pub const PURPOSE: &str = "purpose";
+    pub const INHERITABLE: &str = "inheritable";
+    pub const FALLBACK: &str = "fallback";
+    pub const EXTENT: &str = "extent";
+    pub const MIN: &str = "min";
+    pub const MAX: &str = "max";
+}
+
+/// `HdDependenciesSchemaTokens` and `HdDependencySchemaTokens`.
+pub mod dependencies {
+    pub const DEPENDENCIES: &str = "__dependencies";
+    pub const DEPENDED_ON_PRIM_PATH: &str = "dependedOnPrimPath";
+    pub const DEPENDED_ON_DATA_SOURCE_LOCATOR: &str = "dependedOnDataSourceLocator";
+    pub const AFFECTED_DATA_SOURCE_LOCATOR: &str = "affectedDataSourceLocator";
+}
+
+/// `HdCoordSysBindingSchemaTokens` and `HdCoordSysSchemaTokens`.
+pub mod coord_sys {
+    /// A prim's bindings: each name to the path of the prim it designates.
+    pub const COORD_SYS_BINDING: &str = "coordSysBinding";
+    /// A `coordSys` prim's own schema.
+    pub const COORD_SYS: &str = "coordSys";
+    /// The coordinate system's name.
+    pub const NAME: &str = "name";
+}
+
+/// `HdRenderSettingsSchemaTokens` and `HdRenderProductSchemaTokens`.
+pub mod render {
+    pub const RENDER_SETTINGS: &str = "renderSettings";
+    pub const ACTIVE: &str = "active";
+    pub const CAMERA: &str = "camera";
+    pub const NAMESPACED_SETTINGS: &str = "namespacedSettings";
+    pub const RENDER_PRODUCTS: &str = "renderProducts";
+    pub const INCLUDED_PURPOSES: &str = "includedPurposes";
+    pub const MATERIAL_BINDING_PURPOSES: &str = "materialBindingPurposes";
+    pub const RENDERING_COLOR_SPACE: &str = "renderingColorSpace";
+    pub const UNIONED_SAMPLING_INTERVAL: &str = "unionedSamplingInterval";
+    pub const DISABLE_MOTION_BLUR: &str = "disableMotionBlur";
+    pub const DISABLE_DEPTH_OF_FIELD: &str = "disableDepthOfField";
+
+    pub const PATH: &str = "path";
+    pub const TYPE: &str = "type";
+    pub const NAME: &str = "name";
+    pub const RESOLUTION: &str = "resolution";
+    pub const RENDER_VARS: &str = "renderVars";
+    pub const CAMERA_PRIM: &str = "cameraPrim";
+    pub const PIXEL_ASPECT_RATIO: &str = "pixelAspectRatio";
+    pub const ASPECT_RATIO_CONFORM_POLICY: &str = "aspectRatioConformPolicy";
+    pub const APERTURE_SIZE: &str = "apertureSize";
+    pub const DATA_WINDOW_NDC: &str = "dataWindowNDC";
+}

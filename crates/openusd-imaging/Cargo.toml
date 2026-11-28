@@ -1,6 +1,6 @@
 [package]
 name = "openusd-imaging"
-description = "Placeholder for the openusd project's Hydra-style imaging layer"
+description = "Hydra-style scene indices over openusd stages"
 keywords = ["usd", "openusd", "hydra", "imaging"]
 readme = "README.md"
 version.workspace = true
@@ -9,6 +9,9 @@ rust-version.workspace = true
 repository.workspace = true
 license.workspace = true
 categories.workspace = true
+
+[dependencies]
+openusd.workspace = true
 
 [lints]
 workspace = true
