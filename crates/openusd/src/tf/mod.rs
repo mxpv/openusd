@@ -1,10 +1,12 @@
 //! Tools Foundation (C++ `Tf`): foundational utility types shared across the
 //! crate: [`Token`], the interned-identifier string (C++ `TfToken`);
 //! [`is_valid_identifier`], the rule a declared name is checked against;
-//! the crate's own file-replacing writer (C++ `TfSafeOutputFile`); and
-//! [`HashState`], C++ `TfHash`'s state over byte strings.
+//! the crate's own file-replacing writer (C++ `TfSafeOutputFile`);
+//! [`HashState`], C++ `TfHash`'s state over byte strings; and the crate's
+//! iteration that runs on the thread pool under the `rayon` feature.
 
 mod hash;
+pub(crate) mod par;
 
 use std::borrow::Borrow;
 use std::cmp::Ordering;

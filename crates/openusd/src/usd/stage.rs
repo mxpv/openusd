@@ -52,7 +52,7 @@ use std::thread;
 use bitflags::bitflags;
 
 use crate::tf::Token;
-use crate::{Error, Result, ar, pcp, sdf, ts, vt};
+use crate::{Error, Result, ar, pcp, sdf, tf, ts, vt};
 
 use super::composition::{self, PendingEdit, StageComposition};
 
@@ -4737,10 +4737,12 @@ impl Stage {
         self.settle()?;
         let needed = predicate.consulted_bits();
         // A walk that prunes as the default one does visits what a prefetch
-        // composes, so the prims it is about to read compose together.
-        if cfg!(feature = "rayon")
-            && !predicate.traverse_instance_proxies
+        // composes, so the prims it is about to read compose together, on
+        // the thread pool when it has threads to share them. The pool is
+        // asked last, so a walk that cannot use it never starts it.
+        if !predicate.traverse_instance_proxies
             && predicate.inherited_projection() == PrimPredicate::DEFAULT.inherited_projection()
+            && tf::par::is_parallel()
         {
             self.with_cache(|graph, cache| cache.prefetch(graph, &sdf::Path::abs_root()))?;
         }
