@@ -2272,13 +2272,13 @@ impl StageComposition {
         // within it shares one open of that package.
         let _scope = ar::CacheScope::begin();
         // The targets this pass opens are read together, ahead of the loop
-        // that opens each in turn. The guard forgets them when the pass ends
-        // or when a resolver or a decoder panics during the read.
-        #[cfg(feature = "rayon")]
+        // that opens each in turn. The read-ahead forgets what no load took
+        // when the pass ends, or when a resolver or a decoder panics during
+        // the read.
         let _ahead = {
             let graph = self.layers.borrow();
-            let ahead = ReadAhead(graph.layer_registry().clone());
-            ahead.0.read_ahead(
+            let mut ahead = sdf::ReadAhead::new(graph.layer_registry().clone());
+            ahead.read(
                 pending
                     .iter()
                     .map(|demand| demand.asset_path.as_str())
@@ -3292,19 +3292,6 @@ fn next_group(queue: &mut VecDeque<Pending>) -> Option<Group> {
 /// the stage paths it resyncs.
 fn is_prototype_root(path: &sdf::Path) -> bool {
     pcp::is_prototype_namespace(path) && path.is_root_prim()
-}
-
-/// The layers a load pass read ahead in a registry. Dropped, it has the
-/// registry forget those the pass did not take, so a later load reads its
-/// layer as its asset then stands.
-#[cfg(feature = "rayon")]
-struct ReadAhead(sdf::LayerRegistry);
-
-#[cfg(feature = "rayon")]
-impl Drop for ReadAhead {
-    fn drop(&mut self) {
-        self.0.forget_ahead();
-    }
 }
 
 /// Poisons the stage when dropped armed: a panic left the step it guards

@@ -169,6 +169,15 @@ pub trait FileFormat: Sync {
         true
     }
 
+    /// Whether [`read`](Self::read) decodes the layer's own bytes and nothing
+    /// else, so the bytes can be read on one thread and decoded on another.
+    /// A format that reads other assets around its bytes, the documents a
+    /// layer includes or the package it lies in, leaves this `false`, the
+    /// default.
+    fn reads_own_bytes(&self) -> bool {
+        false
+    }
+
     /// Decode a layer's data from `bytes`, already read out of `source_name`.
     ///
     /// `source_name` is where the bytes came from, for diagnostics that quote a

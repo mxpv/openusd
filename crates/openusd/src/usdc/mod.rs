@@ -540,6 +540,10 @@ impl sdf::FileFormat for UsdcFileFormat {
         &["usdc", "usd"]
     }
 
+    fn reads_own_bytes(&self) -> bool {
+        true
+    }
+
     fn read_bytes(&self, bytes: ar::AssetBuffer, _source_name: &str) -> Result<sdf::LayerData, sdf::FormatError> {
         // Validated: these bytes are a file the caller did not write, and the
         // decoder indexes into them on trust.
