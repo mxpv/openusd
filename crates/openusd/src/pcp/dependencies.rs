@@ -146,9 +146,12 @@ impl Dependencies {
             self.file(&prim, registration);
         }
         // The touched stacks' tables leave the map while they are filed.
-        // TODO(rayon): most sites lie in the root stack, so its table takes
-        // nearly all the filing; sharding it by site would file it in
-        // parallel too.
+        // TODO(rayon): the root stack's table, which holds most sites, files
+        // its sites on one thread, but the per-stack tables are the smaller
+        // part of a batch's time. Most of it is the loop above, whose
+        // `remove` and `file` write maps every prim shares (`by_prim`,
+        // `by_stack`, `root_users`, the variable and muted maps). Running
+        // the loop in parallel needs those maps split by key first.
         let filing: Vec<_> = sites
             .into_iter()
             .map(|(stack, sites)| (stack, self.per_stack.remove(&stack).unwrap_or_default(), sites))
