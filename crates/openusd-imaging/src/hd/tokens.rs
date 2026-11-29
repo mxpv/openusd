@@ -181,6 +181,9 @@ pub mod render {
     pub const PASS_TYPE: &str = "passType";
     pub const RENDER_PASS: &str = "renderPass";
     pub const RENDER_SOURCE: &str = "renderSource";
+    pub const DATA_TYPE: &str = "dataType";
+    pub const SOURCE_NAME: &str = "sourceName";
+    pub const SOURCE_TYPE: &str = "sourceType";
 }
 
 /// `HdDataSourceLocatorSentinelTokens`: locator elements that stand for
@@ -235,6 +238,10 @@ pub mod instancing {
     pub const INSTANCE_ROTATIONS: &str = "hydra:instanceRotations";
     pub const INSTANCE_SCALES: &str = "hydra:instanceScales";
     pub const INSTANCE_TRANSLATIONS: &str = "hydra:instanceTranslations";
+    pub const INSTANCE: &str = "instance";
+    pub const INSTANCER: &str = "instancer";
+    pub const INSTANCE_INDEX: &str = "instanceIndex";
+    pub const PROTOTYPE_INDEX: &str = "prototypeIndex";
 }
 
 /// `HdSceneGlobalsSchemaTokens`.
@@ -263,6 +270,7 @@ pub mod display_style {
     pub const SHADING_STYLE: &str = "shadingStyle";
     pub const REPR_SELECTOR: &str = "reprSelector";
     pub const CULL_STYLE: &str = "cullStyle";
+    pub const BACK: &str = "back";
 }
 
 /// `HdMaterialBindingsSchemaTokens` and `HdMaterialBindingSchemaTokens`.
@@ -287,6 +295,9 @@ pub mod curves {
     pub const ORDER: &str = "order";
     pub const KNOTS: &str = "knots";
     pub const RANGES: &str = "ranges";
+    pub const BEZIER: &str = "bezier";
+    pub const LINEAR: &str = "linear";
+    pub const SEGMENTED: &str = "segmented";
 }
 
 /// `HdNurbsPatchSchemaTokens` and `HdNurbsPatchTrimCurveSchemaTokens`.
@@ -392,4 +403,9 @@ pub mod volume {
     pub const VECTOR_DATA_ROLE_HINT: &str = "vectorDataRoleHint";
     pub const VOLUME_FIELD: &str = "volumeField";
     pub const VOLUME_FIELD_BINDING: &str = "volumeFieldBinding";
+}
+
+/// `HdBuiltinMaterialSchemaTokens` (`builtinMaterial`).
+pub mod builtin_material {
+    pub const BUILTIN_MATERIAL: &str = "builtinMaterial";
 }
