@@ -24,27 +24,27 @@
 
 use std::rc::Rc;
 
-use openusd::sdf::path_expr::PathExpressionEval;
-use openusd::sdf::path_expr::{FnArg, PredResult, PredicateArg, PredicateFn, PredicateLibrary};
-use openusd::sdf::{self, PathExpression};
-use openusd::tf::Token;
-use openusd::vt::Value;
+use openusd::sdf::path_expr::{FnArg, PathExpressionEval, PredResult, PredicateArg, PredicateFn, PredicateLibrary};
+use openusd::{sdf, tf, vt};
 
 use crate::hd::data_source::locate;
 use crate::hd::locator::Locator;
-use crate::hd::scene_index::{Prim, SceneIndex};
-use crate::hd::tokens::{imageable, material_bindings, primvars};
+use crate::hd::scene_index::{Prim, SceneIndex, prim_view};
+use crate::hd::schema::{PrimvarsSchema, PurposeSchema, VisibilitySchema};
+use crate::hd::tokens::material_bindings;
 
 /// How [`CollectionExpressionEvaluator::populate_matches`] walks a subtree
 /// (`HdCollectionExpressionEvaluator::MatchKind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MatchKind {
-    /// Every matching prim.
-    MatchAll,
-    /// The matching prims with no matching ancestor in the walk.
-    ShallowestMatches,
-    /// The shallowest matches and all their descendants.
-    ShallowestMatchesAndAllDescendants,
+    /// Every matching prim (`MatchAll`).
+    All,
+    /// The matching prims with no matching ancestor in the walk
+    /// (`ShallowestMatches`).
+    Shallowest,
+    /// The shallowest matches and all their descendants
+    /// (`ShallowestMatchesAndAllDescendants`).
+    ShallowestAndDescendants,
 }
 
 /// A path expression compiled against a predicate library over scene index
@@ -56,11 +56,16 @@ pub struct CollectionExpressionEvaluator {
 impl CollectionExpressionEvaluator {
     /// An evaluator of `expression` with Hydra's collection predicates.
     pub fn new(expression: &sdf::PathExpression) -> Self {
-        Self::with_library(expression, &predicate_library())
+        thread_local! {
+            /// Hydra's library, built once per thread as C++ builds its
+            /// static.
+            static LIBRARY: PredicateLibrary<Prim> = predicate_library();
+        }
+        LIBRARY.with(|library| Self::with_library(expression, library))
     }
 
     /// An evaluator of `expression` with the predicates of `library`.
-    pub fn with_library(expression: &PathExpression, library: &PredicateLibrary<Prim>) -> Self {
+    pub fn with_library(expression: &sdf::PathExpression, library: &PredicateLibrary<Prim>) -> Self {
         // As `SdfMakePathExpressionEval`: an expression that does not link
         // gives the empty evaluator.
         let eval = PathExpressionEval::build(expression, library)
@@ -93,45 +98,62 @@ impl CollectionExpressionEvaluator {
     /// walking as `kind` says.
     pub fn populate_matches(&self, index: &dyn SceneIndex, root: &sdf::Path, kind: MatchKind) -> Vec<sdf::Path> {
         let mut out = Vec::new();
-        if self.is_empty() {
-            return out;
-        }
-        let mut stack = vec![root.clone()];
-        while let Some(path) = stack.pop() {
+        let mut view = prim_view(index, root);
+        while let Some(path) = view.next() {
             let result = self.match_path(index, &path);
-            let descend = if result.value {
-                out.push(path.clone());
-                let all = (result.constant && kind == MatchKind::MatchAll)
-                    || kind == MatchKind::ShallowestMatchesAndAllDescendants;
+            if result.value {
+                let all = (result.constant && kind == MatchKind::All) || kind == MatchKind::ShallowestAndDescendants;
                 if all {
-                    out.extend(descendants(index, &path));
+                    out.extend(prim_view(index, &path));
+                } else {
+                    out.push(path);
                 }
-                !all && kind != MatchKind::ShallowestMatches
-            } else {
-                !result.constant
-            };
-            if descend {
-                let mut children = index.children(&path);
-                children.reverse();
-                stack.extend(children);
+                if all || kind == MatchKind::Shallowest {
+                    view.skip_descendants();
+                }
+            } else if result.constant {
+                view.skip_descendants();
             }
         }
         out
     }
 }
 
-/// Every descendant of `root` in `index`, parents first.
-fn descendants(index: &dyn SceneIndex, root: &sdf::Path) -> Vec<sdf::Path> {
-    let mut out = Vec::new();
-    let mut stack = index.children(root);
-    stack.reverse();
-    while let Some(path) = stack.pop() {
-        let mut children = index.children(&path);
-        children.reverse();
-        stack.extend(children);
-        out.push(path);
-    }
-    out
+/// Hydra's collection predicate library (`HdGetCollectionPredicateLibrary`).
+pub fn predicate_library() -> PredicateLibrary<Prim> {
+    type Binder = fn(&[FnArg]) -> Option<PredicateFn<Prim>>;
+    // Each predicate under its name and its deprecated one.
+    let predicates: [(&str, &str, Binder); 6] = [
+        ("hdType", "type", |args| {
+            let ty = string_param(args)?;
+            Some(function(move |prim| has_type(prim, &ty)))
+        }),
+        ("hdVisible", "visible", |args| {
+            let visible = bool_param(args, "isVisible", true)?;
+            Some(function(move |prim| is_visible(prim, visible)))
+        }),
+        ("hdPurpose", "purpose", |args| {
+            let purpose = token_arg(args);
+            Some(function(move |prim| has_purpose(prim, &purpose)))
+        }),
+        ("hdHasDataSource", "hasDataSource", |args| {
+            let locator = locator_arg(args);
+            Some(function(move |prim| has_data_source(prim, &locator)))
+        }),
+        ("hdHasPrimvar", "hasPrimvar", |args| {
+            let primvar = token_arg(args);
+            Some(function(move |prim| has_primvar(prim, &primvar)))
+        }),
+        ("hdHasMaterialBinding", "hasMaterialBinding", |args| {
+            let material = string_param(args)?;
+            Some(function(move |prim| has_material_binding(prim, &material)))
+        }),
+    ];
+    predicates
+        .into_iter()
+        .fold(PredicateLibrary::new(), |library, (name, deprecated, binder)| {
+            library.define(name, binder).define(deprecated, binder)
+        })
 }
 
 /// A predicate function judging one scene index prim.
@@ -175,13 +197,13 @@ fn bool_param(args: &[FnArg], name: &str, default: bool) -> Option<bool> {
 
 /// The first argument as a token, empty when it is missing or not a string
 /// (Hydra's `_BuildTokenFromPredicateArg`).
-fn token_arg(args: &[FnArg]) -> Token {
+fn token_arg(args: &[FnArg]) -> tf::Token {
     match args.first() {
         Some(FnArg {
             value: PredicateArg::String(s),
             ..
-        }) => Token::from(s.as_str()),
-        _ => Token::default(),
+        }) => tf::Token::from(s.as_str()),
+        _ => tf::Token::default(),
     }
 }
 
@@ -199,117 +221,72 @@ fn locator_arg(args: &[FnArg]) -> Locator {
     }
 }
 
-fn value_at(prim: &Prim, locator: &[&str]) -> Option<Value> {
-    locate(prim.data.as_ref()?, &Locator::new(locator.iter().copied()))?.value()
-}
-
+/// Whether the prim's type is `ty` (`hdType`).
 fn has_type(prim: &Prim, ty: &str) -> bool {
     prim.ty.as_str() == ty
 }
 
+/// Whether the prim's `visibility/visibility` is `visible`, never without
+/// one (`hdVisible`).
 fn is_visible(prim: &Prim, visible: bool) -> bool {
-    // Without a visibility opinion, never.
-    value_at(prim, &[imageable::VISIBILITY, imageable::VISIBILITY]) == Some(Value::Bool(visible))
+    let schema = prim.data.as_ref().and_then(VisibilitySchema::get);
+    schema.and_then(|s| s.visibility()) == Some(visible)
 }
 
-fn has_purpose(prim: &Prim, purpose: &Token) -> bool {
-    matches!(value_at(prim, &[imageable::PURPOSE, imageable::PURPOSE]), Some(Value::Token(t)) if t == *purpose)
+/// Whether the prim's `purpose/purpose` is `purpose` (`hdPurpose`).
+fn has_purpose(prim: &Prim, purpose: &tf::Token) -> bool {
+    let schema = prim.data.as_ref().and_then(PurposeSchema::get);
+    schema.and_then(|s| s.purpose()).as_ref() == Some(purpose)
 }
 
+/// Whether the prim has data at `locator` (`hdHasDataSource`).
 fn has_data_source(prim: &Prim, locator: &Locator) -> bool {
     prim.data.as_ref().is_some_and(|data| locate(data, locator).is_some())
 }
 
-fn has_primvar(prim: &Prim, name: &Token) -> bool {
-    prim.data
-        .as_ref()
-        .and_then(|data| locate(data, &Locator::new([primvars::PRIMVARS])))
-        .and_then(|primvars| primvars.as_container()?.get(name))
-        .is_some_and(|primvar| primvar.as_container().is_some())
+/// Whether the prim has the primvar `name` (`hdHasPrimvar`).
+fn has_primvar(prim: &Prim, name: &tf::Token) -> bool {
+    let schema = prim.data.as_ref().and_then(PrimvarsSchema::get);
+    schema.is_some_and(|s| s.primvar(name.as_str()).is_some())
 }
 
+/// Whether the text of the prim's all-purpose material binding path
+/// contains `material` (`hdHasMaterialBinding`).
 fn has_material_binding(prim: &Prim, material: &str) -> bool {
-    // The all-purpose binding (`HdMaterialBindingsSchemaTokens->allPurpose`,
-    // the empty token) only.
-    let path = prim
-        .data
-        .as_ref()
-        .and_then(|data| data.get(&Token::from(material_bindings::MATERIAL_BINDINGS)))
-        .and_then(|bindings| bindings.as_container()?.get(&Token::default()))
-        .and_then(|binding| binding.as_container()?.get(&Token::from(material_bindings::PATH)))
-        .and_then(|path| path.value());
-    match path {
-        Some(Value::Path(path)) => path.as_str().contains(material),
-        _ => false,
-    }
-}
-
-/// Hydra's collection predicate library (`HdGetCollectionPredicateLibrary`).
-pub fn predicate_library() -> PredicateLibrary<Prim> {
-    let mut library = PredicateLibrary::new();
-    for name in ["hdType", "type"] {
-        library = library.define(name, |args: &[FnArg]| {
-            let ty = string_param(args)?;
-            Some(function(move |prim: &Prim| has_type(prim, &ty)))
-        });
-    }
-    for name in ["hdVisible", "visible"] {
-        library = library.define(name, |args: &[FnArg]| {
-            let visible = bool_param(args, "isVisible", true)?;
-            Some(function(move |prim: &Prim| is_visible(prim, visible)))
-        });
-    }
-    for name in ["hdPurpose", "purpose"] {
-        library = library.define(name, |args: &[FnArg]| {
-            let purpose = token_arg(args);
-            Some(function(move |prim: &Prim| has_purpose(prim, &purpose)))
-        });
-    }
-    for name in ["hdHasDataSource", "hasDataSource"] {
-        library = library.define(name, |args: &[FnArg]| {
-            let locator = locator_arg(args);
-            Some(function(move |prim: &Prim| has_data_source(prim, &locator)))
-        });
-    }
-    for name in ["hdHasPrimvar", "hasPrimvar"] {
-        library = library.define(name, |args: &[FnArg]| {
-            let primvar = token_arg(args);
-            Some(function(move |prim: &Prim| has_primvar(prim, &primvar)))
-        });
-    }
-    for name in ["hdHasMaterialBinding", "hasMaterialBinding"] {
-        library = library.define(name, |args: &[FnArg]| {
-            let material = string_param(args)?;
-            Some(function(move |prim: &Prim| has_material_binding(prim, &material)))
-        });
-    }
-    library
+    let locator = Locator::new([
+        tf::Token::new(material_bindings::MATERIAL_BINDINGS),
+        tf::Token::new(material_bindings::ALL_PURPOSE),
+        tf::Token::new(material_bindings::PATH),
+    ]);
+    let path = prim.data.as_ref().and_then(|data| locate(data, &locator)?.value());
+    path.and_then(vt::Value::try_as_path)
+        .is_some_and(|path| path.as_str().contains(material))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
 
     use crate::hd::collection::{CollectionExpressionEvaluator, MatchKind};
     use crate::hd::data_source::retained::{RetainedContainer, container, value};
     use crate::hd::scene_index::{Prim, RetainedSceneIndex};
-    use openusd::sdf::{self, PathExpression};
-    use openusd::tf::Token;
-    use openusd::vt::Value;
+    use openusd::{sdf, tf, vt};
 
     fn p(s: &str) -> sdf::Path {
         sdf::path(s).unwrap()
     }
 
-    /// `/world` (children listed in name order) holding a visible mesh with a `ri:bar` primvar, bound to
-    /// `/looks/GlossyMat`, with purpose `render`; an invisible camera; and a
-    /// mesh with no visibility, purpose or primvars.
-    fn scene() -> std::rc::Rc<RetainedSceneIndex> {
+    /// `/world` (children listed in name order) holding a visible mesh with
+    /// a `ri:bar` primvar, bound to `/looks/GlossyMat`, with purpose
+    /// `render`; an invisible camera; and a mesh with no visibility, purpose
+    /// or primvars.
+    fn scene() -> Rc<RetainedSceneIndex> {
         let index = RetainedSceneIndex::new();
         let geo = RetainedContainer::new([
             ("visibility", container([("visibility", value(true))])),
             (
                 "purpose",
-                container([("purpose", value(Value::Token(Token::from("render"))))]),
+                container([("purpose", value(vt::Value::Token(tf::Token::from("render"))))]),
             ),
             (
                 "primvars",
@@ -317,7 +294,7 @@ mod tests {
             ),
             (
                 "materialBindings",
-                container([("", container([("path", value(Value::Path(p("/looks/GlossyMat"))))]))]),
+                container([("", container([("path", value(vt::Value::Path(p("/looks/GlossyMat"))))]))]),
             ),
         ]);
         let cam = RetainedContainer::new([("visibility", container([("visibility", value(false))]))]);
@@ -335,8 +312,8 @@ mod tests {
 
     fn matches(text: &str) -> Vec<sdf::Path> {
         let index = scene();
-        let eval = CollectionExpressionEvaluator::new(&PathExpression::parse(text));
-        eval.populate_matches(index.as_ref(), &sdf::Path::abs_root(), MatchKind::MatchAll)
+        let eval = CollectionExpressionEvaluator::new(&sdf::PathExpression::parse(text));
+        eval.populate_matches(index.as_ref(), &sdf::Path::abs_root(), MatchKind::All)
     }
 
     #[test]
@@ -382,22 +359,22 @@ mod tests {
             "materialBindings",
             container([(
                 "preview",
-                container([("path", value(Value::Path(p("/looks/Preview"))))]),
+                container([("path", value(vt::Value::Path(p("/looks/Preview"))))]),
             )]),
         )]);
         index.add_prims([(p("/world/preview"), Prim::new("mesh", preview.into_handle()))]);
         // `materialBindings.` is `materialBindings`, then the empty element:
         // the all-purpose binding only.
-        let expression = PathExpression::parse("//{hdHasDataSource:\"materialBindings.\"}");
+        let expression = sdf::PathExpression::parse("//{hdHasDataSource:\"materialBindings.\"}");
         let eval = CollectionExpressionEvaluator::new(&expression);
-        let found = eval.populate_matches(index.as_ref(), &sdf::Path::abs_root(), MatchKind::MatchAll);
+        let found = eval.populate_matches(index.as_ref(), &sdf::Path::abs_root(), MatchKind::All);
         assert_eq!(found, [p("/world/geo")]);
     }
 
     #[test]
     fn unknown_predicate() {
         let index = scene();
-        let eval = CollectionExpressionEvaluator::new(&PathExpression::parse("//{isa:Mesh}"));
+        let eval = CollectionExpressionEvaluator::new(&sdf::PathExpression::parse("//{isa:Mesh}"));
         assert!(eval.is_empty());
         assert!(!eval.matches(index.as_ref(), &p("/world/geo")));
         assert!(matches("//{isa:Mesh}").is_empty());
@@ -409,9 +386,9 @@ mod tests {
     fn patterns_only() {
         assert_eq!(matches("/world/geo /world/cam"), [p("/world/cam"), p("/world/geo")]);
         let index = scene();
-        let eval = CollectionExpressionEvaluator::new(&PathExpression::parse("/world//"));
+        let eval = CollectionExpressionEvaluator::new(&sdf::PathExpression::parse("/world//"));
         assert_eq!(
-            eval.populate_matches(index.as_ref(), &p("/world"), MatchKind::ShallowestMatches),
+            eval.populate_matches(index.as_ref(), &p("/world"), MatchKind::Shallowest),
             [p("/world")]
         );
     }

@@ -378,6 +378,58 @@ pub(crate) fn added_subtree(
     }
 }
 
+/// `root` and every path under it in `index`, parents first, each prim's
+/// children in their listed order (`HdSceneIndexPrimView`).
+pub fn prim_view<'a>(index: &'a dyn SceneIndex, root: &sdf::Path) -> PrimView<'a> {
+    PrimView {
+        index,
+        stack: vec![root.clone()],
+        last: None,
+    }
+}
+
+/// The walk [`prim_view`] gives (`HdSceneIndexPrimView`). A path's children
+/// are listed when the walk moves past it.
+pub struct PrimView<'a> {
+    index: &'a dyn SceneIndex,
+    stack: Vec<sdf::Path>,
+    /// The path last given, whose children are not listed yet.
+    last: Option<sdf::Path>,
+}
+
+impl PrimView<'_> {
+    /// Leaves out the descendants of the path last given
+    /// (`SkipDescendants`).
+    pub fn skip_descendants(&mut self) {
+        self.last = None;
+    }
+}
+
+impl Iterator for PrimView<'_> {
+    type Item = sdf::Path;
+
+    fn next(&mut self) -> Option<sdf::Path> {
+        if let Some(last) = self.last.take() {
+            self.stack.extend(self.index.children(&last).into_iter().rev());
+        }
+        let path = self.stack.pop()?;
+        self.last = Some(path.clone());
+        Some(path)
+    }
+}
+
+/// The paths at or under `root` among `from_root`, the keys of a path-keyed
+/// `BTreeMap` or `BTreeSet` from `root` on. Paths are ordered by their
+/// text. The subtree therefore comes first, mixed with siblings whose names
+/// extend `root`'s.
+pub(crate) fn paths_under<'a>(from_root: impl Iterator<Item = &'a sdf::Path>, root: &sdf::Path) -> Vec<sdf::Path> {
+    from_root
+        .take_while(|p| p.as_str().starts_with(root.as_str()))
+        .filter(|p| p.has_prefix(root))
+        .cloned()
+        .collect()
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -465,6 +517,24 @@ pub(crate) mod tests {
             world.data.is_some_and(|data| data.names().is_empty()),
             "an implied ancestor answers an empty container"
         );
+    }
+
+    #[test]
+    fn prim_view_skips() {
+        let index = RetainedSceneIndex::new();
+        index.add_prims([(p("/a/b/c"), mesh()), (p("/d"), mesh())]);
+        let all: Vec<sdf::Path> = prim_view(index.as_ref(), &p("/a")).collect();
+        assert_eq!(all, [p("/a"), p("/a/b"), p("/a/b/c")]);
+        // Skipping at `/a/b` never lists its children.
+        let mut view = prim_view(index.as_ref(), &sdf::Path::abs_root());
+        let mut seen = Vec::new();
+        while let Some(path) = view.next() {
+            if path == p("/a/b") {
+                view.skip_descendants();
+            }
+            seen.push(path);
+        }
+        assert_eq!(seen, [sdf::Path::abs_root(), p("/d"), p("/a"), p("/a/b")]);
     }
 
     #[test]

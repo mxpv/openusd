@@ -13,22 +13,22 @@
 //! pass through.
 //!
 //! `UsdImagingGLEngine` puts it right after UsdImaging's chain, before the
-//! renderer's scene index plugins. Before each render it sets the refine level fallback from its render params'
-//! complexity ([`refine_level_for_complexity`]), "the UsdImaging stage scene
-//! index has no complexity opinion", and the cull style fallback from their
-//! cull style.
+//! renderer's scene index plugins. Before each render it sets the refine
+//! level fallback from its render params' complexity
+//! ([`refine_level_for_complexity`]), "the UsdImaging stage scene index has
+//! no complexity opinion", and the cull style fallback from their cull
+//! style.
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
-use openusd::sdf;
-use openusd::tf::Token;
+use openusd::{sdf, tf};
 
 use crate::hd::data_source::retained::{RetainedContainer, value};
 use crate::hd::data_source::{Container, ContainerHandle, DataSource, Overlay};
 use crate::hd::locator::{Locator, LocatorSet};
 use crate::hd::scene_index::{
-    Added, Dirtied, Observer, Observers, Prim, Removed, Renamed, SceneIndex, SceneIndexHandle,
+    Added, Dirtied, Observer, Observers, Prim, Removed, Renamed, SceneIndex, SceneIndexHandle, prim_view,
     renamed_as_removed_and_added,
 };
 use crate::hd::tokens::display_style as t;
@@ -37,26 +37,7 @@ use crate::hd::tokens::display_style as t;
 #[derive(Default)]
 struct StyleInfo {
     refine_level: Option<i32>,
-    cull_style: Option<Token>,
-}
-
-/// `displayStyle` beneath every prim (`_LegacyDisplayStyleFallbackDataSource`):
-/// it names both members, set or not, and answers those set.
-struct Fallbacks(Rc<RefCell<StyleInfo>>);
-
-impl Container for Fallbacks {
-    fn names(&self) -> Vec<Token> {
-        vec![Token::from(t::REFINE_LEVEL), Token::from(t::CULL_STYLE)]
-    }
-
-    fn get(&self, name: &Token) -> Option<DataSource> {
-        let info = self.0.borrow();
-        match name.as_str() {
-            t::REFINE_LEVEL => info.refine_level.map(value),
-            t::CULL_STYLE => info.cull_style.clone().map(value),
-            _ => None,
-        }
-    }
+    cull_style: Option<tf::Token>,
 }
 
 /// A scene index giving every prim fallbacks for its legacy display style.
@@ -103,7 +84,7 @@ impl LegacyDisplayStyleOverrideSceneIndex {
     /// (`SetCullStyleFallback`, an `HdCullStyleTokens` value); `None`, or
     /// the empty token, answers nothing there. A new value dirties every
     /// prim at `displayStyle`.
-    pub fn set_cull_style_fallback(&self, cull_style: Option<Token>) {
+    pub fn set_cull_style_fallback(&self, cull_style: Option<tf::Token>) {
         let cull_style = cull_style.filter(|token| !token.as_str().is_empty());
         {
             let mut style = self.style.borrow_mut();
@@ -115,16 +96,6 @@ impl LegacyDisplayStyleOverrideSceneIndex {
         self.dirty_all_prims(Locator::new([t::DISPLAY_STYLE]));
     }
 
-    /// The refine level fallback set, if any.
-    pub fn refine_level_fallback(&self) -> Option<i32> {
-        self.style.borrow().refine_level
-    }
-
-    /// The cull style fallback set, if any.
-    pub fn cull_style_fallback(&self) -> Option<Token> {
-        self.style.borrow().cull_style.clone()
-    }
-
     /// Notifies every prim of the input dirtied at `locator`, the absolute
     /// root first, then its descendants, parents first (`_DirtyAllPrims`
     /// over `HdSceneIndexPrimView`). Nothing is walked when nothing
@@ -134,17 +105,12 @@ impl LegacyDisplayStyleOverrideSceneIndex {
             return;
         }
         let locators = LocatorSet::from(locator);
-        let mut entries = Vec::new();
-        let mut stack = vec![sdf::Path::abs_root()];
-        while let Some(path) = stack.pop() {
-            let mut children = self.input.children(&path);
-            children.reverse();
-            stack.extend(children);
-            entries.push(Dirtied {
+        let entries: Vec<Dirtied> = prim_view(self.input.as_ref(), &sdf::Path::abs_root())
+            .map(|path| Dirtied {
                 path,
                 locators: locators.clone(),
-            });
-        }
+            })
+            .collect();
         self.observers.send_dirtied(self, &entries);
     }
 }
@@ -190,6 +156,26 @@ impl Observer for LegacyDisplayStyleOverrideSceneIndex {
     }
 }
 
+/// `displayStyle` beneath every prim
+/// (`_LegacyDisplayStyleFallbackDataSource`): it names both members, set or
+/// not, and answers those set.
+struct Fallbacks(Rc<RefCell<StyleInfo>>);
+
+impl Container for Fallbacks {
+    fn names(&self) -> Vec<tf::Token> {
+        vec![tf::Token::new(t::REFINE_LEVEL), tf::Token::new(t::CULL_STYLE)]
+    }
+
+    fn get(&self, name: &tf::Token) -> Option<DataSource> {
+        let info = self.0.borrow();
+        match name.as_str() {
+            t::REFINE_LEVEL => info.refine_level.map(value),
+            t::CULL_STYLE => info.cull_style.clone().map(value),
+            _ => None,
+        }
+    }
+}
+
 /// The refine level `UsdImagingGLEngine` sets as the fallback for a render
 /// params' complexity (`_GetRefineLevel`): 1.0 is level 0, each tenth
 /// above adds a level, up to 8 from 1.8 (above 2.0 is 2.0). The complexity
@@ -201,7 +187,7 @@ impl Observer for LegacyDisplayStyleOverrideSceneIndex {
 /// `usdrecord --complexity` names `low` 1.0, `medium` 1.1, `high` 1.2 and
 /// `veryhigh` 1.3: refine levels 0 to 3.
 pub fn refine_level_for_complexity(complexity: f32) -> i32 {
-    // `std::min` keeps a NaN where `f32::min` would answer 2.0.
+    // As C++ `std::min(c, 2.0f)`: a NaN stays NaN.
     let c = complexity + 0.01;
     let c = if c > 2.0 { 2.0 } else { c };
     if !(1.0..=2.0).contains(&c) {
@@ -216,9 +202,7 @@ pub fn refine_level_for_complexity(complexity: f32) -> i32 {
 mod tests {
     use std::rc::Rc;
 
-    use openusd::sdf;
-    use openusd::tf::Token;
-    use openusd::vt::Value;
+    use openusd::{sdf, tf, vt};
 
     use super::{LegacyDisplayStyleOverrideSceneIndex, refine_level_for_complexity};
     use crate::hd::data_source::locate;
@@ -231,7 +215,7 @@ mod tests {
         sdf::path(s).unwrap()
     }
 
-    fn read(index: &dyn SceneIndex, path: &str, locator: &str) -> Option<Value> {
+    fn read(index: &dyn SceneIndex, path: &str, locator: &str) -> Option<vt::Value> {
         let data = index.prim(&p(path)).data?;
         locate(&data, &Locator::parse(locator)).and_then(|d| d.value())
     }
@@ -254,7 +238,10 @@ mod tests {
                     "mesh",
                     RetainedContainer::new([(
                         "displayStyle",
-                        container([("refineLevel", value(1)), ("cullStyle", value(Token::from("front")))]),
+                        container([
+                            ("refineLevel", value(1)),
+                            ("cullStyle", value(tf::Token::from("front"))),
+                        ]),
                     )])
                     .into_handle(),
                 ),
@@ -294,32 +281,28 @@ mod tests {
     fn fallbacks_fill_in() {
         let index = LegacyDisplayStyleOverrideSceneIndex::new(retained());
         index.set_refine_level_fallback(Some(2));
-        index.set_cull_style_fallback(Some(Token::from("back")));
-        assert_eq!(index.refine_level_fallback(), Some(2));
-        assert_eq!(index.cull_style_fallback(), Some(Token::from("back")));
-
+        index.set_cull_style_fallback(Some(tf::Token::from("back")));
         assert_eq!(
             read(index.as_ref(), "/a", "displayStyle/refineLevel"),
-            Some(Value::Int(2))
+            Some(vt::Value::Int(2))
         );
         assert_eq!(
             read(index.as_ref(), "/a", "displayStyle/cullStyle"),
-            Some(Value::Token(Token::from("back")))
+            Some(vt::Value::Token(tf::Token::from("back")))
         );
         // The prim's own opinion wins.
         assert_eq!(
             read(index.as_ref(), "/a/b", "displayStyle/refineLevel"),
-            Some(Value::Int(1))
+            Some(vt::Value::Int(1))
         );
         assert_eq!(
             read(index.as_ref(), "/a/b", "displayStyle/cullStyle"),
-            Some(Value::Token(Token::from("front")))
+            Some(vt::Value::Token(tf::Token::from("front")))
         );
 
         // Unset again: nothing.
         index.set_refine_level_fallback(None);
-        index.set_cull_style_fallback(Some(Token::from("")));
-        assert_eq!(index.cull_style_fallback(), None);
+        index.set_cull_style_fallback(Some(tf::Token::from("")));
         assert_eq!(read(index.as_ref(), "/a", "displayStyle/refineLevel"), None);
         assert_eq!(read(index.as_ref(), "/a", "displayStyle/cullStyle"), None);
     }
@@ -331,7 +314,7 @@ mod tests {
         index.set_refine_level_fallback(Some(3));
         assert_eq!(
             locate(&data, &Locator::parse("displayStyle/refineLevel")).and_then(|d| d.value()),
-            Some(Value::Int(3))
+            Some(vt::Value::Int(3))
         );
     }
 
@@ -357,7 +340,7 @@ mod tests {
         assert_eq!(recorder.take().len(), 3);
 
         // The cull style dirties all of `displayStyle`, as Hydra does.
-        index.set_cull_style_fallback(Some(Token::from("back")));
+        index.set_cull_style_fallback(Some(tf::Token::from("back")));
         assert_eq!(
             recorder.take(),
             [
@@ -366,12 +349,12 @@ mod tests {
                 dirtied("/a/b", "displayStyle"),
             ]
         );
-        index.set_cull_style_fallback(Some(Token::from("back")));
+        index.set_cull_style_fallback(Some(tf::Token::from("back")));
         assert_eq!(recorder.take(), []);
         // `None` and the empty token are the same unset fallback.
         index.set_cull_style_fallback(None);
         assert_eq!(recorder.take().len(), 3);
-        index.set_cull_style_fallback(Some(Token::from("")));
+        index.set_cull_style_fallback(Some(tf::Token::from("")));
         assert_eq!(recorder.take(), []);
 
         // The input's notices pass through.
@@ -383,7 +366,7 @@ mod tests {
             recorder.take(),
             [Notice::Added(Added {
                 path: p("/c"),
-                ty: Token::from("mesh"),
+                ty: tf::Token::from("mesh"),
             })]
         );
     }
@@ -407,7 +390,7 @@ mod tests {
                     "mesh",
                     RetainedContainer::new([(
                         "mesh",
-                        container([("subdivisionScheme", value(Token::from("catmullClark")))]),
+                        container([("subdivisionScheme", value(tf::Token::from("catmullClark")))]),
                     )])
                     .into_handle(),
                 ),
@@ -421,7 +404,7 @@ mod tests {
         index.set_refine_level_fallback(Some(level));
         assert_eq!(
             read(index.as_ref(), "/world/geo", "displayStyle/refineLevel"),
-            Some(Value::Int(2))
+            Some(vt::Value::Int(2))
         );
         let notices = recorder.take();
         assert!(notices.contains(&dirtied("/world/geo", "displayStyle/refineLevel")));

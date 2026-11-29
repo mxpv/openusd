@@ -26,6 +26,7 @@ index follow. See [issue #200](https://github.com/mxpv/openusd/issues/200).
 | `HdGetContributingSampleTimesForInterval`, `HdGetMergedContributingSampleTimesForInterval` | `hd::data_source::{contributing_sample_times, merged_sample_times}` | |
 | `HdSceneIndexBase`, `HdSceneIndexObserver` | `hd::{SceneIndex, Observer}` | Added, removed, dirtied and renamed notices |
 | `HdRetainedSceneIndex` | `hd::RetainedSceneIndex` | |
+| `HdSceneIndexPrimView` | `hd::prim_view` | |
 | `HdMergingSceneIndex` | `hd::MergingSceneIndex` | Children of a path are listed in input order |
 | `HdFlatteningSceneIndex`, `HdFlattenedDataSourceProvider` | `hd::{FlatteningSceneIndex, FlattenedDataSourceProvider}` | Providers given as name and provider pairs |
 | `HdFlattenedDataSourceProviders` | `hd::flattened_data_source_providers` | xform, visibility, purpose, primvars, coordinate system bindings |
