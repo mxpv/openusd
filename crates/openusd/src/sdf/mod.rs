@@ -69,7 +69,7 @@ pub use layer::{
 pub(crate) use layer::{Content, TargetLayer, dry_run_layers, edit_layers};
 pub use layer_registry::LayerRegistry;
 pub(crate) use layer_registry::{LargeLayers, LargeReads, LoadedLayer, PreparedLayer, Presence, ReadAhead};
-pub use layer_store::{AdoptError, LayerError, LayerGuard, LayerHandle};
+pub use layer_store::{AdoptError, LayerError, LayerGuard, LayerHandle, LayerKey};
 pub(crate) use layer_store::{
     Contents, Held, HeldCell, HeldMut, LayerStore, LivePackages, PackageListings, SlotKey, StoreRead, Subscription,
     SweepHold,

@@ -113,27 +113,20 @@ pub fn open_stage(builder: &Builder, path: &Path) -> Result<usd::Stage, Error> {
 }
 
 /// Where every layer `stage` has loaded was found, root first: what a build
-/// script watches so an edit to any of them regenerates. Fails as
-/// [`usd::Stage::layer`] does.
+/// script watches so an edit to any of them regenerates.
 ///
 /// A layer across a reference or payload loads when a prim reaching it is
 /// composed, so this is asked once the reader has composed what it reads. A
 /// layer reached through a search path is watched where it was found, not by
 /// the relative path it was asked for by. An anonymous layer was read from
 /// nowhere and so is watched nowhere.
-pub fn watched_layers(stage: &usd::Stage) -> Result<Vec<PathBuf>, Error> {
-    let root = stage.root_layer().identifier().to_owned();
-    let identifiers = stage.layer_identifiers();
-    let mut watched = Vec::new();
-    for identifier in iter::once(&root).chain(identifiers.iter().filter(|id| **id != root)) {
-        if let Some(path) = stage
-            .layer(identifier)?
-            .and_then(|layer| layer.resolved_path().map(watched_path))
-        {
-            watched.push(path);
-        }
-    }
-    Ok(watched)
+pub fn watched_layers(stage: &usd::Stage) -> Vec<PathBuf> {
+    let root = stage.root_layer();
+    let layers = stage.used_layers();
+    iter::once(&root)
+        .chain(layers.iter().filter(|layer| **layer != root))
+        .filter_map(|layer| layer.resolved_path().map(watched_path))
+        .collect()
 }
 
 /// Opens `schema` and reads every declaration its layers carry.

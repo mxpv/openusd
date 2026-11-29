@@ -332,22 +332,24 @@ pub struct CommittedChange<'a> {
     /// root, which is named in its own right, or through
     /// [`Prim::prototype`](super::Prim::prototype).
     pub asset_paths_resynced: &'a [sdf::Path],
-    /// Canonical identifier of the layer the edit landed on, and the lookup key
-    /// for reading its authored values.
-    pub layer_identifier: &'a str,
+    /// The layer the edit landed on: the edit target's, or the first a
+    /// [`batch_edit`](super::Stage::batch_edit) names. Its
+    /// [`location`](sdf::LayerKey::location) tells it apart from another
+    /// layer sharing its identifier.
+    pub layer: &'a sdf::LayerKey,
     /// The recorded change index for the edit, keyed in the edited layer's
     /// namespace (under an arc or variant edit target this differs from the
     /// stage-namespace [`resynced`](Self::resynced) /
     /// [`changed_info_only`](Self::changed_info_only) paths;
     /// [`changed_fields`](Self::changed_fields) bridges the two).
     pub change_list: &'a sdf::ChangeList,
-    /// The raw change record per edited layer — each layer's canonical identifier
-    /// and the change index keyed in that layer's own namespace. A transaction
+    /// The raw change record per edited layer — each layer by value and the
+    /// change index keyed in that layer's own namespace. A transaction
     /// that edits several layers (a batch or namespace edit) lists each; the
     /// merged [`change_list`](Self::change_list) is their union attributed to the
     /// strongest layer, which loses which layer authored what. Read per entry to
     /// derive a faithful per-layer diff.
-    pub layer_changes: &'a [(String, sdf::ChangeList)],
+    pub layer_changes: &'a [(sdf::LayerKey, sdf::ChangeList)],
     /// Where this edit originated, which determines the namespace
     /// [`resynced`](Self::resynced) and
     /// [`changed_info_only`](Self::changed_info_only) are reported in (see
@@ -409,9 +411,7 @@ impl CommittedChange<'_> {
 /// sink pairs them to derive the inverse of the edit (the old value of each
 /// touched field, the whole state of each removed spec) without committing.
 pub struct PendingChange<'a> {
-    /// Canonical identifier of the layer being edited — the
-    /// [`ApplyMode::ExactLayer`](super::ApplyMode::ExactLayer) key for replaying
-    /// a derived diff back onto this same layer.
+    /// Canonical identifier of the layer being edited.
     pub layer_identifier: &'a str,
     /// The layer's values as they stood before this transaction (the overlay's
     /// base). Reading a field here yields its pre-edit value; a field or spec
@@ -633,8 +633,14 @@ pub(super) struct Payload {
     changed_info_only: Vec<sdf::Path>,
     asset_paths_resynced: Vec<sdf::Path>,
     change_list: sdf::ChangeList,
-    layer_changes: Vec<(String, sdf::ChangeList)>,
+    layer_changes: Vec<(sdf::LayerKey, sdf::ChangeList)>,
 }
+
+/// The layer a change that edited none names.
+static NO_LAYER: sdf::LayerKey = sdf::LayerKey {
+    identifier: String::new(),
+    location: String::new(),
+};
 
 /// A resync set and the covering projection over it, both named in one
 /// namespace — the only pairing a prefix comparison means anything across.
@@ -760,7 +766,7 @@ impl Payload {
     pub(super) fn new(
         changes: &pcp::Changes,
         scratch: &sdf::ChangeList,
-        layer_changes: Vec<(String, sdf::ChangeList)>,
+        layer_changes: Vec<(sdf::LayerKey, sdf::ChangeList)>,
         provenance: &Provenance,
         is_local: &dyn Fn(pcp::LayerId) -> bool,
     ) -> Self {
@@ -1018,7 +1024,6 @@ impl Payload {
     /// Borrow this payload as a [`CommittedChange`] for the `after_commit` call.
     pub(super) fn committed_change<'a>(
         &'a self,
-        layer_identifier: &'a str,
         provenance: &'a Provenance,
         generation: u64,
         own: bool,
@@ -1029,7 +1034,7 @@ impl Payload {
             recomposed: &self.recomposed,
             changed_info_only: &self.changed_info_only,
             asset_paths_resynced: &self.asset_paths_resynced,
-            layer_identifier,
+            layer: self.layer_changes.first().map_or(&NO_LAYER, |(layer, _)| layer),
             change_list: &self.change_list,
             layer_changes: &self.layer_changes,
             provenance,

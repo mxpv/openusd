@@ -98,7 +98,6 @@ pub(super) struct CompositionNotice {
     /// The undo revert the transaction replays, when it is one of its
     /// replays.
     pub(super) replay: Option<ReplayId>,
-    pub(super) layer_identifier: String,
     /// Each edited layer's footprint, for the stage's transaction observers.
     pub(super) footprints: Vec<(pcp::LayerId, Rc<sdf::Footprint>)>,
 }
@@ -1803,9 +1802,9 @@ impl StageComposition {
         // layer's own record rather than mis-reading a sublayer's change against
         // the strongest layer's data.
         let mut payload = wants_notice.then(|| {
-            let layer_changes: Vec<(String, sdf::ChangeList)> = edits
+            let layer_changes: Vec<(sdf::LayerKey, sdf::ChangeList)> = edits
                 .iter()
-                .map(|edit| (self.layer_identifier(edit.layer), edit.changes.clone()))
+                .map(|edit| (self.layer_key(edit.layer), edit.changes.clone()))
                 .collect();
             let mut merged = sdf::ChangeList::new();
             for edit in &edits {
@@ -1860,17 +1859,12 @@ impl StageComposition {
                 covered.insert(path.clone());
             }
         }
-        let layer_identifier = edits
-            .first()
-            .map(|edit| self.layer_identifier(edit.layer))
-            .unwrap_or_default();
         let notice = Box::new(CompositionNotice {
             payload,
             provenance,
             generation,
             own,
             replay,
-            layer_identifier,
             footprints,
         });
         hooks.observe(&notice);
@@ -2581,11 +2575,11 @@ impl StageComposition {
         loaded_any
     }
 
-    /// A layer's identifier read without draining, for the reconciliation
-    /// pass: a drain there would run against a part-applied snapshot.
-    /// Empty for a layer no longer in the graph.
-    fn layer_identifier(&self, id: pcp::LayerId) -> String {
-        self.layers.borrow().try_identifier(id).unwrap_or_default().to_string()
+    /// A layer named by value, read without draining, for the
+    /// reconciliation pass: a drain there would run against a part-applied
+    /// snapshot. Empty for a layer no longer in the graph.
+    fn layer_key(&self, id: pcp::LayerId) -> sdf::LayerKey {
+        self.layers.borrow().layer_key(id).unwrap_or_default()
     }
 
     /// Runs a composed query on a settled stage, driving on-demand layer

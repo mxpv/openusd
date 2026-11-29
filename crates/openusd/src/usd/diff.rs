@@ -65,6 +65,9 @@ use super::stage::{EditTarget, Stage, StageAuthoringError};
 /// process-local.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Diff {
+    /// The layer the edit landed on, which [`ApplyMode::SourceLayer`]
+    /// replays the diff onto.
+    pub layer: sdf::LayerKey,
     /// The operations describing the edit, in the change record's order. This
     /// is what a replay interprets: only paths listed here are authored at
     /// the destination. Namespace scaffolding (ancestor `over`s, variant
@@ -191,6 +194,11 @@ pub enum ApplyMode<'a> {
     /// whose composition reaches the layer differently sees notice paths in
     /// the producer's namespace, not its own.
     ExactLayer(&'a str),
+    /// [`ExactLayer`](Self::ExactLayer) onto the layer the diff names
+    /// ([`Diff::layer`]): the stage's layer at its location, which tells it
+    /// apart from another layer sharing its identifier, else the one its
+    /// identifier names, for a stage that reads the layer from elsewhere.
+    SourceLayer,
     /// Retarget the edit through the stage's current edit target: every
     /// operation path is lifted to composed stage namespace through the
     /// diff's own [`Diff::mapping`], then mapped into the target layer's
@@ -223,13 +231,14 @@ pub(super) fn forward_diff(stage: &Stage, objects: &CommittedChange<'_>) -> Resu
     let mapping = objects.provenance.mapping();
     let layers = stage.current_view();
     let mut diffs = Vec::new();
-    for (layer_identifier, change_list) in objects.layer_changes {
-        let Some(layer_id) = layers.id_of(layer_identifier) else {
+    for (layer, change_list) in objects.layer_changes {
+        let Some(layer_id) = layers.id_at(&layer.location) else {
             continue;
         };
         let edits = forward_edits(layers.layer(layer_id).data(), change_list)?;
         if !edits.is_empty() {
             diffs.push(Diff {
+                layer: layer.clone(),
                 edits,
                 mapping: mapping.cloned(),
             });
@@ -486,13 +495,21 @@ impl Stage {
     pub fn apply_diff(&self, diff: &Diff, mode: ApplyMode<'_>) -> Result<(), StageAuthoringError> {
         self.settle()?;
         match mode {
-            ApplyMode::ExactLayer(identifier) => {
-                let layer_id = self
-                    .layers()
-                    .id_of(identifier)
-                    .ok_or_else(|| StageAuthoringError::LayerNotFound {
-                        layer: identifier.to_string(),
-                    })?;
+            ApplyMode::ExactLayer(_) | ApplyMode::SourceLayer => {
+                let layers = self.layers();
+                let layer_id = match mode {
+                    ApplyMode::ExactLayer(identifier) => layers.id_of(identifier),
+                    _ => layers
+                        .id_at(&diff.layer.location)
+                        .or_else(|| layers.id_of(&diff.layer.identifier)),
+                };
+                drop(layers);
+                let layer_id = layer_id.ok_or_else(|| StageAuthoringError::LayerNotFound {
+                    layer: match mode {
+                        ApplyMode::ExactLayer(identifier) => identifier.to_string(),
+                        _ => diff.layer.identifier.clone(),
+                    },
+                })?;
                 // The replay authors at the diff's layer-namespace paths, so
                 // the diff's own mapping is what carries the resulting notice
                 // paths back to composed stage namespace — e.g. a
@@ -1018,6 +1035,7 @@ pub(crate) mod tests {
             stage.define_prim(child)?;
         }
         let diff = Diff {
+            layer: sdf::LayerKey::default(),
             edits: vec![Edit::SetField {
                 path: sdf::path("/W")?,
                 spec_type: sdf::SpecType::Prim,
@@ -1052,13 +1070,17 @@ pub(crate) mod tests {
         let mut change_list = sdf::ChangeList::new();
         change_list.entry_mut(&size).flags |= sdf::ChangeFlags::REMOVE_PROPERTY;
         let provenance = Provenance::LocalStack;
-        let layer_changes = [(root.clone(), change_list.clone())];
+        let key = sdf::LayerKey {
+            identifier: root.clone(),
+            location: stage.root_layer().location().to_owned(),
+        };
+        let layer_changes = [(key.clone(), change_list.clone())];
         let change = CommittedChange {
             resynced: &[],
             recomposed: &[],
             changed_info_only: std::slice::from_ref(&size),
             asset_paths_resynced: &[],
-            layer_identifier: &root,
+            layer: &key,
             change_list: &change_list,
             layer_changes: &layer_changes,
             provenance: &provenance,
@@ -1306,6 +1328,7 @@ pub(crate) mod tests {
         stage.define_prim("/a")?;
         let root = stage.root_layer().identifier().to_string();
         let diff = Diff {
+            layer: sdf::LayerKey::default(),
             edits: vec![prim_create("/W/child", None)?, prim_create("/W", Some(Place::First))?],
             mapping: None,
         };
@@ -1325,6 +1348,7 @@ pub(crate) mod tests {
         }
         let root = stage.root_layer().identifier().to_string();
         let diff = Diff {
+            layer: sdf::LayerKey::default(),
             edits: vec![create(
                 "/P.b",
                 sdf::SpecType::Relationship,
@@ -1342,6 +1366,7 @@ pub(crate) mod tests {
 
         // One with no place keeps the place the destination gave it.
         let diff = Diff {
+            layer: sdf::LayerKey::default(),
             edits: vec![Edit::Create {
                 path: sdf::path("/P.b")?,
                 spec_type: sdf::SpecType::Attribute,
@@ -1363,6 +1388,7 @@ pub(crate) mod tests {
     #[test]
     fn apply_diff_place_through_reference() -> Result<()> {
         let diff = Diff {
+            layer: sdf::LayerKey::default(),
             edits: vec![
                 prim_create("/World/MyPrim/later", Some(Place::After("Child".into())))?,
                 prim_create("/World/MyPrim/added", Some(Place::First))?,
@@ -1477,6 +1503,7 @@ pub(crate) mod tests {
             };
             b.apply_diff(
                 &Diff {
+                    layer: sdf::LayerKey::default(),
                     edits: edits.clone(),
                     mapping,
                 },
@@ -1694,6 +1721,7 @@ pub(crate) mod tests {
         // A prim spec at a property path is unauthorable, and it sorts after
         // `/A`, so a non-atomic replay would author `/A` before failing on it.
         let diff = Diff {
+            layer: sdf::LayerKey::default(),
             edits: vec![
                 Edit::Create {
                     path: sdf::path("/A")?,
@@ -1955,6 +1983,7 @@ pub(crate) mod tests {
         // A prim spec at the absolute root is not authorable: the replay
         // rejects the root path when materializing the prim chain.
         let diff = Diff {
+            layer: sdf::LayerKey::default(),
             edits: vec![Edit::Create {
                 path: sdf::Path::abs_root(),
                 spec_type: sdf::SpecType::Prim,

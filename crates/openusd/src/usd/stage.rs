@@ -400,6 +400,17 @@ impl EditTarget {
         &self.layer.identifier
     }
 
+    /// The name the stage finds this target's layer by in its lookups by
+    /// name ([`Stage::layer`], [`Stage::batch_edit`]): the layer's location
+    /// where a stage built the target, which tells it apart from another
+    /// layer sharing its identifier, else its identifier.
+    /// A lookup by name tries identifiers before locations, as C++
+    /// `SdfLayer::Find` does, so a location that is also another layer's
+    /// identifier names that layer.
+    pub fn layer_name(&self) -> &str {
+        self.layer.location.as_deref().unwrap_or(&self.layer.identifier)
+    }
+
     /// The layer this target writes to, as it names it.
     pub(super) fn target_layer(&self) -> &TargetLayer {
         &self.layer
@@ -1163,13 +1174,9 @@ impl composition::CompositionHooks for Stage {
     }
 
     fn notify(&self, notice: composition::CompositionNotice) {
-        let change = notice.payload.committed_change(
-            &notice.layer_identifier,
-            &notice.provenance,
-            notice.generation,
-            notice.own,
-            notice.replay,
-        );
+        let change = notice
+            .payload
+            .committed_change(&notice.provenance, notice.generation, notice.own, notice.replay);
         self.each_sink(|sink| sink.after_commit(self, &change));
     }
 
@@ -1182,13 +1189,9 @@ impl composition::CompositionHooks for Stage {
         if observers.is_empty() {
             return;
         }
-        let change = notice.payload.committed_change(
-            &notice.layer_identifier,
-            &notice.provenance,
-            notice.generation,
-            notice.own,
-            notice.replay,
-        );
+        let change = notice
+            .payload
+            .committed_change(&notice.provenance, notice.generation, notice.own, notice.replay);
         for observer in observers {
             observer.committed(self, &change, &notice.footprints);
         }
@@ -3009,6 +3012,23 @@ impl Stage {
     /// Traverse the stage to force every reachable layer to load.
     pub fn layer_identifiers(&self) -> Vec<String> {
         self.layers().identifiers()
+    }
+
+    /// The layers the stage uses, in
+    /// [`layer_identifiers`](Self::layer_identifiers) order (C++
+    /// `UsdStage::GetUsedLayers`): every composed layer stack's members and
+    /// the layers held for value clips. A layer the stage keeps only for its
+    /// unsaved edits or its undo history is not among them. Each is listed
+    /// once, two sharing an identifier included.
+    pub fn used_layers(&self) -> Vec<sdf::LayerHandle> {
+        let layers = self.layers();
+        let used = layers.used_layers();
+        layers
+            .listed_ids()
+            .into_iter()
+            .filter(|id| used.contains(id))
+            .map(|id| layers.handle(id).clone())
+            .collect()
     }
 
     /// Returns the identifiers of the stage's root layer stack — the session
@@ -13458,7 +13478,7 @@ def \"B\" (references = @lib.usda@</P>) {}
     /// 2, with `/Low` or `/High` beside it.
     struct Copies {
         /// The directory holding both copies and the root.
-        _dir: tempfile::TempDir,
+        dir: tempfile::TempDir,
         /// The registry the stage opens on.
         registry: sdf::LayerRegistry,
         /// The `high/` copy, held as the search context opened it.
@@ -13480,19 +13500,34 @@ def \"B\" (references = @lib.usda@</P>) {}
                     format!("#usda 1.0\n\ndef \"P\"\n{{\n    double x = {x}\n}}\n\ndef \"{name}\"\n{{\n}}\n"),
                 )?;
             }
-            let resolver = ar::DefaultResolver::with_search_paths([dir.path().join("low")]);
-            let registry = sdf::LayerRegistry::new(Box::new(resolver));
-            let context = ar::ResolverContext::new().with(ar::DefaultResolverContext::new([dir.path().join("high")]));
-            let high = registry.find_or_open("lib/a.usda", &context)?.expect("resolves");
+            let (registry, high) = Self::registry(dir.path())?;
             let high_path = dir.path().join("high/lib/a.usda").to_string_lossy().replace('\\', "/");
             let path = dir.path().join("root.usda");
             fs::write(&path, root(&high_path))?;
             Ok(Self {
-                _dir: dir,
+                dir,
                 registry,
                 high,
                 root: path.to_string_lossy().into_owned(),
             })
+        }
+
+        /// A registry whose resolver searches `dir`'s `low/`, holding the
+        /// `high/` copy of `lib/a.usda` as a context searching `high/` opened
+        /// it.
+        fn registry(dir: &FsPath) -> Result<(sdf::LayerRegistry, sdf::LayerHandle)> {
+            let resolver = ar::DefaultResolver::with_search_paths([dir.join("low")]);
+            let registry = sdf::LayerRegistry::new(Box::new(resolver));
+            let context = ar::ResolverContext::new().with(ar::DefaultResolverContext::new([dir.join("high")]));
+            let high = registry.find_or_open("lib/a.usda", &context)?.expect("resolves");
+            Ok((registry, high))
+        }
+
+        /// A stage over the same root and files on a registry of its own, and
+        /// the `high/` copy it holds.
+        fn mirror(&self) -> Result<(Stage, sdf::LayerHandle)> {
+            let (registry, high) = Self::registry(self.dir.path())?;
+            Ok((Stage::builder().registry(registry).open(&self.root)?, high))
         }
 
         /// A root sublayering `first` and then `second`.
@@ -13658,6 +13693,35 @@ def \"B\" (references = @lib.usda@</P>) {}
         assert!(stage.muted_layers().is_empty());
         assert!(stage.prim("/High")?.is_valid()?, "the unmuted copy composes again");
         assert!(stage.prim("/Low")?.is_valid()?);
+        Ok(())
+    }
+
+    /// One transaction writing both copies at one spec path records a diff
+    /// per copy, each read from and naming its own layer: replayed onto a
+    /// mirror stage over the same files, each lands on its copy.
+    #[test]
+    fn copies_replay_both() -> Result<()> {
+        let copies = Copies::new(Copies::bare_first)?;
+        let stage = usd::ReplayStage::from(copies.stage()?);
+        let high_path = copies.high_path().to_owned();
+        stage.batch_edit(&["lib/a.usda", &high_path], |edits| {
+            for (edit, x) in edits.iter_mut().zip([7.0, 8.0]) {
+                edit.attribute_mut("/P.x")?.expect("x is authored").set_default(x)?;
+            }
+            Ok(())
+        })?;
+        let diffs = stage.diff();
+        assert_eq!(diffs.len(), 2, "{diffs:?}");
+
+        let (mirror, high) = copies.mirror()?;
+        for diff in &diffs {
+            mirror.apply_diff(diff, usd::ApplyMode::SourceLayer)?;
+        }
+        assert_eq!(Copies::x(&mirror, "lib/a.usda")?, 7.0);
+        assert_eq!(
+            Copies::x(&mirror, high.resolved_path().expect("read from a file"))?,
+            8.0
+        );
         Ok(())
     }
 }

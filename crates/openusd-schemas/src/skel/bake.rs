@@ -134,7 +134,7 @@ pub fn bake_roots(roots: &[Root], interval: impl Into<gf::Interval>) -> Result<(
     let target = stage.edit_target();
     let paired: Vec<_> = bindings
         .into_iter()
-        .map(|binding| (binding, target.layer_identifier()))
+        .map(|binding| (binding, target.layer_name()))
         .collect();
     let options = BakeOptions {
         save_layers: false,
@@ -279,7 +279,7 @@ pub fn bake_skinning(
         // Bindings commonly share a layer, and `batch_edit` takes each once.
         let known = layers
             .iter()
-            .position(|known| known.layer_identifier() == target.layer_identifier());
+            .position(|known| known.layer_name() == target.layer_name());
         let layer = known.unwrap_or_else(|| {
             layers.push(target);
             layers.len() - 1
@@ -326,7 +326,7 @@ pub fn bake_skinning(
     }
     for followup in followups.iter().filter(|followup| !followup.extent_times.is_empty()) {
         let attribute = followup.prim.path().append_property(geom::tokens::EXTENT)?;
-        let layer = layers[followup.layer].layer_identifier();
+        let layer = layers[followup.layer].layer_name();
         check_type(&stage, layer, &attribute, &sdf::ValueTypeName::FLOAT3_ARRAY)?;
     }
 
@@ -341,7 +341,7 @@ pub fn bake_skinning(
                 continue;
             }
             let attribute = path.append_property(name.as_str())?;
-            check_type(&stage, layers[layer].layer_identifier(), &attribute, &type_name)?;
+            check_type(&stage, layers[layer].layer_name(), &attribute, &type_name)?;
             writes.push(Write {
                 layer,
                 attribute,
@@ -351,7 +351,7 @@ pub fn bake_skinning(
             });
         }
     }
-    let identifiers: Vec<&str> = layers.iter().map(EditTarget::layer_identifier).collect();
+    let identifiers: Vec<&str> = layers.iter().map(EditTarget::layer_name).collect();
     stage.batch_edit(&identifiers, |edits| {
         for write in writes {
             let layer = write.layer;
@@ -369,21 +369,26 @@ pub fn bake_skinning(
     })?;
 
     bake_extents(&stage, &layers, &followups).map_err(|err| SchemaError::BakeExtents(Box::new(err)))?;
-    let mut saves: Vec<String> = layers.iter().map(|layer| layer.layer_identifier().to_owned()).collect();
-    if options.update_extent_hints {
-        let target = stage.edit_target();
-        let hinted =
-            bake_extent_hints(&stage, &followups).map_err(|err| SchemaError::BakeExtentHints(Box::new(err)))?;
-        if hinted && !saves.iter().any(|layer| layer == target.layer_identifier()) {
-            saves.push(target.layer_identifier().to_owned());
-        }
-    }
+    let target = stage.edit_target();
+    let hinted = options.update_extent_hints
+        && bake_extent_hints(&stage, &followups).map_err(|err| SchemaError::BakeExtentHints(Box::new(err)))?;
     if options.save_layers {
-        // TODO(rayon): each layer saves independently of the others.
-        for identifier in &saves {
-            if let Some(layer) = stage.layer(identifier)? {
-                layer.save()?;
+        // Each layer saves once, however the targets naming it spell it.
+        let names = layers
+            .iter()
+            .map(EditTarget::layer_name)
+            .chain(hinted.then(|| target.layer_name()));
+        let mut saves: Vec<sdf::LayerHandle> = Vec::new();
+        for name in names {
+            if let Some(layer) = stage.layer(name)?
+                && !saves.contains(&layer)
+            {
+                saves.push(layer);
             }
+        }
+        // TODO(rayon): each layer saves independently of the others.
+        for layer in &saves {
+            layer.save()?;
         }
     }
     Ok(())
@@ -948,7 +953,7 @@ fn bake_extents(stage: &usd::Stage, layers: &[EditTarget], followups: &[Followup
     if writes.is_empty() {
         return Ok(());
     }
-    let identifiers: Vec<&str> = layers.iter().map(EditTarget::layer_identifier).collect();
+    let identifiers: Vec<&str> = layers.iter().map(EditTarget::layer_name).collect();
     stage.batch_edit(&identifiers, |edits| {
         for write in writes {
             let layer = write.layer;

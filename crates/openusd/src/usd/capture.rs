@@ -1411,6 +1411,7 @@ mod tests {
         stage.define_prim("/W/b")?;
         let root = stage.root_layer().identifier().to_string();
         let diff = Diff {
+            layer: sdf::LayerKey::default(),
             edits: vec![Edit::SetField {
                 path: sdf::path("/W")?,
                 spec_type: sdf::SpecType::Prim,
@@ -1476,6 +1477,7 @@ mod tests {
         }
         let root = stage.root_layer().identifier().to_string();
         let diff = Diff {
+            layer: sdf::LayerKey::default(),
             edits: vec![
                 create("/W/d", sdf::SpecType::Prim, None)?,
                 Edit::SetField {

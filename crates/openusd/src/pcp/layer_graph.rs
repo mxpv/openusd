@@ -120,22 +120,10 @@ pub enum StackIdentity {
     /// empty chain meaning the root source.
     Target {
         /// The target root layer.
-        root: StackLayer,
+        root: sdf::LayerKey,
         /// The variable source chain's target roots, outermost first.
-        source_chain: Vec<StackLayer>,
+        source_chain: Vec<sdf::LayerKey>,
     },
-}
-
-/// A layer a [`StackIdentity`] names, by value: its identifier, which opens
-/// it, and its location, which tells it apart from another layer sharing the
-/// identifier — where it was read from, or the identifier of a layer read
-/// from no asset.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct StackLayer {
-    /// The layer's identifier.
-    pub identifier: String,
-    /// The layer's location.
-    pub location: String,
 }
 
 /// A layer's resolved sublayer edges in declared order: each child paired with
@@ -2533,7 +2521,8 @@ impl LayerGraph {
 
     /// The loaded layers: the session and root layer stack's members first,
     /// in strength order and each once, then the rest in lexicographic
-    /// identifier order. The order depends only on which layers are loaded.
+    /// identifier order, two sharing one by location. The order depends only
+    /// on which layers are loaded.
     pub(crate) fn listed_ids(&self) -> Vec<LayerId> {
         let loaded: HashSet<LayerId> = self.order.iter().copied().collect();
         let mut listed = HashSet::new();
@@ -2544,7 +2533,7 @@ impl LayerGraph {
             .filter(|id| loaded.contains(id) && listed.insert(*id))
             .collect();
         let mut rest: Vec<LayerId> = self.order.iter().copied().filter(|id| !listed.contains(id)).collect();
-        rest.sort_unstable_by_key(|&id| self.identifier(id));
+        rest.sort_unstable_by_key(|&id| (self.identifier(id), self.location(id)));
         ids.extend(rest);
         ids
     }
@@ -3636,6 +3625,21 @@ impl GraphState {
         node.anchor.as_ref().map_or(&node.identifier, ResolvedPath::as_str)
     }
 
+    /// The layer `id` named by value, by its identifier and its
+    /// [`location`](Self::location), or `None` when the graph does not hold
+    /// it.
+    pub(crate) fn layer_key(&self, id: LayerId) -> Option<sdf::LayerKey> {
+        let node = self.nodes.get(&id)?;
+        Some(sdf::LayerKey {
+            identifier: node.identifier.clone(),
+            location: node
+                .anchor
+                .as_ref()
+                .map_or(node.identifier.as_str(), ResolvedPath::as_str)
+                .to_owned(),
+        })
+    }
+
     /// The layer at `location` ([`location`](Self::location)), or `None`.
     /// A name another layer answers to does not stand in for it.
     pub(crate) fn id_at(&self, location: &str) -> Option<LayerId> {
@@ -3849,16 +3853,11 @@ impl GraphState {
         }
         chain.reverse();
         StackIdentity::Target {
-            root: self.stack_layer(root),
-            source_chain: chain.into_iter().map(|id| self.stack_layer(id)).collect(),
-        }
-    }
-
-    /// The layer `id` as a [`StackIdentity`] names it.
-    fn stack_layer(&self, id: LayerId) -> StackLayer {
-        StackLayer {
-            identifier: self.identifier(id).to_owned(),
-            location: self.location(id).to_owned(),
+            root: self.layer_key(root).expect("a stack root is in the graph"),
+            source_chain: chain
+                .into_iter()
+                .map(|id| self.layer_key(id).expect("a source root is in the graph"))
+                .collect(),
         }
     }
 
@@ -4957,11 +4956,11 @@ mod tests {
         assert_eq!(
             identity,
             StackIdentity::Target {
-                root: StackLayer {
+                root: sdf::LayerKey {
                     identifier: "target.usda".to_string(),
                     location: "target.usda".to_string(),
                 },
-                source_chain: vec![StackLayer {
+                source_chain: vec![sdf::LayerKey {
                     identifier: "src.usda".to_string(),
                     location: "src.usda".to_string(),
                 }],

@@ -395,6 +395,18 @@ pub struct LayerHandle {
     store: Rc<LayerStore>,
 }
 
+/// A layer named by value: its identifier, which opens it, and its location,
+/// which tells it apart from another layer sharing the identifier (two
+/// resolver contexts can read one identifier to two files).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct LayerKey {
+    /// The layer's canonical identifier.
+    pub identifier: String,
+    /// Where the layer was read from, or the identifier of an anonymous
+    /// layer.
+    pub location: String,
+}
+
 impl LayerHandle {
     /// The layer's identifier.
     pub fn identifier(&self) -> &str {
