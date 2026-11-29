@@ -19,11 +19,10 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
 use std::mem;
 
-#[cfg(feature = "rayon")]
-use rayon::iter::{IntoParallelRefMutIterator, ParallelIterator};
 use rustc_hash::FxHashSet;
 
 use crate::sdf::{self, Path};
+use crate::tf::par::*;
 
 use super::prim_index::{PrimIndex, registers_site};
 use super::prim_indexer::ExprVarDeps;
@@ -134,6 +133,10 @@ impl Dependencies {
     /// so under the `rayon` feature the stacks are filed together on the
     /// thread pool.
     pub(super) fn add_all(&mut self, batch: Vec<(Path, Registration)>) {
+        debug_assert!(
+            batch.iter().map(|(prim, _)| prim).collect::<HashSet<_>>().len() == batch.len(),
+            "a batch registers each prim once"
+        );
         let mut sites: HashMap<LayerStackId, Vec<(Path, Path)>> = HashMap::new();
         for (prim, registration) in batch {
             self.remove(&prim);
@@ -142,23 +145,24 @@ impl Dependencies {
             }
             self.file(&prim, registration);
         }
-        for stack in sites.keys() {
-            self.per_stack.entry(*stack).or_default();
-        }
-        let mut filing: Vec<_> = self
-            .per_stack
-            .iter_mut()
-            .filter_map(|(stack, table)| Some((table, sites.remove(stack)?)))
+        // The touched stacks' tables leave the map while they are filed.
+        // TODO(rayon): most sites lie in the root stack, so its table takes
+        // nearly all the filing; sharding it by site would file it in
+        // parallel too.
+        let filing: Vec<_> = sites
+            .into_iter()
+            .map(|(stack, sites)| (stack, self.per_stack.remove(&stack).unwrap_or_default(), sites))
             .collect();
-        let file = |(table, sites): &mut (&mut sdf::PathTable<Vec<Path>>, Vec<(Path, Path)>)| {
-            for (site, prim) in sites.drain(..) {
-                table.get_or_insert_default(&site).push(prim);
-            }
-        };
-        #[cfg(feature = "rayon")]
-        filing.par_iter_mut().for_each(file);
-        #[cfg(not(feature = "rayon"))]
-        filing.iter_mut().for_each(file);
+        let filed: Vec<_> = filing
+            .maybe_into_par_iter()
+            .map(|(stack, mut table, sites)| {
+                for (site, prim) in sites {
+                    table.get_or_insert_default(&site).push(prim);
+                }
+                (stack, table)
+            })
+            .collect();
+        self.per_stack.extend(filed);
     }
 
     /// Files everything `registration` holds for `prim_index_path` but its

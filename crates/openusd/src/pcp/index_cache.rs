@@ -2743,7 +2743,9 @@ impl IndexCache {
     /// dependencies (see [`IndexStore::insert`]). Shared by the built prims
     /// and the materialized prototypes, which have no spec to build from and
     /// so no errors and no variable dependencies: a variable edit evicts a
-    /// prototype through its instances' registrations.
+    /// prototype through its instances' registrations. With a `batch`, the
+    /// registration joins it for the caller to register with the others
+    /// ([`IndexStore::register_all`]).
     pub(super) fn cache_index(
         &mut self,
         path: &Path,
@@ -2751,11 +2753,19 @@ impl IndexCache {
         context: CompositionContext,
         errors: Diagnostics,
         registration: Registration,
+        batch: Option<&mut Vec<(Path, Registration)>>,
     ) {
+        let settled = match batch {
+            Some(batch) => {
+                batch.push((path.clone(), registration));
+                self.store.insert_unregistered(path, index, context, errors)
+            }
+            None => self.store.insert(path, index, context, errors, registration),
+        };
         // A prim the work set held composes afresh. Its clip sets keep the
         // layers they read until settling refreshes them against the new
         // index (C++ `Usd_ClipCache::Lifeboat`).
-        if self.store.insert(path, index, context, errors, registration) {
+        if settled {
             self.clip_cache.mark_rebuilt(path);
         }
     }
@@ -4412,16 +4422,7 @@ impl IndexCache {
         // `errors` holds every error for this prim and is carried into the
         // prim's cache entry, replacing any prior entry, so a rebuild never
         // duplicates and a fixed prim drops its stale errors.
-        match batch {
-            // The caller registers the batch's dependencies together.
-            Some(batch) => {
-                if self.store.insert_unregistered(path, index, child_context, errors) {
-                    self.clip_cache.mark_rebuilt(path);
-                }
-                batch.push((path.clone(), registration));
-            }
-            None => self.cache_index(path, index, child_context, errors, registration),
-        }
+        self.cache_index(path, index, child_context, errors, registration, batch);
         self.store.seed_instanceable(path, is_instance);
         // Report inconsistent property types at prim composition (C++
         // `PcpErrorInconsistentPropertyType`) so the conflict is visible without
