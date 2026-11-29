@@ -7,6 +7,7 @@
 //! thread that owns the index. The values they hand out are openusd values,
 //! which can cross threads.
 
+pub mod collection;
 pub mod data_source;
 pub mod dependency_forwarding;
 pub mod flattening;
@@ -16,6 +17,7 @@ pub mod scene_index;
 pub mod schema;
 pub mod tokens;
 
+pub use collection::{CollectionExpressionEvaluator, MatchKind};
 pub use data_source::{
     Container, ContainerHandle, DataSource, Overlay, Sampled, SampledHandle, Vector, VectorHandle, locate,
 };

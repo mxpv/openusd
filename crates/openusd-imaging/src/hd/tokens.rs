@@ -169,3 +169,74 @@ pub mod sentinel {
     /// Asks a filter to read a prim's container again, whatever it holds.
     pub const CONTAINER: &str = "__containerDataSource";
 }
+
+/// `HdCollectionsSchemaTokens`, `HdCollectionSchemaTokens`,
+/// `HdCategoriesSchemaTokens` and `HdInstanceCategoriesSchemaTokens`.
+pub mod collections {
+    pub const COLLECTIONS: &str = "collections";
+    pub const MEMBERSHIP_EXPRESSION: &str = "membershipExpression";
+    pub const CATEGORIES: &str = "categories";
+    pub const INSTANCE_CATEGORIES: &str = "instanceCategories";
+    pub const CATEGORIES_VALUES: &str = "categoriesValues";
+}
+
+/// `HdLightSchemaTokens`, and the linking names of `HdTokens`: the
+/// collections a light authors (`lightLink`, `shadowLink`, `filterLink`)
+/// and the light's members holding their category ids (`lightLink`,
+/// `shadowLink`, and `lightFilterLink` for `filterLink`).
+pub mod light {
+    pub const LIGHT: &str = "light";
+    pub const LIGHT_LINK: &str = "lightLink";
+    pub const SHADOW_LINK: &str = "shadowLink";
+    pub const FILTER_LINK: &str = "filterLink";
+    pub const LIGHT_FILTER_LINK: &str = "lightFilterLink";
+}
+
+/// `HdInstancerTopologySchemaTokens` and `HdInstancedBySchemaTokens`.
+pub mod instancing {
+    pub const INSTANCER_TOPOLOGY: &str = "instancerTopology";
+    pub const PROTOTYPES: &str = "prototypes";
+    pub const INSTANCE_INDICES: &str = "instanceIndices";
+    pub const MASK: &str = "mask";
+    pub const INSTANCE_LOCATIONS: &str = "instanceLocations";
+
+    pub const INSTANCED_BY: &str = "instancedBy";
+    pub const PATHS: &str = "paths";
+    pub const PROTOTYPE_ROOTS: &str = "prototypeRoots";
+}
+
+/// `HdSceneGlobalsSchemaTokens`.
+pub mod scene_globals {
+    pub const SCENE_GLOBALS: &str = "sceneGlobals";
+    pub const PRIMARY_CAMERA_PRIM: &str = "primaryCameraPrim";
+    pub const ACTIVE_RENDER_PASS_PRIM: &str = "activeRenderPassPrim";
+    pub const ACTIVE_RENDER_SETTINGS_PRIM: &str = "activeRenderSettingsPrim";
+    pub const START_TIME_CODE: &str = "startTimeCode";
+    pub const END_TIME_CODE: &str = "endTimeCode";
+    pub const TIME_CODES_PER_SECOND: &str = "timeCodesPerSecond";
+    pub const CURRENT_FRAME: &str = "currentFrame";
+    pub const SCENE_STATE_ID: &str = "sceneStateId";
+}
+
+/// `HdLegacyDisplayStyleSchemaTokens`.
+pub mod display_style {
+    pub const DISPLAY_STYLE: &str = "displayStyle";
+    pub const REFINE_LEVEL: &str = "refineLevel";
+    pub const FLAT_SHADING_ENABLED: &str = "flatShadingEnabled";
+    pub const DISPLACEMENT_ENABLED: &str = "displacementEnabled";
+    pub const DISPLAY_IN_OVERLAY: &str = "displayInOverlay";
+    pub const OCCLUDED_SELECTION_SHOWS_THROUGH: &str = "occludedSelectionShowsThrough";
+    pub const POINTS_SHADING_ENABLED: &str = "pointsShadingEnabled";
+    pub const MATERIAL_IS_FINAL: &str = "materialIsFinal";
+    pub const SHADING_STYLE: &str = "shadingStyle";
+    pub const REPR_SELECTOR: &str = "reprSelector";
+    pub const CULL_STYLE: &str = "cullStyle";
+}
+
+/// `HdMaterialBindingsSchemaTokens` and `HdMaterialBindingSchemaTokens`.
+pub mod material_bindings {
+    pub const MATERIAL_BINDINGS: &str = "materialBindings";
+    /// The purpose every renderer reads (`allPurpose`, the empty token).
+    pub const ALL_PURPOSE: &str = "";
+    pub const PATH: &str = "path";
+}
