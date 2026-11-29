@@ -11,28 +11,39 @@
 pub mod adapter;
 pub mod attribute;
 pub mod camera;
+pub mod chain;
 pub mod collection;
 pub mod coord_sys;
 pub mod curves;
+pub mod draw_mode;
+pub mod extent_resolving;
+pub mod flattened_data_source_providers;
 pub mod geom_subset;
 pub mod globals;
 pub mod imageable;
 pub mod implicit;
+pub mod instance_proxy_path_translation;
 pub mod light;
 pub mod material;
 pub mod material_binding;
+pub mod material_bindings_resolving;
 pub mod mesh;
 pub mod model;
+pub mod native_instancing;
 pub mod nurbs_patch;
 pub mod particle_field;
 pub mod pending;
 pub mod point_instancer;
+pub mod point_instancing;
 pub mod prim_info;
 pub mod prim_origin;
 pub mod primvars;
 pub mod render;
+pub mod render_settings_flattening;
+pub mod rerooting;
 pub mod table;
 pub mod tokens;
+pub mod unloaded_draw_mode;
 pub mod volume;
 pub mod xform;
 
@@ -871,4 +882,26 @@ impl Container for PrimContainer {
 /// `UsdPrim::IsA`); `false` when the prim cannot be read.
 pub(crate) fn is_a(prim: &usd::Prim, schema: &'static str) -> bool {
     prim.is_a(schema).unwrap_or(false)
+}
+
+/// A test of whether a path lies at or under one of `roots`, built once for
+/// a batch of notices. A few roots are compared with each path; more are
+/// looked up by each path's ancestors, so that dropping what a batch
+/// covers from a cache costs the cache's size times a path's depth.
+pub(crate) fn under_any(roots: &[sdf::Path]) -> impl Fn(&sdf::Path) -> bool + '_ {
+    const FEW: usize = 8;
+    let set: Option<sdf::PathSet> = (roots.len() > FEW).then(|| roots.iter().cloned().collect());
+    move |path| match &set {
+        Some(set) => path.ancestors().any(|a| set.contains(&a)),
+        None => roots.iter().any(|root| path.has_prefix(root)),
+    }
+}
+
+/// The container `container` holds at `name`, a name read at run time (the
+/// schema helpers take static names).
+pub(crate) fn child_container(
+    container: &crate::hd::data_source::ContainerHandle,
+    name: &str,
+) -> Option<crate::hd::data_source::ContainerHandle> {
+    container.get(&tf::Token::from(name))?.as_container().cloned()
 }

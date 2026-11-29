@@ -427,3 +427,18 @@ fn time_dirties_positions() {
         Some(Value::Vec3fVec(vec![v3(0.0, 0.0, 1.0)]))
     );
 }
+
+#[test]
+fn chain_keeps_particle_field() {
+    let (_dir, usd) = stage(SPLATS);
+    let index = StageSceneIndex::new();
+    index.set_stage(usd);
+    let chain = openusd_imaging::usd_imaging::chain::standard(index);
+    let prim = chain.prim(&p("/world/halfOnly"));
+    assert_eq!(prim.ty, "particleField");
+    let primvars = PrimvarsSchema::get(&prim.data.unwrap()).unwrap();
+    assert!(matches!(
+        primvars.primvar("positions").unwrap().primvar_value().unwrap().value(0.0),
+        Some(Value::Vec3hVec(v)) if v.len() == 2
+    ));
+}

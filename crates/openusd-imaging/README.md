@@ -10,9 +10,10 @@ told which prims were added, removed and dirtied, as C++ Hydra's scene
 indices and UsdImaging build them over a USD stage. Prim paths, schema and
 token names, data layout and dirty locators follow OpenUSD 26.08.
 
-The crate is being filled in, along the C++ libraries: Hydra's core (`hd`)
-is here; Hydra's filters, the `hdsi` filters and UsdImaging's stage scene
-index follow. See [issue #200](https://github.com/mxpv/openusd/issues/200).
+The crate is being filled in, along the C++ libraries: Hydra's core and
+filters (`hd`), the `hdsi` filters, and UsdImaging's stage scene index,
+filters and chain (`usd_imaging`) are here. See
+[issue #200](https://github.com/mxpv/openusd/issues/200).
 
 ## What it has
 
@@ -52,6 +53,16 @@ index follow. See [issue #200](https://github.com/mxpv/openusd/issues/200).
 | `UsdImagingParticleFieldAdapter` | `usd_imaging::particle_field` | A field's float or `half` attributes as its primvars |
 | `UsdImagingGeomModelAPIAdapter` | `usd_imaging::model` | `geomModel` |
 | `UsdImagingPointInstancerAdapter` | `usd_imaging::point_instancer` | `instancerTopology`, and the instance data as primvars |
+| `UsdImagingFlattenedDataSourceProviders` | `usd_imaging::flattened_data_source_providers` | Hydra's, with material bindings, `geomModel`, `model` and `__usdUpAxis` |
+| `UsdImagingNiPrototypePropagatingSceneIndex` | `usd_imaging::native_instancing::NativeInstancingSceneIndex` | Instances aggregated by prototype and their bindings; prototypes under `UsdNiPropagatedPrototypes` |
+| `UsdImagingPiPrototypePropagatingSceneIndex` | `usd_imaging::point_instancing::PointInstancingSceneIndex` | Prototypes copied under `ForInstancer<hash>` |
+| `UsdImagingRerootingContainerDataSource` | `usd_imaging::rerooting` | |
+| `UsdImaging_InstanceProxyPathTranslationSceneIndex` | `usd_imaging::instance_proxy_path_translation::InstanceProxyPathTranslationSceneIndex` | |
+| `UsdImagingDrawModeSceneIndex`, `UsdImagingUnloadedDrawModeSceneIndex` | `usd_imaging::{draw_mode, unloaded_draw_mode}` | Origin, bounds and cards stand-ins |
+| `UsdImagingExtentResolvingSceneIndex` | `usd_imaging::extent_resolving::ExtentResolvingSceneIndex` | |
+| `UsdImagingMaterialBindingsResolvingSceneIndex` | `usd_imaging::material_bindings_resolving::MaterialBindingResolvingSceneIndex` | |
+| `UsdImagingRenderSettingsFlatteningSceneIndex` | `usd_imaging::render_settings_flattening::RenderSettingsFlatteningSceneIndex` | |
+| `UsdImagingCreateSceneIndices` | `usd_imaging::chain::{standard, standard_with}` | The scene indices UsdImaging stacks over a stage scene index, in its order |
 
 A scene index and its data sources stay on the thread that owns the index.
 The values they hand out are openusd values, which can cross threads.

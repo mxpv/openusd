@@ -619,7 +619,7 @@ def Scope "lib"
 #[test]
 fn cyclic_graph_terminates() {
     // UsdImaging's `_IsConnectionDirty` overflows its stack on a cycle
-    // (checked against USD 26.08); Moho terminates with what an acyclic
+    // (checked against USD 26.08); this terminates with what an acyclic
     // walk answers: the whole material for a shader the terminal does not
     // reach, the terminal for one in the cycle.
     let (_dir, usd) = stage(

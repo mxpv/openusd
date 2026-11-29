@@ -4,9 +4,14 @@ mod common;
 
 use common::{Notice, RecordingObserver};
 use common::{p, stage};
-use openusd_imaging::hd::locator::Locator;
-use openusd_imaging::hd::scene_index::SceneIndex;
-use openusd_imaging::hd::schema::CoordSysBindingSchema;
+use openusd::gf;
+use openusd::vt::Value;
+use openusd_imaging::hd::FlatteningSceneIndex;
+use openusd_imaging::hd::data_source::locate;
+use openusd_imaging::hd::locator::{Locator, LocatorSet};
+use openusd_imaging::hd::scene_index::{Dirtied, SceneIndex};
+use openusd_imaging::hd::schema::{CoordSysBindingSchema, CoordSysSchema, XformSchema};
+use openusd_imaging::hdsi::CoordSysPrimSceneIndex;
 use openusd_imaging::usd_imaging::StageSceneIndex;
 
 const SCENE: &str = r#"#usda 1.0
@@ -121,4 +126,112 @@ fn coord_sys_edit_dirties() {
         bindings(index.as_ref(), "/World"),
         pairs(&[("worldSpace", "/World/Other")])
     );
+}
+
+#[test]
+fn flattened_bindings() {
+    let (_dir, usd) = stage(SCENE);
+    let stage_index = StageSceneIndex::new();
+    stage_index.set_stage(usd);
+    let flat = FlatteningSceneIndex::new(
+        stage_index,
+        openusd_imaging::usd_imaging::flattened_data_source_providers::flattened_data_source_providers(),
+    );
+    assert_eq!(
+        bindings(flat.as_ref(), "/World/Space"),
+        pairs(&[("worldSpace", "/World/Space")])
+    );
+    let model = pairs(&[("modelSpace", "/World/model"), ("worldSpace", "/World/Other")]);
+    assert_eq!(bindings(flat.as_ref(), "/World/model"), model);
+    assert_eq!(bindings(flat.as_ref(), "/World/model/leaf"), model);
+    // Every flattened name is named, bound or not.
+    assert!(names(flat.as_ref(), "/").iter().any(|n| n == "coordSysBinding"));
+    assert!(bindings(flat.as_ref(), "/").is_empty());
+}
+
+#[test]
+fn flattened_binding_edit() {
+    let (_dir, usd) = stage(SCENE);
+    let stage_index = StageSceneIndex::new();
+    stage_index.set_stage(usd);
+    let flat = FlatteningSceneIndex::new(
+        stage_index.clone(),
+        openusd_imaging::usd_imaging::flattened_data_source_providers::flattened_data_source_providers(),
+    );
+    bindings(flat.as_ref(), "/World/Space");
+    let recorder = RecordingObserver::on(flat.as_ref());
+    stage_index
+        .stage()
+        .unwrap()
+        .relationship("/World.coordSys:worldSpace:binding")
+        .unwrap()
+        .set_targets([p("/World/Other")])
+        .unwrap();
+    stage_index.apply_pending_updates();
+    let notices = recorder.take();
+    assert!(
+        notices.contains(&Notice::Dirtied(Dirtied {
+            path: p("/World/Space"),
+            locators: LocatorSet::from(Locator::parse("coordSysBinding")),
+        })),
+        "{notices:?}"
+    );
+    assert_eq!(
+        bindings(flat.as_ref(), "/World/Space"),
+        pairs(&[("worldSpace", "/World/Other")])
+    );
+}
+
+#[test]
+fn coord_sys_prims_added() {
+    let (_dir, usd) = stage(SCENE);
+    let stage_index = StageSceneIndex::new();
+    stage_index.set_stage(usd);
+    let flat = FlatteningSceneIndex::new(
+        stage_index,
+        openusd_imaging::usd_imaging::flattened_data_source_providers::flattened_data_source_providers(),
+    );
+    let index = CoordSysPrimSceneIndex::new(flat);
+
+    let space = p("/World/Space/__coordSys_worldSpace");
+    assert!(index.children(&p("/World/Space")).contains(&space));
+    for path in [
+        "/World/Other/__coordSys_worldSpace",
+        "/World/model/__coordSys_modelSpace",
+    ] {
+        assert!(index.children(&p(path).parent().unwrap()).contains(&p(path)), "{path}");
+    }
+
+    let prim = index.prim(&space);
+    assert_eq!(prim.ty, "coordSys");
+    let data = prim.data.unwrap();
+    assert_eq!(
+        CoordSysSchema::get(&data).unwrap().name().unwrap().as_str(),
+        "worldSpace"
+    );
+    let matrix = XformSchema::get(&data).unwrap().matrix_value().unwrap();
+    assert_eq!(matrix, translation(1.0, 2.0, 3.0));
+    assert_eq!(
+        locate(
+            &data,
+            &Locator::parse("__dependencies/xformDependency/dependedOnPrimPath")
+        )
+        .and_then(|d| d.value()),
+        Some(Value::Path(p("/World/Space")))
+    );
+
+    // Bindings name the coordSys prims.
+    assert_eq!(
+        bindings(index.as_ref(), "/World/model/leaf"),
+        pairs(&[
+            ("modelSpace", "/World/model/__coordSys_modelSpace"),
+            ("worldSpace", "/World/Other/__coordSys_worldSpace"),
+        ])
+    );
+    // A prim the filter does not add is not answered.
+    assert!(index.prim(&p("/World/Space/__coordSys_modelSpace")).data.is_none());
+}
+
+fn translation(x: f64, y: f64, z: f64) -> gf::Mat4d {
+    gf::Mat4d::translation(gf::Vec3d { x, y, z })
 }
