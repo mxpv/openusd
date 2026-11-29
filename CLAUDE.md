@@ -254,18 +254,20 @@ cargo run -p openusd --example dump_usdc -- path/to/file.usd
 
 ## Feature Tracking Style
 
-`COMPLIANCE.md` tracks the core crate: the core specification, section by
-section, and the C++ SDK features of the core crate beyond it. Each separate
-crate tracks what it supports in its own README, and `COMPLIANCE.md` only
-links to that README:
+`COMPLIANCE.md` tracks the core specification alone, section by section.
+Everything else is tracked in the README of the crate that implements it, and
+`COMPLIANCE.md` only links to those READMEs:
 
+- `crates/openusd/README.md`: the "Beyond the core specification" table, the
+  C++ SDK features of the core crate that the specification does not cover.
 - `crates/openusd-schemas/README.md`: the Schema families table, one row per
   feature. A schema family never gets a row in `COMPLIANCE.md`.
 - `crates/openusd-mtlx/README.md`: the "What it reads", "What it does not
   read yet" and "Differences from `usdMtlx`" lists.
 - `crates/openusd-imaging/README.md`: the "What it has" table.
 
-A change to one of those crates updates its README, not `COMPLIANCE.md`.
+A change outside the core specification updates the README, not
+`COMPLIANCE.md`.
 
 Keep rows and list items laconic and readable at a glance. Each Notes cell
 should cover three things only:

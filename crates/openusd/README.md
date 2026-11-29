@@ -148,6 +148,36 @@ cargo run -p openusd --example write_usda
 cargo run -p openusd --example author_variant_and_reference
 ```
 
+## Beyond the core specification
+
+Features of the C++ reference implementation
+([OpenUSD](https://github.com/PixarAnimationStudios/OpenUSD)) that the AOUSD
+core specification does not cover. Coverage of the specification itself,
+section by section, is tracked in
+[`COMPLIANCE.md`](https://github.com/mxpv/openusd/blob/main/COMPLIANCE.md).
+
+Legend: :white_check_mark: Supported | :construction: Planned | :thinking: Considering
+
+| Feature | Status | Version | Notes |
+|---|---|---|---|
+| [Variable expressions](https://openusd.org/release/api/_sdf__page__variable_expressions.html) | :white_check_mark: | `0.7.0` | `sdf::expr`: 13 built-in functions and string interpolation; session and root layer `expressionVariables` compose; failures reach `Stage::composition_errors` |
+| Parallelism (Rayon) | :construction: | | Under the `rayon` feature, `usd::Stage::traverse` composes sibling prims on a thread pool, and the layers a load pass demands decode together<br>Remaining — dependency registration; prototype subtrees; the layers a stage opens with |
+| Color configuration (`colorConfiguration`, `colorManagementSystem`) | :white_check_mark: | `0.9.0` | `usd::Stage::color_configuration`, with a fallback set on `usd::StageBuilder`<br>Remaining — site fallbacks from a `plugInfo.json` `UsdColorConfigFallbacks` entry |
+| Memory-mapped layers | :white_check_mark: | `0.8.0` | An `unsafe` opt-in through `ar::DefaultResolver::map_files` |
+| [Shared layers](https://openusd.org/release/api/class_sdf_layer.html) (C++ `SdfLayer::FindOrOpen`) | :construction: | `0.9.0` | `sdf::LayerRegistry::find_or_open` shares one layer between stages through `sdf::LayerHandle`, with live spec handles and reload<br>Remaining:<br>- reloading a layer whose asset moved (C++ `DidChangeLayerResolvedPath`); see the `TODO` in `Layer::reload_due`<br>- shared layers over a lazily decoded backend, and shared layers with an identity; see the `TODO` in `Layer::from_shared` |
+| [Incremental invalidation](https://openusd.org/release/api/class_pcp_changes.html) | :white_check_mark: | `0.7.0` | `pcp::Changes` over each `sdf::ChangeList`, scoped by `pcp::Dependencies`; an edit drops only the prim indices it affects |
+| [Flatten / export](https://openusd.org/release/api/flatten_utils_8h.html) | :white_check_mark: | `0.9.0` | `usd::Stage::flatten` and `flatten_with` (`usd::FlattenAssets`), `sdf::Layer::export` |
+| [Namespace editing](https://openusd.org/release/api/class_usd_namespace_editor.html) | :white_check_mark: | `0.6.0` | [`usd::NamespaceEditor`](https://github.com/mxpv/openusd/blob/main/crates/openusd/src/usd/editor.rs): batched, atomic rename, reparent and delete, with target and reference fixup |
+| [Native instancing](https://openusd.org/release/glossary.html#usdglossary-instancing) (shared representation) | :white_check_mark: | `0.5.0` | See Scene graph instancing (§11.3.3) |
+| [Asset dependencies](https://openusd.org/release/api/usd_utils_page_front.html) | :white_check_mark: | `0.9.0` | Dependency discovery, asset path rewriting and `.usdz` packaging in `usd_utils`; UDIM tile sets (`ar::UdimPath`)<br>Remaining — clip templates and variable expressions, which the walk refuses where C++ expands or anchors them |
+| [UsdMtlx](https://openusd.org/release/api/usd_mtlx_page_front.html) (MaterialX file format) | :construction: | `main` | See the [`openusd-mtlx`](https://github.com/mxpv/openusd/tree/main/crates/openusd-mtlx) crate for supported features |
+| [Stage cache](https://openusd.org/release/api/class_usd_utils_stage_cache.html) | :thinking: | | Avoid redundant stage loading |
+| [Kind registry](https://openusd.org/release/api/class_kind_registry.html) | :white_check_mark: | `0.8.0` | `kind::Registry`, `kind::Decl`, `usd::SchemaFamily::kinds`, `usd::ModelAPI::is_kind` |
+| [Edit targets](https://openusd.org/release/api/class_usd_edit_target.html) | :white_check_mark: | `0.6.0` | `usd::EditTarget`; arc lists and property targets are authored through its mapping |
+| Authoring transactions | :white_check_mark: | `0.9.0` | `usd::Stage::edit` batches prim and property writes into one layer transaction; `usd::UndoStage::group` undoes them as one step<br>Remaining:<br>- queued arcs, variants, API-schema apply and spec removal<br>- planning under a prim a batch creates at a site its index erased (a new prim through a variant edit target) |
+| [Change notification](https://openusd.org/release/api/class_usd_notice.html) | :white_check_mark: | `main` | Layer commits through `sdf::LayerSink`, composed changes through `usd::StageSink`, naming the prototypes a change composes; undo and a replayable `usd::Diff` |
+| [Property stack queries](https://openusd.org/release/api/class_usd_resolve_info.html) | :white_check_mark: | `0.8.0` | `usd::ResolveInfo` through `Attribute::resolve_info` / `resolve_info_at`, with `weaker_sources`; `Attribute::property_stack_at` and `Prim::prim_stack` return `usd::SpecSite`<br>Remaining:<br>- a manifest the stage synthesizes names no `usd::SpecSite`; see the `TODO` on `pcp::ClipCache`<br>- a `timeSamples` map or clip set that blocks the value is reported by `usd::ResolveInfo::blocked_by`, where C++ names it the source; a map holding only blocks lists no sample times |
+
 ## License
 
 Licensed under the

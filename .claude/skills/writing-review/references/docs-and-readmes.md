@@ -63,10 +63,11 @@ State the disqualifying property. Do not grant a merit first.
 
 ## Feature-table rows
 
-`COMPLIANCE.md` and the Schema families table in
-`crates/openusd-schemas/README.md` tell a reader what is supported and what
-remains, laconically. CLAUDE.md's Feature Tracking Style section gives the
-shape; the pass checks it:
+`COMPLIANCE.md` and the feature tables in the crate READMEs (the "Beyond the
+core specification" table in `crates/openusd/README.md`, the Schema families
+table in `crates/openusd-schemas/README.md`) tell a reader what is supported
+and what remains, laconically. CLAUDE.md's Feature Tracking Style section
+gives the shape; the pass checks it:
 
 - The status emoji says whether the row is done. The Notes cell does not
   restate it.

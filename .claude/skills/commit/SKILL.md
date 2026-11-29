@@ -33,8 +33,9 @@ Follow these steps:
    - Stage any doc changes alongside the code changes.
 
 5. **Update feature tracking**:
-   - If the changes implement a core-crate feature listed in COMPLIANCE.md, update the Version column to `main`.
-   - A separate crate tracks its features in its own README, not in COMPLIANCE.md, which only links to it. Update that README instead:
+   - If the changes implement a core specification feature listed in COMPLIANCE.md, update the Version column to `main`.
+   - Everything outside the core specification is tracked in the README of the crate that implements it, not in COMPLIANCE.md, which only links to it. Update that README instead:
+     - `openusd`: a change to a C++ SDK feature the specification does not cover updates its row in the "Beyond the core specification" table of `crates/openusd/README.md`, setting the Version column to `main`.
      - `openusd-schemas`: a change that adds to a schema family, or closes one of its `Remaining` items, updates the family's row in the Schema families table of `crates/openusd-schemas/README.md`.
      - `openusd-mtlx`: a change that reads something new, closes a gap or adds a difference from C++ updates the "What it reads", "What it does not read yet" or "Differences from `usdMtlx`" list of `crates/openusd-mtlx/README.md`.
      - `openusd-imaging`: a change that adds a scene index, data source or schema updates the "What it has" table of `crates/openusd-imaging/README.md`.

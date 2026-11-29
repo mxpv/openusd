@@ -13,8 +13,10 @@ bug reports, feature requests, and code improvements.
   - Unit test coverage is highly recommended
   - Make sure all CI checks pass (`cargo build`, `cargo test`, `cargo clippy`, `cargo fmt`)
 - Spec Compliance: If your change implements a feature tracked in [COMPLIANCE.md](COMPLIANCE.md), update the
-  corresponding row to mark the status as :white_check_mark: and set the Version column to `main`. A schema
-  family is tracked in the [`openusd-schemas` README](crates/openusd-schemas/README.md#schema-families) instead
+  corresponding row to mark the status as :white_check_mark: and set the Version column to `main`. A C++ SDK
+  feature the specification does not cover is tracked in the
+  [`openusd` README](crates/openusd/README.md#beyond-the-core-specification) instead, and a schema family in the
+  [`openusd-schemas` README](crates/openusd-schemas/README.md#schema-families)
 - Issue References: If your PR fixes an existing issue, mention it in the PR description (e.g., "Fixes #123")
 - Commit Messages:
   - Each commit message represents a bullet in the release notes, so it must be descriptive and clear
