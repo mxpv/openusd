@@ -19,13 +19,14 @@
 //! was read since it was last dirtied: the walk down from the dirtied prim
 //! skips the subtree of a prim that had cached none of it.
 
+use std::any::Any;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::{Rc, Weak};
 
 use openusd::{gf, sdf, tf, vt};
 
-use crate::hd::data_source::retained::{container, value};
+use crate::hd::data_source::retained::{RetainedContainer, value};
 use crate::hd::data_source::{
     Container, ContainerHandle, DataSource, Invalidatable, Overlay, Sampled, SampledHandle, merged_sample_times,
 };
@@ -34,12 +35,263 @@ use crate::hd::scene_index::{
     Added, Dirtied, Observer, Observers, Prim, Removed, Renamed, SceneIndex, SceneIndexHandle,
     renamed_as_removed_and_added,
 };
-use crate::hd::schema::{member, member_sampled, member_value};
-use crate::hd::tokens::{coord_sys, imageable, primvars, xform};
+use crate::hd::schema::{PrimvarSchema, PurposeSchema, VisibilitySchema, XformSchema};
+use crate::hd::tokens::{coord_sys, imageable, primvars, sentinel, xform};
 
-/// The locator that asks a filter to read a prim's container again,
-/// whatever it holds (`HdDataSourceLocatorSentinelTokens->container`).
-pub const CONTAINER_SENTINEL: &str = "__containerDataSource";
+/// A scene index whose prims carry their inherited data resolved.
+pub struct FlatteningSceneIndex {
+    input: SceneIndexHandle,
+    me: Weak<FlatteningSceneIndex>,
+    names: Vec<tf::Token>,
+    /// The locator of each name, parallel to `names`.
+    locators: Vec<Locator>,
+    /// The locators of every name, as one set.
+    all: LocatorSet,
+    /// The container sentinel's locator.
+    container: Locator,
+    providers: Vec<FlattenedDataSourceProviderHandle>,
+    /// The prims read through this index (C++ `_prims`). An entry without a
+    /// data source is a prim added again since it was read, kept as C++
+    /// keeps its table entry.
+    prims: RefCell<sdf::PathTable<Option<Rc<PrimLevel>>>>,
+    /// The prims read since the last notice (C++ `_recentPrims`), moved
+    /// into `prims` when the next one arrives. Until then they are not in
+    /// the hierarchy, and an ancestor without data read before them is not
+    /// wrapped.
+    recent: RefCell<BTreeMap<sdf::Path, Rc<PrimLevel>>>,
+    observers: Observers,
+}
+
+impl FlatteningSceneIndex {
+    /// A flattening index over `input`, flattening each name with its
+    /// provider, in the order given.
+    pub fn new(
+        input: SceneIndexHandle,
+        providers: impl IntoIterator<Item = (tf::Token, FlattenedDataSourceProviderHandle)>,
+    ) -> Rc<Self> {
+        let (names, providers): (Vec<tf::Token>, _) = providers.into_iter().unzip();
+        let locators: Vec<Locator> = names.iter().map(|n| Locator::new([n.clone()])).collect();
+        let index = Rc::new_cyclic(|me| Self {
+            input: input.clone(),
+            me: me.clone(),
+            names,
+            all: locators.iter().cloned().collect(),
+            locators,
+            container: Locator::new([sentinel::CONTAINER]),
+            providers,
+            prims: RefCell::default(),
+            recent: RefCell::default(),
+            observers: Observers::default(),
+        });
+        let observer: Weak<dyn Observer> = index.me.clone();
+        input.add_observer(observer);
+        index
+    }
+
+    /// The names flattened, in the order of their providers.
+    pub fn flattened_names(&self) -> &[tf::Token] {
+        &self.names
+    }
+
+    /// `_ConsolidateRecentPrims`: the prims read since the last notice join
+    /// the prim table.
+    fn consolidate_recent_prims(&self) {
+        let recent = self.recent.take();
+        let mut prims = self.prims.borrow_mut();
+        for (path, level) in recent {
+            prims.insert(path, Some(level));
+        }
+    }
+
+    /// `_DirtyHierarchy`: each cached prim at or under `path` drops what
+    /// `relative` invalidates, and each one besides `path` that dropped
+    /// something is dirtied at `locators`; the subtree of a prim that
+    /// dropped nothing is skipped, as nothing below it read through it.
+    ///
+    /// The subtree's prims are copied out of the table, and the table
+    /// released, before any is dirtied, so that an invalidated container may
+    /// read the index. A root that drops nothing ends the walk before any
+    /// copy.
+    fn dirty_hierarchy(
+        &self,
+        path: &sdf::Path,
+        relative: &[LocatorSet],
+        locators: &LocatorSet,
+        out: &mut Vec<Dirtied>,
+    ) {
+        let root = self.prims.borrow().get(path).cloned().flatten();
+        if root.is_some_and(|level| !level.prim_dirtied(relative)) {
+            return;
+        }
+        // TODO(perf): C++ walks the table in place and jumps past a skipped
+        // subtree (`GetNextSubtree`); this copies the subtree and steps over
+        // a skipped one entry by entry.
+        let levels: Vec<(sdf::Path, Rc<PrimLevel>)> = self
+            .prims
+            .borrow()
+            .subtree(path)
+            .filter(|(p, _)| *p != path)
+            .filter_map(|(p, level)| Some((p.clone(), level.clone()?)))
+            .collect();
+        // The walk is depth-first: one skipped root covers every prim until
+        // the first one outside it.
+        let mut skipped: Option<sdf::Path> = None;
+        for (prim, level) in levels {
+            if skipped.as_ref().is_some_and(|s| prim.has_prefix(s)) {
+                continue;
+            }
+            if level.prim_dirtied(relative) {
+                out.push(Dirtied {
+                    path: prim,
+                    locators: locators.clone(),
+                });
+            } else {
+                skipped = Some(prim);
+            }
+        }
+    }
+
+    /// `_PrimDirtied`: the relative locators each flattened name loses, and
+    /// what descendants are dirtied at.
+    fn prim_dirtied(&self, entry: &Dirtied, out: &mut Vec<Dirtied>) {
+        let mut relative = vec![LocatorSet::new(); self.names.len()];
+        let mut dirty = LocatorSet::new();
+        let root = Locator::default();
+        for (i, locator) in self.locators.iter().enumerate() {
+            if !entry.locators.intersects(locator) {
+                continue;
+            }
+            if entry.locators.contains(locator) {
+                relative[i] = LocatorSet::universal();
+                dirty.insert(locator.clone());
+                continue;
+            }
+            for dirtied in entry.locators.iter().filter(|l| l.has_prefix(locator)) {
+                relative[i].insert(dirtied.replace_prefix(locator, &root));
+            }
+            self.providers[i].dirty_for_descendants(&mut relative[i]);
+            if relative[i].is_universal() {
+                dirty.insert(locator.clone());
+                continue;
+            }
+            dirty.insert_set(&relative[i].replace_prefix(&root, locator));
+        }
+        if !dirty.is_empty() {
+            self.dirty_hierarchy(&entry.path, &relative, &dirty, out);
+        }
+        if entry.locators.contains(&self.container)
+            && let Some(Some(level)) = self.prims.borrow().get(&entry.path)
+        {
+            level.prim_container_dirtied();
+        }
+    }
+}
+
+impl SceneIndex for FlatteningSceneIndex {
+    fn prim(&self, path: &sdf::Path) -> Prim {
+        if let Some(Some(level)) = self.prims.borrow().get(path) {
+            return Prim {
+                ty: level.ty.clone(),
+                data: Some(level.clone()),
+            };
+        }
+        if let Some(level) = self.recent.borrow().get(path) {
+            return Prim {
+                ty: level.ty.clone(),
+                data: Some(level.clone()),
+            };
+        }
+        let input = self.input.prim(path);
+        // A prim without data is wrapped only when the table holds it or a
+        // prim below it, so that dirtying walks down through it.
+        if input.data.is_none() && !self.prims.borrow().contains_subtree(path) {
+            return input;
+        }
+        let level = Rc::new(PrimLevel {
+            index: self.me.clone(),
+            path: path.clone(),
+            ty: input.ty.clone(),
+            prim_source: RefCell::new(Cached::Held(input.data)),
+            computed: RefCell::new(vec![Cached::Empty; self.names.len()]),
+        });
+        self.recent.borrow_mut().insert(path.clone(), level.clone());
+        Prim {
+            ty: input.ty,
+            data: Some(level),
+        }
+    }
+
+    fn children(&self, path: &sdf::Path) -> Vec<sdf::Path> {
+        self.input.children(path)
+    }
+
+    fn add_observer(&self, observer: Weak<dyn Observer>) {
+        self.observers.add(observer);
+    }
+
+    fn remove_observer(&self, observer: &Weak<dyn Observer>) {
+        self.observers.remove(observer);
+    }
+}
+
+impl Observer for FlatteningSceneIndex {
+    /// A prim added again dirties the descendants that read its flattened
+    /// data, for every flattened name, after the added entries; its own data
+    /// is read anew.
+    fn added(&self, _: &dyn SceneIndex, entries: &[Added]) {
+        self.consolidate_recent_prims();
+        // TODO(rayon): C++ walks each entry's subtree in parallel
+        // (`WorkParallelForN`); the prim table would need to be shared.
+        let relative = vec![LocatorSet::universal(); self.names.len()];
+        let mut dirtied = Vec::new();
+        for entry in entries {
+            self.dirty_hierarchy(&entry.path, &relative, &self.all, &mut dirtied);
+        }
+        {
+            let mut prims = self.prims.borrow_mut();
+            for entry in entries {
+                if let Some(level) = prims.get_mut(&entry.path) {
+                    *level = None;
+                }
+            }
+        }
+        self.observers.send_added(self, entries);
+        if !dirtied.is_empty() {
+            self.observers.send_dirtied(self, &dirtied);
+        }
+    }
+
+    fn removed(&self, _: &dyn SceneIndex, entries: &[Removed]) {
+        self.consolidate_recent_prims();
+        {
+            let mut prims = self.prims.borrow_mut();
+            for entry in entries {
+                if entry.path.is_abs_root() {
+                    prims.clear();
+                    continue;
+                }
+                prims.remove_subtree(&entry.path);
+            }
+        }
+        self.observers.send_removed(self, entries);
+    }
+
+    fn dirtied(&self, _: &dyn SceneIndex, entries: &[Dirtied]) {
+        self.consolidate_recent_prims();
+        // TODO(rayon): C++ handles the entries in parallel, as for additions.
+        let mut out = entries.to_vec();
+        for entry in entries {
+            self.prim_dirtied(entry, &mut out);
+        }
+        self.observers.send_dirtied(self, &out);
+    }
+
+    /// As removals of the old paths and additions of the new ones, as
+    /// `HdSingleInputFilteringSceneIndexBase` passes renames on.
+    fn renamed(&self, sender: &dyn SceneIndex, entries: &[Renamed]) {
+        renamed_as_removed_and_added(self, sender, entries);
+    }
+}
 
 /// What a [`FlattenedDataSourceProvider`] reads to flatten one data source
 /// of one prim (`HdFlattenedDataSourceProvider::Context`).
@@ -47,7 +299,7 @@ pub struct FlattenedDataSourceContext<'a> {
     index: &'a FlatteningSceneIndex,
     path: &'a sdf::Path,
     name: &'a tf::Token,
-    input: &'a Prim,
+    prim: &'a Prim,
 }
 
 impl FlattenedDataSourceContext<'_> {
@@ -61,19 +313,20 @@ impl FlattenedDataSourceContext<'_> {
         self.name
     }
 
-    /// The prim's type in the input scene index.
-    pub fn input_prim_type(&self) -> &tf::Token {
-        &self.input.ty
+    /// The prim's type in the input scene index (C++ `GetInputPrimType`).
+    pub fn prim_type(&self) -> &tf::Token {
+        &self.prim.ty
     }
 
-    /// The prim's own data source at the name, from the input scene index.
-    pub fn input_data_source(&self) -> Option<ContainerHandle> {
-        self.input.data.as_ref()?.get(self.name)?.as_container().cloned()
+    /// The prim's own data source at the name, from the input scene index
+    /// (C++ `GetInputDataSource`).
+    pub fn input(&self) -> Option<ContainerHandle> {
+        self.prim.data.as_ref()?.get(self.name)?.as_container().cloned()
     }
 
     /// The parent's flattened data source at the name, `None` for the
-    /// absolute root.
-    pub fn flattened_data_source_from_parent_prim(&self) -> Option<ContainerHandle> {
+    /// absolute root (C++ `GetFlattenedDataSourceFromParentPrim`).
+    pub fn parent(&self) -> Option<ContainerHandle> {
         if self.path.is_abs_root() {
             return None;
         }
@@ -84,14 +337,15 @@ impl FlattenedDataSourceContext<'_> {
 
 /// Flattens one data source (`HdFlattenedDataSourceProvider`).
 pub trait FlattenedDataSourceProvider {
-    /// The flattened data source, `None` when there is none.
-    fn flattened_data_source(&self, ctx: &FlattenedDataSourceContext<'_>) -> Option<ContainerHandle>;
+    /// The flattened data source, `None` when there is none (C++
+    /// `GetFlattenedDataSource`).
+    fn flatten(&self, ctx: &FlattenedDataSourceContext<'_>) -> Option<ContainerHandle>;
 
     /// What descendants inherit of a change at `locators`, which are
     /// relative to the data source and neither empty nor universal: the
     /// provider keeps, drops or widens them, the universal set standing for
     /// the whole data source (`ComputeDirtyLocatorsForDescendants`).
-    fn compute_dirty_locators_for_descendants(&self, locators: &mut LocatorSet);
+    fn dirty_for_descendants(&self, locators: &mut LocatorSet);
 }
 
 /// A provider handle.
@@ -121,251 +375,6 @@ pub fn flattened_data_source_providers() -> Vec<(tf::Token, FlattenedDataSourceP
     ]
 }
 
-/// A scene index whose prims carry their inherited data resolved.
-pub struct FlatteningSceneIndex {
-    input: SceneIndexHandle,
-    me: Weak<FlatteningSceneIndex>,
-    names: Vec<tf::Token>,
-    providers: Vec<FlattenedDataSourceProviderHandle>,
-    /// The prims read through this index (C++ `_prims`). An entry without a
-    /// data source is a prim added again since it was read, kept as C++
-    /// keeps its table entry.
-    prims: RefCell<BTreeMap<sdf::Path, Option<Rc<PrimLevel>>>>,
-    /// The prims read since the last notice (C++ `_recentPrims`), moved
-    /// into `prims` when the next one arrives: until then they are not in
-    /// the hierarchy, so an ancestor without data read before them is not
-    /// wrapped.
-    recent: RefCell<BTreeMap<sdf::Path, Rc<PrimLevel>>>,
-    observers: Observers,
-}
-
-impl FlatteningSceneIndex {
-    /// A flattening index over `input`, flattening each name with its
-    /// provider, in the order given.
-    pub fn new(
-        input: SceneIndexHandle,
-        providers: impl IntoIterator<Item = (tf::Token, FlattenedDataSourceProviderHandle)>,
-    ) -> Rc<Self> {
-        let (names, providers) = providers.into_iter().unzip();
-        let index = Rc::new_cyclic(|me| Self {
-            input: input.clone(),
-            me: me.clone(),
-            names,
-            providers,
-            prims: RefCell::default(),
-            recent: RefCell::default(),
-            observers: Observers::default(),
-        });
-        let observer: Weak<dyn Observer> = index.me.clone();
-        input.add_observer(observer);
-        index
-    }
-
-    /// The names flattened, in the order of their providers.
-    pub fn flattened_data_source_names(&self) -> &[tf::Token] {
-        &self.names
-    }
-
-    /// `_ConsolidateRecentPrims`: the prims read since the last notice join
-    /// the prim table.
-    fn consolidate_recent_prims(&self) {
-        let recent = std::mem::take(&mut *self.recent.borrow_mut());
-        let mut prims = self.prims.borrow_mut();
-        for (path, level) in recent {
-            prims.insert(path, Some(level));
-        }
-    }
-
-    /// Whether `path`, or a prim below it, has an entry in the prim table.
-    fn in_table(&self, path: &sdf::Path) -> bool {
-        let prims = self.prims.borrow();
-        prims
-            .range(path.clone()..)
-            .take_while(|(p, _)| p.as_str().starts_with(path.as_str()))
-            .any(|(p, _)| p.has_prefix(path))
-    }
-
-    /// `_DirtyHierarchy`: each cached prim at or under `path` drops what
-    /// `relative` invalidates, and each one besides `path` that dropped
-    /// something is dirtied at `locators`; the subtree of a prim that
-    /// dropped nothing is skipped, as nothing below it read through it.
-    fn dirty_hierarchy(
-        &self,
-        path: &sdf::Path,
-        relative: &[LocatorSet],
-        locators: &LocatorSet,
-        out: &mut Vec<Dirtied>,
-    ) {
-        let prims = self.prims.borrow();
-        let mut skipped: Vec<&sdf::Path> = Vec::new();
-        for (prim, level) in prims.range(path.clone()..) {
-            if !prim.as_str().starts_with(path.as_str()) {
-                break;
-            }
-            if !prim.has_prefix(path) || skipped.iter().any(|s| prim.has_prefix(s)) {
-                continue;
-            }
-            let Some(level) = level else {
-                continue;
-            };
-            if level.prim_dirtied(relative) {
-                if prim != path {
-                    out.push(Dirtied {
-                        path: prim.clone(),
-                        locators: locators.clone(),
-                    });
-                }
-            } else {
-                skipped.push(prim);
-            }
-        }
-    }
-
-    /// `_PrimDirtied`: the relative locators each flattened name loses, and
-    /// what descendants are dirtied at.
-    fn prim_dirtied(&self, entry: &Dirtied, out: &mut Vec<Dirtied>) {
-        let mut relative = vec![LocatorSet::new(); self.names.len()];
-        let mut dirty = LocatorSet::new();
-        for (i, name) in self.names.iter().enumerate() {
-            let locator = Locator::new([name.clone()]);
-            if !entry.locators.intersects(&locator) {
-                continue;
-            }
-            if entry.locators.contains(&locator) {
-                relative[i] = LocatorSet::universal();
-                dirty.insert(locator);
-                continue;
-            }
-            for dirtied in entry.locators.iter().filter(|l| l.has_prefix(&locator)) {
-                relative[i].insert(Locator::new(dirtied.elements()[1..].iter().cloned()));
-            }
-            self.providers[i].compute_dirty_locators_for_descendants(&mut relative[i]);
-            if relative[i].is_universal() {
-                dirty.insert(locator);
-                continue;
-            }
-            for l in relative[i].iter() {
-                let mut absolute = locator.clone();
-                for element in l.elements() {
-                    absolute = absolute.append(element.clone());
-                }
-                dirty.insert(absolute);
-            }
-        }
-        if !dirty.is_empty() {
-            self.dirty_hierarchy(&entry.path, &relative, &dirty, out);
-        }
-        if entry.locators.contains(&Locator::new([CONTAINER_SENTINEL]))
-            && let Some(Some(level)) = self.prims.borrow().get(&entry.path)
-        {
-            level.prim_container_dirtied();
-        }
-    }
-}
-
-impl SceneIndex for FlatteningSceneIndex {
-    fn prim(&self, path: &sdf::Path) -> Prim {
-        if let Some(Some(level)) = self.prims.borrow().get(path) {
-            return Prim {
-                ty: level.ty.clone(),
-                data: Some(level.clone()),
-            };
-        }
-        if let Some(level) = self.recent.borrow().get(path) {
-            return Prim {
-                ty: level.ty.clone(),
-                data: Some(level.clone()),
-            };
-        }
-        let input = self.input.prim(path);
-        // A prim without data is wrapped only when the table holds it or a
-        // prim below it, so that dirtying walks down through it.
-        if input.data.is_none() && !self.in_table(path) {
-            return input;
-        }
-        let level = Rc::new(PrimLevel {
-            index: self.me.clone(),
-            path: path.clone(),
-            ty: input.ty.clone(),
-            prim_source: RefCell::new(Cached::Held(input.data)),
-            computed: RefCell::new(vec![Cached::Empty; self.names.len()]),
-        });
-        self.recent.borrow_mut().insert(path.clone(), level.clone());
-        Prim {
-            ty: input.ty,
-            data: Some(level),
-        }
-    }
-
-    fn children(&self, path: &sdf::Path) -> Vec<sdf::Path> {
-        self.input.children(path)
-    }
-
-    fn add_observer(&self, observer: Weak<dyn Observer>) {
-        self.observers.add(observer);
-    }
-}
-
-impl Observer for FlatteningSceneIndex {
-    /// A prim added again dirties the descendants that read its flattened
-    /// data, for every flattened name, after the added entries; its own data
-    /// is read anew.
-    fn added(&self, _: &dyn SceneIndex, entries: &[Added]) {
-        self.consolidate_recent_prims();
-        // TODO(rayon): C++ walks each entry's subtree in parallel
-        // (`WorkParallelForN`); the prim table would need to be shared.
-        let relative = vec![LocatorSet::universal(); self.names.len()];
-        let locators: LocatorSet = self.names.iter().map(|n| Locator::new([n.clone()])).collect();
-        let mut dirtied = Vec::new();
-        for entry in entries {
-            self.dirty_hierarchy(&entry.path, &relative, &locators, &mut dirtied);
-        }
-        {
-            let mut prims = self.prims.borrow_mut();
-            for entry in entries {
-                if let Some(level) = prims.get_mut(&entry.path) {
-                    *level = None;
-                }
-            }
-        }
-        self.observers.send_added(self, entries);
-        if !dirtied.is_empty() {
-            self.observers.send_dirtied(self, &dirtied);
-        }
-    }
-
-    fn removed(&self, _: &dyn SceneIndex, entries: &[Removed]) {
-        self.consolidate_recent_prims();
-        {
-            let mut prims = self.prims.borrow_mut();
-            for entry in entries {
-                if entry.path.is_abs_root() {
-                    prims.clear();
-                    continue;
-                }
-                prims.retain(|p, _| !p.has_prefix(&entry.path));
-            }
-        }
-        self.observers.send_removed(self, entries);
-    }
-
-    fn dirtied(&self, _: &dyn SceneIndex, entries: &[Dirtied]) {
-        self.consolidate_recent_prims();
-        // TODO(rayon): C++ handles the entries in parallel, as for additions.
-        let mut out = entries.to_vec();
-        for entry in entries {
-            self.prim_dirtied(entry, &mut out);
-        }
-        self.observers.send_dirtied(self, &out);
-    }
-
-    /// As removals of the old paths and additions of the new ones, as
-    /// `HdSingleInputFilteringSceneIndexBase` passes renames on.
-    fn renamed(&self, sender: &dyn SceneIndex, entries: &[Renamed]) {
-        renamed_as_removed_and_added(self, sender, entries);
-    }
-}
-
 /// A container cached once computed, which may be that there is none (C++
 /// `_ContainerDataSourceCache`).
 #[derive(Clone, Default)]
@@ -376,6 +385,7 @@ enum Cached {
 }
 
 impl Cached {
+    /// The container cached, `None` when nothing is (C++ `Get`).
     fn get(&self) -> Option<&Option<ContainerHandle>> {
         match self {
             Cached::Empty => None,
@@ -397,25 +407,27 @@ struct PrimLevel {
 }
 
 impl PrimLevel {
+    /// The input prim's data, read again once dropped (C++
+    /// `_GetPrimSource`).
     fn prim_source(&self) -> Option<ContainerHandle> {
         if let Some(source) = self.prim_source.borrow().get() {
             return source.clone();
         }
         let source = self.index.upgrade()?.input.prim(&self.path).data;
-        *self.prim_source.borrow_mut() = Cached::Held(source.clone());
+        self.prim_source.replace(Cached::Held(source.clone()));
         source
     }
 
     /// Drops or invalidates what `relative` names of each flattened data
-    /// source computed: whether anything was.
+    /// source computed: whether anything was. An invalidated container is
+    /// called with no cache borrowed, so that it may read the index.
     fn prim_dirtied(&self, relative: &[LocatorSet]) -> bool {
-        let mut computed = self.computed.borrow_mut();
         let mut any = false;
-        for (slot, relative) in computed.iter_mut().zip(relative) {
+        for (slot, relative) in relative.iter().enumerate() {
             if relative.is_empty() {
                 continue;
             }
-            let Some(source) = slot.get() else {
+            let Some(source) = self.computed.borrow()[slot].get().cloned() else {
                 continue;
             };
             if !relative.is_universal()
@@ -424,14 +436,16 @@ impl PrimLevel {
                 any |= invalidatable.invalidate(relative);
                 continue;
             }
-            *slot = Cached::Empty;
+            self.computed.borrow_mut()[slot] = Cached::Empty;
             any = true;
         }
         any
     }
 
+    /// Drops the input prim's data, so that it is read again
+    /// (`PrimContainerDirtied`).
     fn prim_container_dirtied(&self) {
-        *self.prim_source.borrow_mut() = Cached::Empty;
+        self.prim_source.replace(Cached::Empty);
     }
 }
 
@@ -466,9 +480,9 @@ impl Container for PrimLevel {
             index: &index,
             path: &self.path,
             name,
-            input: &input,
+            prim: &input,
         };
-        let source = index.providers[slot].flattened_data_source(&ctx);
+        let source = index.providers[slot].flatten(&ctx);
         // The provider may have read this prim's slot meanwhile; the first
         // result cached stands, as C++ `Cache` keeps it.
         let mut computed = self.computed.borrow_mut();
@@ -485,78 +499,68 @@ impl Container for PrimLevel {
 pub struct FlattenedOverlayDataSourceProvider;
 
 impl FlattenedDataSourceProvider for FlattenedOverlayDataSourceProvider {
-    fn flattened_data_source(&self, ctx: &FlattenedDataSourceContext<'_>) -> Option<ContainerHandle> {
-        let containers: Vec<ContainerHandle> = ctx
-            .input_data_source()
-            .into_iter()
-            .chain(ctx.flattened_data_source_from_parent_prim())
-            .collect();
-        match containers.len() {
-            0 => None,
-            1 => containers.into_iter().next(),
-            _ => Some(Overlay::handle(containers)),
-        }
+    fn flatten(&self, ctx: &FlattenedDataSourceContext<'_>) -> Option<ContainerHandle> {
+        let containers: Vec<ContainerHandle> = ctx.input().into_iter().chain(ctx.parent()).collect();
+        (!containers.is_empty()).then(|| Overlay::handle(containers))
     }
 
-    fn compute_dirty_locators_for_descendants(&self, _: &mut LocatorSet) {}
+    fn dirty_for_descendants(&self, _: &mut LocatorSet) {}
 }
 
 /// `xform`: the world transform (`HdFlattenedXformDataSourceProvider`).
 pub struct FlattenedXformDataSourceProvider;
 
 impl FlattenedDataSourceProvider for FlattenedXformDataSourceProvider {
-    fn flattened_data_source(&self, ctx: &FlattenedDataSourceContext<'_>) -> Option<ContainerHandle> {
+    fn flatten(&self, ctx: &FlattenedDataSourceContext<'_>) -> Option<ContainerHandle> {
         let identity = || xform_container(value(gf::Mat4d::IDENTITY));
-        let input = ctx.input_data_source();
-        let reset = input
-            .as_ref()
-            .and_then(|i| member_value(i, xform::RESET_XFORM_STACK))
-            .and_then(vt::Value::try_as_bool);
-        let local = input.as_ref().and_then(|i| member_sampled(i, xform::MATRIX));
-        if reset == Some(true) {
+        let input = ctx.input().map(XformSchema);
+        let local = input.as_ref().and_then(XformSchema::matrix);
+        if input.as_ref().and_then(XformSchema::reset_xform_stack) == Some(true) {
             return match local {
-                Some(_) => input,
+                Some(_) => input.map(|i| i.0),
                 None => Some(identity()),
             };
         }
-        let parent = ctx.flattened_data_source_from_parent_prim();
-        let parent_matrix = parent.as_ref().and_then(|p| member_sampled(p, xform::MATRIX));
+        let parent = ctx.parent().map(XformSchema);
+        let parent_matrix = parent.as_ref().and_then(XformSchema::matrix);
         Some(match (local, parent_matrix) {
             (None, None) => identity(),
-            (None, Some(_)) => parent?,
+            (None, Some(_)) => parent?.0,
             (Some(local), None) => xform_container(DataSource::Sampled(local)),
             (Some(local), Some(parent)) => {
-                xform_container(DataSource::Sampled(Rc::new(MatrixCombiner { parent, local })))
+                xform_container(DataSource::Sampled(Rc::new(MatrixCombiner::new(parent, local))))
             }
         })
     }
 
-    fn compute_dirty_locators_for_descendants(&self, locators: &mut LocatorSet) {
+    fn dirty_for_descendants(&self, locators: &mut LocatorSet) {
         *locators = LocatorSet::universal();
     }
 }
 
-/// An `xform` container holding `matrix`, its stack reset.
-fn xform_container(matrix: DataSource) -> ContainerHandle {
-    match container([(xform::MATRIX, matrix), (xform::RESET_XFORM_STACK, value(true))]) {
-        DataSource::Container(c) => c,
-        _ => unreachable!("a retained container"),
-    }
-}
-
 /// The local matrix times the parent's world matrix (C++
-/// `_MatrixCombinerDataSource`).
+/// `_MatrixCombinerDataSource`), the product at offset 0 computed once.
 struct MatrixCombiner {
     parent: SampledHandle,
     local: SampledHandle,
+    at_zero: gf::Mat4d,
+}
+
+impl MatrixCombiner {
+    fn new(parent: SampledHandle, local: SampledHandle) -> Self {
+        let at_zero = combined(&parent, &local, 0.0);
+        Self { parent, local, at_zero }
+    }
 }
 
 impl Sampled for MatrixCombiner {
     fn value(&self, offset: f32) -> Option<vt::Value> {
-        let matrix = |s: &SampledHandle| s.value(offset)?.try_as_matrix_4d();
-        let local = matrix(&self.local).unwrap_or(gf::Mat4d::IDENTITY);
-        let parent = matrix(&self.parent).unwrap_or(gf::Mat4d::IDENTITY);
-        Some(vt::Value::Matrix4d(local * parent))
+        let matrix = if offset == 0.0 {
+            self.at_zero
+        } else {
+            combined(&self.parent, &self.local, offset)
+        };
+        Some(vt::Value::Matrix4d(matrix))
     }
 
     fn sample_times(&self, start: f32, end: f32) -> Option<Vec<f32>> {
@@ -569,24 +573,24 @@ impl Sampled for MatrixCombiner {
 pub struct FlattenedVisibilityDataSourceProvider;
 
 impl FlattenedDataSourceProvider for FlattenedVisibilityDataSourceProvider {
-    fn flattened_data_source(&self, ctx: &FlattenedDataSourceContext<'_>) -> Option<ContainerHandle> {
+    fn flatten(&self, ctx: &FlattenedDataSourceContext<'_>) -> Option<ContainerHandle> {
+        // A visibility read through the schema, as C++
+        // `HdVisibilitySchema::GetVisibility` casts it: a block does not
+        // count.
         let has_visibility =
-            |c: &Option<ContainerHandle>| c.as_ref().is_some_and(|c| member(c, imageable::VISIBILITY).is_some());
-        let input = ctx.input_data_source();
+            |c: &Option<ContainerHandle>| c.clone().is_some_and(|c| VisibilitySchema(c).visibility().is_some());
+        let input = ctx.input();
         if has_visibility(&input) {
             return input;
         }
-        let parent = ctx.flattened_data_source_from_parent_prim();
+        let parent = ctx.parent();
         if has_visibility(&parent) {
             return parent;
         }
-        match container([(imageable::VISIBILITY, value(true))]) {
-            DataSource::Container(c) => Some(c),
-            _ => None,
-        }
+        Some(RetainedContainer::new([(imageable::VISIBILITY, value(true))]).into_handle())
     }
 
-    fn compute_dirty_locators_for_descendants(&self, locators: &mut LocatorSet) {
+    fn dirty_for_descendants(&self, locators: &mut LocatorSet) {
         *locators = LocatorSet::universal();
     }
 }
@@ -596,26 +600,25 @@ impl FlattenedDataSourceProvider for FlattenedVisibilityDataSourceProvider {
 pub struct FlattenedPurposeDataSourceProvider;
 
 impl FlattenedDataSourceProvider for FlattenedPurposeDataSourceProvider {
-    fn flattened_data_source(&self, ctx: &FlattenedDataSourceContext<'_>) -> Option<ContainerHandle> {
-        let input = ctx.input_data_source();
-        if input.as_ref().is_some_and(|i| member(i, imageable::PURPOSE).is_some()) {
-            return input;
+    fn flatten(&self, ctx: &FlattenedDataSourceContext<'_>) -> Option<ContainerHandle> {
+        // Members read through the schema, as `HdPurposeSchema`'s getters
+        // cast them: a block does not count.
+        let input = ctx.input().map(PurposeSchema);
+        if input.as_ref().and_then(PurposeSchema::purpose).is_some() {
+            return input.map(|i| i.0);
         }
-        if let Some(parent) = ctx.flattened_data_source_from_parent_prim()
-            && member_value(&parent, imageable::INHERITABLE).and_then(vt::Value::try_as_bool) == Some(true)
+        if let Some(parent) = ctx.parent().map(PurposeSchema)
+            && parent.inheritable() == Some(true)
         {
-            return Some(parent);
+            return Some(parent.0);
         }
-        if let Some(fallback) = input.as_ref().and_then(|i| member(i, imageable::FALLBACK)) {
-            return match container([(imageable::PURPOSE, fallback)]) {
-                DataSource::Container(c) => Some(c),
-                _ => None,
-            };
+        if let Some(fallback) = input.as_ref().and_then(PurposeSchema::fallback) {
+            return Some(RetainedContainer::new([(imageable::PURPOSE, value(fallback))]).into_handle());
         }
-        input
+        input.map(|i| i.0)
     }
 
-    fn compute_dirty_locators_for_descendants(&self, locators: &mut LocatorSet) {
+    fn dirty_for_descendants(&self, locators: &mut LocatorSet) {
         *locators = LocatorSet::universal();
     }
 }
@@ -625,17 +628,23 @@ impl FlattenedDataSourceProvider for FlattenedPurposeDataSourceProvider {
 pub struct FlattenedPrimvarsDataSourceProvider;
 
 impl FlattenedDataSourceProvider for FlattenedPrimvarsDataSourceProvider {
-    fn flattened_data_source(&self, ctx: &FlattenedDataSourceContext<'_>) -> Option<ContainerHandle> {
+    fn flatten(&self, ctx: &FlattenedDataSourceContext<'_>) -> Option<ContainerHandle> {
         // Always a data source of its own, even with no primvar of the
-        // prim's: only constant primvars inherit, which it filters.
+        // prim's: only constant primvars inherit, which it filters. A parent
+        // flattened by another provider passes nothing on.
+        let parent = ctx.parent().and_then(|parent| {
+            let parent: Rc<dyn Any> = parent;
+            parent.downcast::<FlattenedPrimvars>().ok()
+        });
         Some(Rc::new(FlattenedPrimvars {
-            local: ctx.input_data_source(),
-            parent: ctx.flattened_data_source_from_parent_prim(),
+            local: ctx.input(),
+            parent,
             cache: RefCell::default(),
+            constant_names: RefCell::default(),
         }))
     }
 
-    fn compute_dirty_locators_for_descendants(&self, locators: &mut LocatorSet) {
+    fn dirty_for_descendants(&self, locators: &mut LocatorSet) {
         // A changed interpolation changes which primvars are inherited.
         if locators.iter().any(intersects_interpolation) {
             *locators = LocatorSet::universal();
@@ -643,57 +652,75 @@ impl FlattenedDataSourceProvider for FlattenedPrimvarsDataSourceProvider {
     }
 }
 
-/// Whether a locator relative to `primvars` may change an interpolation.
-fn intersects_interpolation(locator: &Locator) -> bool {
-    locator.elements().len() < 2 || locator.elements()[1] == primvars::INTERPOLATION
-}
-
-/// Whether `primvar` has constant interpolation.
-fn is_constant(primvar: &ContainerHandle) -> bool {
-    member_value(primvar, primvars::INTERPOLATION).and_then(vt::Value::try_as_token)
-        == Some(tf::Token::from(primvars::CONSTANT))
-}
-
 /// A prim's primvars and its ancestors' constant ones, each cached when first
 /// read (C++ `_PrimvarsDataSource`).
 struct FlattenedPrimvars {
     local: Option<ContainerHandle>,
-    parent: Option<ContainerHandle>,
+    parent: Option<Rc<FlattenedPrimvars>>,
     /// Each primvar read: `None` for one that is absent.
     cache: RefCell<BTreeMap<tf::Token, Option<ContainerHandle>>>,
+    /// The names of the constant primvars this prim and its ancestors
+    /// define, once read (C++ `_constantPrimvarNames`).
+    constant_names: RefCell<Option<Rc<BTreeSet<tf::Token>>>>,
 }
 
 impl FlattenedPrimvars {
-    fn get_uncached(&self, name: &tf::Token) -> Option<ContainerHandle> {
+    fn uncached(&self, name: &tf::Token) -> Option<ContainerHandle> {
         if let Some(own) = self.local.as_ref().and_then(|l| l.get(name)?.as_container().cloned()) {
             return Some(own);
         }
         let inherited = self.parent.as_ref()?.get(name)?.as_container().cloned()?;
         is_constant(&inherited).then_some(inherited)
     }
+
+    /// The parent's constant names and this prim's own constant primvars.
+    /// A primvar this prim overrides as non-constant keeps its inherited
+    /// name, as C++ `_GetConstantPrimvarNamesUncached` keeps it.
+    fn constant_names(&self) -> Rc<BTreeSet<tf::Token>> {
+        if let Some(names) = self.constant_names.borrow().as_ref() {
+            return names.clone();
+        }
+        let mut names = self
+            .parent
+            .as_ref()
+            .map(|p| (*p.constant_names()).clone())
+            .unwrap_or_default();
+        if let Some(local) = &self.local {
+            for name in local.names() {
+                if local
+                    .get(&name)
+                    .and_then(|d| d.as_container().cloned())
+                    .is_some_and(|c| is_constant(&c))
+                {
+                    names.insert(name);
+                }
+            }
+        }
+        let names = Rc::new(names);
+        self.constant_names.replace(Some(names.clone()));
+        names
+    }
 }
 
 impl Container for FlattenedPrimvars {
-    /// The prim's primvars, then its parent's constant ones it lacks, in
-    /// name order.
+    /// The prim's primvars, then the constant names of its ancestors it
+    /// lacks, in name order. As in C++ `_PrimvarsDataSource::GetNames`, a
+    /// name stays listed where a nearer ancestor overrides it as
+    /// non-constant, though it reads as none there.
     fn names(&self) -> Vec<tf::Token> {
         let mut names = self.local.as_ref().map(|l| l.names()).unwrap_or_default();
         let Some(parent) = &self.parent else {
             return names;
         };
-        let mut constant: Vec<tf::Token> = parent
-            .names()
-            .into_iter()
-            .filter(|n| {
-                !names.contains(n)
-                    && parent
-                        .get(n)
-                        .and_then(|d| d.as_container().cloned())
-                        .is_some_and(|c| is_constant(&c))
-            })
+        // TODO(perf): each inherited name scans the local names; a set
+        // would answer it for long primvar lists.
+        let inherited: Vec<tf::Token> = parent
+            .constant_names()
+            .iter()
+            .filter(|n| !names.contains(n))
+            .cloned()
             .collect();
-        constant.sort();
-        names.extend(constant);
+        names.extend(inherited);
         names
     }
 
@@ -701,7 +728,7 @@ impl Container for FlattenedPrimvars {
         if let Some(cached) = self.cache.borrow().get(name) {
             return cached.clone().map(DataSource::Container);
         }
-        let primvar = self.get_uncached(name);
+        let primvar = self.uncached(name);
         self.cache.borrow_mut().insert(name.clone(), primvar.clone());
         primvar.map(DataSource::Container)
     }
@@ -718,6 +745,7 @@ impl Invalidatable for FlattenedPrimvars {
         for locator in dirty.iter() {
             if intersects_interpolation(locator) {
                 cache.clear();
+                self.constant_names.take();
                 return true;
             }
             any |= cache.remove(&locator.elements()[0]).is_some();
@@ -726,11 +754,37 @@ impl Invalidatable for FlattenedPrimvars {
     }
 }
 
+/// An `xform` container holding `matrix`, its stack reset.
+fn xform_container(matrix: DataSource) -> ContainerHandle {
+    RetainedContainer::new([(xform::MATRIX, matrix), (xform::RESET_XFORM_STACK, value(true))]).into_handle()
+}
+
+/// `local` times `parent` at `offset`, a matrix that cannot be read taken as
+/// the identity.
+fn combined(parent: &SampledHandle, local: &SampledHandle, offset: f32) -> gf::Mat4d {
+    let matrix = |s: &SampledHandle| s.value(offset)?.try_as_matrix_4d();
+    matrix(local).unwrap_or(gf::Mat4d::IDENTITY) * matrix(parent).unwrap_or(gf::Mat4d::IDENTITY)
+}
+
+/// Whether a locator relative to `primvars` may change an interpolation.
+fn intersects_interpolation(locator: &Locator) -> bool {
+    locator.elements().len() < 2 || locator.elements()[1] == primvars::INTERPOLATION
+}
+
+/// Whether `primvar` has constant interpolation.
+fn is_constant(primvar: &ContainerHandle) -> bool {
+    PrimvarSchema(primvar.clone())
+        .interpolation()
+        .is_some_and(|i| i == primvars::CONSTANT)
+}
+
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
     use crate::hd::data_source::locate;
-    use crate::hd::data_source::retained::{RetainedContainer, container, value};
+    use crate::hd::data_source::retained::{RetainedContainer, block, container, value};
     use crate::hd::scene_index::RetainedSceneIndex;
     use crate::hd::scene_index::tests::{Notice, RecordingObserver};
 
@@ -852,6 +906,32 @@ mod tests {
         assert_eq!(
             read(index.as_ref(), "/d", "visibility/visibility"),
             Some(vt::Value::Bool(true))
+        );
+    }
+
+    #[test]
+    fn blocked_visibility_inherits() {
+        let scene = RetainedSceneIndex::new();
+        scene.add_prims([
+            (
+                p("/a"),
+                prim(vec![(
+                    imageable::VISIBILITY,
+                    container([(imageable::VISIBILITY, value(false))]),
+                )]),
+            ),
+            (
+                p("/a/b"),
+                prim(vec![(
+                    imageable::VISIBILITY,
+                    container([(imageable::VISIBILITY, block())]),
+                )]),
+            ),
+        ]);
+        let index = flatten(&scene);
+        assert_eq!(
+            read(index.as_ref(), "/a/b", "visibility/visibility"),
+            Some(vt::Value::Bool(false))
         );
     }
 
@@ -1050,19 +1130,73 @@ mod tests {
     fn unread_subtree_skipped() {
         let scene = RetainedSceneIndex::new();
         scene.add_prims([
-            (p("/a"), prim(vec![])),
+            (p("/a"), prim(vec![xform([1.0, 0.0, 0.0], None)])),
             (p("/a/b"), prim(vec![])),
+            (p("/a/b/c"), prim(vec![xform([0.0, 2.0, 0.0], Some(true))])),
+        ]);
+        let index = flatten(&scene);
+        // `/a/b` is in the table but cached nothing. `/a/b/c` cached its
+        // xform without reading its parent's, as it resets the stack, so
+        // nothing below `/a/b` read through it.
+        translation(index.as_ref(), "/a");
+        index.prim(&p("/a/b"));
+        translation(index.as_ref(), "/a/b/c");
+        let recorder = RecordingObserver::on(index.as_ref());
+        scene.dirty_prims([(p("/a"), LocatorSet::from(Locator::parse("xform/matrix")))]);
+        assert_eq!(dirtied(recorder.take()), [("/a".to_owned(), "xform/matrix".to_owned())]);
+    }
+
+    /// Variant descendants sort after a sibling sharing the name prefix
+    /// (`/a{v=x}b` after `/ab`); the prim table finds them by ancestry.
+    #[test]
+    fn variant_descendants_walked() {
+        let scene = RetainedSceneIndex::new();
+        scene.add_prims([
+            (p("/a"), prim(vec![xform([1.0, 0.0, 0.0], None)])),
+            (p("/ab"), prim(vec![])),
+            (p("/a{v=x}b"), prim(vec![])),
+        ]);
+        let index = flatten(&scene);
+        translation(index.as_ref(), "/ab");
+        assert_eq!(translation(index.as_ref(), "/a{v=x}b"), Some(gf::vec3d(1.0, 0.0, 0.0)));
+        let recorder = RecordingObserver::on(index.as_ref());
+        scene.dirty_prims([(p("/a"), LocatorSet::from(Locator::parse("xform/matrix")))]);
+        let mut paths: Vec<String> = dirtied(recorder.take()).into_iter().map(|(path, _)| path).collect();
+        paths.sort();
+        assert_eq!(paths, ["/a", "/a{v=x}", "/a{v=x}b"]);
+        scene.remove_prims([p("/a")]);
+        assert!(!index.prims.borrow().contains_subtree(&p("/a{v=x}b")));
+        assert!(index.prims.borrow().contains_key(&p("/ab")));
+    }
+
+    #[test]
+    fn overridden_constant_listed() {
+        let scene = RetainedSceneIndex::new();
+        scene.add_prims([
+            (
+                p("/a"),
+                prim(vec![(
+                    primvars::PRIMVARS,
+                    container([primvar("x", primvars::CONSTANT, 1)]),
+                )]),
+            ),
+            (
+                p("/a/b"),
+                prim(vec![(
+                    primvars::PRIMVARS,
+                    container([primvar("x", primvars::VERTEX, 2)]),
+                )]),
+            ),
             (p("/a/b/c"), prim(vec![])),
         ]);
         let index = flatten(&scene);
-        // `/a/b` is in the table but read nothing; `/a/b/c` read its xform
-        // through it, which it computed through `/a/b` without caching
-        // `/a/b`'s own.
-        index.prim(&p("/a/b"));
-        translation(index.as_ref(), "/a");
-        let recorder = RecordingObserver::on(index.as_ref());
-        scene.dirty_prims([(p("/a"), LocatorSet::from(Locator::parse("visibility")))]);
-        assert_eq!(dirtied(recorder.take()), [("/a".to_owned(), "visibility".to_owned())]);
+        // As C++: `/a/b`'s vertex `x` does not inherit, but `/a`'s constant
+        // name is still listed below it.
+        let names = locate(&index.prim(&p("/a/b/c")).data.unwrap(), &Locator::parse("primvars"))
+            .and_then(|d| d.as_container().map(|c| c.names()))
+            .unwrap();
+        assert_eq!(names, [tf::Token::from("x")]);
+        assert_eq!(read(index.as_ref(), "/a/b/c", "primvars/x/primvarValue"), None);
     }
 
     /// A retained scene whose ancestors of held prims have no data, as a
@@ -1083,6 +1217,10 @@ mod tests {
 
         fn add_observer(&self, observer: Weak<dyn Observer>) {
             self.0.add_observer(observer);
+        }
+
+        fn remove_observer(&self, observer: &Weak<dyn Observer>) {
+            self.0.remove_observer(observer);
         }
     }
 
@@ -1126,20 +1264,20 @@ mod tests {
     }
 
     /// A provider counting its calls, to see what the index caches.
-    struct Counting(std::cell::Cell<usize>);
+    struct Counting(Cell<usize>);
 
     impl FlattenedDataSourceProvider for Counting {
-        fn flattened_data_source(&self, ctx: &FlattenedDataSourceContext<'_>) -> Option<ContainerHandle> {
+        fn flatten(&self, ctx: &FlattenedDataSourceContext<'_>) -> Option<ContainerHandle> {
             self.0.set(self.0.get() + 1);
-            ctx.input_data_source()
+            ctx.input()
         }
 
-        fn compute_dirty_locators_for_descendants(&self, _: &mut LocatorSet) {}
+        fn dirty_for_descendants(&self, _: &mut LocatorSet) {}
     }
 
     #[test]
     fn provider_result_cached() {
-        let counting = Rc::new(Counting(std::cell::Cell::new(0)));
+        let counting = Rc::new(Counting(Cell::new(0)));
         let scene = RetainedSceneIndex::new();
         scene.add_prims([(p("/a"), prim(vec![("custom", container([("v", value(1))]))]))]);
         let provider: FlattenedDataSourceProviderHandle = counting.clone();

@@ -12,6 +12,7 @@
 //! any length. A `Value::Path` is in memory only: openusd's writers refuse
 //! it.
 
+use std::any::Any;
 use std::fmt;
 use std::rc::Rc;
 
@@ -20,7 +21,11 @@ use openusd::{tf, vt};
 use crate::hd::locator::{Locator, LocatorSet};
 
 /// Named children, read on demand (`HdContainerDataSource`).
-pub trait Container {
+///
+/// A container is [`Any`]. A filter recovers its own container type from a
+/// [`ContainerHandle`] by upcasting it to `Rc<dyn Any>` and downcasting that
+/// (C++ `Cast` of a typed data source handle).
+pub trait Container: Any {
     /// The names this container answers.
     fn names(&self) -> Vec<tf::Token>;
     /// The child named `name`, or `None` when it has none.
