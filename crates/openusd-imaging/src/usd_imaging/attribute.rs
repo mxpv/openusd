@@ -103,21 +103,29 @@ impl AttributeValue {
 }
 
 impl Sampled for AttributeValue {
-    /// The resolved value, else (nothing authored and no schema fallback)
-    /// the zero or empty value of the attribute's type, as
+    /// The resolved value, else (nothing authored and no schema fallback,
+    /// or a value of another type than the attribute's) the zero or empty
+    /// value of the attribute's type, as
     /// `UsdImagingDataSourceAttribute::GetTypedValue` returns its
-    /// value-initialized `T`.
+    /// value-initialized `T` when `UsdAttributeQuery::Get<T>` fails. The
+    /// type is the schema's for an attribute a schema declares: a mesh's
+    /// `normals` authored as `color3d[]` reads as an empty `normal3f[]`.
     fn value(&self, offset: f32) -> Option<vt::Value> {
         let time = self.globals.time_at(offset);
-        match self.attribute.get_at::<vt::Value>(time).ok().flatten() {
-            Some(value) => Some(self.resolve_udim(value, time)),
-            None if !self.typed => None,
-            None => self
-                .attribute
-                .type_name()
-                .ok()
-                .flatten()
-                .and_then(|type_name| type_name.default_value()),
+        let value = self.attribute.get_at::<vt::Value>(time).ok().flatten();
+        if !self.typed {
+            return value.map(|value| self.resolve_udim(value, time));
+        }
+        let zero = self
+            .attribute
+            .type_name()
+            .ok()
+            .flatten()
+            .and_then(|type_name| type_name.default_value());
+        match (value, zero) {
+            (Some(value), Some(zero)) if std::mem::discriminant(&value) != std::mem::discriminant(&zero) => Some(zero),
+            (Some(value), _) => Some(self.resolve_udim(value, time)),
+            (None, zero) => zero,
         }
     }
 
