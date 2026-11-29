@@ -330,7 +330,6 @@ pub trait AssetWrite: Write + Seek + Send {
 pub(super) mod tests {
     use super::*;
 
-    /// A resolver under which every asset path resolves to itself and opens
     use crate::ar::tests::*;
 
     #[test]

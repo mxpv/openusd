@@ -283,7 +283,7 @@ mod tests {
     fn read_entry(resolver: &ar::Dispatcher, package: &str, name: &str) -> io::Result<Vec<u8>> {
         let path = ar::join_package_relative_path(package, name);
         let resolved = resolver
-            .resolve(&path)
+            .resolve(&path, ar::ResolverContext::empty())
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
         resolver.open_asset(&resolved)?.read_all()
     }
@@ -299,7 +299,7 @@ mod tests {
             read_entry(&resolver, &pkg, "a.usda").unwrap();
             read_entry(&resolver, &pkg, "b.usda").unwrap();
             let missing = ar::join_package_relative_path(&pkg, "missing.usda");
-            assert!(resolver.resolve(&missing).is_none());
+            assert!(resolver.resolve(&missing, ar::ResolverContext::empty()).is_none());
             {
                 let _nested = ar::CacheScope::begin();
                 read_entry(&resolver, &pkg, "a.usda").unwrap();
@@ -319,8 +319,8 @@ mod tests {
         let (_dir, pkg) = packaged_dir();
         let resolver = dispatcher();
         let path = ar::join_package_relative_path(&pkg, "a.usda");
-        resolver.resolve(&path).unwrap();
-        resolver.resolve(&path).unwrap();
+        resolver.resolve(&path, ar::ResolverContext::empty()).unwrap();
+        resolver.resolve(&path, ar::ResolverContext::empty()).unwrap();
         assert_eq!(work(), (2, 2));
     }
 
@@ -371,7 +371,9 @@ mod tests {
         let (_dir, outer) = nested_dir();
         let resolver = dispatcher();
         let nested = ar::join_package_relative_path(&outer, "inner.usdz[a.usda]");
-        let resolved = resolver.resolve(&nested).expect("the entry exists");
+        let resolved = resolver
+            .resolve(&nested, ar::ResolverContext::empty())
+            .expect("the entry exists");
         assert_eq!(work(), (1, 2), "the resolve");
         resolver.open_asset(&resolved).unwrap();
         assert_eq!(work(), (2, 4), "the open");

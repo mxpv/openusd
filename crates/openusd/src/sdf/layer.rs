@@ -2003,12 +2003,25 @@ pub(crate) mod tests {
     fn reload_unknown_time() -> Result<()> {
         struct Timeless(ar::DefaultResolver);
         impl ar::Resolver for Timeless {
-            fn create_identifier(&self, asset_path: &str, anchor: Option<&ar::ResolvedPath>) -> String {
-                self.0.create_identifier(asset_path, anchor)
+            fn create_identifier(
+                &self,
+                asset_path: &str,
+                anchor: Option<&ar::ResolvedPath>,
+                context: &ar::ResolverContext,
+            ) -> String {
+                self.0.create_identifier(asset_path, anchor, context)
             }
-            fn resolve(&self, asset_path: &str) -> Option<ar::ResolvedPath> {
-                self.0.resolve(asset_path)
+            fn resolve(&self, asset_path: &str, context: &ar::ResolverContext) -> Option<ar::ResolvedPath> {
+                self.0.resolve(asset_path, context)
             }
+            fn create_default_context(&self) -> ar::ResolverContext {
+                self.0.create_default_context()
+            }
+
+            fn create_default_context_for_asset(&self, asset_path: &str) -> ar::ResolverContext {
+                self.0.create_default_context_for_asset(asset_path)
+            }
+
             fn resolve_for_new_asset(&self, asset_path: &str) -> Option<ar::ResolvedPath> {
                 self.0.resolve_for_new_asset(asset_path)
             }
@@ -2148,7 +2161,12 @@ pub(crate) mod tests {
     #[test]
     fn absolute_path_anonymous() {
         let anonymous = Layer::new_anonymous("other.usda");
-        let unanchored = ar::Resolver::create_identifier(&ar::DefaultResolver::new(), "./wood.png", None);
+        let unanchored = ar::Resolver::create_identifier(
+            &ar::DefaultResolver::new(),
+            "./wood.png",
+            None,
+            ar::ResolverContext::empty(),
+        );
         assert_eq!(anonymous.absolute_path("./wood.png"), unanchored);
     }
 

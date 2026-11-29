@@ -464,7 +464,7 @@ fn resolve_path(
         return (asset, outcome);
     }
     let identifier = registry.absolute_path(anchor, asset.asset_path());
-    if let Some(resolved) = registry.resolver().resolve(&identifier) {
+    if let Some(resolved) = registry.resolver().resolve(&identifier, ar::ResolverContext::empty()) {
         asset.set_resolved_path(String::from(resolved));
     }
     (asset, outcome)

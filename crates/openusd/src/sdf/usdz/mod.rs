@@ -653,7 +653,11 @@ def \"Root\" {}
         let resolver = dispatcher();
         for missing in ["inner.usdz[missing.usda]", "missing.usdz[inner.usda]"] {
             let nested = ar::join_package_relative_path(path.to_str().unwrap(), missing);
-            assert_eq!(resolver.resolve(&nested), None, "{nested}");
+            assert_eq!(
+                resolver.resolve(&nested, ar::ResolverContext::empty()),
+                None,
+                "{nested}"
+            );
         }
         Ok(())
     }

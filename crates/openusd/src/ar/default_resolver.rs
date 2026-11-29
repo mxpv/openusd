@@ -9,8 +9,10 @@ use super::*;
 /// list of search directories. Resolution proceeds in order:
 ///
 /// 1. If the path is absolute and the file exists, return it directly.
-/// 2. Search the resolver's configured search directories.
-/// 3. Search relative to the current working directory.
+/// 2. Search the search directories of the [`DefaultResolverContext`] the
+///    path is resolved under.
+/// 3. Search the resolver's configured search directories.
+/// 4. Search relative to the current working directory.
 ///
 /// # Correspondence
 ///
@@ -99,6 +101,37 @@ impl Default for DefaultResolver {
     }
 }
 
+/// The object of a [`ResolverContext`] a [`DefaultResolver`] reads: the
+/// directories it searches for a relative path before its own (C++
+/// `ArDefaultResolverContext`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct DefaultResolverContext {
+    search_paths: Vec<PathBuf>,
+}
+
+impl DefaultResolverContext {
+    /// A context searching `paths`, in order. A relative path is anchored to
+    /// the current working directory, and lexical noise is collapsed. An
+    /// empty path, or a relative one when the current working directory is
+    /// unknown, is left out, as C++ `ArDefaultResolverContext` leaves it
+    /// out.
+    pub fn new(paths: impl IntoIterator<Item = impl Into<PathBuf>>) -> Self {
+        Self {
+            search_paths: paths
+                .into_iter()
+                .map(Into::into)
+                .filter(|path| !path.as_os_str().is_empty())
+                .filter_map(anchor_search_path)
+                .collect(),
+        }
+    }
+
+    /// The directories searched, in order.
+    pub fn search_paths(&self) -> &[PathBuf] {
+        &self.search_paths
+    }
+}
+
 impl Resolver for DefaultResolver {
     /// Anchors a relative `asset_path` against `anchor`'s directory, with the
     /// look-here-first rule of C++ `ArDefaultResolver::_CreateIdentifier`: a
@@ -136,14 +169,16 @@ impl Resolver for DefaultResolver {
     /// A file whose path would read as a package-relative one (`/tex/a[1]`)
     /// is spelled as its `file` URI (`file:///tex/a%5B1%5D`) in an
     /// identifier and in the location it resolves to.
-    fn create_identifier(&self, asset_path: &str, anchor: Option<&ResolvedPath>) -> String {
+    fn create_identifier(&self, asset_path: &str, anchor: Option<&ResolvedPath>, _context: &ResolverContext) -> String {
         identify(asset_path, anchor.and_then(file_location).as_deref())
     }
 
-    /// Tries the path against the resolver's search directories, then the
-    /// current working directory. A file whose canonical path is not UTF-8
-    /// has no location.
-    fn resolve(&self, asset_path: &str) -> Option<ResolvedPath> {
+    /// Tries the path against the search directories of the
+    /// [`DefaultResolverContext`] in `context`, then the resolver's own, as
+    /// C++ searches the bound context's before its default search path, then
+    /// the current working directory. A file whose canonical path is not
+    /// UTF-8 has no location.
+    fn resolve(&self, asset_path: &str, context: &ResolverContext) -> Option<ResolvedPath> {
         if asset_path.is_empty() {
             return None;
         }
@@ -154,11 +189,15 @@ impl Resolver for DefaultResolver {
             return rel_path.canonicalize().ok().and_then(file_location_of);
         }
 
-        // The first of the search directories, then the current working
-        // directory, that holds the file.
-        let candidate = self
-            .search_paths
+        // The first of the context's search directories, the resolver's,
+        // then the current working directory, that holds the file.
+        let context_paths = context
+            .get::<DefaultResolverContext>()
+            .map(DefaultResolverContext::search_paths);
+        let candidate = context_paths
+            .unwrap_or_default()
             .iter()
+            .chain(&self.search_paths)
             .map(|dir| dir.join(rel_path))
             .chain(iter::once_with(|| env::current_dir().ok().map(|cwd| cwd.join(rel_path))).flatten())
             .find(|candidate| candidate.exists())?;
@@ -215,6 +254,20 @@ impl Resolver for DefaultResolver {
             return file_uri_extension(asset_path);
         }
         Cow::Borrowed(file_extension(asset_path))
+    }
+
+    /// A context searching the directory of the asset at `asset_path`, an
+    /// absolute path, a `file` URI, or a path relative to the current
+    /// working directory (C++
+    /// `ArDefaultResolver::_CreateDefaultContextForAsset`). For an empty
+    /// path, or one that names no location on this host, the context
+    /// searches no directory.
+    fn create_default_context_for_asset(&self, asset_path: &str) -> ResolverContext {
+        let dir = host_path(asset_path)
+            .filter(|path| !path.as_os_str().is_empty())
+            .and_then(|path| path::absolute(&path).ok())
+            .and_then(|path| path.parent().map(Path::to_path_buf));
+        ResolverContext::new().with(DefaultResolverContext::new(dir))
     }
 
     /// A [`FileResolver`] over a resolver of this one's search paths and
@@ -582,6 +635,22 @@ fn normalize_search_path(path: PathBuf) -> PathBuf {
     lexically_normalize(&path)
 }
 
+/// The search directory `path` of a [`DefaultResolverContext`], anchored
+/// when the context is built (C++ `TfAbsPath`): a relative path at the
+/// current working directory, and a drive-relative Windows path
+/// (`C:assets`) at the current directory of its drive, with lexical noise
+/// collapsed. `None` where the directory it is relative to is unknown.
+fn anchor_search_path(path: PathBuf) -> Option<PathBuf> {
+    let path = if !path.is_relative() {
+        path
+    } else if matches!(path.components().next(), Some(Component::Prefix(_))) {
+        path::absolute(&path).ok()?
+    } else {
+        env::current_dir().ok()?.join(path)
+    };
+    Some(lexically_normalize(&path))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -595,14 +664,13 @@ mod tests {
     #[cfg(all(unix, not(target_os = "macos")))]
     use std::os::unix::fs::symlink;
 
-    /// A resolver under which every asset path resolves to itself and opens
     use crate::ar::tests::*;
 
     #[test]
     fn resolver_empty_path() {
         let resolver = DefaultResolver::new();
-        assert_eq!(resolver.resolve(""), None);
-        assert_eq!(resolver.create_identifier("", None), "");
+        assert_eq!(resolver.resolve("", ResolverContext::empty()), None);
+        assert_eq!(resolver.create_identifier("", None, ResolverContext::empty()), "");
     }
 
     #[test]
@@ -621,7 +689,7 @@ mod tests {
         let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
         let resolver = DefaultResolver::with_search_paths([&manifest]);
 
-        let resolved = resolver.resolve("Cargo.toml");
+        let resolved = resolver.resolve("Cargo.toml", ResolverContext::empty());
         assert!(resolved.is_some());
         let resolved = resolved.unwrap();
         assert!(!resolved.is_empty());
@@ -631,7 +699,10 @@ mod tests {
     #[test]
     fn resolver_resolve_nonexistent() {
         let resolver = DefaultResolver::new();
-        assert_eq!(resolver.resolve("nonexistent_file_12345.usda"), None);
+        assert_eq!(
+            resolver.resolve("nonexistent_file_12345.usda", ResolverContext::empty()),
+            None
+        );
     }
 
     #[test]
@@ -640,7 +711,7 @@ mod tests {
         let abs_path = Path::new(&manifest).join("Cargo.toml");
 
         let resolver = DefaultResolver::new();
-        let resolved = resolver.resolve(abs_path.to_str().unwrap());
+        let resolved = resolver.resolve(abs_path.to_str().unwrap(), ResolverContext::empty());
         assert!(resolved.is_some());
     }
 
@@ -651,7 +722,7 @@ mod tests {
         let abs_str = abs_path.to_str().unwrap();
 
         let resolver = DefaultResolver::new();
-        let id = resolver.create_identifier(abs_str, None);
+        let id = resolver.create_identifier(abs_str, None, ResolverContext::empty());
         assert!(!id.is_empty());
     }
 
@@ -668,13 +739,13 @@ mod tests {
         )
         .unwrap();
         let resolver = DefaultResolver::with_search_paths([dir.path()]);
-        let id = resolver.create_identifier("only_in_search.usda", None);
+        let id = resolver.create_identifier("only_in_search.usda", None, ResolverContext::empty());
         assert_eq!(id, "only_in_search.usda");
-        assert!(resolver.resolve(&id).is_some());
+        assert!(resolver.resolve(&id, ResolverContext::empty()).is_some());
 
         let cwd = env::current_dir().unwrap();
         assert_eq!(
-            resolver.create_identifier("./missing.usda", None),
+            resolver.create_identifier("./missing.usda", None, ResolverContext::empty()),
             canonical_identifier(cwd.join("missing.usda")).unwrap()
         );
     }
@@ -685,7 +756,7 @@ mod tests {
         let anchor = location(PathBuf::from(&manifest).join("src/lib.rs"));
 
         let resolver = DefaultResolver::new();
-        let id = resolver.create_identifier("ar.rs", Some(&anchor));
+        let id = resolver.create_identifier("ar.rs", Some(&anchor), ResolverContext::empty());
         // The identifier should resolve relative to the anchor's directory.
         assert!(id.contains("ar.rs"));
     }
@@ -700,8 +771,8 @@ mod tests {
         let resolver = DefaultResolver::new();
         let anchor = location(PathBuf::from("root.usda"));
         assert_eq!(
-            resolver.create_identifier("./sub.usda", Some(&anchor)),
-            resolver.create_identifier("sub.usda", Some(&anchor)),
+            resolver.create_identifier("./sub.usda", Some(&anchor), ResolverContext::empty()),
+            resolver.create_identifier("sub.usda", Some(&anchor), ResolverContext::empty()),
             "a leading `./` normalizes away when the target cannot be canonicalized"
         );
     }
@@ -723,27 +794,29 @@ mod tests {
         let resolver = DefaultResolver::with_search_paths([&library]);
         let anchor = location(scene.join("root.usda"));
 
-        let id = resolver.create_identifier("lib/sub.usda", Some(&anchor));
+        let id = resolver.create_identifier("lib/sub.usda", Some(&anchor), ResolverContext::empty());
         assert_eq!(id, "lib/sub.usda", "a search path keeps its `/`-spelled bare form");
         assert_eq!(
-            resolver.create_identifier("lib/./sub.usda", Some(&anchor)),
+            resolver.create_identifier("lib/./sub.usda", Some(&anchor), ResolverContext::empty()),
             "lib/sub.usda",
             "interior `.` segments normalize away"
         );
-        let resolved = resolver.resolve(&id).expect("found through the search directory");
+        let resolved = resolver
+            .resolve(&id, ResolverContext::empty())
+            .expect("found through the search directory");
         assert_eq!(
             Path::new(resolved.as_str()).canonicalize().unwrap(),
             library.join("lib/sub.usda").canonicalize().unwrap()
         );
 
         // A `./` path is file-relative: it anchors even though nothing is there.
-        let dot = resolver.create_identifier("./lib/sub.usda", Some(&anchor));
+        let dot = resolver.create_identifier("./lib/sub.usda", Some(&anchor), ResolverContext::empty());
         assert!(Path::new(&dot).is_absolute(), "file-relative path anchored: {dot}");
-        assert!(resolver.resolve(&dot).is_none());
+        assert!(resolver.resolve(&dot, ResolverContext::empty()).is_none());
 
         // Look-here-first: a file beside the anchor wins over the search path.
         fs::write(scene.join("lib").join("sub.usda"), "#usda 1.0\n").unwrap();
-        let beside = resolver.create_identifier("lib/sub.usda", Some(&anchor));
+        let beside = resolver.create_identifier("lib/sub.usda", Some(&anchor), ResolverContext::empty());
         assert_eq!(
             Path::new(&beside).canonicalize().unwrap(),
             scene.join("lib/sub.usda").canonicalize().unwrap()
@@ -825,22 +898,31 @@ mod tests {
         let resolver = DefaultResolver::new();
 
         assert_eq!(
-            resolver.create_identifier(r"tex\stone.png", Some(&anchor)),
+            resolver.create_identifier(r"tex\stone.png", Some(&anchor), ResolverContext::empty()),
             "tex/stone.png",
             "a missing search path keeps its bare normalized spelling"
         );
-        let colon = resolver.create_identifier("./ab:c.usda", Some(&anchor));
+        let colon = resolver.create_identifier("./ab:c.usda", Some(&anchor), ResolverContext::empty());
         assert!(Path::new(&colon).is_absolute(), "a longer prefix is no drive: {colon}");
-        let dot = resolver.create_identifier(r".\tex\stone.png", Some(&anchor));
+        let dot = resolver.create_identifier(r".\tex\stone.png", Some(&anchor), ResolverContext::empty());
         assert!(Path::new(&dot).is_absolute(), "file-relative path anchored: {dot}");
-        assert_eq!(dot, resolver.create_identifier("./tex/stone.png", Some(&anchor)));
+        assert_eq!(
+            dot,
+            resolver.create_identifier("./tex/stone.png", Some(&anchor), ResolverContext::empty())
+        );
 
         fs::create_dir(dir.path().join("tex")).unwrap();
         fs::write(dir.path().join("tex").join("stone.png"), b"png").unwrap();
-        let expected = resolver.create_identifier("tex/stone.png", Some(&anchor));
+        let expected = resolver.create_identifier("tex/stone.png", Some(&anchor), ResolverContext::empty());
         assert!(Path::new(&expected).is_absolute());
-        assert_eq!(resolver.create_identifier(r"tex\stone.png", Some(&anchor)), expected);
-        assert_eq!(resolver.create_identifier(r".\tex\stone.png", Some(&anchor)), expected);
+        assert_eq!(
+            resolver.create_identifier(r"tex\stone.png", Some(&anchor), ResolverContext::empty()),
+            expected
+        );
+        assert_eq!(
+            resolver.create_identifier(r".\tex\stone.png", Some(&anchor), ResolverContext::empty()),
+            expected
+        );
     }
 
     #[test]
@@ -851,7 +933,7 @@ mod tests {
 
         let resolver = DefaultResolver::with_search_paths([dir.path()]);
         let resolved = resolver
-            .resolve(r"tex\stone.png")
+            .resolve(r"tex\stone.png", ResolverContext::empty())
             .expect("found in the search directory");
         assert_eq!(
             Path::new(resolved.as_str()).canonicalize().unwrap(),
@@ -872,12 +954,16 @@ mod tests {
         symlink(&odd, first.path().join("model.usda")).unwrap();
         fs::write(second.path().join("model.usda"), b"plain").unwrap();
         let resolver = DefaultResolver::with_search_paths([first.path(), second.path()]);
-        assert_eq!(resolver.resolve("model.usda"), None, "the first directory holds it");
+        assert_eq!(
+            resolver.resolve("model.usda", ResolverContext::empty()),
+            None,
+            "the first directory holds it"
+        );
 
         let alias = first.path().join("model.usda");
-        let identifier = resolver.create_identifier(alias.to_str().unwrap(), None);
+        let identifier = resolver.create_identifier(alias.to_str().unwrap(), None, ResolverContext::empty());
         assert_eq!(identifier, alias.to_str().unwrap());
-        assert!(resolver.resolve(&identifier).is_none());
+        assert!(resolver.resolve(&identifier, ResolverContext::empty()).is_none());
     }
 
     #[test]
@@ -905,9 +991,18 @@ mod tests {
         let resolver = DefaultResolver::with_search_paths([dir.path()]);
 
         for foreign in [r"C:\x\a.png", "C:/x/a.png", r"\\server\x\a.png"] {
-            assert_eq!(resolver.create_identifier(foreign, Some(&anchor)), foreign);
-            assert_eq!(resolver.create_identifier(foreign, None), foreign);
-            assert!(resolver.resolve(foreign).is_none(), "{foreign}");
+            assert_eq!(
+                resolver.create_identifier(foreign, Some(&anchor), ResolverContext::empty()),
+                foreign
+            );
+            assert_eq!(
+                resolver.create_identifier(foreign, None, ResolverContext::empty()),
+                foreign
+            );
+            assert!(
+                resolver.resolve(foreign, ResolverContext::empty()).is_none(),
+                "{foreign}"
+            );
             assert!(resolver.resolve_for_new_asset(foreign).is_none(), "{foreign}");
         }
     }
@@ -924,8 +1019,8 @@ mod tests {
         let anchor = location(dir.path().join("root.usda"));
         let resolver = DefaultResolver::new();
 
-        let id = resolver.create_identifier(r"tex\stone.png", Some(&anchor));
-        let resolved = resolver.resolve(&id).expect("resolves");
+        let id = resolver.create_identifier(r"tex\stone.png", Some(&anchor), ResolverContext::empty());
+        let resolved = resolver.resolve(&id, ResolverContext::empty()).expect("resolves");
         assert_eq!(fs::read(resolved.as_str()).unwrap(), b"nested");
     }
 
@@ -944,32 +1039,50 @@ mod tests {
 
         let anchor = location(dir.path().join("root.usda"));
         let resolver = dispatcher();
-        let package = resolver.create_identifier("packages/model.usdz", Some(&anchor));
+        let package = resolver.create_identifier("packages/model.usdz", Some(&anchor), ResolverContext::empty());
         assert!(Path::new(&package).is_absolute());
 
-        let id = resolver.create_identifier(r"packages\model.usdz[tex\stone.png]", Some(&anchor));
+        let id = resolver.create_identifier(
+            r"packages\model.usdz[tex\stone.png]",
+            Some(&anchor),
+            ResolverContext::empty(),
+        );
         assert_eq!(id, format!("{package}[tex/stone.png]"));
-        let resolved = resolver.resolve(&id).expect("the entry is in the archive");
+        let resolved = resolver
+            .resolve(&id, ResolverContext::empty())
+            .expect("the entry is in the archive");
         assert_eq!(resolver.open_asset(&resolved).unwrap().read_all().unwrap(), b"png");
         assert!(
-            resolver.resolve(&format!(r"{package}[tex\stone.png]")).is_some(),
+            resolver
+                .resolve(&format!(r"{package}[tex\stone.png]"), ResolverContext::empty())
+                .is_some(),
             "the packaged path is normalized when resolving too"
         );
 
         assert_eq!(
-            resolver.create_identifier(r"outer.usdz[inner.usdz[tex\stone.png]]", Some(&anchor)),
+            resolver.create_identifier(
+                r"outer.usdz[inner.usdz[tex\stone.png]]",
+                Some(&anchor),
+                ResolverContext::empty()
+            ),
             "outer.usdz[inner.usdz[tex/stone.png]]",
             "a missing package keeps its bare spelling around the normalized entry"
         );
         assert!(
-            resolver.resolve(&format!("{package}[../root.usda]")).is_none(),
+            resolver
+                .resolve(&format!("{package}[../root.usda]"), ResolverContext::empty())
+                .is_none(),
             "a packaged path leading out of the package names no entry"
         );
         assert_eq!(
-            resolver.create_identifier(r".\outer.usdz[inner.usdz[tex\stone.png]]", Some(&anchor)),
+            resolver.create_identifier(
+                r".\outer.usdz[inner.usdz[tex\stone.png]]",
+                Some(&anchor),
+                ResolverContext::empty()
+            ),
             format!(
                 "{}[inner.usdz[tex/stone.png]]",
-                resolver.create_identifier("./outer.usdz", Some(&anchor))
+                resolver.create_identifier("./outer.usdz", Some(&anchor), ResolverContext::empty())
             )
         );
     }
@@ -979,7 +1092,7 @@ mod tests {
         let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
         let resolver = DefaultResolver::with_search_paths([&manifest]);
 
-        let resolved = resolver.resolve("Cargo.toml").unwrap();
+        let resolved = resolver.resolve("Cargo.toml", ResolverContext::empty()).unwrap();
         let mut asset = resolver.open_asset(&resolved).unwrap();
 
         let size = asset.size().unwrap();
@@ -995,7 +1108,7 @@ mod tests {
         let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
         let resolver = DefaultResolver::with_search_paths([&manifest]);
 
-        let resolved = resolver.resolve("Cargo.toml").unwrap();
+        let resolved = resolver.resolve("Cargo.toml", ResolverContext::empty()).unwrap();
         let ts = resolver.modification_timestamp("Cargo.toml", &resolved);
         assert!(ts.is_some());
     }
@@ -1055,5 +1168,65 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(refused.kind(), io::ErrorKind::Unsupported);
+    }
+
+    /// A relative path is searched for in the search directories of the
+    /// context it is resolved under, then in the resolver's own, then in the
+    /// current working directory.
+    #[test]
+    fn context_search_order() {
+        let own = tempfile::tempdir().unwrap();
+        let extra = tempfile::tempdir().unwrap();
+        for dir in [&own, &extra] {
+            fs::write(dir.path().join("both.usda"), "#usda 1.0\n").unwrap();
+        }
+        fs::write(own.path().join("own.usda"), "#usda 1.0\n").unwrap();
+        fs::write(extra.path().join("extra.usda"), "#usda 1.0\n").unwrap();
+        fs::write(extra.path().join("Cargo.toml"), "").unwrap();
+        let resolver = DefaultResolver::with_search_paths([own.path()]);
+        let context = ResolverContext::new().with(DefaultResolverContext::new([extra.path()]));
+        let at = |path: PathBuf| file_location_of(path.canonicalize().unwrap());
+
+        assert_eq!(resolver.resolve("extra.usda", ResolverContext::empty()), None);
+        assert_eq!(
+            resolver.resolve("extra.usda", &context),
+            at(extra.path().join("extra.usda"))
+        );
+        assert_eq!(
+            resolver.resolve("both.usda", &context),
+            at(extra.path().join("both.usda"))
+        );
+        assert_eq!(
+            resolver.resolve("both.usda", ResolverContext::empty()),
+            at(own.path().join("both.usda"))
+        );
+        assert_eq!(resolver.resolve("own.usda", &context), at(own.path().join("own.usda")));
+        // The context's directories come before the current working
+        // directory, which holds the crate's own `Cargo.toml`.
+        assert_eq!(
+            resolver.resolve("Cargo.toml", &context),
+            at(extra.path().join("Cargo.toml"))
+        );
+    }
+
+    /// The default context for an asset searches the asset's directory, and
+    /// the one for an empty path searches no directory.
+    #[test]
+    fn default_context_for_asset() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("shot/root.usda");
+        let context = DefaultResolver::new().create_default_context_for_asset(root.to_str().unwrap());
+        assert_eq!(
+            context.get::<DefaultResolverContext>(),
+            Some(&DefaultResolverContext::new([dir.path().join("shot")]))
+        );
+        let uri = DefaultResolver::new().create_default_context_for_asset(&file_uri(&root).unwrap());
+        assert_eq!(uri, context);
+        assert_eq!(
+            DefaultResolver::new()
+                .create_default_context_for_asset("")
+                .get::<DefaultResolverContext>(),
+            Some(&DefaultResolverContext::default())
+        );
     }
 }

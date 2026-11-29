@@ -1489,19 +1489,24 @@ def "FileAPI"
 struct EchoAnchorResolver(Vec<u8>);
 
 impl ar::Resolver for EchoAnchorResolver {
-    fn create_identifier(&self, asset_path: &str, anchor: Option<&ar::ResolvedPath>) -> String {
+    fn create_identifier(
+        &self,
+        asset_path: &str,
+        anchor: Option<&ar::ResolvedPath>,
+        _context: &ar::ResolverContext,
+    ) -> String {
         match anchor {
             Some(anchor) => format!("{}|{asset_path}", anchor.as_str()),
             None => asset_path.to_string(),
         }
     }
 
-    fn resolve(&self, asset_path: &str) -> Option<ar::ResolvedPath> {
+    fn resolve(&self, asset_path: &str, _context: &ar::ResolverContext) -> Option<ar::ResolvedPath> {
         Some(ar::ResolvedPath::new(asset_path))
     }
 
     fn resolve_for_new_asset(&self, asset_path: &str) -> Option<ar::ResolvedPath> {
-        self.resolve(asset_path)
+        self.resolve(asset_path, ar::ResolverContext::empty())
     }
 
     fn open_asset(&self, _resolved_path: &ar::ResolvedPath) -> io::Result<Box<dyn ar::Asset>> {
@@ -2461,7 +2466,12 @@ impl Mem {
 }
 
 impl ar::Resolver for Mem {
-    fn create_identifier(&self, asset_path: &str, anchor: Option<&ar::ResolvedPath>) -> String {
+    fn create_identifier(
+        &self,
+        asset_path: &str,
+        anchor: Option<&ar::ResolvedPath>,
+        _context: &ar::ResolverContext,
+    ) -> String {
         if let Some(canonical) = Mem::canonical(asset_path) {
             return canonical;
         }
@@ -2486,7 +2496,7 @@ impl ar::Resolver for Mem {
         }
     }
 
-    fn resolve(&self, asset_path: &str) -> Option<ar::ResolvedPath> {
+    fn resolve(&self, asset_path: &str, _context: &ar::ResolverContext) -> Option<ar::ResolvedPath> {
         let stored = self.aliases.get(asset_path).map_or(asset_path, String::as_str);
         self.files.contains_key(stored).then(|| ar::ResolvedPath::new(stored))
     }
@@ -2996,11 +3006,16 @@ fn file_uri_layer_misnamed() -> openusd::Result<()> {
 struct Catalog;
 
 impl ar::Resolver for Catalog {
-    fn create_identifier(&self, asset_path: &str, _anchor: Option<&ar::ResolvedPath>) -> String {
+    fn create_identifier(
+        &self,
+        asset_path: &str,
+        _anchor: Option<&ar::ResolvedPath>,
+        _context: &ar::ResolverContext,
+    ) -> String {
         asset_path.to_owned()
     }
 
-    fn resolve(&self, asset_path: &str) -> Option<ar::ResolvedPath> {
+    fn resolve(&self, asset_path: &str, _context: &ar::ResolverContext) -> Option<ar::ResolvedPath> {
         Some(ar::ResolvedPath::new(asset_path))
     }
 
@@ -3080,11 +3095,16 @@ impl Store {
 }
 
 impl ar::Resolver for Store {
-    fn create_identifier(&self, asset_path: &str, _anchor: Option<&ar::ResolvedPath>) -> String {
+    fn create_identifier(
+        &self,
+        asset_path: &str,
+        _anchor: Option<&ar::ResolvedPath>,
+        _context: &ar::ResolverContext,
+    ) -> String {
         asset_path.to_owned()
     }
 
-    fn resolve(&self, asset_path: &str) -> Option<ar::ResolvedPath> {
+    fn resolve(&self, asset_path: &str, _context: &ar::ResolverContext) -> Option<ar::ResolvedPath> {
         self.0
             .lock()
             .unwrap()
@@ -3155,16 +3175,29 @@ struct Trap {
 }
 
 impl ar::Resolver for Trap {
-    fn create_identifier(&self, asset_path: &str, anchor: Option<&ar::ResolvedPath>) -> String {
-        self.store.create_identifier(asset_path, anchor)
+    fn create_identifier(
+        &self,
+        asset_path: &str,
+        anchor: Option<&ar::ResolvedPath>,
+        context: &ar::ResolverContext,
+    ) -> String {
+        self.store.create_identifier(asset_path, anchor, context)
     }
 
-    fn resolve(&self, asset_path: &str) -> Option<ar::ResolvedPath> {
+    fn resolve(&self, asset_path: &str, context: &ar::ResolverContext) -> Option<ar::ResolvedPath> {
         assert!(
             asset_path != self.location || !self.armed.load(Ordering::Relaxed),
             "resolving {asset_path}"
         );
-        self.store.resolve(asset_path)
+        self.store.resolve(asset_path, context)
+    }
+
+    fn create_default_context(&self) -> ar::ResolverContext {
+        self.store.create_default_context()
+    }
+
+    fn create_default_context_for_asset(&self, asset_path: &str) -> ar::ResolverContext {
+        self.store.create_default_context_for_asset(asset_path)
     }
 
     fn resolve_for_new_asset(&self, asset_path: &str) -> Option<ar::ResolvedPath> {

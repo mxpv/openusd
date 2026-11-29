@@ -4305,7 +4305,7 @@ fn mute_alternate_spelling() -> Result<()> {
     let stage = Stage::open(root.to_str().unwrap())?;
     let abs = weak.to_str().unwrap();
     // The identifier both spellings resolve to (what muting stores and notifies).
-    let canonical = ar::DefaultResolver::new().create_identifier(abs, None);
+    let canonical = ar::DefaultResolver::new().create_identifier(abs, None, ar::ResolverContext::empty());
     let read_x = || stage.attribute("/P.x")?.get_at::<vt::Value>(usd::TimeCode::new(0.0));
 
     let muted = Rc::new(RefCell::new(Vec::<String>::new()));
@@ -5626,12 +5626,25 @@ impl RecordingResolver {
 }
 
 impl ar::Resolver for RecordingResolver {
-    fn create_identifier(&self, asset_path: &str, anchor: Option<&ar::ResolvedPath>) -> String {
-        self.inner.create_identifier(asset_path, anchor)
+    fn create_identifier(
+        &self,
+        asset_path: &str,
+        anchor: Option<&ar::ResolvedPath>,
+        context: &ar::ResolverContext,
+    ) -> String {
+        self.inner.create_identifier(asset_path, anchor, context)
     }
-    fn resolve(&self, asset_path: &str) -> Option<ar::ResolvedPath> {
-        self.inner.resolve(asset_path)
+    fn resolve(&self, asset_path: &str, context: &ar::ResolverContext) -> Option<ar::ResolvedPath> {
+        self.inner.resolve(asset_path, context)
     }
+    fn create_default_context(&self) -> ar::ResolverContext {
+        self.inner.create_default_context()
+    }
+
+    fn create_default_context_for_asset(&self, asset_path: &str) -> ar::ResolverContext {
+        self.inner.create_default_context_for_asset(asset_path)
+    }
+
     fn resolve_for_new_asset(&self, asset_path: &str) -> Option<ar::ResolvedPath> {
         self.inner.resolve_for_new_asset(asset_path)
     }
@@ -5755,7 +5768,7 @@ fn muted_reference_target_not_opened() -> Result<()> {
     let target = composition_path("references/_stage.usda");
     let opened = Arc::new(Mutex::new(Vec::new()));
     // Mute the reference target by its canonical identifier.
-    let muted_id = ar::DefaultResolver::new().create_identifier(&target, None);
+    let muted_id = ar::DefaultResolver::new().create_identifier(&target, None, ar::ResolverContext::empty());
     let stage = Stage::builder()
         .resolver(RecordingResolver::new(opened.clone()))
         .mute([muted_id])
@@ -5796,7 +5809,7 @@ fn unmute_unloaded_reference_recomposes() -> Result<()> {
     let path = composition_path("references/reference_same_folder.usda");
     let target = composition_path("references/_stage.usda");
     let opened = Arc::new(Mutex::new(Vec::new()));
-    let muted_id = ar::DefaultResolver::new().create_identifier(&target, None);
+    let muted_id = ar::DefaultResolver::new().create_identifier(&target, None, ar::ResolverContext::empty());
     let stage = Stage::builder()
         .resolver(RecordingResolver::new(opened.clone()))
         .mute([muted_id.clone()])

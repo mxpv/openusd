@@ -175,7 +175,7 @@ pub(crate) fn absolute_path_with(
             }
         }
     }
-    resolver.create_identifier(asset_path, anchor)
+    resolver.create_identifier(asset_path, anchor, ar::ResolverContext::empty())
 }
 
 /// The packages a layer read from `real_path` holds while it lives,
@@ -389,10 +389,15 @@ mod tests {
         /// resolves only the URIs it owns.
         struct Web;
         impl ar::Resolver for Web {
-            fn create_identifier(&self, asset_path: &str, _anchor: Option<&ar::ResolvedPath>) -> String {
+            fn create_identifier(
+                &self,
+                asset_path: &str,
+                _anchor: Option<&ar::ResolvedPath>,
+                _context: &ar::ResolverContext,
+            ) -> String {
                 asset_path.to_owned()
             }
-            fn resolve(&self, asset_path: &str) -> Option<ar::ResolvedPath> {
+            fn resolve(&self, asset_path: &str, _context: &ar::ResolverContext) -> Option<ar::ResolvedPath> {
                 self.is_uri(asset_path).then(|| ar::ResolvedPath::new(asset_path))
             }
             fn resolve_for_new_asset(&self, _asset_path: &str) -> Option<ar::ResolvedPath> {
@@ -413,7 +418,7 @@ mod tests {
         let packaged = ar::ResolvedPath::new("pkg.usdz[dir/root.usda]");
         let uri = absolute_path_at(&Web, Some(&packaged), "HTTPS://host/tex.png");
         assert_eq!(uri, "HTTPS://host/tex.png");
-        assert!(ar::Resolver::resolve(&Web, &uri).is_some());
+        assert!(ar::Resolver::resolve(&Web, &uri, ar::ResolverContext::empty()).is_some());
         assert_eq!(
             absolute_path_at(&Web, Some(&packaged), "./tex.png"),
             "pkg.usdz[dir/tex.png]"

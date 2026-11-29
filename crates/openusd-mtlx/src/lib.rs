@@ -192,9 +192,9 @@ fn located(
                 href: href.to_owned(),
             });
         }
-        let identifier = resolver.create_identifier(href, Some(resolved));
+        let identifier = resolver.create_identifier(href, Some(resolved), ar::ResolverContext::empty());
         let target = resolver
-            .resolve(&identifier)
+            .resolve(&identifier, ar::ResolverContext::empty())
             .ok_or_else(|| ReadError::IncludeUnresolved {
                 source_name: source_name.clone(),
                 href: href.to_owned(),
@@ -236,9 +236,9 @@ fn located(
             } else if beside {
                 document::with_prefix(directory, path)
             } else if path.starts_with("./") || path.starts_with("../") {
-                resolver.create_identifier(path, Some(&target))
+                resolver.create_identifier(path, Some(&target), ar::ResolverContext::empty())
             } else {
-                resolver.create_identifier(&format!("./{path}"), Some(&target))
+                resolver.create_identifier(&format!("./{path}"), Some(&target), ar::ResolverContext::empty())
             }
         });
         Ok(Included::Document(Box::new(library)))

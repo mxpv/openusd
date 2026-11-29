@@ -8,7 +8,9 @@ use super::*;
 /// package-relative path whose package has an extension it serves.
 ///
 /// Each call is given the resolver that opens the package itself, which for
-/// a package nested in another is an entry of the package around it.
+/// a package nested in another is an entry of the package around it. A call
+/// reads inside a package the dispatcher has resolved under the consumer's
+/// [`ResolverContext`].
 pub trait PackageResolver: Any + Send + Sync {
     /// A token naming this reader, part of the [`identity`](Resolver::identity)
     /// of a dispatcher that holds it: two readers that read any package

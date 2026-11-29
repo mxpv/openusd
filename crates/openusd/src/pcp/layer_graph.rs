@@ -1399,7 +1399,13 @@ impl LayerGraph {
                     .shared()
                     .absolute_path(demand.parent, &demand.evaluated);
                 match self.failed_loads.get(&anchored) {
-                    Some(LoadFailure::Unresolved) if self.registry.resolver().resolve(&anchored).is_some() => {
+                    Some(LoadFailure::Unresolved)
+                        if self
+                            .registry
+                            .resolver()
+                            .resolve(&anchored, ar::ResolverContext::empty())
+                            .is_some() =>
+                    {
                         self.state.failed_loads.remove(&anchored);
                     }
                     Some(failure) => {
@@ -1944,7 +1950,11 @@ impl LayerGraph {
             .failed_loads
             .iter()
             .filter(|(asset_path, failure)| {
-                matches!(failure, LoadFailure::Unresolved) && registry.resolver().resolve(asset_path).is_some()
+                matches!(failure, LoadFailure::Unresolved)
+                    && registry
+                        .resolver()
+                        .resolve(asset_path, ar::ResolverContext::empty())
+                        .is_some()
             })
             .map(|(asset_path, _)| asset_path.clone())
             .collect();
@@ -2335,7 +2345,10 @@ impl LayerGraph {
         self.failed_loads.get(asset_path).filter(|failure| match failure {
             LoadFailure::Unreadable(_) => true,
             LoadFailure::Unresolved => {
-                self.registry.resolver().resolve(asset_path).is_none()
+                self.registry
+                    .resolver()
+                    .resolve(asset_path, ar::ResolverContext::empty())
+                    .is_none()
                     && !matches!(self.registry.find(asset_path), Ok(Some(_)))
             }
         })
@@ -5787,14 +5800,19 @@ mod tests {
     struct DotResolver;
 
     impl ar::Resolver for DotResolver {
-        fn create_identifier(&self, asset_path: &str, _anchor: Option<&ResolvedPath>) -> String {
+        fn create_identifier(
+            &self,
+            asset_path: &str,
+            _anchor: Option<&ResolvedPath>,
+            _context: &ar::ResolverContext,
+        ) -> String {
             asset_path.to_string()
         }
-        fn resolve(&self, asset_path: &str) -> Option<ResolvedPath> {
+        fn resolve(&self, asset_path: &str, _context: &ar::ResolverContext) -> Option<ResolvedPath> {
             Some(ResolvedPath::new(asset_path))
         }
         fn resolve_for_new_asset(&self, asset_path: &str) -> Option<ResolvedPath> {
-            self.resolve(asset_path)
+            self.resolve(asset_path, ar::ResolverContext::empty())
         }
         fn open_asset(&self, resolved_path: &ResolvedPath) -> io::Result<Box<dyn ar::Asset>> {
             Err(io::Error::new(io::ErrorKind::NotFound, resolved_path.to_string()))
@@ -5817,16 +5835,29 @@ mod tests {
     }
 
     impl ar::Resolver for LinkResolver {
-        fn create_identifier(&self, asset_path: &str, anchor: Option<&ResolvedPath>) -> String {
+        fn create_identifier(
+            &self,
+            asset_path: &str,
+            anchor: Option<&ResolvedPath>,
+            context: &ar::ResolverContext,
+        ) -> String {
             if asset_path.ends_with("link.usda") {
                 "/canonical/real.usda".to_string()
             } else {
-                self.inner.create_identifier(asset_path, anchor)
+                self.inner.create_identifier(asset_path, anchor, context)
             }
         }
-        fn resolve(&self, asset_path: &str) -> Option<ResolvedPath> {
-            self.inner.resolve(asset_path)
+        fn resolve(&self, asset_path: &str, context: &ar::ResolverContext) -> Option<ResolvedPath> {
+            self.inner.resolve(asset_path, context)
         }
+        fn create_default_context(&self) -> ar::ResolverContext {
+            self.inner.create_default_context()
+        }
+
+        fn create_default_context_for_asset(&self, asset_path: &str) -> ar::ResolverContext {
+            self.inner.create_default_context_for_asset(asset_path)
+        }
+
         fn resolve_for_new_asset(&self, asset_path: &str) -> Option<ResolvedPath> {
             self.inner.resolve_for_new_asset(asset_path)
         }

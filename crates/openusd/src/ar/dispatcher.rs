@@ -170,6 +170,17 @@ impl Dispatcher {
             .find(|resolver| resolver.is_uri(path))
     }
 
+    /// The contexts `context` gives for the primary resolver and each scheme
+    /// resolver, merged in that order, so the primary's object of a type
+    /// wins.
+    fn merged(&self, context: impl Fn(&dyn Resolver) -> ResolverContext) -> ResolverContext {
+        self.schemed
+            .iter()
+            .fold(context(self.primary.as_ref()), |merged, resolver| {
+                merged.merge(&context(resolver.as_ref()))
+            })
+    }
+
     /// The resolver that serves `path`: the scheme resolver for its scheme,
     /// else the primary one.
     fn route(&self, path: &str) -> &dyn Resolver {
@@ -190,7 +201,7 @@ impl Resolver for Dispatcher {
     /// its package and keeps the entry it names, its packaged path normalized
     /// to the entry name (`pkg.usdz[tex\stone.png]` names `tex/stone.png`,
     /// where C++ leaves it as authored).
-    fn create_identifier(&self, asset_path: &str, anchor: Option<&ResolvedPath>) -> String {
+    fn create_identifier(&self, asset_path: &str, anchor: Option<&ResolvedPath>, context: &ResolverContext) -> String {
         let spelled = anchor.map(ResolvedPath::as_str);
         let outer = spelled.and_then(outer_package).map(ResolvedPath::new);
         let resolver = match self.schemed(asset_path) {
@@ -202,8 +213,10 @@ impl Resolver for Dispatcher {
         };
         let anchor = outer.as_ref().or(anchor);
         match split_authored_package(asset_path) {
-            Some((package, entry)) => nest_packaged_path(&resolver.create_identifier(&package, anchor), &entry),
-            None => resolver.create_identifier(asset_path, anchor),
+            Some((package, entry)) => {
+                nest_packaged_path(&resolver.create_identifier(&package, anchor, context), &entry)
+            }
+            None => resolver.create_identifier(asset_path, anchor, context),
         }
     }
 
@@ -211,12 +224,13 @@ impl Resolver for Dispatcher {
     /// resolver its scheme picks, then each packaged path inside it in turn,
     /// from the outside in (C++ `_ResolveHelper`). The path is unresolved
     /// when any level is missing: a missing entry is reported as a missing
-    /// asset, not as a malformed layer.
-    fn resolve(&self, asset_path: &str) -> Option<ResolvedPath> {
+    /// asset, not as a malformed layer. Every resolver is handed the whole
+    /// `context`, and each reads the objects it knows.
+    fn resolve(&self, asset_path: &str, context: &ResolverContext) -> Option<ResolvedPath> {
         let Some((package, packaged)) = split_authored_package(asset_path) else {
-            return self.route(asset_path).resolve(asset_path);
+            return self.route(asset_path).resolve(asset_path, context);
         };
-        let mut resolved = self.route(&package).resolve(&package)?;
+        let mut resolved = self.route(&package).resolve(&package, context)?;
         // The levels of a nested path share this call's scope when the caller
         // holds none: each package is opened once.
         let _scope = is_package_relative_path(&packaged).then(CacheScope::begin);
@@ -225,6 +239,23 @@ impl Resolver for Dispatcher {
             resolved = ResolvedPath::new(nest_packaged_path(resolved.as_str(), &found));
         }
         Some(resolved)
+    }
+
+    /// The default contexts of the primary resolver and of each scheme
+    /// resolver, merged in that order, so the primary's object of a type
+    /// wins (C++ `ArDispatchingResolver::_CreateDefaultContext`).
+    fn create_default_context(&self) -> ResolverContext {
+        self.merged(|resolver| resolver.create_default_context())
+    }
+
+    /// The default contexts for `asset_path` of the primary resolver and of
+    /// each scheme resolver, merged in that order. A package-relative path
+    /// is asked about as its outer package
+    /// (C++ `ArDispatchingResolver::_CreateDefaultContextForAsset`).
+    fn create_default_context_for_asset(&self, asset_path: &str) -> ResolverContext {
+        let package = outer_package(asset_path);
+        let asset_path = package.as_deref().unwrap_or(asset_path);
+        self.merged(|resolver| resolver.create_default_context_for_asset(asset_path))
     }
 
     /// A new asset inside a package is placed in the new location of its
@@ -432,7 +463,6 @@ mod tests {
     use crate::sdf::usdz;
     use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
-    /// A resolver under which every asset path resolves to itself and opens
     use crate::ar::tests::*;
 
     #[test]
@@ -443,8 +473,11 @@ mod tests {
         // anchor's directory (not returned verbatim), then reattaches the inner
         // packaged path — the same identifier as anchoring the bare package.
         assert_eq!(
-            resolver.create_identifier("model.usdz[geom.usd]", Some(&anchor)),
-            join_package_relative_path(&resolver.create_identifier("model.usdz", Some(&anchor)), "geom.usd"),
+            resolver.create_identifier("model.usdz[geom.usd]", Some(&anchor), ResolverContext::empty()),
+            join_package_relative_path(
+                &resolver.create_identifier("model.usdz", Some(&anchor), ResolverContext::empty()),
+                "geom.usd"
+            ),
         );
     }
 
@@ -480,7 +513,10 @@ mod tests {
         let package = package.to_string_lossy();
         let climbed = nest_packaged_path(&package, &join_packaged_path("", "../a.usda"));
         assert_eq!(climbed, format!("{package}[../a.usda]"));
-        assert!(resolver.resolve(&climbed).is_none(), "{climbed} names no entry");
+        assert!(
+            resolver.resolve(&climbed, ResolverContext::empty()).is_none(),
+            "{climbed} names no entry"
+        );
     }
 
     /// A primary resolver that places every new asset inside a package
@@ -488,11 +524,16 @@ mod tests {
     struct Packaged;
 
     impl Resolver for Packaged {
-        fn create_identifier(&self, asset_path: &str, _anchor: Option<&ResolvedPath>) -> String {
+        fn create_identifier(
+            &self,
+            asset_path: &str,
+            _anchor: Option<&ResolvedPath>,
+            _context: &ResolverContext,
+        ) -> String {
             asset_path.to_owned()
         }
 
-        fn resolve(&self, _asset_path: &str) -> Option<ResolvedPath> {
+        fn resolve(&self, _asset_path: &str, _context: &ResolverContext) -> Option<ResolvedPath> {
             None
         }
 
@@ -623,8 +664,8 @@ mod tests {
         let package = location(PathBuf::from("/scene/pkg.usdz"));
         let packaged = location(PathBuf::from("/scene/pkg.usdz[geom/scene.usda]"));
         assert_eq!(
-            resolver.create_identifier("./tex.png", Some(&packaged)),
-            resolver.create_identifier("./tex.png", Some(&package)),
+            resolver.create_identifier("./tex.png", Some(&packaged), ResolverContext::empty()),
+            resolver.create_identifier("./tex.png", Some(&package), ResolverContext::empty()),
         );
     }
 
@@ -641,5 +682,84 @@ mod tests {
             nest_packaged_path("a.usdz[b.usdz[c.usdz]]", "d.usd"),
             "a.usdz[b.usdz[c.usdz[d.usd]]]",
         );
+    }
+
+    /// A dispatcher's default contexts merge its primary resolver's and each
+    /// scheme resolver's, the primary's object of a type winning, and a
+    /// package-relative asset is asked about as its outer package.
+    #[test]
+    fn dispatch_default_context() {
+        #[derive(Debug, PartialEq, Eq, Hash)]
+        struct Tag(&'static str);
+
+        #[derive(Debug, PartialEq, Eq, Hash)]
+        struct Asset(String);
+
+        #[derive(Debug, PartialEq, Eq, Hash)]
+        struct Schemed;
+
+        /// A resolver whose default contexts carry its tag, the asset asked
+        /// about, and, for a scheme resolver, a [`Schemed`] marker.
+        struct Contexts(&'static str, &'static [&'static str]);
+
+        impl Contexts {
+            fn context(&self) -> ResolverContext {
+                let context = ResolverContext::new().with(Tag(self.0));
+                if self.1.is_empty() {
+                    context
+                } else {
+                    context.with(Schemed)
+                }
+            }
+        }
+
+        impl Resolver for Contexts {
+            fn create_identifier(&self, asset_path: &str, _: Option<&ResolvedPath>, _: &ResolverContext) -> String {
+                asset_path.to_owned()
+            }
+
+            fn resolve(&self, _: &str, _: &ResolverContext) -> Option<ResolvedPath> {
+                None
+            }
+
+            fn create_default_context(&self) -> ResolverContext {
+                self.context()
+            }
+
+            fn create_default_context_for_asset(&self, asset_path: &str) -> ResolverContext {
+                self.context().with(Asset(asset_path.to_owned()))
+            }
+
+            fn resolve_for_new_asset(&self, _: &str) -> Option<ResolvedPath> {
+                None
+            }
+
+            fn open_asset(&self, _: &ResolvedPath) -> io::Result<Box<dyn super::Asset>> {
+                Err(io::ErrorKind::NotFound.into())
+            }
+
+            fn open_asset_for_write(&self, _: &ResolvedPath) -> io::Result<Box<dyn AssetWrite>> {
+                Err(io::ErrorKind::Unsupported.into())
+            }
+
+            fn uri_schemes(&self) -> &[&str] {
+                self.1
+            }
+        }
+
+        let resolver = Dispatcher::new(
+            Box::new(Contexts("primary", &[])),
+            vec![Box::new(Contexts("schemed", &["mem"]))],
+            &[],
+        )
+        .unwrap();
+        let context = resolver.create_default_context();
+        assert_eq!(context.get::<Tag>(), Some(&Tag("primary")));
+        assert_eq!(context.get::<Schemed>(), Some(&Schemed));
+
+        let context = resolver.create_default_context_for_asset("shot/pkg.usdz[geom/a.usda]");
+        assert_eq!(context.get::<Tag>(), Some(&Tag("primary")));
+        assert_eq!(context.get::<Asset>(), Some(&Asset("shot/pkg.usdz".to_owned())));
+        assert_eq!(context.get::<Schemed>(), Some(&Schemed));
     }
 }

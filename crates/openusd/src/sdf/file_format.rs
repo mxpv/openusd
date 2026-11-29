@@ -330,7 +330,9 @@ mod tests {
         drop(file);
 
         let resolver = DefaultResolver::new();
-        let resolved = resolver.resolve(path.to_str().unwrap()).unwrap();
+        let resolved = resolver
+            .resolve(path.to_str().unwrap(), ar::ResolverContext::empty())
+            .unwrap();
         let read = format.read(&resolver, &resolved).unwrap();
 
         let foo = sdf::path("/Foo").unwrap();

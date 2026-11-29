@@ -466,6 +466,7 @@ impl<'a> Discoverer<'a> {
         let registry = self.graph.layer_registry();
         let anchor = self.sources[referrer].content.anchor();
         let anchored: &dyn Fn(&str) -> String = &|path| registry.absolute_path(anchor.as_ref(), path);
+        let resolver = ar::ResolverView::new(registry.resolver(), ar::ResolverContext::empty());
         // A search path anchors to the same spelling from every layer, so the
         // anchor is part of the key.
         let key = (anchor.clone(), anchored(path));
@@ -475,14 +476,12 @@ impl<'a> Discoverer<'a> {
                 // One scope over the probe for the first tile and the walk of
                 // the rest: a packaged set opens its package once.
                 let _scope = ar::CacheScope::begin();
-                let first = udim
-                    .tiles(registry.resolver(), anchor.as_ref().map(|_| anchored))
-                    .next()?;
-                let named = udim.identified(registry.resolver(), Some(anchored));
+                let first = udim.tiles(resolver, anchor.as_ref().map(|_| anchored)).next()?;
+                let named = udim.identified(resolver, Some(anchored));
                 let identifier = udim.identified_pattern(&named, &anchored(&udim.tile(first.number)))?;
                 let resolved = udim.identified_pattern(&named, first.path.as_str())?;
                 let numbers = ar::UdimPath::parse(&resolved)?
-                    .resolve_tiles(registry.resolver(), None)
+                    .resolve_tiles(resolver, None)
                     .iter()
                     .map(|tile| tile.number)
                     .collect();
@@ -504,7 +503,7 @@ impl<'a> Discoverer<'a> {
                 .graph
                 .layer_registry()
                 .resolver()
-                .resolve(&located.target)
+                .resolve(&located.target, ar::ResolverContext::empty())
                 .is_none()
         {
             self.record_unresolved(located.target, kind);
@@ -657,14 +656,20 @@ impl<'a> Discoverer<'a> {
                 }
             }
             Admission::Asset => {
-                let Some(resolved) = registry.resolver().resolve(&located.identifier) else {
+                let Some(resolved) = registry
+                    .resolver()
+                    .resolve(&located.identifier, ar::ResolverContext::empty())
+                else {
                     return Ok(None);
                 };
                 Content::Asset(resolved)
             }
             Admission::Tiles => Content::Tiles(Vec::new()),
             Admission::Package => {
-                let Some(resolved) = registry.resolver().resolve(&located.identifier) else {
+                let Some(resolved) = registry
+                    .resolver()
+                    .resolve(&located.identifier, ar::ResolverContext::empty())
+                else {
                     return Ok(None);
                 };
                 // What the stage holds inside the package is found by the

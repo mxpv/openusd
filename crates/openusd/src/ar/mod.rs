@@ -21,10 +21,10 @@
 //! # Example
 //!
 //! ```no_run
-//! use openusd::ar::{DefaultResolver, Resolver};
+//! use openusd::ar::{DefaultResolver, Resolver, ResolverContext};
 //!
 //! let resolver = DefaultResolver::new();
-//! if let Some(resolved) = resolver.resolve("model.usda") {
+//! if let Some(resolved) = resolver.resolve("model.usda", ResolverContext::empty()) {
 //!     let mut asset = resolver.open_asset(&resolved).unwrap();
 //!     let data = asset.read_all().unwrap();
 //! }
@@ -38,6 +38,7 @@ use std::env;
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::io::{self, Read, Seek, Write};
 use std::iter;
 use std::marker::PhantomData;
@@ -52,6 +53,7 @@ use crate::tf;
 
 mod asset;
 mod cache;
+mod context;
 mod default_resolver;
 mod dispatcher;
 mod file_uri;
@@ -60,6 +62,7 @@ mod udim;
 
 pub use asset::*;
 pub use cache::*;
+pub use context::*;
 pub use default_resolver::*;
 pub use dispatcher::*;
 pub use file_uri::*;
@@ -138,13 +141,35 @@ pub trait Resolver: Send + Sync {
     /// Both are plain paths, neither package-relative (C++
     /// `ArResolver::_CreateIdentifier`). A caller with a package-relative
     /// one goes through a [`Dispatcher`].
-    fn create_identifier(&self, asset_path: &str, anchor: Option<&ResolvedPath>) -> String;
+    ///
+    /// The identifier is made under `context`, the state of the consumer
+    /// asking, which C++ binds around the call (`ArResolverContextBinder`).
+    fn create_identifier(&self, asset_path: &str, anchor: Option<&ResolvedPath>, context: &ResolverContext) -> String;
 
-    /// Resolves an asset path to a physical location.
+    /// Resolves an asset path to a physical location under `context`, the
+    /// state of the consumer asking (C++ `ArResolver::Resolve` under the
+    /// bound context).
     ///
     /// Returns [`Some`] with the resolved path if the asset exists,
     /// or [`None`] if the asset cannot be found.
-    fn resolve(&self, asset_path: &str) -> Option<ResolvedPath>;
+    fn resolve(&self, asset_path: &str, context: &ResolverContext) -> Option<ResolvedPath>;
+
+    /// The context a consumer resolves under when it names none (C++
+    /// `ArResolver::CreateDefaultContext`). The base trait gives the empty
+    /// context. A resolver that wraps another forwards this to it.
+    fn create_default_context(&self) -> ResolverContext {
+        ResolverContext::new()
+    }
+
+    /// The context a consumer resolves under when it names none and opens
+    /// the asset at `asset_path`, such as a stage opening its root layer
+    /// (C++ `ArResolver::CreateDefaultContextForAsset`). The base trait
+    /// gives the empty context. A resolver that wraps another forwards this
+    /// to it.
+    fn create_default_context_for_asset(&self, asset_path: &str) -> ResolverContext {
+        let _ = asset_path;
+        ResolverContext::new()
+    }
 
     /// Resolves an asset path for creating a new asset.
     ///
@@ -298,19 +323,24 @@ pub(crate) mod tests {
 
     use super::*;
 
-    /// A resolver under which every asset path resolves to itself and opens
     pub(crate) use super::asset::tests::{AdviceLog, recording_source};
 
+    /// A resolver under which every asset path resolves to itself and opens
     /// to what `open` gives, standing in for the storage underneath a
     /// resolved asset.
     pub(crate) struct TestResolver<F>(pub(crate) F);
 
     impl<F: Fn() -> io::Result<Box<dyn Asset>> + Send + Sync> Resolver for TestResolver<F> {
-        fn create_identifier(&self, asset_path: &str, _anchor: Option<&ResolvedPath>) -> String {
+        fn create_identifier(
+            &self,
+            asset_path: &str,
+            _anchor: Option<&ResolvedPath>,
+            _context: &ResolverContext,
+        ) -> String {
             asset_path.to_string()
         }
 
-        fn resolve(&self, asset_path: &str) -> Option<ResolvedPath> {
+        fn resolve(&self, asset_path: &str, _context: &ResolverContext) -> Option<ResolvedPath> {
             Some(ResolvedPath::new(asset_path))
         }
 
@@ -392,11 +422,16 @@ pub(crate) mod tests {
     pub(crate) struct Uncached;
 
     impl Resolver for Uncached {
-        fn create_identifier(&self, asset_path: &str, _anchor: Option<&ResolvedPath>) -> String {
+        fn create_identifier(
+            &self,
+            asset_path: &str,
+            _anchor: Option<&ResolvedPath>,
+            _context: &ResolverContext,
+        ) -> String {
             asset_path.to_owned()
         }
 
-        fn resolve(&self, _asset_path: &str) -> Option<ResolvedPath> {
+        fn resolve(&self, _asset_path: &str, _context: &ResolverContext) -> Option<ResolvedPath> {
             None
         }
 
@@ -427,11 +462,16 @@ pub(crate) mod tests {
     pub(crate) struct Revised;
 
     impl Resolver for Revised {
-        fn create_identifier(&self, asset_path: &str, _anchor: Option<&ResolvedPath>) -> String {
+        fn create_identifier(
+            &self,
+            asset_path: &str,
+            _anchor: Option<&ResolvedPath>,
+            _context: &ResolverContext,
+        ) -> String {
             format!("{asset_path}?rev=7")
         }
 
-        fn resolve(&self, asset_path: &str) -> Option<ResolvedPath> {
+        fn resolve(&self, asset_path: &str, _context: &ResolverContext) -> Option<ResolvedPath> {
             let path = asset_path.strip_suffix("?rev=7").unwrap_or(asset_path);
             path.contains("1001").then(|| ResolvedPath::new(path))
         }

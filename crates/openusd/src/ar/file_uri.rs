@@ -28,8 +28,9 @@ impl Resolver for FileResolver {
     /// is in the layer's directory. A search path is too where a file is
     /// there, else it is the file the
     /// [`DefaultResolver`] under this one finds through its search
-    /// directories, as that resolver's look-here-first rule has it.
-    fn create_identifier(&self, asset_path: &str, anchor: Option<&ResolvedPath>) -> String {
+    /// directories and those of `context`, as that resolver's
+    /// look-here-first rule has it.
+    fn create_identifier(&self, asset_path: &str, anchor: Option<&ResolvedPath>, context: &ResolverContext) -> String {
         let dir = anchor.and_then(|anchor| {
             let anchor = anchor.as_str();
             let anchor = host_path(anchor).filter(|anchor| anchor.is_absolute())?;
@@ -41,7 +42,7 @@ impl Resolver for FileResolver {
             dir.zip(host_path(asset_path)).and_then(|(dir, path)| {
                 let beside = dir.join(path);
                 let found = (is_search_path(asset_path) && !beside.exists())
-                    .then(|| self.0.resolve(asset_path))
+                    .then(|| self.0.resolve(asset_path, context))
                     .flatten();
                 match found.as_ref().and_then(file_location) {
                     Some(found) => file_uri(&found),
@@ -58,7 +59,7 @@ impl Resolver for FileResolver {
         self.0.is_context_dependent_path(asset_path)
     }
 
-    fn resolve(&self, asset_path: &str) -> Option<ResolvedPath> {
+    fn resolve(&self, asset_path: &str, _context: &ResolverContext) -> Option<ResolvedPath> {
         let path = file_uri_host_path(asset_path)?.canonicalize().ok()?;
         file_uri(&path).map(ResolvedPath::new)
     }
@@ -78,6 +79,14 @@ impl Resolver for FileResolver {
 
     fn extension<'a>(&self, asset_path: &'a str) -> Cow<'a, str> {
         self.0.extension(asset_path)
+    }
+
+    fn create_default_context(&self) -> ResolverContext {
+        self.0.create_default_context()
+    }
+
+    fn create_default_context_for_asset(&self, asset_path: &str) -> ResolverContext {
+        self.0.create_default_context_for_asset(asset_path)
     }
 
     fn uri_schemes(&self) -> &[&str] {
@@ -318,11 +327,11 @@ mod tests {
     use super::*;
 
     use crate::sdf::layer_registry::tests::dispatcher;
+    use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
     #[cfg(unix)]
     use std::os::unix::fs::symlink;
 
-    /// A resolver under which every asset path resolves to itself and opens
     use crate::ar::tests::*;
 
     /// A `file` URI names the file it spells, in each of its forms: it
@@ -334,7 +343,9 @@ mod tests {
         let path = dir.path().join("a b.usda");
         fs::write(&path, "#usda 1.0\n").unwrap();
         let resolver = DefaultResolver::new();
-        let plain = resolver.resolve(&path.to_string_lossy()).expect("the file resolves");
+        let plain = resolver
+            .resolve(&path.to_string_lossy(), ResolverContext::empty())
+            .expect("the file resolves");
         let uri = uri_of(&path);
         let rooted = uri.strip_prefix("file://").unwrap();
         let forms = [
@@ -347,10 +358,14 @@ mod tests {
         ];
         let anchor = location(dir.path().join("elsewhere/layer.usda"));
         for form in &forms {
-            assert_eq!(resolver.resolve(form).as_ref(), Some(&plain), "{form}");
             assert_eq!(
-                resolver.create_identifier(form, Some(&anchor)),
-                resolver.create_identifier(&path.to_string_lossy(), None),
+                resolver.resolve(form, ResolverContext::empty()).as_ref(),
+                Some(&plain),
+                "{form}"
+            );
+            assert_eq!(
+                resolver.create_identifier(form, Some(&anchor), ResolverContext::empty()),
+                resolver.create_identifier(&path.to_string_lossy(), None, ResolverContext::empty()),
                 "{form}"
             );
             assert!(resolver.is_uri(form), "{form}");
@@ -369,8 +384,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let anchor = location(dir.path().join("layer.usda"));
         assert_eq!(
-            resolver.create_identifier("file:///scene/missing.usda", Some(&anchor)),
-            resolver.create_identifier("/scene/missing.usda", Some(&anchor))
+            resolver.create_identifier("file:///scene/missing.usda", Some(&anchor), ResolverContext::empty()),
+            resolver.create_identifier("/scene/missing.usda", Some(&anchor), ResolverContext::empty())
         );
         assert!(!resolver.is_context_dependent_path("file:///scene/missing.usda"));
         assert_eq!(
@@ -447,16 +462,16 @@ mod tests {
             "{uri}"
         );
         let spelled = uri.replace("%20b", " %62");
-        assert_eq!(files.create_identifier(&spelled, None), uri);
-        let resolved = files.resolve(&uri).expect("the URI resolves");
+        assert_eq!(files.create_identifier(&spelled, None, ResolverContext::empty()), uri);
+        let resolved = files.resolve(&uri, ResolverContext::empty()).expect("the URI resolves");
         assert_eq!(resolved.as_str(), uri);
         assert_eq!(files.open_asset(&resolved).unwrap().read_all().unwrap(), b"#usda 1.0\n");
         assert!(files.modification_timestamp(&uri, &resolved).is_some());
         assert_eq!(
-            files.create_identifier("./c.usda", Some(&resolved)),
+            files.create_identifier("./c.usda", Some(&resolved), ResolverContext::empty()),
             uri_of(&dir.path().join("sub dir/c.usda"))
         );
-        let missing = files.create_identifier("../missing.usda", Some(&resolved));
+        let missing = files.create_identifier("../missing.usda", Some(&resolved), ResolverContext::empty());
         let parent = file_uri(&dir.path().canonicalize().unwrap().join("missing.usda")).unwrap();
         assert_eq!(missing, parent, "a `..` path to no file keeps the scheme");
         let new = files
@@ -466,8 +481,11 @@ mod tests {
         assert_eq!(files.in_memory_identifier(&spelled), uri);
         assert!(files.is_uri(&uri) && !files.is_context_dependent_path(&uri));
         let other = uri.replacen("file", "catalog", 1);
-        assert!(files.resolve(&other).is_none(), "another scheme names no file");
-        assert_eq!(files.create_identifier(&other, None), other);
+        assert!(
+            files.resolve(&other, ResolverContext::empty()).is_none(),
+            "another scheme names no file"
+        );
+        assert_eq!(files.create_identifier(&other, None, ResolverContext::empty()), other);
     }
 
     /// A `file` URI naming a file whose name would read as a package-relative
@@ -481,16 +499,18 @@ mod tests {
         let resolver = dispatcher();
         let uri = uri_of(&path);
         assert!(uri.ends_with("/a%5B1%5D"), "{uri}");
-        assert_eq!(resolver.create_identifier(&uri, None), uri);
+        assert_eq!(resolver.create_identifier(&uri, None, ResolverContext::empty()), uri);
         assert_eq!(resolver.in_memory_identifier(&uri), uri);
-        let resolved = resolver.resolve(&uri).expect("the file resolves");
+        let resolved = resolver
+            .resolve(&uri, ResolverContext::empty())
+            .expect("the file resolves");
         assert_eq!(resolved.as_str(), uri);
         assert_eq!(resolver.open_asset(&resolved).unwrap().read_all().unwrap(), b"tile");
         assert!(resolver.modification_timestamp(&uri, &resolved).is_some());
         let packaged = dir.path().join("pkg.usdz[a.usda]");
         let plain = DefaultResolver::new();
         assert_eq!(
-            plain.create_identifier(&packaged.to_string_lossy(), None),
+            plain.create_identifier(&packaged.to_string_lossy(), None, ResolverContext::empty()),
             packaged.to_string_lossy()
         );
         assert_eq!(
@@ -553,14 +573,16 @@ mod tests {
         )
         .unwrap();
         let files = FileResolver::new(DefaultResolver::with_search_paths([dir.path().join("lib")]));
-        let root = files.resolve(&uri_of(&dir.path().join("shot/root.usda"))).unwrap();
+        let root = files
+            .resolve(&uri_of(&dir.path().join("shot/root.usda")), ResolverContext::empty())
+            .unwrap();
         assert_eq!(
-            files.create_identifier("look.usda", Some(&root)),
+            files.create_identifier("look.usda", Some(&root), ResolverContext::empty()),
             uri_of(&dir.path().join("lib/look.usda"))
         );
         let shot = dir.path().join("shot").canonicalize().unwrap();
         assert_eq!(
-            files.create_identifier("./look.usda", Some(&root)),
+            files.create_identifier("./look.usda", Some(&root), ResolverContext::empty()),
             file_uri(&shot.join("look.usda")).unwrap()
         );
         fs::write(
@@ -570,7 +592,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            files.create_identifier("look.usda", Some(&root)),
+            files.create_identifier("look.usda", Some(&root), ResolverContext::empty()),
             uri_of(&shot.join("look.usda"))
         );
     }
@@ -593,12 +615,12 @@ mod tests {
         let anchor = ResolvedPath::new(format!("file://{root}/shots/root.usda"));
         let files = FileResolver::new(DefaultResolver::new());
         assert_eq!(
-            files.create_identifier("file:///scene/a.usda", Some(&anchor)),
+            files.create_identifier("file:///scene/a.usda", Some(&anchor), ResolverContext::empty()),
             format!("file://{root}/scene/a.usda")
         );
         let native = ResolvedPath::new(format!("{}/shots/root.usda", &root[root.len().min(1)..]));
         assert_eq!(
-            files.create_identifier("file:///scene/a.usda", Some(&native)),
+            files.create_identifier("file:///scene/a.usda", Some(&native), ResolverContext::empty()),
             format!("file://{root}/scene/a.usda"),
             "a native anchor gives its drive too"
         );
@@ -614,9 +636,9 @@ mod tests {
         fs::write(search.path().join("a[1]"), b"tile").unwrap();
         let files = FileResolver::new(DefaultResolver::with_search_paths([search.path()]));
         let anchor = ResolvedPath::new(format!("{}/root.usda", uri_of(shot.path())));
-        let identifier = files.create_identifier("a[1]", Some(&anchor));
+        let identifier = files.create_identifier("a[1]", Some(&anchor), ResolverContext::empty());
         assert_eq!(identifier, uri_of(&search.path().join("a[1]")));
-        assert!(files.resolve(&identifier).is_some());
+        assert!(files.resolve(&identifier, ResolverContext::empty()).is_some());
         assert!(files.is_context_dependent_path("a[1]"));
     }
 
@@ -634,9 +656,11 @@ mod tests {
             uri_of(&base.join("friendly")),
             base.join("friendly").to_string_lossy().into_owned(),
         ] {
-            let identifier = resolver.create_identifier(&path, None);
+            let identifier = resolver.create_identifier(&path, None, ResolverContext::empty());
             assert_eq!(identifier, uri_of(&base.join("texture[1]")), "{path}");
-            let resolved = resolver.resolve(&identifier).expect("the identifier resolves");
+            let resolved = resolver
+                .resolve(&identifier, ResolverContext::empty())
+                .expect("the identifier resolves");
             assert_eq!(resolver.open_asset(&resolved).unwrap().read_all().unwrap(), b"tile");
         }
     }
@@ -660,7 +684,9 @@ mod tests {
         assert_ne!(scheme.cache_id("a.usda"), files.cache_id("a.usda"));
         let dispatcher = Dispatcher::new(Box::new(Uncached), vec![Box::new(DefaultResolver::new())], &[]).unwrap();
         let uri = uri_of(&path);
-        let resolved = dispatcher.resolve(&uri).expect("the URI resolves");
+        let resolved = dispatcher
+            .resolve(&uri, ResolverContext::empty())
+            .expect("the URI resolves");
         assert_eq!(resolved.as_str(), uri);
         assert_eq!(
             dispatcher.open_asset(&resolved).unwrap().read_all().unwrap(),
@@ -680,7 +706,7 @@ mod tests {
             "file:///a%zz.usda",
             "file:///%FF.usda",
         ] {
-            assert!(resolver.resolve(uri).is_none(), "{uri}");
+            assert!(resolver.resolve(uri, ResolverContext::empty()).is_none(), "{uri}");
             assert!(file_uri_path(uri).is_none(), "{uri}");
         }
         let remote = file_uri_path("file://server/share/a%20b.usda");
@@ -697,5 +723,74 @@ mod tests {
                 Some(PathBuf::from("/scene/a.usda"))
             );
         }
+    }
+
+    /// A search path authored in a layer at a `file` URI, beside a primary
+    /// resolver that would take the path for its own, is identified by the
+    /// [`FileResolver`] as the file a search directory of the context holds,
+    /// and resolves and opens there. The primary resolver is never asked,
+    /// and under the empty context the path names the missing file beside
+    /// the layer.
+    #[test]
+    fn file_uri_context_search() {
+        /// A primary resolver that resolves every path, counting what it is
+        /// asked.
+        struct Primary(Arc<AtomicUsize>);
+
+        impl Resolver for Primary {
+            fn create_identifier(&self, asset_path: &str, _: Option<&ResolvedPath>, _: &ResolverContext) -> String {
+                self.0.fetch_add(1, AtomicOrdering::Relaxed);
+                asset_path.to_owned()
+            }
+
+            fn resolve(&self, asset_path: &str, _: &ResolverContext) -> Option<ResolvedPath> {
+                self.0.fetch_add(1, AtomicOrdering::Relaxed);
+                Some(ResolvedPath::new(asset_path))
+            }
+
+            fn resolve_for_new_asset(&self, asset_path: &str) -> Option<ResolvedPath> {
+                Some(ResolvedPath::new(asset_path))
+            }
+
+            fn open_asset(&self, _: &ResolvedPath) -> io::Result<Box<dyn Asset>> {
+                Err(io::ErrorKind::NotFound.into())
+            }
+
+            fn open_asset_for_write(&self, _: &ResolvedPath) -> io::Result<Box<dyn AssetWrite>> {
+                Err(io::ErrorKind::Unsupported.into())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        for sub in ["shot", "lib"] {
+            fs::create_dir(dir.path().join(sub)).unwrap();
+        }
+        fs::write(dir.path().join("shot/root.usda"), "#usda 1.0\n").unwrap();
+        fs::write(dir.path().join("lib/look.usda"), "#usda 1.0\n").unwrap();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let resolver = Dispatcher::new(
+            Box::new(Primary(Arc::clone(&asked))),
+            vec![Box::new(DefaultResolver::new())],
+            &[],
+        )
+        .unwrap();
+        let context = ResolverContext::new().with(DefaultResolverContext::new([dir.path().join("lib")]));
+        let root = ResolvedPath::new(uri_of(&dir.path().join("shot/root.usda")));
+
+        let identifier = resolver.create_identifier("look.usda", Some(&root), &context);
+        assert_eq!(identifier, uri_of(&dir.path().join("lib/look.usda")));
+        let resolved = resolver
+            .resolve(&identifier, &context)
+            .expect("the file is in the search directory");
+        assert_eq!(resolved.as_str(), identifier);
+        let bytes = resolver.open_asset(&resolved).unwrap().read_all().unwrap();
+        assert_eq!(&*bytes, b"#usda 1.0\n");
+
+        let empty = ResolverContext::new();
+        let beside = resolver.create_identifier("look.usda", Some(&root), &empty);
+        let shot = dir.path().join("shot").canonicalize().unwrap();
+        assert_eq!(beside, file_uri(&shot.join("look.usda")).unwrap());
+        assert_eq!(resolver.resolve(&beside, &empty), None);
+        assert_eq!(asked.load(AtomicOrdering::Relaxed), 0);
     }
 }

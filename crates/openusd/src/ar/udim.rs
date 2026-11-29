@@ -70,7 +70,11 @@ impl UdimPath {
     /// identifier. A `Resolver` method listing the names under a prefix,
     /// defaulted to this loop and answered by `DefaultResolver` with one
     /// directory read, would find the tiles in one call.
-    pub fn resolve_tiles(&self, resolver: &dyn Resolver, anchored: Option<&dyn Fn(&str) -> String>) -> Vec<UdimTile> {
+    pub fn resolve_tiles(
+        &self,
+        resolver: ResolverView<'_>,
+        anchored: Option<&dyn Fn(&str) -> String>,
+    ) -> Vec<UdimTile> {
         let _scope = CacheScope::begin();
         self.tiles(resolver, anchored).collect()
     }
@@ -83,7 +87,7 @@ impl UdimPath {
     /// against the path as its identifier spells it, else as authored. `None`
     /// where no tile resolves, or where the first tile's resolved path ends
     /// with neither suffix.
-    pub fn resolve(&self, resolver: &dyn Resolver, anchored: Option<&dyn Fn(&str) -> String>) -> Option<String> {
+    pub fn resolve(&self, resolver: ResolverView<'_>, anchored: Option<&dyn Fn(&str) -> String>) -> Option<String> {
         let _scope = CacheScope::begin();
         let first = self.tiles(resolver, anchored).next()?;
         self.identified_pattern(&self.identified(resolver, anchored), first.path.as_str())
@@ -94,7 +98,7 @@ impl UdimPath {
     /// resolved tile path ends with, where a resolver normalizes it (a
     /// `file` URI's escapes). The path itself where the identifier has no
     /// pattern.
-    pub(crate) fn identified(&self, resolver: &dyn Resolver, anchored: Option<&dyn Fn(&str) -> String>) -> Self {
+    pub(crate) fn identified(&self, resolver: ResolverView<'_>, anchored: Option<&dyn Fn(&str) -> String>) -> Self {
         let pattern = format!("{}{UDIM_PATTERN}{}", self.prefix, self.suffix);
         let identifier = match anchored {
             Some(anchored) => anchored(&pattern),
@@ -148,7 +152,7 @@ impl UdimPath {
     /// the caller's cache scope.
     pub fn tiles<'a>(
         &'a self,
-        resolver: &'a dyn Resolver,
+        resolver: ResolverView<'a>,
         anchored: Option<&'a dyn Fn(&str) -> String>,
     ) -> impl Iterator<Item = UdimTile> + 'a {
         UDIM_TILES.filter_map(move |number| {
@@ -170,7 +174,6 @@ mod tests {
     use crate::sdf::layer_registry::tests::dispatcher;
     use crate::sdf::usdz;
 
-    /// A resolver under which every asset path resolves to itself and opens
     use crate::ar::tests::*;
 
     /// The fixture of the C++ `testUsdShadeUdimUtils` test: tiles in two
@@ -213,26 +216,31 @@ mod tests {
 
         /// Where `path`, anchored beside the tiles, resolves.
         fn at(&self, path: &str) -> ResolvedPath {
-            self.resolver.resolve(&self.anchored(path)).expect(path)
+            self.resolver
+                .resolve(&self.anchored(path), ResolverContext::empty())
+                .expect(path)
         }
 
         /// `tile` anchored beside the tiles.
         fn anchored(&self, tile: &str) -> String {
-            self.resolver.create_identifier(tile, Some(&self.anchor))
+            self.resolver
+                .create_identifier(tile, Some(&self.anchor), ResolverContext::empty())
         }
 
         /// The tiles of the UDIM path `path`.
         fn tiles(&self, path: &str) -> Vec<UdimTile> {
-            UdimPath::parse(path)
-                .expect("a UDIM path")
-                .resolve_tiles(&self.resolver, Some(&|tile: &str| self.anchored(tile)))
+            UdimPath::parse(path).expect("a UDIM path").resolve_tiles(
+                ResolverView::new(&self.resolver, ResolverContext::empty()),
+                Some(&|tile: &str| self.anchored(tile)),
+            )
         }
 
         /// The UDIM path `path` in resolved form.
         fn resolved(&self, path: &str) -> Option<String> {
-            UdimPath::parse(path)
-                .expect("a UDIM path")
-                .resolve(&self.resolver, Some(&|tile: &str| self.anchored(tile)))
+            UdimPath::parse(path).expect("a UDIM path").resolve(
+                ResolverView::new(&self.resolver, ResolverContext::empty()),
+                Some(&|tile: &str| self.anchored(tile)),
+            )
         }
 
         /// Where the tile `tile` resolves, with its last `number` replaced by
@@ -304,7 +312,10 @@ mod tests {
         let anchored = |tile: &str| join_package_relative_path(&package, tile);
         let tiles = UdimPath::parse("udim_tex_<UDIM>_.foo.bar.baz")
             .expect("a UDIM path")
-            .resolve_tiles(&fixture.resolver, Some(&anchored));
+            .resolve_tiles(
+                ResolverView::new(&fixture.resolver, ResolverContext::empty()),
+                Some(&anchored),
+            );
         let tile = |number| UdimTile {
             number,
             path: fixture.at(&format!("udims.usdz[udim_tex_{number}_.foo.bar.baz]")),
@@ -335,9 +346,10 @@ mod tests {
     #[test]
     fn udim_query_identifier() {
         let udim = UdimPath::parse("tex/a.<UDIM>.png").unwrap();
-        let anchored: &dyn Fn(&str) -> String = &|path| Revised.create_identifier(path, None);
+        let anchored: &dyn Fn(&str) -> String = &|path| Revised.create_identifier(path, None, ResolverContext::empty());
         assert_eq!(
-            udim.resolve(&Revised, Some(anchored)).as_deref(),
+            udim.resolve(ResolverView::new(&Revised, ResolverContext::empty()), Some(anchored))
+                .as_deref(),
             Some("tex/a.<UDIM>.png")
         );
     }
@@ -365,18 +377,23 @@ mod tests {
         struct Nested;
 
         impl Resolver for Nested {
-            fn create_identifier(&self, asset_path: &str, _anchor: Option<&ResolvedPath>) -> String {
+            fn create_identifier(
+                &self,
+                asset_path: &str,
+                _anchor: Option<&ResolvedPath>,
+                _context: &ResolverContext,
+            ) -> String {
                 asset_path.to_string()
             }
 
-            fn resolve(&self, asset_path: &str) -> Option<ResolvedPath> {
+            fn resolve(&self, asset_path: &str, _context: &ResolverContext) -> Option<ResolvedPath> {
                 asset_path
                     .starts_with("t.100")
                     .then(|| ResolvedPath::new(format!("outer.usdz[inner.usdz[{asset_path}]]")))
             }
 
             fn resolve_for_new_asset(&self, asset_path: &str) -> Option<ResolvedPath> {
-                self.resolve(asset_path)
+                self.resolve(asset_path, ResolverContext::empty())
             }
 
             fn open_asset(&self, _resolved_path: &ResolvedPath) -> io::Result<Box<dyn Asset>> {
@@ -390,7 +407,8 @@ mod tests {
 
         let udim = UdimPath::parse("t.<UDIM>.exr").expect("a UDIM path");
         assert_eq!(
-            udim.resolve(&Nested, None).as_deref(),
+            udim.resolve(ResolverView::new(&Nested, ResolverContext::empty()), None)
+                .as_deref(),
             Some("outer.usdz[inner.usdz[t.<UDIM>.exr]]")
         );
     }

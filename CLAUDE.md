@@ -99,14 +99,17 @@ source of truth for specifics.
   paths above them through a `PackageResolver` per package format
   (`sdf::usdz::UsdzResolver` for usdz), which a package format brings
   (`sdf::FileFormat::package_resolver`).
+  `ResolverContext` (C++ `ArResolverContext`) is the state, one object per
+  type, a consumer resolves under, passed to `resolve` and
+  `create_identifier`; `ResolverView` pairs a resolver with one.
   `CacheScope` (C++ `ArResolverScopedCache`) is the span, on one thread, over
   which opened packages are kept.
   `UdimPath` (C++ `UsdShadeUdimUtils`) is a texture path standing for a set of
   tiles, with the tiles a resolver finds for it.
   Start at `ar/mod.rs` (the `Resolver` trait and `ResolvedPath`); each type
   above has a file of its own (`asset.rs`, `dispatcher.rs`, `package.rs`,
-  `cache.rs`, `default_resolver.rs`, `file_uri.rs` for `FileResolver` and
-  the `file` URI rules, `udim.rs`).
+  `context.rs`, `cache.rs`, `default_resolver.rs`, `file_uri.rs` for
+  `FileResolver` and the `file` URI rules, `udim.rs`).
 
 - **`pcp/`** - Prim Cache Population, the composition engine (C++ `Pcp`):
   LIVERPS strength ordering across layers, kept a pure function of `(graph,

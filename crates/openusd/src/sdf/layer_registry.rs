@@ -606,7 +606,7 @@ impl LayerRegistry {
         resolver: &dyn ar::Resolver,
         identifier: &str,
     ) -> Option<ar::ResolvedPath> {
-        let resolved = resolver.resolve(identifier)?;
+        let resolved = resolver.resolve(identifier, ar::ResolverContext::empty())?;
         match by_extension(formats, &resolver.extension(resolved.as_str())) {
             Some(format) => format.resolve_layer(resolver, &resolved),
             None => Some(resolved),
@@ -1760,13 +1760,26 @@ pub(crate) mod tests {
     }
 
     impl ar::Resolver for HookResolver {
-        fn create_identifier(&self, asset_path: &str, anchor: Option<&ar::ResolvedPath>) -> String {
+        fn create_identifier(
+            &self,
+            asset_path: &str,
+            anchor: Option<&ar::ResolvedPath>,
+            context: &ar::ResolverContext,
+        ) -> String {
             (self.identify)(asset_path);
-            self.inner.create_identifier(asset_path, anchor)
+            self.inner.create_identifier(asset_path, anchor, context)
         }
 
-        fn resolve(&self, asset_path: &str) -> Option<ar::ResolvedPath> {
-            self.inner.resolve(asset_path)
+        fn resolve(&self, asset_path: &str, context: &ar::ResolverContext) -> Option<ar::ResolvedPath> {
+            self.inner.resolve(asset_path, context)
+        }
+
+        fn create_default_context(&self) -> ar::ResolverContext {
+            self.inner.create_default_context()
+        }
+
+        fn create_default_context_for_asset(&self, asset_path: &str) -> ar::ResolverContext {
+            self.inner.create_default_context_for_asset(asset_path)
         }
 
         fn resolve_for_new_asset(&self, asset_path: &str) -> Option<ar::ResolvedPath> {
@@ -2291,12 +2304,25 @@ pub(crate) mod tests {
         struct Masked(ar::DefaultResolver);
 
         impl ar::Resolver for Masked {
-            fn create_identifier(&self, asset_path: &str, anchor: Option<&ar::ResolvedPath>) -> String {
-                self.0.create_identifier(asset_path, anchor)
+            fn create_identifier(
+                &self,
+                asset_path: &str,
+                anchor: Option<&ar::ResolvedPath>,
+                context: &ar::ResolverContext,
+            ) -> String {
+                self.0.create_identifier(asset_path, anchor, context)
             }
 
-            fn resolve(&self, asset_path: &str) -> Option<ar::ResolvedPath> {
-                self.0.resolve(asset_path)
+            fn resolve(&self, asset_path: &str, context: &ar::ResolverContext) -> Option<ar::ResolvedPath> {
+                self.0.resolve(asset_path, context)
+            }
+
+            fn create_default_context(&self) -> ar::ResolverContext {
+                self.0.create_default_context()
+            }
+
+            fn create_default_context_for_asset(&self, asset_path: &str) -> ar::ResolverContext {
+                self.0.create_default_context_for_asset(asset_path)
             }
 
             fn resolve_for_new_asset(&self, asset_path: &str) -> Option<ar::ResolvedPath> {
@@ -2370,18 +2396,23 @@ pub(crate) mod tests {
     pub(crate) struct Repo(pub(crate) Vec<u8>);
 
     impl ar::Resolver for Repo {
-        fn create_identifier(&self, asset_path: &str, _anchor: Option<&ar::ResolvedPath>) -> String {
+        fn create_identifier(
+            &self,
+            asset_path: &str,
+            _anchor: Option<&ar::ResolvedPath>,
+            _context: &ar::ResolverContext,
+        ) -> String {
             asset_path.to_owned()
         }
 
-        fn resolve(&self, asset_path: &str) -> Option<ar::ResolvedPath> {
+        fn resolve(&self, asset_path: &str, _context: &ar::ResolverContext) -> Option<ar::ResolvedPath> {
             asset_path
                 .starts_with("repo://")
                 .then(|| ar::ResolvedPath::new(asset_path))
         }
 
         fn resolve_for_new_asset(&self, asset_path: &str) -> Option<ar::ResolvedPath> {
-            self.resolve(asset_path)
+            self.resolve(asset_path, ar::ResolverContext::empty())
         }
 
         fn open_asset(&self, _resolved_path: &ar::ResolvedPath) -> io::Result<Box<dyn ar::Asset>> {
