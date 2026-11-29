@@ -250,13 +250,14 @@ pub(crate) struct GraphState {
     /// consulted by `SdfLayer::Find` after the identifier). The first layer
     /// interned at a real path keeps it.
     by_real_path: HashMap<String, LayerId>,
-    /// All layer ids in collection order. Iteration order is deterministic, so
-    /// identifier listing and sublayer-stack composition are stable. The
-    /// first [`session_layer_count`](Self::session_layer_count) entries are the
-    /// session layers collected at open, in strength order; the session root is
-    /// `order[0]`. Root-stack membership derives from a sublayer walk rooted
-    /// there, not from this prefix, so a session sublayer loaded at runtime
-    /// composes without joining it.
+    /// All layer ids in the order composition opened them, which depends on
+    /// how many threads composed; [`listed_ids`](LayerGraph::listed_ids)
+    /// orders them independently of it. The first
+    /// [`session_layer_count`](Self::session_layer_count) entries are the
+    /// session layers collected at open, in strength order; the session root
+    /// is `order[0]`. Root-stack membership derives from a sublayer walk
+    /// rooted there, not from this prefix, so a session sublayer loaded at
+    /// runtime composes without joining it.
     order: Vec<LayerId>,
     /// Number of open-time session layers at the front of [`order`](Self::order).
     session_layer_count: usize,
@@ -437,8 +438,8 @@ struct SublayerState {
     /// failures re-derived from `LayerGraph::failed_loads` — so a fixed
     /// expression or a removed entry stops being reported; the load barrier
     /// appends a freshly discovered failure between rebuilds
-    /// ([`record_error`](Self::record_error)). Keyed by stack in mint order, so
-    /// the [`diagnostics`](Self::diagnostics) listing is deterministic.
+    /// ([`record_error`](Self::record_error)). Keyed by stack in mint order;
+    /// [`LayerGraph::stack_errors`] lists them by stack identity.
     errors: BTreeMap<LayerStackId, Diagnostics>,
 }
 
@@ -475,7 +476,7 @@ impl SublayerState {
     }
 
     /// Drops the diagnostic buckets of stacks a sweep removed, so
-    /// [`diagnostics`](Self::diagnostics) and the failure requeue never
+    /// [`LayerGraph::errors`] and the failure requeue never
     /// resurrect a reclaimed stack.
     fn retire_stacks(&mut self, removed: &[LayerStackId]) {
         for id in removed {
@@ -516,11 +517,6 @@ impl SublayerState {
             self.unresolved_plain.entry(parent).or_default().push(evaluated);
         }
         self.fallback_plain.extend(sink.fallbacks);
-    }
-
-    /// Every per-stack diagnostic, in stack mint order.
-    fn diagnostics(&self) -> impl Iterator<Item = &CompositionDiagnostic> {
-        self.errors.values().flatten()
     }
 }
 
@@ -2433,9 +2429,28 @@ impl LayerGraph {
         used
     }
 
-    /// Layer identifiers in collection order (root-stack first).
+    /// The identifiers of the loaded layers, in
+    /// [`listed_ids`](Self::listed_ids) order.
     pub(crate) fn identifiers(&self) -> Vec<String> {
-        self.identifiers_of(self.order.iter().copied())
+        self.identifiers_of(self.listed_ids())
+    }
+
+    /// The loaded layers: the session and root layer stack's members first,
+    /// in strength order and each once, then the rest in lexicographic
+    /// identifier order. The order depends only on which layers are loaded.
+    pub(crate) fn listed_ids(&self) -> Vec<LayerId> {
+        let loaded: HashSet<LayerId> = self.order.iter().copied().collect();
+        let mut listed = HashSet::new();
+        let mut ids: Vec<LayerId> = self
+            .root_layer_stack()
+            .iter()
+            .map(|&(id, _)| id)
+            .filter(|id| loaded.contains(id) && listed.insert(*id))
+            .collect();
+        let mut rest: Vec<LayerId> = self.order.iter().copied().filter(|id| !listed.contains(id)).collect();
+        rest.sort_unstable_by_key(|&id| self.identifier(id));
+        ids.extend(rest);
+        ids
     }
 
     /// The identifiers of the stage's root layer stack (session layers, the root
@@ -2620,17 +2635,40 @@ impl LayerGraph {
     /// The current layer-graph diagnostics — sublayer cycles
     /// ([`cycles`](GraphDiagnostics::cycles)), relocate errors
     /// ([`relocates`](GraphDiagnostics::relocates)), then per-stack sublayer
-    /// errors ([`SublayerState::diagnostics`]). Always reflects the
-    /// present graph state: a fixed cycle, relocate, expression, or removed
-    /// entry stops appearing and a recompute never duplicates one, since each
-    /// bucket is replaced on rebuild.
+    /// errors in [`stack_errors`](Self::stack_errors) order. Always reflects
+    /// the present graph state: a fixed cycle, relocate, expression, or
+    /// removed entry stops appearing and a recompute never duplicates one,
+    /// since each bucket is replaced on rebuild.
     pub(crate) fn errors(&self) -> Diagnostics {
         let mut held: Diagnostics = self.diagnostics.iter().cloned().collect();
         // A parent composing into several stacks derives the same per-referrer
         // diagnostic into each stack's bucket, which the collection folds back
         // into one.
-        held.extend(self.sublayers.diagnostics().cloned());
+        held.extend(
+            self.stack_errors()
+                .into_iter()
+                .flat_map(|(_, errors)| errors.iter())
+                .cloned(),
+        );
         held
+    }
+
+    /// Each stack's sublayer errors ([`SublayerState::errors`]), the root
+    /// stack's first, then each stack's in the order of its
+    /// [`stack_identity`](Self::stack_identity): its root layer's
+    /// identifier, then its variable source chain's. The order depends only
+    /// on which stacks are composed.
+    fn stack_errors(&self) -> Vec<(LayerStackId, &Diagnostics)> {
+        let mut stacks: Vec<(LayerStackId, &Diagnostics)> =
+            self.sublayers.errors.iter().map(|(&id, errors)| (id, errors)).collect();
+        stacks.sort_by_cached_key(|&(id, _)| {
+            let identity = match self.stack_identity(id) {
+                StackIdentity::Root => None,
+                StackIdentity::Target { root, source_chain } => Some((root, source_chain)),
+            };
+            (identity, id)
+        });
+        stacks
     }
 
     /// The ordered layer-id stacks, one per sublayer stack (one rooted at each
@@ -2639,9 +2677,9 @@ impl LayerGraph {
     /// `Pcp_ComputeRelocationsForLayerStack`).
     pub(crate) fn relocate_conflict_scopes(&self) -> Vec<Vec<LayerId>> {
         let mut scopes: Vec<Vec<LayerId>> = self
-            .order
-            .iter()
-            .map(|&id| self.sublayer_stack(id).iter().map(|&(layer, _)| layer).collect())
+            .listed_ids()
+            .into_iter()
+            .map(|id| self.sublayer_stack(id).iter().map(|&(layer, _)| layer).collect())
             .collect();
         scopes.push(self.root_layer_stack().iter().map(|&(id, _)| id).collect());
         scopes

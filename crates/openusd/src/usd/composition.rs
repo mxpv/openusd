@@ -1640,11 +1640,10 @@ impl StageComposition {
     /// loader's own fixpoints do: a restart means a demanded layer was
     /// installed, and each pass settles at least one previously unsettled
     /// target, of which there are finitely many.
-    //
-    // TODO(rayon): sibling subtrees, and distinct prototype namespaces, are
-    // independent once their parent has composed, so their walks could run
-    // concurrently once materialization does (see
-    // `IndexCache::materialize_prototype`).
+    ///
+    /// Each namespace composes ahead of its walk, a level at a time, on the
+    /// thread pool when it has threads to share them
+    /// ([`pcp::IndexCache::prefetch`]); the walk then reads what composed.
     fn register_instances(
         &self,
         hooks: &dyn CompositionHooks,
@@ -1659,6 +1658,17 @@ impl StageComposition {
             // a prototype to walk in turn; `seen` bounds the fixpoint however
             // the composition nests.
             while let Some(root) = queue.pop_front() {
+                if tf::par::is_parallel() {
+                    self.settle_pending(hooks)?;
+                    self.read(
+                        |g, c| {
+                            c.prefetch(g, &root, pcp::Descent::POPULATED);
+                            Ok(())
+                        },
+                        hooks,
+                        found,
+                    )?;
+                }
                 self.walk_instances(root, &mut prototypes, hooks, found)?;
                 for prototype in prototypes.drain(..) {
                     if seen.insert(prototype.clone()) {

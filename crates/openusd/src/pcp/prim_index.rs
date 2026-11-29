@@ -117,6 +117,28 @@ impl CulledDependency {
     }
 }
 
+/// The composed prim indices a build of one stage prim reads: the one
+/// cached at the prim, which it returns as it is, and its parent's, which
+/// seeds its graph ([`PrimIndex::build_with_cache`]).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Seeds<'a> {
+    /// The index cached at the prim.
+    pub(crate) own: Option<&'a PrimIndex>,
+    /// The index cached at its parent.
+    pub(crate) parent: Option<&'a PrimIndex>,
+}
+
+impl<'a> Seeds<'a> {
+    /// The indices `entries` caches at `path` and at its parent.
+    pub(crate) fn of(entries: &'a sdf::PathTable<PrimEntry>, path: &Path) -> Self {
+        let index = |path: &Path| entries.get(path).map(|entry| &entry.index);
+        Self {
+            own: index(path),
+            parent: path.parent().and_then(|parent| index(&parent)),
+        }
+    }
+}
+
 /// The cache's per-prim composition record: the composed [`PrimIndex`], the
 /// [`CompositionContext`] its children inherit, and the recoverable diagnostics
 /// its composition produced.
@@ -1099,8 +1121,8 @@ impl PrimIndex {
     /// Like [`build_with_context`](Self::build_with_context) but with access to
     /// previously-composed prim indices. A cached index at `path` is returned
     /// as it is, and a build seeds its graph from the cached index of
-    /// `path`'s parent, the one other entry it reads. Arc targets are
-    /// composed by nested builds.
+    /// `path`'s parent, the one other entry it reads ([`Seeds`]). Arc
+    /// targets are composed by nested builds.
     ///
     /// `load_payloads` is the per-path payload-inclusion decision for `path`
     /// itself (`IndexCache::is_loaded`) — a pure function of `path`
@@ -1119,7 +1141,7 @@ impl PrimIndex {
         stack: LayerRead<'_>,
         ctx: &CompositionContext,
         fallbacks: &VariantFallbackMap,
-        cached_indices: &sdf::PathTable<PrimEntry>,
+        seeds: Seeds<'_>,
         load_payloads: bool,
     ) -> BuildResult<(Self, Diagnostics, Vec<Demand>, ExprVarDeps, usize)> {
         Self::build_with_cache_in(
@@ -1127,7 +1149,7 @@ impl PrimIndex {
             stack,
             ctx,
             fallbacks,
-            cached_indices,
+            seeds,
             LayerStackId::ROOT,
             load_payloads,
             true,
@@ -1140,9 +1162,8 @@ impl PrimIndex {
     /// `ambient` is the layer stack the prim is composed in: the root layer
     /// stack for a stage prim, or a referenced asset's sublayer stack for an
     /// arc target reached within that reference. When `ambient` is the stage
-    /// root layer stack ([`LayerStackId::ROOT`]) the shared `cached_indices`
-    /// (keyed by stage path) apply; an arc-target sublayer stack is composed
-    /// fresh.
+    /// root layer stack ([`LayerStackId::ROOT`]) the `seeds` of the stage
+    /// prim apply; an arc-target sublayer stack is composed fresh.
     ///
     /// `cull` lets a stage prim drop the subtrees that contribute nothing
     /// ([`cull`](Self::cull)); a query that needs every node a site could
@@ -1153,13 +1174,13 @@ impl PrimIndex {
         stack: LayerRead<'_>,
         ctx: &CompositionContext,
         fallbacks: &VariantFallbackMap,
-        cached_indices: &sdf::PathTable<PrimEntry>,
+        seeds: Seeds<'_>,
         ambient: LayerStackId,
         load_payloads: bool,
         cull: bool,
     ) -> BuildResult<(Self, Diagnostics, Vec<Demand>, ExprVarDeps, usize)> {
         if ambient == LayerStackId::ROOT
-            && let Some(cached) = cached_indices.get(path)
+            && let Some(cached) = seeds.own
         {
             // A cache hit reports no variable dependencies: the cached
             // entry's own registration already carries them, and stays
@@ -1168,7 +1189,7 @@ impl PrimIndex {
             // `build_index` debug-asserts it), so the empty map is never
             // re-registered over it.
             return Ok((
-                cached.index.clone(),
+                cached.clone(),
                 Diagnostics::default(),
                 Vec::new(),
                 ExprVarDeps::default(),
@@ -1179,7 +1200,7 @@ impl PrimIndex {
         // surfaces as `CompositionDiagnostic::ArcCycle`; an unresolvable arc is recorded in the
         // returned errors and skipped. A `None` graph means an unestablished seed
         // or the runaway nesting backstop, which composes to an empty prim index.
-        let indexer = super::prim_indexer::Indexer::new(stack, ctx, fallbacks, cached_indices, ambient, load_payloads);
+        let indexer = super::prim_indexer::Indexer::new(stack, ctx, fallbacks, seeds, ambient, load_payloads);
         let super::prim_indexer::BuildOutput {
             graph,
             errors,
@@ -1520,15 +1541,8 @@ pub(crate) mod tests {
             stack: LayerRead<'_>,
             ctx: &CompositionContext,
         ) -> BuildResult<Self> {
-            Self::build_with_cache(
-                path,
-                stack,
-                ctx,
-                &VariantFallbackMap::new(),
-                &sdf::PathTable::new(),
-                true,
-            )
-            .map(|(index, _errors, _pending, _deps, _copied)| index)
+            Self::build_with_cache(path, stack, ctx, &VariantFallbackMap::new(), Seeds::default(), true)
+                .map(|(index, _errors, _pending, _deps, _copied)| index)
         }
     }
 
@@ -1595,7 +1609,7 @@ pub(crate) mod tests {
                     stack.read_view().shared(),
                     &parent_ctx,
                     &fallbacks,
-                    &cache,
+                    Seeds::of(&cache, ancestor),
                     true,
                 )
                 .expect("index build failed");
@@ -1651,7 +1665,7 @@ pub(crate) mod tests {
             stack,
             &CompositionContext::default(),
             &VariantFallbackMap::new(),
-            &sdf::PathTable::new(),
+            Seeds::default(),
             true,
         )?;
         Ok(errors
@@ -2291,7 +2305,7 @@ def "World" (
             stack.read_view().shared(),
             &CompositionContext::default(),
             &fallbacks,
-            &sdf::PathTable::new(),
+            Seeds::default(),
             true,
         )
         .expect("index build");
@@ -2377,7 +2391,7 @@ def "Root" (
             stack.read_view().shared(),
             &CompositionContext::default(),
             &VariantFallbackMap::new(),
-            &sdf::PathTable::new(),
+            Seeds::default(),
             true,
         )?;
         assert!(
@@ -2509,7 +2523,7 @@ def "Outer" (
             stack.read_view().shared(),
             &CompositionContext::default(),
             &VariantFallbackMap::new(),
-            &sdf::PathTable::new(),
+            Seeds::default(),
             true,
         )?;
         assert!(
@@ -2564,7 +2578,7 @@ def "Outer"
             stack.read_view().shared(),
             &CompositionContext::default(),
             &VariantFallbackMap::new(),
-            &sdf::PathTable::new(),
+            Seeds::default(),
             true,
         )?;
         assert!(
@@ -2597,7 +2611,7 @@ def "Prim" (
                 stack.read_view().shared(),
                 &CompositionContext::default(),
                 &VariantFallbackMap::new(),
-                &sdf::PathTable::new(),
+                Seeds::default(),
                 true,
             )
         };
@@ -2651,7 +2665,7 @@ def "Prim" (
             stack.read_view().shared(),
             &CompositionContext::default(),
             &VariantFallbackMap::new(),
-            &sdf::PathTable::new(),
+            Seeds::default(),
             true,
         )?;
         assert!(

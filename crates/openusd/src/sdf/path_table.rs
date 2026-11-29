@@ -69,6 +69,12 @@ impl<V> PathTable<V> {
         self.len == 0
     }
 
+    /// Reserves room for at least `additional` more paths, counting the
+    /// intermediate ancestors that link them as well as the values.
+    pub fn reserve(&mut self, additional: usize) {
+        self.nodes.reserve(additional);
+    }
+
     /// Removes all entries.
     pub fn clear(&mut self) {
         self.nodes.clear();
@@ -208,20 +214,29 @@ impl<V> PathTable<V> {
     }
 
     /// Removes `root` and its descendants during a single depth-first walk,
-    /// collecting the value-bearing `(path, value)` pairs into `out`.
+    /// collecting the value-bearing `(path, value)` pairs into `out`, each
+    /// node's descendants before the node.
     fn remove_subtree_into(&mut self, root: &Path, out: &mut Vec<(Path, V)>) {
-        // Take the node out first; owning it lets the recursion borrow its
-        // child set while the table is mutated, and hands back the owned key
-        // so a value-bearing node returns its path without a clone.
+        // Each node is taken out as the walk enters it; owning it lets the
+        // walk hold its child set while the table is mutated, and hands back
+        // the owned key so a value-bearing node returns its path without a
+        // clone. The walk keeps its own stack, as deep as the namespace.
         let Some((path, node)) = self.nodes.remove_entry(root) else {
             return;
         };
-        for child in &node.children {
-            self.remove_subtree_into(child, out);
-        }
-        if let Some(value) = node.value {
-            self.len -= 1;
-            out.push((path, value));
+        let mut stack = vec![(path, node.value, node.children.into_iter())];
+        while let Some((_, _, children)) = stack.last_mut() {
+            if let Some(child) = children.next() {
+                if let Some((path, node)) = self.nodes.remove_entry(&child) {
+                    stack.push((path, node.value, node.children.into_iter()));
+                }
+                continue;
+            }
+            let (path, value, _) = stack.pop().expect("the walk is at a node");
+            if let Some(value) = value {
+                self.len -= 1;
+                out.push((path, value));
+            }
         }
     }
 
@@ -261,19 +276,22 @@ impl<V> PathTable<V> {
         }
     }
 
-    /// Appends `(path, &value)` for `root` and its descendants, depth-first.
+    /// Appends `(path, &value)` for `root` and its descendants, depth-first,
+    /// each node before its descendants.
     ///
     /// Path references are sourced from the map's own keys so they carry the
-    /// table's lifetime rather than the caller's `root` borrow.
+    /// table's lifetime rather than the caller's `root` borrow. The walk
+    /// keeps its own stack, as deep as the namespace.
     fn collect_subtree<'a>(&'a self, root: &Path, out: &mut Vec<(&'a Path, &'a V)>) {
-        let Some((path, node)) = self.nodes.get_key_value(root) else {
-            return;
-        };
-        if let Some(value) = &node.value {
-            out.push((path, value));
-        }
-        for child in &node.children {
-            self.collect_subtree(child, out);
+        let mut stack = vec![root];
+        while let Some(at) = stack.pop() {
+            let Some((path, node)) = self.nodes.get_key_value(at) else {
+                continue;
+            };
+            if let Some(value) = &node.value {
+                out.push((path, value));
+            }
+            stack.extend(node.children.iter().rev());
         }
     }
 }
@@ -470,6 +488,35 @@ mod tests {
         assert_eq!(removed.len(), 2);
         assert!(t.is_empty());
         assert_eq!(t.nodes.len(), 0);
+    }
+
+    /// A subtree lists each node before its descendants, and a removal
+    /// returns each node's descendants before it, siblings in path order,
+    /// down a chain deeper than a thread's stack would recurse.
+    #[test]
+    fn subtree_walk_order() {
+        let mut t: PathTable<i32> = PathTable::new();
+        for (i, path) in ["/A", "/A/D", "/A/B/C", "/A/B"].into_iter().enumerate() {
+            t.insert(p(path), i as i32);
+        }
+        let listed: Vec<&str> = t.subtree(&p("/A")).map(|(path, _)| path.as_str()).collect();
+        assert_eq!(listed, ["/A", "/A/B", "/A/B/C", "/A/D"]);
+        let removed: Vec<String> = t
+            .remove_subtree(&p("/A"))
+            .into_iter()
+            .map(|(path, _)| path.to_string())
+            .collect();
+        assert_eq!(removed, ["/A/B/C", "/A/B", "/A/D", "/A"]);
+
+        const DEPTH: usize = 3_000;
+        let mut path = Path::abs_root();
+        for depth in 0..DEPTH {
+            path = path.append_child(format!("D{depth}")).unwrap();
+            t.insert(path.clone(), depth as i32);
+        }
+        assert_eq!(t.subtree(&p("/D0")).count(), DEPTH);
+        assert_eq!(t.remove_subtree(&p("/D0")).len(), DEPTH);
+        assert!(t.is_empty());
     }
     /// A covering answers alike scanned and hashed: a descendant, a property
     /// and a variant child are covered; a sibling sharing the text prefix and

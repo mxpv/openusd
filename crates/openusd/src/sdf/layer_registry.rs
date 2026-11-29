@@ -1115,10 +1115,6 @@ impl LayerRegistry {
         // in-package: a package root is anchored to its first layer, so this
         // layer's `resolved` is already package-relative and its sublayer paths
         // anchor against it the same way any other layer's do.
-        //
-        // TODO(rayon): each sublayer's resolve and read is independent of its
-        // siblings'; only the emission order and the `visited` / `failed`
-        // bookkeeping are sequential.
         for sub_path in sub_paths {
             // Evaluate an expression-valued sublayer path. An unevaluable
             // expression drops only this sublayer — like an unresolved or
@@ -1826,7 +1822,7 @@ pub(crate) mod tests {
     use crate::sdf::usdz::UsdzResolver;
     use crate::sdf::usdz::tests::package;
     use crate::tf;
-    use crate::usd::stage::tests::on_threads;
+    use crate::tf::par::tests::on_threads;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::SystemTime;

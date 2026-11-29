@@ -26,7 +26,7 @@ use crate::tf::Token;
 use super::dependencies::Registration;
 use super::diagnostics::Diagnostics;
 use super::index_cache::{IndexCache, OwnStatus};
-use super::index_store::Owner;
+use super::index_store::{Cacheable, Owner};
 use super::layer_graph::{LayerGraph, LayerView};
 use super::load_rules::LoadRules;
 use super::population_mask::PopulationMask;
@@ -921,17 +921,12 @@ impl IndexCache {
     /// instance proxy redirects onto this namespace through
     /// [`Self::redirect_anchor`], so the prototype subtree is the one place a set
     /// of identical instances' descendants compose.
-    //
-    // TODO(rayon): distinct prototypes (distinct instancing keys) compose
-    // independent subtrees, so they can be materialized in parallel. The
-    // `Indexer` already takes only `&` references; this needs the cache to build
-    // off the `&mut self` path first (compose into per-prototype results, then
-    // insert) and the shared `LayerGraph` handed to workers as `&`/`Arc`.
     fn materialize_prototype(&mut self, graph: &LayerGraph, canonical: &Path, prototype: &Path) {
         let (index, context, nodes_copied) = prototype_root_index(self.cached(canonical), canonical, prototype);
         self.count_copy(nodes_copied);
         let registration = Registration::of(prototype, &index, graph, ExprVarDeps::default());
-        self.cache_index(prototype, index, context, Diagnostics::default(), registration, None);
+        let prim = Cacheable::new(index, Diagnostics::default(), Diagnostics::default());
+        self.cache_index(prototype, prim, context, registration);
     }
 
     /// Returns the synthetic prototype path (`/__Prototype_N`) shared by

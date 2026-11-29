@@ -186,7 +186,7 @@ pub(crate) fn validate_layer_relocates(graph: &LayerView<'_>) -> (LayerRelocates
     // Collect every structurally valid authored relocate, recording its layer.
     // Conflict diagnostics are computed over the layer-stack scopes below.
     let mut all: Vec<AuthoredRelocate> = Vec::new();
-    for &id in graph.all_ids() {
+    for id in graph.listed_ids() {
         // A muted layer contributes nothing, including its authored relocates and
         // their diagnostics, and neither does a layer held only for value clips.
         if graph.is_muted(id) || graph.is_clip_only(id) {

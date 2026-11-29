@@ -34,8 +34,9 @@
 //! on a copy of a single-file root in the temporary directory, so the file
 //! named on the command line is never written. `--mute` adds a phase that
 //! mutes one layer and unmutes it again, timing the two invalidations of
-//! the populated stage: the root layer's first sublayer, or the layer
-//! loaded last when the root has none. `--no-heap` turns the heap tracking
+//! the populated stage: the root layer's first sublayer, or when the root
+//! has none, the loaded layer outside the root layer stack whose identifier
+//! sorts last. `--no-heap` turns the heap tracking
 //! off, for a timing run: the phase times carry no tracking cost, and the
 //! heap figures count only what the process held before the switch, so
 //! they say nothing about the scene. `--no-arrays` skips the
@@ -159,6 +160,8 @@ fn main() -> Result<()> {
 
     if args.mute && args.runs("mute") {
         let root = stage.root_layer().identifier().to_owned();
+        // The root's first sublayer, else the last of the layers listed after
+        // the root layer stack, which sort by identifier.
         let layer = stage
             .sub_layers(&root)
             .into_iter()

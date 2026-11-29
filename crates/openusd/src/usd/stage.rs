@@ -190,6 +190,21 @@ impl PrimPredicate {
     fn prunes_descendants(self, status: PrimStatus) -> bool {
         !self.inherited_projection().matches(status)
     }
+
+    /// The prims a walk under this predicate descends below, by their own
+    /// status, and what it reads of each: a predicate testing an inherited
+    /// bit reads the prim's own status, which those bits compose from. A
+    /// prim whose parent passes the predicate's inherited bits fails them
+    /// only through its own opinions, so this prunes where
+    /// [`prunes_descendants`](Self::prunes_descendants) does.
+    fn descent(self) -> pcp::Descent {
+        pcp::Descent {
+            status: self.consulted_bits().intersects(PrimStatus::INHERITED),
+            loaded: self.required.contains(PrimStatus::LOADED),
+            defined: self.required.contains(PrimStatus::DEFINED),
+            concrete: self.rejected.contains(PrimStatus::ABSTRACT),
+        }
+    }
 }
 
 impl Default for PrimPredicate {
@@ -1535,7 +1550,9 @@ impl Stage {
     /// invalid relocates, always reflecting present graph state) with the
     /// cache's per-prim build errors. Prim indices are built lazily, so the
     /// per-prim half is a snapshot of errors discovered by stage queries
-    /// performed so far.
+    /// performed so far. After a traversal returns an error, this snapshot can
+    /// include diagnostics from prims composed by read-ahead beyond the last
+    /// prim visited.
     ///
     /// A muted branch's missing/unreadable sublayer, which the loader recorded raw,
     /// is filtered out here against the current composed state — the referring layer
@@ -2967,9 +2984,10 @@ impl Stage {
         self.cache().tally()
     }
 
-    /// Returns the identifiers of the layers loaded so far, in collection order
-    /// (session and root layer stack first, then arc-target layers in the order
-    /// composition opened them).
+    /// Returns the identifiers of the layers currently loaded by the stage.
+    /// Layers in the session and root layer stack appear first, in strength
+    /// order, with each layer listed once. The remaining layers follow in
+    /// lexicographic identifier order.
     ///
     /// Reference, payload and value-clip layers load on demand, so this lists
     /// the layers reached by the queries performed so far, less those an
@@ -3191,10 +3209,10 @@ impl Stage {
             let used = layers.used_layers();
             let session = layers.session_stack();
             layers
-                .all_ids()
-                .iter()
-                .filter(|&&id| used.contains(&id) && session.iter().all(|&(member, _)| member != id))
-                .map(|&id| layers.handle(id).clone())
+                .listed_ids()
+                .into_iter()
+                .filter(|id| used.contains(id) && session.iter().all(|&(member, _)| member != *id))
+                .map(|id| layers.handle(id).clone())
                 .collect()
         };
         // A drain of a reloaded layer's edit retries the failed loads (C++
@@ -4737,29 +4755,56 @@ impl Stage {
     pub fn traverse(&self, predicate: PrimPredicate, mut visitor: impl FnMut(&sdf::Path)) -> Result<()> {
         self.settle()?;
         let needed = predicate.consulted_bits();
-        // A walk that prunes as the default one does visits what a prefetch
-        // composes, so the prims it is about to read compose together, on
-        // the thread pool when it has threads to share them. The pool is
-        // asked last, so a walk that cannot use it never starts it.
-        if !predicate.traverse_instance_proxies
-            && predicate.inherited_projection() == PrimPredicate::DEFAULT.inherited_projection()
-            && tf::par::is_parallel()
-        {
+        // The prims the walk is about to read compose together, a namespace
+        // at a time, on the thread pool when it has threads to share them:
+        // the stage's namespace first, and, as the walk enters each instance
+        // the predicate descends into, its prototype's. The pool is asked
+        // last, so a walk that cannot use it never starts it.
+        let descent = predicate.descent();
+        let parallel = tf::par::is_parallel();
+        let proxies = parallel && predicate.traverse_instance_proxies;
+        if parallel {
             self.with_cache(|graph, cache| {
-                cache.prefetch(graph, &sdf::Path::abs_root());
+                cache.prefetch(graph, &sdf::Path::abs_root(), descent);
                 Ok(())
             })?;
         }
+        // The walk's first read of an instance's child registers the
+        // instance's prototype, minting it when it is new. The prototype is
+        // asked for just before that read, so prototypes number in the order
+        // a serial walk mints them. When the predicate reads inherited bits,
+        // that read is the child's status read, which redirects the child
+        // first thing. Otherwise it is the read of the child's children,
+        // after the visitor has seen the child. A read that fails here is
+        // left for the walk's own read to report.
+        //
+        // TODO(rayon): the walk triggers each prototype's prefetch as it
+        // reaches the instance, so a prototype composes only once the walk
+        // gets there. C++ `PcpCache::ComputePrimIndexesInParallel` registers
+        // the instances it composes and `UsdStage` mints their prototypes in
+        // one sorted batch; registering them on pcp's mint path would let a
+        // prototype compose as its instance does.
+        let status_redirects = descent.status;
+        let prefetch_prototype = |instance: &sdf::Path| {
+            self.with_cache(|graph, cache| {
+                if let Ok(Some(prototype)) = cache.prototype_of(graph, instance) {
+                    cache.prefetch(graph, &prototype, descent);
+                }
+                Ok(())
+            })
+        };
         // Each prim carries its parent's status and the population epoch it
-        // was read under. While the population is unchanged the prim composes
-        // its inherited bits from that status and its own opinions, as C++
-        // `Usd_PrimData` does; after a change it walks its ancestors afresh.
-        let mut stack = vec![(sdf::Path::abs_root(), None)];
+        // was read under, and the first child of an instance whose prototype
+        // is asked for there carries the instance. While the population is
+        // unchanged the prim composes its inherited bits from that status
+        // and its own opinions, as C++ `Usd_PrimData` does; after a change it
+        // walks its ancestors afresh.
+        let mut stack: Vec<(sdf::Path, _, Option<sdf::Path>)> = vec![(sdf::Path::abs_root(), None, None)];
 
-        while let Some((path, parent)) = stack.pop() {
+        while let Some((path, parent, first_of)) = stack.pop() {
             let epoch = self.population_epoch();
-            let status = if path.is_abs_root() {
-                PrimStatus::ROOT
+            let (status, descends) = if path.is_abs_root() {
+                (PrimStatus::ROOT, true)
             } else {
                 let status = match parent {
                     Some((parent_epoch, parent)) if parent_epoch == epoch => {
@@ -4770,23 +4815,40 @@ impl Stage {
                 if predicate.matches(status) {
                     visitor(&path);
                 }
-                if predicate.prunes_descendants(status) {
-                    continue;
+                if let Some(instance) = first_of {
+                    prefetch_prototype(&instance)?;
                 }
                 // Stop at instance prims unless instance proxies are requested;
                 // the instance's subtree is the prototype's (spec 11.3.3).
-                if !predicate.traverse_instance_proxies && status.contains(PrimStatus::INSTANCE) {
-                    continue;
-                }
-                status
+                let descends = !predicate.prunes_descendants(status)
+                    && (predicate.traverse_instance_proxies || !status.contains(PrimStatus::INSTANCE));
+                (status, descends)
             };
-
-            let children = self.masked(&path, |g, cache| cache.populated_children(g, &path))?;
+            let (children, instance) = if descends {
+                self.masked(&path, |g, cache| {
+                    let children = cache.populated_children(g, &path)?;
+                    let instance = proxies && !children.is_empty() && cache.is_instance(g, &path).unwrap_or(false);
+                    Ok((children, instance))
+                })?
+            } else {
+                (Vec::new(), false)
+            };
+            if instance && status_redirects {
+                prefetch_prototype(&path)?;
+            }
             // Push in reverse so first child is visited first.
+            let pushed = stack.len();
             for name in children.iter().rev() {
                 if let Ok(child) = path.append_child(name) {
-                    stack.push((child, Some((epoch, status))));
+                    stack.push((child, Some((epoch, status)), None));
                 }
+            }
+            if instance
+                && !status_redirects
+                && stack.len() > pushed
+                && let Some((_, _, first)) = stack.last_mut()
+            {
+                *first = Some(path);
             }
         }
 
@@ -5399,6 +5461,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::sdf::usda;
     use crate::sdf::usdz;
+    use crate::tf::par::tests::on_threads;
     use crate::tf::par::*;
     use crate::usd;
 
@@ -11715,28 +11778,11 @@ def \"B\" (references = @lib.usda@</P>) {}
         Ok(())
     }
 
-    /// The paths a default traversal of `stage` visits, in order.
-    fn traversed(stage: &Stage) -> Result<Vec<String>> {
+    /// The paths a traversal of `stage` under `predicate` visits, in order.
+    fn traversed(stage: &Stage, predicate: PrimPredicate) -> Result<Vec<String>> {
         let mut visited = Vec::new();
-        stage.traverse(PrimPredicate::DEFAULT, |path| visited.push(path.to_string()))?;
+        stage.traverse(predicate, |path| visited.push(path.to_string()))?;
         Ok(visited)
-    }
-
-    /// Runs `test` on a pool of `threads` threads under the `rayon` feature,
-    /// so the load passes read ahead whatever the host's thread count, and on
-    /// the calling thread without it.
-    pub(crate) fn on_threads<T: Send>(threads: usize, test: impl FnOnce() -> Result<T> + Send) -> Result<T> {
-        #[cfg(feature = "rayon")]
-        return rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .build()
-            .unwrap()
-            .install(test);
-        #[cfg(not(feature = "rayon"))]
-        {
-            let _ = threads;
-            test()
-        }
     }
 
     /// Writes a scene a default traversal prefetches into `dir` and returns
@@ -11771,28 +11817,39 @@ def \"B\" (references = @lib.usda@</P>) {}
     /// One prim a traversal visited, with its child and property names.
     type Visited = (String, Vec<Token>, Vec<Token>);
 
-    /// Each prim a default traversal of the stage at `root` visits on a pool
-    /// of `threads` ([`on_threads`]). One thread composes without the
-    /// prefetch.
-    fn composed_on(root: &str, threads: usize) -> Result<Vec<Visited>> {
+    /// Each prim a traversal of the stage at `root` under `predicate` visits
+    /// on a pool of `threads` ([`on_threads`]), and the composition errors
+    /// after it. One thread composes without the prefetch.
+    fn composed_on(
+        root: &str,
+        threads: usize,
+        predicate: PrimPredicate,
+    ) -> Result<(Vec<Visited>, Vec<pcp::CompositionDiagnostic>)> {
         on_threads(threads, || {
             let stage = Stage::open(root)?;
-            let mut composed = Vec::new();
-            for path in traversed(&stage)? {
-                let prim = stage.prim(path.as_str())?;
-                composed.push((path, prim.child_names()?, prim.property_names()?));
-            }
-            Ok(composed)
+            Ok((composed(&stage, predicate)?, stage.composition_errors()))
         })
     }
 
-    /// A traversal that prefetches composes what one that does not composes,
-    /// at any thread count.
+    /// Each prim a traversal of `stage` under `predicate` visits.
+    fn composed(stage: &Stage, predicate: PrimPredicate) -> Result<Vec<Visited>> {
+        let mut composed = Vec::new();
+        for path in traversed(stage, predicate)? {
+            let prim = stage.prim(path.as_str())?;
+            composed.push((path, prim.child_names()?, prim.property_names()?));
+        }
+        Ok(composed)
+    }
+
+    /// A traversal that prefetches composes and reports what one that does
+    /// not does, at any thread count, under the default predicate, one that
+    /// visits every prim, and one that tests `active` alone, with and
+    /// without instance proxies.
     #[test]
     fn prefetch_matches_serial() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let root = prefetch_scene(dir.path())?;
-        let serial = composed_on(&root, 1)?;
+        let (serial, _) = composed_on(&root, 1, PrimPredicate::DEFAULT)?;
         let visited: Vec<&str> = serial.iter().map(|(path, _, _)| path.as_str()).collect();
         assert_eq!(
             visited,
@@ -11809,8 +11866,530 @@ def \"B\" (references = @lib.usda@</P>) {}
                 "/Big/Child"
             ]
         );
+        let (every, _) = composed_on(&root, 1, PrimPredicate::ALL)?;
+        assert!(every.iter().any(|(path, _, _)| path == "/Klass/K"), "{every:?}");
+        let active = PrimPredicate::new(PrimStatus::ACTIVE, PrimStatus::empty());
+        for predicate in [
+            PrimPredicate::DEFAULT,
+            PrimPredicate::ALL,
+            active,
+            active.with_instance_proxies(true),
+        ] {
+            let serial = composed_on(&root, 1, predicate)?;
+            for threads in [2, 8] {
+                assert_eq!(
+                    composed_on(&root, threads, predicate)?,
+                    serial,
+                    "{threads} threads, {predicate:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// A proxy traversal and a prototype discovery that prefetch compose
+    /// what serial ones compose, and number prototypes as they do, depth
+    /// first: the instance nested in the first prototype mints before the
+    /// second top-level instance's prototype. A traversal of every prim
+    /// does the same.
+    #[test]
+    fn prefetch_proxies_serial() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        fs::write(
+            dir.path().join("leaf.usda"),
+            "#usda 1.0\ndef \"Leaf\" {\n    def \"Tip\" {}\n}\n",
+        )?;
+        fs::write(
+            dir.path().join("asset.usda"),
+            "#usda 1.0\ndef \"Asset\" {\n    def \"Geo\" {\n        def \"Mesh\" {}\n    }\n\
+             def \"Nested\" (instanceable = true\n        references = @leaf.usda@</Leaf>) {}\n\
+             def \"Off\" (active = false) {\n        def \"Hidden\" {}\n    }\n}\n",
+        )?;
+        fs::write(
+            dir.path().join("other.usda"),
+            "#usda 1.0\ndef \"Other\" {\n    def \"Part\" {}\n    class \"Klass\" {\n        def \"K\" {}\n    }\n}\n",
+        )?;
+        fs::write(
+            dir.path().join("root.usda"),
+            "#usda 1.0\n\
+             def \"I1\" (instanceable = true\n    references = @asset.usda@</Asset>) {}\n\
+             def \"I2\" (instanceable = true\n    references = @other.usda@</Other>) {}\n\
+             def \"I3\" (instanceable = true\n    references = @asset.usda@</Asset>) {}\n",
+        )?;
+        let root = dir.path().join("root.usda").to_string_lossy().into_owned();
+        // The prims a proxy traversal visits, with their child and property
+        // names, then the prototypes it registered, and every prototype with
+        // its child names and instances.
+        let walked = |threads, discover_first: bool, predicate| {
+            on_threads(threads, || {
+                let stage = Stage::open(&root)?;
+                if discover_first {
+                    stage.prototypes()?;
+                }
+                let composed = composed(&stage, predicate)?;
+                let registered = stage.cache().prototypes();
+                let mut prototypes = Vec::new();
+                for prototype in stage.prototypes()? {
+                    let prim = stage.prim(prototype.as_str())?;
+                    let names = prim.child_names()?;
+                    let names: Vec<&str> = names.iter().map(Token::as_str).collect();
+                    prototypes.push((prototype.to_string(), names.join(","), prim.instances()?));
+                }
+                Ok((composed, registered, prototypes))
+            })
+        };
+        for predicate in [PrimPredicate::DEFAULT_PROXIES, PrimPredicate::ALL] {
+            for discover_first in [false, true] {
+                let serial = walked(1, discover_first, predicate)?;
+                for threads in [2, 8] {
+                    assert_eq!(walked(threads, discover_first, predicate)?, serial, "{threads} threads");
+                }
+            }
+        }
+        let (visited, registered, prototypes) = walked(2, false, PrimPredicate::DEFAULT_PROXIES)?;
+        assert!(
+            visited.iter().any(|(path, _, _)| path == "/I1/Nested/Tip"),
+            "{visited:?}"
+        );
+        assert_eq!(registered.len(), 3);
+        let names: Vec<&str> = prototypes.iter().map(|(_, names, _)| names.as_str()).collect();
+        assert_eq!(names, ["Geo,Nested,Off", "Tip", "Part,Klass"]);
+        Ok(())
+    }
+
+    /// A visitor that asks for a later instance's prototype at an earlier
+    /// instance or its child numbers prototypes as a serial walk does, both
+    /// under a walk of every prim, which redirects the child after visiting
+    /// it, and under ones that read statuses, which redirect it before.
+    #[test]
+    fn prefetch_prototype_numbering() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        fs::write(
+            dir.path().join("a.usda"),
+            "#usda 1.0\ndef \"A\" {\n    def \"Child\" {}\n}\n",
+        )?;
+        fs::write(
+            dir.path().join("b.usda"),
+            "#usda 1.0\ndef \"B\" {\n    def \"Part\" {}\n}\n",
+        )?;
+        fs::write(
+            dir.path().join("root.usda"),
+            "#usda 1.0\n\
+             def \"I1\" (instanceable = true\n    references = @a.usda@</A>) {}\n\
+             def \"I2\" (instanceable = true\n    references = @b.usda@</B>) {}\n",
+        )?;
+        let root = dir.path().join("root.usda").to_string_lossy().into_owned();
+        let numbered = |threads, predicate, at: &str| {
+            on_threads(threads, || {
+                let stage = Stage::open(&root)?;
+                let mut asked = None;
+                stage.traverse(predicate, |path| {
+                    if path.as_str() == at {
+                        asked = stage.prim("/I2").ok().and_then(|prim| prim.prototype().ok().flatten());
+                    }
+                })?;
+                Ok((asked, stage.prim("/I1")?.prototype()?))
+            })
+        };
+        for (predicate, at) in [
+            (PrimPredicate::ALL, "/I1/Child"),
+            (PrimPredicate::DEFAULT_PROXIES, "/I1"),
+            (PrimPredicate::DEFAULT_PROXIES, "/I1/Child"),
+            (
+                PrimPredicate::new(PrimStatus::empty(), PrimStatus::MODEL).with_instance_proxies(true),
+                "/I1/Child",
+            ),
+        ] {
+            let serial = numbered(1, predicate, at)?;
+            assert!(serial.0.is_some());
+            for threads in [2, 8] {
+                assert_eq!(numbered(threads, predicate, at)?, serial, "{threads} threads at {at}");
+            }
+        }
+        Ok(())
+    }
+
+    /// A traversal leaves the stage listing its root layer first and the
+    /// layers it reached through references after it in identifier order,
+    /// at any thread count: the last prim's target, opened last, lists first.
+    #[test]
+    fn prefetch_layer_order() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        fs::write(
+            dir.path().join("deep.usda"),
+            "#usda 1.0\ndef \"D\" (references = @deeper.usda@</E>) {}\n",
+        )?;
+        fs::write(dir.path().join("deeper.usda"), "#usda 1.0\ndef \"E\" {}\n")?;
+        fs::write(dir.path().join("shallow.usda"), "#usda 1.0\ndef \"S\" {}\n")?;
+        fs::write(dir.path().join("a.usda"), "#usda 1.0\ndef \"S\" {}\n")?;
+        fs::write(
+            dir.path().join("root.usda"),
+            "#usda 1.0\n\
+             def \"A\" {\n    def \"X\" (references = @deep.usda@</D>) {}\n}\n\
+             def \"B\" (references = @shallow.usda@</S>) {}\n\
+             def \"C\" (references = @a.usda@</S>) {}\n",
+        )?;
+        let root = dir.path().join("root.usda").to_string_lossy().into_owned();
+        for threads in [1, 2, 8] {
+            let names = on_threads(threads, || {
+                let stage = Stage::open(&root)?;
+                traversed(&stage, PrimPredicate::DEFAULT)?;
+                Ok(stage.layer_identifiers())
+            })?;
+            let names: Vec<_> = names
+                .iter()
+                .map(|identifier| FsPath::new(identifier).file_name().and_then(|name| name.to_str()))
+                .collect();
+            assert_eq!(
+                names,
+                [
+                    Some("root.usda"),
+                    Some("a.usda"),
+                    Some("deep.usda"),
+                    Some("deeper.usda"),
+                    Some("shallow.usda")
+                ],
+                "{threads} threads"
+            );
+        }
+        Ok(())
+    }
+
+    /// The layer diagnostics of the layers a traversal opened, an invalid
+    /// relocate in each of two referenced layers and a missing sublayer of
+    /// each, and the missing sublayer a layer referenced under two variable
+    /// contexts names in each, report in one order at any thread count,
+    /// though a serial walk opens the deeper prims' targets first and a
+    /// parallel one opens them last.
+    #[test]
+    fn prefetch_layer_diagnostic_order() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        for (name, prim) in [("deep", "D"), ("shallow", "S")] {
+            fs::write(
+                dir.path().join(format!("{name}.usda")),
+                format!(
+                    "#usda 1.0\n(\n    relocates = {{ </{prim}>: </{prim}2> }}\n    \
+                     subLayers = [@missing_{name}.usda@]\n)\ndef \"{prim}\" {{}}\n"
+                ),
+            )?;
+        }
+        for name in ["one", "two"] {
+            fs::write(
+                dir.path().join(format!("{name}.usda")),
+                format!(
+                    "#usda 1.0\n(\n    expressionVariables = {{ string V = \"{name}\" }}\n)\n\
+                     def \"W\" (references = @lib.usda@</L>) {{}}\n"
+                ),
+            )?;
+        }
+        fs::write(
+            dir.path().join("lib.usda"),
+            "#usda 1.0\n(\n    subLayers = [@`\"missing_${V}.usda\"`@]\n)\ndef \"L\" {}\n",
+        )?;
+        fs::write(
+            dir.path().join("root.usda"),
+            "#usda 1.0\n\
+             def \"A\" {\n    def \"X\" (references = @deep.usda@</D>) {}\n    \
+             def \"Y\" (references = @one.usda@</W>) {}\n}\n\
+             def \"B\" (references = @shallow.usda@</S>) {}\n\
+             def \"C\" (references = @two.usda@</W>) {}\n",
+        )?;
+        let root = dir.path().join("root.usda").to_string_lossy().into_owned();
+        let errors = |threads| {
+            on_threads(threads, || {
+                let stage = Stage::open(&root)?;
+                traversed(&stage, PrimPredicate::DEFAULT)?;
+                Ok(stage.composition_errors())
+            })
+        };
+        let serial = errors(1)?;
+        assert_eq!(serial.len(), 6, "{serial:?}");
         for threads in [2, 8] {
-            assert_eq!(composed_on(&root, threads)?, serial, "{threads} threads");
+            assert_eq!(errors(threads)?, serial, "{threads} threads");
+        }
+        Ok(())
+    }
+
+    /// A reload reloads the layers a traversal opened in one order at any
+    /// thread count, though a serial walk opens the deeper prim's target
+    /// first and a parallel one opens it last.
+    #[test]
+    fn reload_layer_order() -> Result<()> {
+        /// Records the name of each reloaded layer it observes.
+        struct Reloaded(&'static str, Rc<RefCell<Vec<&'static str>>>);
+
+        impl sdf::LayerSink for Reloaded {
+            fn after_commit(&self, _: &sdf::CommittedLayerChange<'_>) {
+                self.1.borrow_mut().push(self.0);
+            }
+        }
+
+        let dir = tempfile::tempdir()?;
+        let write = |version: i32| -> Result<()> {
+            for (name, prim) in [("deep", "D"), ("shallow", "S")] {
+                fs::write(
+                    dir.path().join(format!("{name}.usda")),
+                    format!("#usda 1.0\ndef \"{prim}\" {{\n    int v = {version}\n}}\n"),
+                )?;
+            }
+            Ok(())
+        };
+        write(1)?;
+        fs::write(
+            dir.path().join("root.usda"),
+            "#usda 1.0\n\
+             def \"A\" {\n    def \"X\" (references = @deep.usda@</D>) {}\n}\n\
+             def \"B\" (references = @shallow.usda@</S>) {}\n",
+        )?;
+        let root = dir.path().join("root.usda").to_string_lossy().into_owned();
+        let reloaded = |threads| {
+            on_threads(threads, || {
+                write(1)?;
+                let stage = Stage::open(&root)?;
+                traversed(&stage, PrimPredicate::DEFAULT)?;
+                let heard = Rc::new(RefCell::new(Vec::new()));
+                for name in ["deep", "shallow"] {
+                    let identifier = layer_named(&stage, &format!("{name}.usda"));
+                    let layer = stage.layer(&identifier)?.expect("the layer is open");
+                    layer.add_sink(Reloaded(name, Rc::clone(&heard)))?;
+                }
+                write(2)?;
+                stage.reload()?;
+                Ok(heard.take())
+            })
+        };
+        let serial = reloaded(1)?;
+        assert_eq!(serial, ["deep", "shallow"]);
+        for threads in [2, 8] {
+            assert_eq!(reloaded(threads)?, serial, "{threads} threads");
+        }
+        Ok(())
+    }
+
+    /// A traversal that fails at a prim visits the prims a serial one
+    /// visits and returns the same error, whatever the read-ahead composed
+    /// past it. /A fails before the visitor sees it; the read-ahead can
+    /// compose /B, and its property-type conflict, first.
+    #[test]
+    fn prefetch_error_stops() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join("b.usda"), "#usda 1.0\ndef \"B\" {\n    int x\n}\n")?;
+        fs::write(
+            dir.path().join("root.usda"),
+            "#usda 1.0\n\
+             def \"A\" {}\n\
+             def \"B\" (references = @b.usda@</B>) {\n    rel x\n}\n",
+        )?;
+        let root = dir.path().join("root.usda").to_string_lossy().into_owned();
+        let failed = |threads| {
+            on_threads(threads, || {
+                let stage = Stage::open(&root)?;
+                stage.root_layer().edit(|e| {
+                    let active = vt::Value::String("yes".into());
+                    e.data_mut().set_field(&sdf::path("/A")?, "active", active);
+                    Ok(())
+                })?;
+                let mut visited = Vec::new();
+                let error = stage
+                    .traverse(PrimPredicate::DEFAULT, |path| visited.push(path.to_string()))
+                    .expect_err("/A's active is a string");
+                Ok((visited, error.to_string()))
+            })
+        };
+        let serial = failed(1)?;
+        assert_eq!(serial, (Vec::new(), "cannot cast String to Bool".to_string()));
+        assert_eq!(failed(2)?, serial, "2 threads");
+        Ok(())
+    }
+
+    /// The stage at `root`, loading no payload, with each prim of
+    /// `payloads` authoring a `payload` whose asset path is the expression
+    /// beside it.
+    fn malformed_payloads(root: &FsPath, payloads: &[(&str, &str)]) -> Result<Stage> {
+        let stage = Stage::builder()
+            .load(InitialLoadSet::LoadNone)
+            .open(&root.to_string_lossy())?;
+        stage
+            .root_layer()
+            .edit(|e| {
+                for (path, expression) in payloads {
+                    e.data_mut().set_field(
+                        &sdf::Path::new(path)?,
+                        sdf::FieldKey::Payload.as_str(),
+                        vt::Value::AssetPath(sdf::AssetPath::new(*expression)),
+                    );
+                }
+                Ok(())
+            })
+            .expect("the layer is free");
+        Ok(stage)
+    }
+
+    /// A walk of every prim on a stage that loads no payload, a traversal's
+    /// or the prototype discovery's, reports what a serial one does: it reads
+    /// no prim's `payload`, so a malformed asset expression under it reports
+    /// nothing.
+    #[test]
+    fn prefetch_population_diagnostics() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("root.usda");
+        fs::write(&root, "#usda 1.0\ndef \"P\" {\n    def \"C\" {}\n}\n")?;
+        let failures = |threads, discover: bool| {
+            on_threads(threads, || {
+                let stage = malformed_payloads(&root, &[("/P", "`if(`")])?;
+                if discover {
+                    assert!(stage.prototypes()?.is_empty());
+                } else {
+                    assert_eq!(traversed(&stage, PrimPredicate::ALL)?, ["/P", "/P/C"]);
+                }
+                Ok(stage.composition_errors())
+            })
+        };
+        for discover in [false, true] {
+            let serial = failures(1, discover)?;
+            for threads in [2, 8] {
+                assert_eq!(failures(threads, discover)?, serial, "{threads} threads");
+            }
+        }
+        Ok(())
+    }
+
+    /// The failures of asset expressions under `payload` at two depths
+    /// report in one order at any thread count, under the default predicate
+    /// and under one that tests `active` alone, both of which read each
+    /// prim's `payload`.
+    #[test]
+    fn prefetch_diagnostic_order() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("root.usda");
+        fs::write(&root, "#usda 1.0\ndef \"A\" {\n    def \"X\" {}\n}\ndef \"B\" {}\n")?;
+        let failures = |threads, predicate| {
+            on_threads(threads, || {
+                let stage = malformed_payloads(&root, &[("/A/X", "`if(`"), ("/B", "`if(x`")])?;
+                traversed(&stage, predicate)?;
+                Ok(stage.composition_errors())
+            })
+        };
+        for predicate in [
+            PrimPredicate::DEFAULT,
+            PrimPredicate::new(PrimStatus::ACTIVE, PrimStatus::empty()),
+        ] {
+            let serial = failures(1, predicate)?;
+            assert_eq!(serial.len(), 2, "{serial:?}");
+            for threads in [2, 8] {
+                assert_eq!(
+                    failures(threads, predicate)?,
+                    serial,
+                    "{threads} threads, {predicate:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// The errors of many prims, each with a property both an attribute and
+    /// a relationship, report in one order at any thread count.
+    #[test]
+    fn prefetch_error_order() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut text = String::from("#usda 1.0\nclass \"K\" {\n    rel x\n}\n");
+        for i in 0..64 {
+            text.push_str(&format!(
+                "def \"P{i}\" (inherits = </K>) {{\n    double x = 1\n    def \"C\" (inherits = </K>) {{\n        double x = 1\n    }}\n}}\n"
+            ));
+        }
+        fs::write(dir.path().join("root.usda"), text)?;
+        let root = dir.path().join("root.usda").to_string_lossy().into_owned();
+        let errors = |threads| {
+            on_threads(threads, || {
+                let stage = Stage::open(&root)?;
+                traversed(&stage, PrimPredicate::DEFAULT)?;
+                Ok(stage.composition_errors())
+            })
+        };
+        let serial = errors(1)?;
+        assert_eq!(serial.len(), 128);
+        for threads in [2, 8] {
+            assert_eq!(errors(threads)?, serial, "{threads} threads");
+        }
+        Ok(())
+    }
+
+    /// Settling what a mute or an edit dropped composes, values, reports and
+    /// diagnoses what it does on one thread, at any thread count, with
+    /// complete prototypes asked for or not. Below `/A`, whose toggle drops
+    /// its subtree, a child that names a missing layer drops again for its
+    /// failure, beside siblings composed ahead of it.
+    #[test]
+    fn settle_matches_serial() -> Result<()> {
+        /// Records each commit, muting and recompose notice, asking for
+        /// complete prototypes when it holds `true`.
+        struct Notices(bool, Rc<RefCell<Vec<String>>>);
+
+        impl StageSink for Notices {
+            fn complete_prototypes(&self) -> bool {
+                self.0
+            }
+
+            fn after_commit(&self, _: &Stage, change: &usd::CommittedChange<'_>) {
+                let (resynced, recomposed) = (change.resynced, change.recomposed);
+                self.1.borrow_mut().push(format!("commit {resynced:?} {recomposed:?}"));
+            }
+
+            fn layer_muting_changed(&self, _: &Stage, layer: &str, muted: bool, resynced: usd::Resynced<'_>) {
+                self.1.borrow_mut().push(format!("{layer} {muted} {resynced:?}"));
+            }
+
+            fn recomposed(&self, _: &Stage, resynced: usd::Resynced<'_>) {
+                self.1.borrow_mut().push(format!("recomposed {resynced:?}"));
+            }
+        }
+
+        let dir = tempfile::tempdir()?;
+        let root = prefetch_scene(dir.path())?;
+        fs::write(
+            dir.path().join("session.usda"),
+            "#usda 1.0\nover \"A\" {\n    def \"Missing\" (references = @missing.usda@</X>) {}\n    \
+             def \"Z1\" {\n        def \"Z2\" {}\n    }\n}\n",
+        )?;
+        let session = dir.path().join("session.usda").to_string_lossy().into_owned();
+        let settled = |threads, complete| {
+            on_threads(threads, || {
+                let stage = Stage::builder().session_layer(session.as_str()).open(&root)?;
+                let heard = Rc::new(RefCell::new(Vec::new()));
+                stage.add_sink(Notices(complete, Rc::clone(&heard)))?;
+                let state = |stage: &Stage| -> Result<String> {
+                    let x = stage.attribute("/A.x")?.get_at::<f64>(usd::TimeCode::new(0.0))?;
+                    Ok(format!("{:?} {x:?}", composed(stage, PrimPredicate::DEFAULT)?))
+                };
+                let mut seen = vec![state(&stage)?];
+                for layer in ["asset.usda", "ref.usda", "big.usda"] {
+                    let layer = layer_named(&stage, layer);
+                    stage.mute_layer(layer.as_str());
+                    seen.push(state(&stage)?);
+                    stage.unmute_layer(&layer);
+                    seen.push(state(&stage)?);
+                }
+                stage.override_prim("/A")?.set_active(false)?;
+                seen.push(state(&stage)?);
+                stage.override_prim("/A")?.set_active(true)?;
+                seen.push(state(&stage)?);
+                stage.prim("/A")?.inherits().add(sdf::path("/Klass")?)?;
+                seen.push(state(&stage)?);
+                seen.push(format!("{:?}", stage.composition_errors()));
+                seen.extend(heard.take());
+                Ok(seen)
+            })
+        };
+        for complete in [false, true] {
+            let serial = settled(1, complete)?;
+            for threads in [2, 8] {
+                assert_eq!(
+                    settled(threads, complete)?,
+                    serial,
+                    "{threads} threads, complete {complete}"
+                );
+            }
         }
         Ok(())
     }
@@ -11822,10 +12401,10 @@ def \"B\" (references = @lib.usda@</P>) {}
         on_threads(2, || {
             let dir = tempfile::tempdir()?;
             let root = prefetch_scene(dir.path())?;
-            let cold = traversed(&Stage::open(&root)?)?;
+            let cold = traversed(&Stage::open(&root)?, PrimPredicate::DEFAULT)?;
             let warm = Stage::open(&root)?;
             assert_eq!(warm.prim("/A/B")?.child_names()?, ["C"]);
-            assert_eq!(traversed(&warm)?, cold);
+            assert_eq!(traversed(&warm, PrimPredicate::DEFAULT)?, cold);
             Ok(())
         })
     }
@@ -11841,7 +12420,7 @@ def \"B\" (references = @lib.usda@</P>) {}
                 "#usda 1.0\ndef \"P\" (references = @missing.usda@</X>) {\n    def \"C\" {}\n}\n",
             )?;
             let stage = Stage::open(&dir.path().join("root.usda").to_string_lossy())?;
-            assert_eq!(traversed(&stage)?, ["/P", "/P/C"]);
+            assert_eq!(traversed(&stage, PrimPredicate::DEFAULT)?, ["/P", "/P/C"]);
             Ok(())
         })
     }
@@ -11853,9 +12432,12 @@ def \"B\" (references = @lib.usda@</P>) {}
         on_threads(2, || {
             let dir = tempfile::tempdir()?;
             let stage = Stage::open(&prefetch_scene(dir.path())?)?;
-            assert!(!traversed(&stage)?.iter().any(|path| path.starts_with("/I1/")));
-            let mut proxies = Vec::new();
-            stage.traverse(PrimPredicate::DEFAULT_PROXIES, |path| proxies.push(path.to_string()))?;
+            assert!(
+                !traversed(&stage, PrimPredicate::DEFAULT)?
+                    .iter()
+                    .any(|path| path.starts_with("/I1/"))
+            );
+            let proxies = traversed(&stage, PrimPredicate::DEFAULT_PROXIES)?;
             assert!(proxies.iter().any(|path| path == "/I1/Geo/Mesh"), "{proxies:?}");
             Ok(())
         })
@@ -11872,7 +12454,10 @@ def \"B\" (references = @lib.usda@</P>) {}
                 "#usda 1.0\ndef \"Parent\" {\n    def \"X\" {}\n    def \"Y\" {}\n}\n",
             )?;
             let stage = Stage::open(&dir.path().join("root.usda").to_string_lossy())?;
-            assert_eq!(traversed(&stage)?, ["/Parent", "/Parent/X", "/Parent/Y"]);
+            assert_eq!(
+                traversed(&stage, PrimPredicate::DEFAULT)?,
+                ["/Parent", "/Parent/X", "/Parent/Y"]
+            );
             stage
                 .root_layer()
                 .edit(|e| {
@@ -11884,7 +12469,10 @@ def \"B\" (references = @lib.usda@</P>) {}
                     Ok(())
                 })
                 .expect("the layer is free");
-            assert_eq!(traversed(&stage)?, ["/Parent", "/Parent/Y", "/Parent/X"]);
+            assert_eq!(
+                traversed(&stage, PrimPredicate::DEFAULT)?,
+                ["/Parent", "/Parent/Y", "/Parent/X"]
+            );
             Ok(())
         })
     }
@@ -11912,7 +12500,7 @@ def \"B\" (references = @lib.usda@</P>) {}
                         Ok(())
                     })
                     .expect("the layer is free");
-                assert_eq!(traversed(&stage)?, ["/P", "/P/C"]);
+                assert_eq!(traversed(&stage, PrimPredicate::DEFAULT)?, ["/P", "/P/C"]);
                 Ok(stage
                     .composition_errors()
                     .into_iter()
@@ -11943,7 +12531,10 @@ def \"B\" (references = @lib.usda@</P>) {}
                 "#usda 1.0\ndef \"A\" (references = @big.usda@</Big>) {}\ndef \"B\" (references = @small.usda@</Small>) {}\n",
             )?;
             let stage = Stage::open(&dir.path().join("root.usda").to_string_lossy())?;
-            assert_eq!(traversed(&stage)?, ["/A", "/A/Child", "/B", "/B/Child"]);
+            assert_eq!(
+                traversed(&stage, PrimPredicate::DEFAULT)?,
+                ["/A", "/A/Child", "/B", "/B/Child"]
+            );
             Ok(())
         })
     }
@@ -11960,7 +12551,10 @@ def \"B\" (references = @lib.usda@</P>) {}
                 "#usda 1.0\ndef \"A\" (references = @big.usda@</Big>) {}\ndef \"C\" (references = @big.usda@</Big>) {}\n",
             )?;
             let stage = Stage::open(&dir.path().join("root.usda").to_string_lossy())?;
-            assert_eq!(traversed(&stage)?, ["/A", "/A/Child", "/C", "/C/Child"]);
+            assert_eq!(
+                traversed(&stage, PrimPredicate::DEFAULT)?,
+                ["/A", "/A/Child", "/C", "/C/Child"]
+            );
             Ok(())
         })
     }
@@ -12026,7 +12620,7 @@ def \"B\" (references = @lib.usda@</P>) {}
         let stage = Stage::builder()
             .format(&POOL_PANIC)
             .open(&dir.path().join("root.usda").to_string_lossy())?;
-        assert_eq!(traversed(&stage)?, ["/A", "/A/Child"]);
+        assert_eq!(traversed(&stage, PrimPredicate::DEFAULT)?, ["/A", "/A/Child"]);
         Ok(())
     }
 
@@ -12103,7 +12697,7 @@ def \"B\" (references = @lib.usda@</P>) {}
                 dir.path(),
                 "#usda 1.0\ndef \"A\" (references = @big.counted@</Big>) {}\ndef \"B\" (references = @small.usda@</Small>) {}\n",
             )?;
-            assert_eq!(traversed(&stage)?, ["/A", "/A/Child", "/B"]);
+            assert_eq!(traversed(&stage, PrimPredicate::DEFAULT)?, ["/A", "/A/Child", "/B"]);
             assert_eq!(decodes(dir.path(), "big.counted"), 1);
             Ok(())
         })
@@ -12133,7 +12727,10 @@ def \"B\" (references = @lib.usda@</P>) {}
                  def \"B\" (references = @one.usda@</one>) {}\n\
                  def \"C\" (references = @two.usda@</two>) {}\n",
             )?;
-            assert_eq!(traversed(&stage)?, ["/A", "/A/Child", "/B", "/C"]);
+            assert_eq!(
+                traversed(&stage, PrimPredicate::DEFAULT)?,
+                ["/A", "/A/Child", "/B", "/C"]
+            );
             assert_eq!(decodes(dir.path(), "big.counted"), 1);
             Ok(())
         })
@@ -12156,7 +12753,7 @@ def \"B\" (references = @lib.usda@</P>) {}
                  def \"C\" (references = @c.counted@</Big>) {}\n",
             )?;
             assert_eq!(
-                traversed(&stage)?,
+                traversed(&stage, PrimPredicate::DEFAULT)?,
                 ["/A", "/A/Child", "/B", "/B/Child", "/C", "/C/Child"]
             );
             for name in ["a.counted", "b.counted", "c.counted"] {

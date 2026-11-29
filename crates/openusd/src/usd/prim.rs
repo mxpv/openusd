@@ -1096,6 +1096,12 @@ impl Prim {
     /// assert_eq!(paths, ["/World/Set", "/World/Set/Chair", "/World/Cast"]);
     /// # Ok::<(), openusd::Error>(())
     /// ```
+    //
+    // TODO(rayon): the range composes each prim as it is pulled, one at a
+    // time. A prefetch ahead of it (`pcp::IndexCache::prefetch`, as
+    // `Stage::traverse` runs) would compose, and load layers for, prims a
+    // caller that stops early never pulls; composing on the thread pool needs
+    // a prefetch bounded by what the range has been asked for.
     pub fn filtered_descendants(&self, predicate: PrimPredicate) -> Result<PrimRange> {
         let mut stack = self.stage.filtered_children(&self.path, predicate, None)?;
         stack.reverse();

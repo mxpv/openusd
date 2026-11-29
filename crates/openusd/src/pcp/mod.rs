@@ -312,15 +312,21 @@
 //!
 //! # Remaining work
 //!
-//! - Cross-prim parallelism: `IndexCache::prefetch` composes the sibling
-//!   prims a default traversal visits together, on a thread pool under the
-//!   `rayon` feature, each computing the dependencies its index registers.
-//!   Each prim is then admitted on the calling thread, where instancing
-//!   stays serial (`TODO(rayon)`), and a prototype's subtree composes prim
-//!   by prim. A level's dependencies are filed together, each layer stack's
-//!   on the pool; the root stack's, which holds most sites, files as one
-//!   (`TODO(rayon)`). The layers a pass demands are decoded together
-//!   (`sdf::ReadAhead`), each opened on the calling thread.
+//! - Cross-prim parallelism: `IndexCache::prefetch` composes the prims a
+//!   traversal visits, under any predicate and in a prototype's namespace
+//!   too, a namespace level at a time on a thread pool under the `rayon`
+//!   feature. Each worker builds the prim's cache entry, the dependencies
+//!   its index registers and the status the traversal reads; the calling
+//!   thread admits the level's prims in order. A prototype composes once
+//!   the traversal reaches its instance (`TODO(rayon)`). A level's
+//!   dependencies are filed together: a large batch files each group of
+//!   maps and each layer stack's sites on the pool, and a small one files
+//!   prim by prim. Each stack's table files on one thread, and the largest
+//!   bounds the pass (`TODO(rayon)`). A settlement pass composes its work
+//!   set ahead of its walk (`IndexCache::speculate`), and the walk takes
+//!   each build as it reaches the prim, deciding each prim in order on the
+//!   calling thread (`TODO(rayon)`). The layers a pass demands are decoded
+//!   together (`sdf::ReadAhead`), each opened on the calling thread.
 //! - Releasing a muted layer's memory: `LayerGraph` keeps a muted layer's node
 //!   interned so unmute is a rebuild; C++ drops its references. The node and its
 //!   backing data are retained for the life of the graph.
@@ -379,8 +385,8 @@ use crate::vt::{self, Value};
 pub(crate) use asset_resolve::AssetMode;
 pub(crate) use change::{ApplyOutcome, Changes, LayerChanges};
 pub(crate) use diagnostics::Diagnostics;
-pub(crate) use index_cache::Standing;
 pub(crate) use index_cache::{AttributeValueSource, Gated, IndexCache, StampedValueSource, ValueRead};
+pub(crate) use index_cache::{Descent, Standing};
 pub use index_cache::{GraphStats, SpecSiteRecord, Tally};
 pub(crate) use index_store::{Owner, PrimRevision};
 pub(crate) use instancing::is_prototype_namespace;

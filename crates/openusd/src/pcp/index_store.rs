@@ -38,8 +38,14 @@ pub(super) struct IndexStore {
     /// subtree by a namespace walk.
     entries: sdf::PathTable<PrimEntry>,
     /// Reverse `(layer, site) → prim-index-path` map for surgical invalidation,
-    /// kept in lockstep with `entries`.
+    /// kept in lockstep with `entries`, but for the registrations
+    /// [`unfiled`](Self::unfiled) holds.
     deps: Dependencies,
+    /// While filing is deferred ([`defer_filing`](Self::defer_filing)), the
+    /// registrations of the entries [`insert`](Self::insert) cached since
+    /// the dependencies were last read or changed, which are filed together
+    /// before they next are.
+    unfiled: Option<Vec<(Path, Registration)>>,
     /// Sentinel returned by [`cached`](Self::cached) for a path left uncached
     /// because its build demanded a not-yet-loaded layer.
     empty_index: PrimIndex,
@@ -161,6 +167,38 @@ pub(super) struct Unsettled {
     retried: bool,
     /// Who the prim's settlement is reported for.
     owner: Option<Owner>,
+}
+
+/// A composed prim as [`IndexStore::insert`] caches it: its index and what
+/// the entry records beside it. Each is read off the index on the thread
+/// that composed it, so caching the prim reads nothing more.
+pub(super) struct Cacheable {
+    /// The composed index.
+    index: PrimIndex,
+    /// The stacks the entry owns ([`owned_stacks`]).
+    stacks: Box<[LayerStackId]>,
+    /// The recoverable errors its build recorded.
+    errors: Diagnostics,
+    /// Its inconsistent-property-type conflicts.
+    property_errors: Diagnostics,
+}
+
+impl Cacheable {
+    /// `index` with the `errors` its build recorded and its
+    /// `property_errors`, and the stacks it owns, read here.
+    pub(super) fn new(index: PrimIndex, errors: Diagnostics, property_errors: Diagnostics) -> Self {
+        Self {
+            stacks: owned_stacks(&index).into_iter().collect(),
+            index,
+            errors,
+            property_errors,
+        }
+    }
+
+    /// The composed index.
+    pub(super) fn index(&self) -> &PrimIndex {
+        &self.index
+    }
 }
 
 /// Validity token for a cached answer about one composed prim.
@@ -302,16 +340,26 @@ impl IndexStore {
         &self.entries
     }
 
-    /// Read-only access to the dependency map for change-driven invalidation.
+    /// Read-only access to the dependency map for change-driven
+    /// invalidation, which runs while filing is not deferred
+    /// ([`defer_filing`](Self::defer_filing)).
     pub(super) fn dependencies(&self) -> &Dependencies {
+        debug_assert!(self.unfiled.is_none(), "the dependencies read while filing is deferred");
         &self.deps
     }
 
-    /// Every recoverable build error across all cached entries, for
-    /// [`composition_errors`](super::index_cache::IndexCache::composition_errors).
+    /// Every recoverable build error across all cached entries, in the path
+    /// order of the prims that recorded them, for
+    /// [`composition_errors`](super::IndexCache::composition_errors).
     pub(super) fn errors(&self) -> impl Iterator<Item = &CompositionDiagnostic> {
-        self.entries
+        let mut erring: Vec<(&Path, &PrimEntry)> = self
+            .entries
             .iter()
+            .filter(|(_, entry)| !entry.errors.is_empty() || !entry.property_errors.is_empty())
+            .collect();
+        erring.sort_unstable_by_key(|(path, _)| *path);
+        erring
+            .into_iter()
             .flat_map(|(_, entry)| entry.errors.iter().chain(entry.property_errors.iter()))
     }
 
@@ -329,21 +377,15 @@ impl IndexStore {
     }
 
     /// Replaces a cached entry's property-derived diagnostics
-    /// ([`PrimEntry::property_errors`]), returning whether an entry was there to
-    /// hold them.
+    /// ([`PrimEntry::property_errors`]), when one is cached at `path`.
     ///
     /// Wholesale replacement, because these are recomputed from the prim's whole
     /// composed property set every time that set may have moved: a conflict the
-    /// recomputation no longer finds is one the edit fixed. The build's
-    /// graph-derived diagnostics arrive separately, with
-    /// [`insert`](Self::insert).
-    pub(super) fn replace_property_errors(&mut self, path: &Path, diagnostics: Diagnostics) -> bool {
-        match self.entries.get_mut(path) {
-            Some(entry) => {
-                entry.property_errors = diagnostics;
-                true
-            }
-            None => false,
+    /// recomputation no longer finds is one the edit fixed. The ones the build
+    /// found arrive with the entry ([`insert`](Self::insert)).
+    pub(super) fn replace_property_errors(&mut self, path: &Path, diagnostics: Diagnostics) {
+        if let Some(entry) = self.entries.get_mut(path) {
+            entry.property_errors = diagnostics;
         }
     }
 
@@ -357,46 +399,62 @@ impl IndexStore {
         }
     }
 
-    /// Registers the dependencies of the entries a batch of
-    /// [`insert_unregistered`](Self::insert_unregistered) calls cached, in
-    /// the order they were cached.
-    pub(super) fn register_all(&mut self, batch: Vec<(Path, Registration)>) {
-        self.deps.add_all(batch);
+    /// Reserves room for `additional` more entries, for a batch of inserts
+    /// to cache without growing the table between them.
+    pub(super) fn reserve(&mut self, additional: usize) {
+        self.entries.reserve(additional);
     }
 
-    /// Caches `index` at `path` with the `context` its children inherit and its
-    /// build `errors`, registering its dependencies: the `registration`
-    /// derived from the index and its build ([`Registration::of`]). An entry
-    /// whose dependencies a batch registers later goes through
-    /// [`insert_unregistered`](Self::insert_unregistered). Returns whether it
-    /// settled a work-set entry at `path`.
+    /// Defers the filing of what [`insert`](Self::insert) registers until
+    /// the dependencies are next read or changed, or filing resumes
+    /// ([`resume_filing`](Self::resume_filing)). The registrations of a run
+    /// of inserts are then filed as one batch.
+    pub(super) fn defer_filing(&mut self) {
+        debug_assert!(self.unfiled.is_none(), "filing is deferred already");
+        self.unfiled = Some(Vec::new());
+    }
+
+    /// Files the registrations [`defer_filing`](Self::defer_filing) held
+    /// back, and files each later one as it is made.
+    pub(super) fn resume_filing(&mut self) {
+        if let Some(batch) = self.unfiled.take() {
+            self.deps.add_all(batch);
+        }
+    }
+
+    /// The dependencies, with every registration filed.
+    fn deps_mut(&mut self) -> &mut Dependencies {
+        if let Some(batch) = &mut self.unfiled
+            && !batch.is_empty()
+        {
+            self.deps.add_all(mem::take(batch));
+        }
+        &mut self.deps
+    }
+
+    /// Caches `prim` at `path` with the `context` its children inherit,
+    /// registering its dependencies: the `registration` derived from the
+    /// index and its build ([`Registration::of`]), filed now or, while
+    /// filing is deferred ([`defer_filing`](Self::defer_filing)), with the
+    /// batch the store files next. Returns whether it settled a work-set
+    /// entry at `path`.
     pub(super) fn insert(
         &mut self,
         path: &Path,
-        index: PrimIndex,
+        prim: Cacheable,
         context: CompositionContext,
-        errors: Diagnostics,
         registration: Registration,
-    ) -> bool {
-        let settled = self.insert_unregistered(path, index, context, errors);
-        self.deps.add(path, registration);
-        settled
-    }
-
-    /// [`insert`](Self::insert) less the registration of the index's
-    /// dependencies, which the caller files for a batch of entries at once
-    /// ([`register_all`](Self::register_all)) before anything reads them.
-    pub(super) fn insert_unregistered(
-        &mut self,
-        path: &Path,
-        index: PrimIndex,
-        context: CompositionContext,
-        errors: Diagnostics,
     ) -> bool {
         // Owner counts pair one increment per entry with one decrement at its
         // removal; a silent overwrite would double-count.
         debug_assert!(!self.entries.contains_key(path), "insert over a cached entry");
-        self.own_stacks(owned_stacks(&index));
+        let Cacheable {
+            index,
+            stacks,
+            errors,
+            property_errors,
+        } = prim;
+        self.own_stacks(stacks);
         // A prim the work set held is rebuilt: the new entry counts its own
         // stacks, so the dropped index's stop being owned.
         let settled = self.settle(path);
@@ -407,13 +465,17 @@ impl IndexStore {
                 index,
                 context,
                 errors,
-                property_errors: Diagnostics::default(),
+                property_errors,
                 resolved_targets: HashMap::new(),
                 instanceable: None,
                 revision,
                 built: revision,
             },
         );
+        match &mut self.unfiled {
+            Some(batch) => batch.push((path.clone(), registration)),
+            None => self.deps.add(path, registration),
+        }
         settled
     }
 
@@ -533,7 +595,7 @@ impl IndexStore {
                 self.queue_walk(victim.clone(), false, true, owner);
             }
         }
-        self.deps.remove_all(&victims);
+        self.deps_mut().remove_all(&victims);
     }
 
     /// Drops each of `prefixes` and every namespace descendant, retracting the
@@ -572,7 +634,7 @@ impl IndexStore {
                 self.queue_walk(prefix.clone(), true, true, owner);
             }
         }
-        self.deps.remove_all(&victims);
+        self.deps_mut().remove_all(&victims);
     }
 
     /// Records `path`'s dropped `entry` in the work set with the stacks its
@@ -664,7 +726,7 @@ impl IndexStore {
         path: &Path,
         rescan: &mut SpecRescan,
     ) {
-        for prim in self.deps.exact_lookup(graph, layer, path) {
+        for prim in self.deps_mut().exact_lookup(graph, layer, path) {
             // An index this round already condemned recomposes from scratch,
             // flags included, so the rescan leaves it alone.
             if rescan.rebuild.contains(&prim) {
@@ -771,7 +833,7 @@ impl IndexStore {
     /// itself, whatever depth the registration sits at.
     pub(super) fn lookup_with_ancestors(&self, graph: &GraphState, layer_id: LayerId, site_path: &Path) -> Vec<Path> {
         let mut found = self.translated_sites(graph, layer_id, site_path, Ancestry::AtOrAbove);
-        if self.deps.has_path_ancestor(site_path) {
+        if self.dependencies().has_path_ancestor(site_path) {
             found.push(site_path.clone());
         }
         dedup_owned(found)
@@ -817,7 +879,7 @@ impl IndexStore {
         // node, and a fresh vector per pair would be the round's only allocation
         // that scales with the number of dependents.
         let mut nodes = Vec::new();
-        for (site, dep) in self.deps.ancestor_sites(graph, layer_id, site_path) {
+        for (site, dep) in self.dependencies().ancestor_sites(graph, layer_id, site_path) {
             if reach == Ancestry::StrictlyAbove && site == site_path {
                 continue;
             }
@@ -996,7 +1058,7 @@ impl IndexStore {
     /// work-set paths that left.
     pub(super) fn retire(&mut self, path: &Path) -> Vec<Path> {
         if let Some(entry) = self.entries.remove(path) {
-            self.deps.remove_all(slice::from_ref(path));
+            self.deps_mut().remove_all(slice::from_ref(path));
             self.release_stacks(owned_stacks(&entry.index));
         }
         let retired = self.evicted.remove_subtree(path);
@@ -1425,13 +1487,8 @@ pub(crate) mod tests {
     /// Registers `index` at `path` so the lookups can join it back.
     fn register(store: &mut IndexStore, g: &LayerGraph, path: &Path, index: PrimIndex) {
         let registration = Registration::of(path, &index, g, ExprVarDeps::default());
-        store.insert(
-            path,
-            index,
-            CompositionContext::default(),
-            Diagnostics::default(),
-            registration,
-        );
+        let prim = Cacheable::new(index, Diagnostics::default(), Diagnostics::default());
+        store.insert(path, prim, CompositionContext::default(), registration);
     }
 
     /// A one-layer graph plus a store holding a single index at `/Ref`, whose

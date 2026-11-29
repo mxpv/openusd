@@ -105,7 +105,7 @@ use super::layer_graph::{ExternalStack, LoadFailure};
 use super::layer_stack::LayerStackId;
 use super::mapping::MapFunction;
 use super::prim_graph::{ArcType, Node, NodeDesc, NodeFlags, NodeId, PrimIndexGraph, is_class_based_arc};
-use super::prim_index::{CompositionContext, Demand, PrimEntry, first_spec_layer, stack_has_spec};
+use super::prim_index::{CompositionContext, Demand, Seeds, first_spec_layer, stack_has_spec};
 use super::{
     CompositionDiagnostic, CycleChain, CycleHop, ExpressionContext, LayerId, LayerRead, QueryError, VariantFallbackMap,
 };
@@ -428,10 +428,10 @@ struct Inputs<'a> {
     /// The stage's variant fallbacks (C++
     /// `PcpPrimIndexInputs::variantFallbacks`).
     variant_fallbacks: &'a VariantFallbackMap,
-    /// Cached prim indices from the composition cache. The parent prim's index
-    /// is read from here to seed this child's graph (C++
+    /// The cached indices of the top-level build's prim and of its parent,
+    /// whose index seeds this child's graph (C++
     /// `_BuildInitialPrimIndexFromAncestor`).
-    cached_indices: &'a sdf::PathTable<PrimEntry>,
+    seeds: Seeds<'a>,
     /// Whether payload arcs are expanded during composition — the per-path
     /// decision for the site being built (`IndexCache::is_loaded`), not
     /// something `ctx` carries, since a sibling prim can resolve differently.
@@ -445,7 +445,7 @@ struct Site {
     /// stack for a stage prim, or a referenced asset's sublayer stack for an arc
     /// target). Resolve to members through [`Inputs::stack`]. When this is
     /// [`LayerStackId::ROOT`] the build composes against the stage root layer
-    /// stack — the only case where the stage-keyed `cached_indices` apply.
+    /// stack — the only case where the cached `seeds` apply.
     ambient: LayerStackId,
     /// The path this build composes — the graph's local-root site path. Set at
     /// the start of [`build`](Indexer::build) and used as the current-graph root
@@ -543,7 +543,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
         stack: LayerRead<'a>,
         ctx: &'a CompositionContext,
         variant_fallbacks: &'a VariantFallbackMap,
-        cached_indices: &'a sdf::PathTable<PrimEntry>,
+        seeds: Seeds<'a>,
         ambient: LayerStackId,
         load_payloads: bool,
     ) -> Self {
@@ -552,7 +552,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
                 stack,
                 ctx,
                 variant_fallbacks,
-                cached_indices,
+                seeds,
                 load_payloads,
             },
             site: Site {
@@ -769,7 +769,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
         // `scan_and_enqueue` recomputes `has_specs` for every node that had one,
         // inert placeholders included.
         self.output = if self.frame.is_none() && self.site.ambient == LayerStackId::ROOT {
-            let Some(parent_index) = self.inputs.cached_indices.get(&parent).map(|e| &e.index) else {
+            let Some(parent_index) = self.inputs.seeds.parent else {
                 return Ok(false);
             };
             let seed = parent_index.graph();
@@ -834,7 +834,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
             self.inputs.stack,
             self.inputs.ctx,
             self.inputs.variant_fallbacks,
-            self.inputs.cached_indices,
+            self.inputs.seeds,
             ambient,
             self.inputs.load_payloads,
         );
@@ -3477,7 +3477,6 @@ impl<'a, 'f> Indexer<'a, 'f> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::index_store::PrimRevision;
     use super::super::prim_index::PrimIndex;
     use super::super::prim_index::tests::build_with_fallbacks;
     use super::super::{LayerGraph, VariantFallbackMap};
@@ -3505,7 +3504,7 @@ mod tests {
                 stack.read_view().shared(),
                 &ctx,
                 &VariantFallbackMap::new(),
-                &sdf::PathTable::new(),
+                Seeds::default(),
                 ambient,
                 true,
             )
@@ -4103,25 +4102,15 @@ mod tests {
         // Seed the child build with the parent's composed index, as the cache does.
         let root_index = PrimIndex::build_with_context(&Path::new("/Root").unwrap(), s.read_view().shared(), &ctx)
             .expect("root index build");
-        let mut cached = sdf::PathTable::new();
-        cached.insert(
-            Path::new("/Root").unwrap(),
-            PrimEntry {
-                index: root_index,
-                context: CompositionContext::default(),
-                errors: Diagnostics::default(),
-                property_errors: Diagnostics::default(),
-                resolved_targets: Default::default(),
-                instanceable: None,
-                revision: PrimRevision::placeholder(),
-                built: PrimRevision::placeholder(),
-            },
-        );
+        let seeds = Seeds {
+            own: None,
+            parent: Some(&root_index),
+        };
         let child = Indexer::new(
             s.read_view().shared(),
             &ctx,
             &VariantFallbackMap::new(),
-            &cached,
+            seeds,
             ambient,
             true,
         )

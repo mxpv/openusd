@@ -83,6 +83,22 @@ pub(crate) fn is_parallel() -> bool {
     threads() > 1
 }
 
+/// Runs `a` and `b` and returns both results: together on the thread pool
+/// under the `rayon` feature (`rayon::join`), else one after the other on
+/// the calling thread. The bounds are the pool's in either build.
+pub(crate) fn join<A, B, RA, RB>(a: A, b: B) -> (RA, RB)
+where
+    A: FnOnce() -> RA + Send,
+    B: FnOnce() -> RB + Send,
+    RA: Send,
+    RB: Send,
+{
+    #[cfg(feature = "rayon")]
+    return rayon::join(a, b);
+    #[cfg(not(feature = "rayon"))]
+    return (a(), b());
+}
+
 /// Takes what `value` holds, leaving it empty, and drops that on the thread
 /// pool when it has threads to share the work (C++ `WorkSwapDestroyAsync`),
 /// else here: freeing a large structure does not hold up the thread that is
@@ -95,4 +111,26 @@ pub fn drop_async<T: Default + Send + 'static>(value: &mut T) {
         return;
     }
     mem::drop(value);
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use crate::Result;
+
+    /// Runs `test` on a pool of `threads` threads under the `rayon` feature,
+    /// so the load passes read ahead whatever the host's thread count, and on
+    /// the calling thread without it.
+    pub(crate) fn on_threads<T: Send>(threads: usize, test: impl FnOnce() -> Result<T> + Send) -> Result<T> {
+        #[cfg(feature = "rayon")]
+        return rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(test);
+        #[cfg(not(feature = "rayon"))]
+        {
+            let _ = threads;
+            test()
+        }
+    }
 }

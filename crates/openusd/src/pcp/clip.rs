@@ -1827,7 +1827,11 @@ impl ClipCache {
         // never opens it. That decision is per schedule entry, so `per_clip`,
         // which is per asset, cannot carry it; the value reads, timed and
         // untimed, apply it through `excluded_activations`.
-        // TODO(rayon): each scheduled clip opens and reads independently.
+        // TODO(perf): each read derives every scheduled clip's identifier
+        // again (`clip_identifier`, which anchors the asset path through the
+        // resolver), most of a warm clipped read. C++ `Usd_Clip` keeps the
+        // layer it first opened; the resolved set could carry each clip's
+        // identifier the same way.
         let mut scheduled: Vec<usize> = set.active.iter().map(|&(_, index)| index).collect();
         scheduled.sort_unstable();
         scheduled.dedup();
