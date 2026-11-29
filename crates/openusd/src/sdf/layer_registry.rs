@@ -21,12 +21,14 @@
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+#[cfg(not(feature = "rayon"))]
+use std::marker::PhantomData;
 use std::panic::{self, AssertUnwindSafe};
 use std::rc::{Rc, Weak};
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::sdf::{self, expr};
+use crate::tf::par::*;
 use crate::usda::UsdaFileFormat;
 use crate::usdc::UsdcFileFormat;
 use crate::usdz::UsdzFileFormat;
@@ -216,9 +218,9 @@ pub struct LayerRegistry {
     /// registry. Weak: the handles own the store, and the registry starts a
     /// new one when it next holds a layer after the last handle has dropped.
     store: Rc<Cell<Weak<sdf::LayerStore>>>,
-    /// The layers a [`ReadAhead`] read that no load has taken yet, shared by
-    /// every clone of the registry.
-    ahead: Rc<RefCell<Ahead>>,
+    /// The layers a [`ReadAhead`] read that no load has taken yet, by
+    /// identifier, shared by every clone of the registry.
+    ahead: Rc<RefCell<HashMap<String, AheadLayer>>>,
 }
 
 /// Where a [`LayerRegistry`] lookup of an asset path ends.
@@ -735,12 +737,27 @@ impl LayerRegistry {
         self.read_layer(identifier, resolved).map(Some)
     }
 
+    /// The literal sublayers of a layer read ahead
+    /// ([`AheadLayer::sublayers`]), anchored at its location. Anchoring runs
+    /// the resolver, which may reach the registry, so it runs with the layers
+    /// read ahead released.
+    fn literal_sublayers(&self, sublayers: Option<(ar::ResolvedPath, Vec<String>)>) -> Vec<String> {
+        let Some((resolved, paths)) = sublayers else {
+            return Vec::new();
+        };
+        paths
+            .iter()
+            .filter(|sublayer| !expr::is_expression(sublayer))
+            .map(|sublayer| self.absolute_path(Some(&resolved), sublayer))
+            .collect()
+    }
+
     /// The layer at `identifier`, which resolved to `resolved`: the one read
     /// ahead for it, or else read from its asset.
     pub(crate) fn read_layer(&self, identifier: &str, resolved: ar::ResolvedPath) -> Result<sdf::Layer, LoadError> {
         // TODO(perf): one more stat of the file per layer read; the asset the
         // read opens could carry its modification time.
-        let ahead = self.ahead.borrow_mut().take(identifier);
+        let ahead = self.ahead.borrow_mut().remove(identifier);
         let prepared = if let Some(ahead) = ahead.filter(|ahead| ahead.resolved == resolved) {
             ahead.layer?
         } else {
@@ -1098,24 +1115,23 @@ impl LayerRegistry {
 
 /// The layers one load pass reads ahead in a registry, for the loads of the
 /// pass to take ([`LayerRegistry::read_layer`]). Dropped, it has the
-/// registry forget those no load took, so a later load reads its layer as
-/// its asset then stands. It is made before anything is read, so a read
-/// that unwinds leaves nothing behind.
+/// registry forget those no load took. It is made before anything is read,
+/// so a read that unwinds leaves nothing behind.
 ///
 /// TODO: the layers read ahead live in the registry, which every clone
-/// shares, for the duration of the pass that owns them. A pass could own
-/// them and hand them to its loads, and the registry's stack open could
-/// decode each wave of sublayers itself, leaving one walk of the sublayer
-/// rules (muting, expression sublayers) where there are two.
+/// shares, and the large ones a query leaves decoding in its
+/// [`LargeLayers`]. The query could own both, as one store by canonical
+/// identifier, and hand them to its loads: a stack open that reaches a large
+/// layer left decoding through an expression sublayer reads it again. The
+/// registry's stack open could decode each wave of sublayers itself,
+/// leaving one walk of the sublayer rules (muting, expression sublayers)
+/// where there are two.
 pub(crate) struct ReadAhead {
     /// The registry the layers are read into.
     registry: LayerRegistry,
     /// The identifiers this pass read layers for. A load pass can run inside
     /// another on the same registry, so a pass forgets only its own layers.
     read: Vec<String>,
-    /// The large layers among them the pass leaves decoding for a later pass
-    /// to take ([`defer`](Self::defer)).
-    deferred: HashSet<String>,
 }
 
 impl ReadAhead {
@@ -1124,21 +1140,28 @@ impl ReadAhead {
         Self {
             registry,
             read: Vec::new(),
-            deferred: HashSet::new(),
         }
     }
 
     /// Reads the layers `identifiers` name and the sublayers below them that
     /// the registry does not hold, when there are threads to decode them on
     /// ([`tf::par::is_parallel`]). Each asset is resolved and opened here,
-    /// on the calling thread, as a load opens it, and its bytes are decoded
-    /// on the thread pool. The sublayers the decoded layers name by a literal
-    /// path make the next wave.
+    /// on the calling thread and in the order given, as a load opens it, and
+    /// its bytes are decoded on the thread pool, twice as many at once as the
+    /// pool has threads, which bounds the bytes held. The sublayers the
+    /// decoded layers name by a literal path make the next wave.
     ///
-    /// It returns once every layer but the large text ones has decoded: a
-    /// large one decodes on, for this pass or a later one to take
-    /// ([`is_deferred`](Self::is_deferred)), and the sublayers it names are
-    /// read by the load that takes it.
+    /// With `large`, a large layer `identifiers` names, of a format that
+    /// decodes eagerly
+    /// ([`FileFormat::decodes_eagerly`](sdf::FileFormat::decodes_eagerly)),
+    /// decodes in the query's scope while the pass goes on, as many at once
+    /// as half the pool's threads, and its load waits for a later pass
+    /// ([`LargeReads::is_deferred`]); one past that waits, unread, for the
+    /// next scope. A layer asked for whose literal sublayers reach one of
+    /// those waits with it, and the layer read for it is kept for the next
+    /// scope. A large layer an earlier scope decoded
+    /// is taken here with the others, and one whose decode panicked is left
+    /// to its load. The rest decode before it returns.
     ///
     /// `presence` is how the caller holds a layer, and only a layer it
     /// reports [`Absent`](Presence::Absent) and the registry does not hold
@@ -1153,83 +1176,187 @@ impl ReadAhead {
         &mut self,
         identifiers: impl IntoIterator<Item = &'a str>,
         presence: &dyn Fn(&str) -> Presence,
+        mut large: Option<&mut LargeReads<'_, '_>>,
     ) {
         if !tf::par::is_parallel() {
             return;
         }
+        let threads = tf::par::threads();
         let registry = &self.registry;
         let formats = registry.formats.list();
+        // The identifiers asked for, and the canonical ones read.
         let mut seen = HashSet::new();
-        let mut wave: Vec<String> = identifiers.into_iter().map(str::to_owned).collect();
+        let mut canonical = HashSet::new();
+        // The canonical identifiers of the layers this read leaves decoding.
+        let mut spawned = HashSet::new();
+        let roots: Vec<String> = identifiers.into_iter().map(str::to_owned).collect();
+        // The canonical identifier each layer of `roots` was read under, and
+        // the literal sublayers of each layer read, by the identifier asked
+        // for.
+        let mut read_as: HashMap<String, String> = HashMap::new();
+        let mut sublayers_of: HashMap<String, Vec<String>> = HashMap::new();
+        let mut wave = roots.clone();
+        // Only a layer the caller asks for is left decoding: a sublayer is
+        // read by the stack open of the layer above it.
+        let mut asked = true;
         while !wave.is_empty() {
+            let mut next = Vec::new();
+            if let Some(large) = large.as_deref_mut().filter(|_| asked) {
+                for identifier in &wave {
+                    let Some(decoded) = large.take(identifier) else {
+                        continue;
+                    };
+                    // One whose decode panicked is read by its load.
+                    seen.insert(identifier.clone());
+                    let Some((taken, read)) = decoded else {
+                        continue;
+                    };
+                    // Recorded first, so a resolver that unwinds while the
+                    // sublayers are anchored leaves nothing behind.
+                    self.read.push(taken.clone());
+                    canonical.insert(taken.clone());
+                    read_as.insert(identifier.clone(), taken.clone());
+                    let sublayers = read.sublayers();
+                    registry.ahead.borrow_mut().insert(taken, read);
+                    let anchored = registry.literal_sublayers(sublayers);
+                    next.extend(anchored.iter().cloned());
+                    sublayers_of.insert(identifier.clone(), anchored);
+                }
+            }
             wave.retain(|identifier| {
-                let ahead = registry.ahead.borrow();
                 presence(identifier) == Presence::Absent
-                    && !ahead.ready.contains_key(identifier)
-                    && !ahead.decoding.contains(identifier)
+                    && !registry.ahead.borrow().contains_key(identifier)
+                    && !large.as_deref().is_some_and(|large| large.is_deferred(identifier))
                     && seen.insert(identifier.clone())
             });
-            // The layers of this wave the pass waits for.
-            let mut awaited = HashSet::new();
-            for identifier in wave.drain(..) {
-                let Some(source) = AheadSource::open(registry, &formats, &identifier) else {
-                    continue;
-                };
-                let large = source.bytes.len() >= LARGE_TEXT_LAYER && source.bytes.starts_with(b"#usda");
-                let decoded = {
-                    let mut ahead = registry.ahead.borrow_mut();
-                    ahead.decoding.insert(source.identifier.clone());
-                    if large {
-                        ahead.large.insert(source.identifier.clone());
-                    } else {
-                        awaited.insert(source.identifier.clone());
+            // TODO(rayon): a chunk's assets open on the calling thread while
+            // the pool waits, a chunk waits for its slowest decode before the
+            // next opens, and the next wave starts once this one has decoded.
+            // Each decode could start as its asset opens, and a layer's
+            // sublayers could join the work as its decode ends.
+            for chunk in wave.chunks(2 * threads) {
+                // The layers of this chunk the pass waits for, in the order
+                // given.
+                let mut awaited = Vec::new();
+                for identifier in chunk {
+                    // Past as many large layers decoding as half the pool's
+                    // threads, one waits, unread, for the next scope.
+                    let crowded = asked
+                        && large
+                            .as_deref()
+                            .is_some_and(|large| large.spawned >= threads.div_ceil(2));
+                    let source = match AheadSource::open(registry, &formats, identifier, crowded) {
+                        Opened::Source(source) => source,
+                        Opened::Crowded => {
+                            if let Some(large) = large.as_deref_mut() {
+                                large.decoding.insert(identifier.clone());
+                            }
+                            continue;
+                        }
+                        Opened::Unread => continue,
+                    };
+                    // Another spelling of a layer already read, which waits
+                    // with it while it decodes.
+                    if registry.ahead.borrow().contains_key(&source.identifier)
+                        || !canonical.insert(source.identifier.clone())
+                    {
+                        if let Some(large) = large.as_deref_mut()
+                            && spawned.contains(&source.identifier)
+                        {
+                            large.decoding.insert(identifier.clone());
+                        }
+                        continue;
                     }
-                    ahead.decoded.clone()
-                };
-                self.read.push(source.identifier.clone());
-                let task = move || {
-                    let identifier = source.identifier.clone();
-                    let read = panic::catch_unwind(AssertUnwindSafe(|| source.decode().1)).ok();
-                    // The registry may have dropped, with nothing left to
-                    // take the layer.
-                    let _ = decoded.send((identifier, read));
-                };
-                #[cfg(feature = "rayon")]
-                rayon::spawn(task);
-                #[cfg(not(feature = "rayon"))]
-                task();
-            }
-            while !awaited.is_empty() {
-                let mut ahead = registry.ahead.borrow_mut();
-                let Ok((identifier, read)) = ahead.collected.recv() else {
-                    ahead.decoding.clear();
-                    return;
-                };
-                if awaited.remove(&identifier)
-                    && let Some(Ok(prepared)) = read.as_ref().map(|read| &read.layer)
-                {
-                    wave.extend(
-                        LayerRegistry::sublayer_paths(prepared.data.as_ref())
-                            .iter()
-                            .filter(|sublayer| !expr::is_expression(sublayer))
-                            .map(|sublayer| registry.absolute_path(Some(&prepared.resolved), sublayer)),
-                    );
+                    match large.as_deref_mut() {
+                        Some(large) if asked && source.large => {
+                            spawned.insert(source.identifier.clone());
+                            large.spawn(identifier.clone(), source);
+                        }
+                        _ => {
+                            self.read.push(source.identifier.clone());
+                            if asked {
+                                read_as.insert(identifier.clone(), source.identifier.clone());
+                            }
+                            awaited.push((identifier.clone(), source));
+                        }
+                    }
                 }
-                ahead.keep(identifier, read);
+                // The decodes run on the pool, and a thread of the pool that
+                // waits for them decodes too.
+                let decoded: Vec<(String, Option<(String, AheadLayer)>)> = awaited
+                    .maybe_into_par_iter()
+                    .map(|(identifier, source)| (identifier, source.decode_caught()))
+                    .collect();
+                for (asked_as, read) in decoded {
+                    let Some((identifier, read)) = read else {
+                        continue;
+                    };
+                    // Read off before the layer joins the layers read ahead:
+                    // a backend's read may reach the registry.
+                    let sublayers = read.sublayers();
+                    registry.ahead.borrow_mut().insert(identifier, read);
+                    let anchored = registry.literal_sublayers(sublayers);
+                    next.extend(anchored.iter().cloned());
+                    sublayers_of.insert(asked_as, anchored);
+                }
             }
+            wave = next;
+            asked = false;
+        }
+        if let Some(large) = large {
+            self.postpone(large, &roots, &read_as, &sublayers_of);
         }
     }
 
-    /// Whether `identifier` names a large layer read ahead that no load has
-    /// taken: one a load pass with other layers to open leaves decoding.
-    pub(crate) fn is_deferred(&self, identifier: &str) -> bool {
-        self.registry.ahead.borrow().large.contains(identifier)
-    }
-
-    /// Leaves the large layers `identifiers` names decoding for a later pass
-    /// to take: dropped, the read-ahead keeps them.
-    pub(crate) fn defer(&mut self, identifiers: HashSet<String>) {
-        self.deferred = identifiers;
+    /// Leaves for the next scope each of `roots` whose literal sublayers,
+    /// `sublayers_of` by identifier, reach a layer left decoding, and each
+    /// whose sublayers reach one so left: its stack open would read that
+    /// layer again. The layer read for it (`read_as`) is kept for the next
+    /// scope, so a later round does not read it again.
+    ///
+    /// TODO(perf): the sublayers read under a root it postpones are
+    /// forgotten with the pass and read again in the next round, a large one
+    /// it reaches only as a sublayer among them. Keeping them needs the one
+    /// store by canonical identifier the [`ReadAhead`] TODO names, since a
+    /// root that opens now may share them.
+    fn postpone(
+        &self,
+        large: &mut LargeReads<'_, '_>,
+        roots: &[String],
+        read_as: &HashMap<String, String>,
+        sublayers_of: &HashMap<String, Vec<String>>,
+    ) {
+        let reaches_deferred = |large: &LargeReads<'_, '_>, root: &String| {
+            let mut stack: Vec<&String> = sublayers_of.get(root).into_iter().flatten().collect();
+            let mut visited = HashSet::new();
+            while let Some(layer) = stack.pop() {
+                if large.is_deferred(layer) {
+                    return true;
+                }
+                if visited.insert(layer) {
+                    stack.extend(sublayers_of.get(layer).into_iter().flatten());
+                }
+            }
+            false
+        };
+        loop {
+            let postponed: Vec<&String> = roots
+                .iter()
+                .filter(|root| !large.is_deferred(root) && reaches_deferred(large, root))
+                .collect();
+            if postponed.is_empty() {
+                return;
+            }
+            for root in postponed {
+                large.decoding.insert(root.clone());
+                let kept = read_as.get(root).and_then(|identifier| {
+                    Some((identifier.clone(), self.registry.ahead.borrow_mut().remove(identifier)?))
+                });
+                if let Some(kept) = kept {
+                    tf::lock(&large.layers.0).insert(root.clone(), Some(kept));
+                }
+            }
+        }
     }
 }
 
@@ -1237,77 +1364,107 @@ impl Drop for ReadAhead {
     fn drop(&mut self) {
         // The layers drop at the end, once the map is released, so a layer
         // whose drop reaches the registry finds the map free.
-        // One still decoding is waited for, so no layer it sends later is left
-        // without an owner.
         let _forgotten: Vec<AheadLayer> = {
             let mut ahead = self.registry.ahead.borrow_mut();
             self.read
                 .iter()
-                .filter(|identifier| !self.deferred.contains(*identifier))
-                .filter_map(|identifier| ahead.take(identifier))
+                .filter_map(|identifier| ahead.remove(identifier))
                 .collect()
         };
     }
 }
 
-/// The layers a registry reads ahead of the loads that take them.
-struct Ahead {
-    /// The layers decoded and not yet taken, by identifier.
-    ready: HashMap<String, AheadLayer>,
-    /// The identifiers of the layers still decoding on the thread pool.
+/// The layers one query's load passes leave for a later scope
+/// ([`LargeReads`]): the large ones it decodes while the passes go on, and
+/// those whose stack waits for one. Each is under the identifier asked for,
+/// with its canonical identifier, or `None` when its decode panicked.
+/// It outlives the scopes the decodes run in, so the passes after a scope
+/// closes take what decoded in it; those no pass takes drop with it.
+#[derive(Default)]
+pub(crate) struct LargeLayers(Mutex<HashMap<String, Option<(String, AheadLayer)>>>);
+
+/// The large layers decoding in one scope of the thread pool
+/// (`rayon::in_place_scope`), which a query's load passes leave for a later
+/// pass. Closing the scope waits for them, and the passes of the next take
+/// them from the [`LargeLayers`]. Without the `rayon` feature nothing is
+/// left decoding ([`ReadAhead::read`] reads ahead only on a pool).
+pub(crate) struct LargeReads<'a, 's> {
+    /// The scope the decodes run in.
+    #[cfg(feature = "rayon")]
+    scope: &'a rayon::Scope<'s>,
+    /// The lifetime the pool's scope is borrowed for.
+    #[cfg(not(feature = "rayon"))]
+    scope: PhantomData<&'a ()>,
+    /// Where each decode leaves its layer.
+    layers: &'s LargeLayers,
+    /// The identifiers asked for of the layers decoding in this scope, or
+    /// waiting for the next: unread, or naming one decoding as a sublayer.
     decoding: HashSet<String>,
-    /// The identifiers of the large layers among both, which a load pass
-    /// does not wait for while it has other layers to open
-    /// ([`ReadAhead::is_deferred`]).
-    large: HashSet<String>,
-    /// Where a decode sends its layer, or `None` when it panicked.
-    decoded: Sender<(String, Option<AheadLayer>)>,
-    /// Where the registry collects the layers decoded.
-    collected: Receiver<(String, Option<AheadLayer>)>,
+    /// How many decodes the scope runs.
+    spawned: usize,
 }
 
-impl Default for Ahead {
-    fn default() -> Self {
-        let (decoded, collected) = mpsc::channel();
+impl<'a, 's> LargeReads<'a, 's> {
+    /// The large layers decoding in `scope` into `layers`, none yet.
+    #[cfg(feature = "rayon")]
+    pub(crate) fn new(scope: &'a rayon::Scope<'s>, layers: &'s LargeLayers) -> Self {
         Self {
-            ready: HashMap::new(),
+            scope,
+            layers,
             decoding: HashSet::new(),
-            large: HashSet::new(),
-            decoded,
-            collected,
+            spawned: 0,
         }
+    }
+
+    /// The large layers decoding into `layers`, none yet.
+    #[cfg(not(feature = "rayon"))]
+    pub(crate) fn new(layers: &'s LargeLayers) -> Self {
+        Self {
+            scope: PhantomData,
+            layers,
+            decoding: HashSet::new(),
+            spawned: 0,
+        }
+    }
+
+    /// Whether the layer `identifier` names decodes in this scope: a load
+    /// pass leaves it for a pass of the next scope.
+    pub(crate) fn is_deferred(&self, identifier: &str) -> bool {
+        self.decoding.contains(identifier)
+    }
+
+    /// Whether any layer decodes in this scope.
+    pub(crate) fn is_waiting(&self) -> bool {
+        !self.decoding.is_empty()
+    }
+
+    /// Decodes `source`, asked for as `identifier`, in the scope, and here
+    /// without the `rayon` feature.
+    fn spawn(&mut self, identifier: String, source: AheadSource) {
+        self.decoding.insert(identifier.clone());
+        self.spawned += 1;
+        let layers = self.layers;
+        let decode = move || {
+            let decoded = source.decode_caught();
+            tf::lock(&layers.0).insert(identifier, decoded);
+        };
+        #[cfg(feature = "rayon")]
+        self.scope.spawn(move |_| decode());
+        #[cfg(not(feature = "rayon"))]
+        decode();
+    }
+
+    /// Takes what an earlier scope decoded for `identifier`: the layer with
+    /// its canonical identifier, or `None` when its decode panicked.
+    // Three states: nothing decoded, a decode that panicked, a layer.
+    #[allow(clippy::option_option)]
+    fn take(&self, identifier: &str) -> Option<Option<(String, AheadLayer)>> {
+        if self.is_deferred(identifier) {
+            return None;
+        }
+        tf::lock(&self.layers.0).remove(identifier)
     }
 }
-
-impl Ahead {
-    /// Moves a decoded layer to those ready to take. One whose decode
-    /// panicked is read by the load that asks for it.
-    fn keep(&mut self, identifier: String, read: Option<AheadLayer>) {
-        self.decoding.remove(&identifier);
-        if let Some(read) = read {
-            self.ready.insert(identifier, read);
-        }
-    }
-
-    /// Takes the layer read ahead for `identifier`, waiting for it while it
-    /// decodes, or `None` when none was read.
-    fn take(&mut self, identifier: &str) -> Option<AheadLayer> {
-        while self.decoding.contains(identifier) {
-            // The registry holds a sender, so the channel stays open.
-            let Ok((decoded, read)) = self.collected.recv() else {
-                self.decoding.clear();
-                break;
-            };
-            self.keep(decoded, read);
-        }
-        self.large.remove(identifier);
-        self.ready.remove(identifier)
-    }
-}
-
-/// The size in bytes from which a text layer is large: a load pass with
-/// other layers to open leaves one decoding and composes what it has.
-const LARGE_TEXT_LAYER: usize = 8 << 20;
 
 /// What a [`ReadAhead`] read of one layer, for the load that asks for the
 /// layer to take.
@@ -1316,6 +1473,19 @@ struct AheadLayer {
     resolved: ar::ResolvedPath,
     /// The layer, or why its bytes did not decode.
     layer: Result<PreparedLayer, sdf::FormatError>,
+}
+
+impl AheadLayer {
+    /// The sublayer paths the layer authors, with where it was found to
+    /// anchor them at ([`LayerRegistry::literal_sublayers`]), or `None` when
+    /// it did not decode.
+    fn sublayers(&self) -> Option<(ar::ResolvedPath, Vec<String>)> {
+        let prepared = self.layer.as_ref().ok()?;
+        Some((
+            prepared.resolved.clone(),
+            LayerRegistry::sublayer_paths(prepared.data.as_ref()),
+        ))
+    }
 }
 
 /// A layer a [`ReadAhead`] opened, ahead of decoding its bytes.
@@ -1330,35 +1500,71 @@ struct AheadSource {
     modified: sdf::layer::AssetTime,
     /// The asset's bytes.
     bytes: ar::AssetBuffer,
+    /// Whether the layer is large: a load pass with other layers to open
+    /// does not wait for it.
+    large: bool,
+}
+
+/// What [`AheadSource::open`] made of a layer.
+enum Opened {
+    /// The layer, opened to decode.
+    Source(AheadSource),
+    /// A layer that may be large, left unread while as many large layers
+    /// decode as may.
+    Crowded,
+    /// A layer not to read ahead.
+    Unread,
 }
 
 impl AheadSource {
-    /// Opens the layer at `identifier` in `registry` to read ahead, or
-    /// `None` for one the registry holds, that does not resolve or open, or
-    /// whose format reads more than its own bytes.
-    fn open(registry: &LayerRegistry, formats: &[Format], identifier: &str) -> Option<Self> {
+    /// Opens the layer at `identifier` in `registry` to read ahead. A layer
+    /// the registry holds, that does not resolve or open, or whose format
+    /// reads more than its own bytes is not read. When `crowded`, a layer
+    /// that may be large is not read either.
+    fn open(registry: &LayerRegistry, formats: &[Format], identifier: &str, crowded: bool) -> Opened {
         // TODO(perf): the load that takes the layer resolves its identifier
         // again; the entry could carry the resolution for it.
         let Ok(Located::Closed { identifier, resolved }) = registry.locate(identifier.to_owned()) else {
-            return None;
+            return Opened::Unread;
         };
         let resolver = registry.resolver();
-        let format = chosen_format(formats, resolver, resolved.as_str()).ok()?;
+        let Ok(format) = chosen_format(formats, resolver, resolved.as_str()) else {
+            return Opened::Unread;
+        };
         if format.is_some_and(|format| !format.reads_own_bytes()) {
-            return None;
+            return Opened::Unread;
         }
         let modified = sdf::layer::asset_time(resolver, &identifier, &resolved);
-        let bytes = resolver
-            .open_asset(&resolved)
-            .and_then(|asset| asset.into_buffer())
-            .ok()?;
-        Some(Self {
+        let Ok(asset) = resolver.open_asset(&resolved) else {
+            return Opened::Unread;
+        };
+        // TODO(perf): a layer whose format its bytes tell is taken to decode
+        // eagerly here; its content prefix would tell a crate apart.
+        if crowded
+            && format.is_none_or(|format| format.decodes_eagerly())
+            && asset.size().is_ok_and(|size| size >= LARGE_LAYER as u64)
+        {
+            return Opened::Crowded;
+        }
+        let Ok(bytes) = asset.into_buffer() else {
+            return Opened::Unread;
+        };
+        let large =
+            bytes.len() >= LARGE_LAYER && content_format(format, &bytes).is_some_and(|format| format.decodes_eagerly());
+        Opened::Source(Self {
             identifier,
             resolved,
             format,
             modified,
             bytes,
+            large,
         })
+    }
+
+    /// [`decode`](Self::decode), or `None` when the decode panics: the load
+    /// that asks for the layer reads it.
+    fn decode_caught(self) -> Option<(String, AheadLayer)> {
+        panic::catch_unwind(AssertUnwindSafe(|| self.decode())).ok()
     }
 
     /// Decodes the bytes, on whichever thread runs it, into the layer read
@@ -1377,6 +1583,24 @@ impl AheadSource {
         };
         (self.identifier, ahead)
     }
+}
+
+/// The size in bytes from which a layer of a format that decodes eagerly is
+/// large: a load pass with other layers to open leaves one decoding and
+/// composes what it has.
+const LARGE_LAYER: usize = 8 << 20;
+
+/// `format`, or for `None`, the built-in format `bytes` are in, as
+/// [`decode`] chooses it.
+fn content_format(format: Option<Format>, bytes: &[u8]) -> Option<Format> {
+    format.or_else(|| content_match(BUILTIN_FORMATS, bytes))
+}
+
+/// The first of `formats` whose
+/// [`matches_content`](sdf::FileFormat::matches_content) claims what `bytes`
+/// begin with.
+fn content_match(formats: &[Format], bytes: &[u8]) -> Option<Format> {
+    formats.iter().copied().find(|format| format.matches_content(bytes))
 }
 
 /// The first of `formats` claiming `ext` (without the leading dot,
@@ -1435,11 +1659,7 @@ pub(crate) fn read_bytes_in(
     bytes: ar::AssetBuffer,
     source_name: &str,
 ) -> Result<(sdf::LayerData, Format), sdf::FormatError> {
-    let format = formats
-        .iter()
-        .copied()
-        .find(|format| format.matches_content(&bytes))
-        .ok_or_else(|| sdf::FormatError::Unrecognized(source_name.into()))?;
+    let format = content_match(formats, &bytes).ok_or_else(|| sdf::FormatError::Unrecognized(source_name.into()))?;
     Ok((format.read_bytes(bytes, source_name)?, format))
 }
 

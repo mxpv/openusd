@@ -178,6 +178,15 @@ pub trait FileFormat: Sync {
         false
     }
 
+    /// Whether decoding a layer of this format reads all of its bytes, as
+    /// parsing text does, so the time it takes grows with the layer's size.
+    /// A load with other layers to open does not wait for a large one. A
+    /// format that reads on demand, as the crate format reads its values,
+    /// leaves this `false`, the default.
+    fn decodes_eagerly(&self) -> bool {
+        false
+    }
+
     /// Decode a layer's data from `bytes`, already read out of `source_name`.
     ///
     /// `source_name` is where the bytes came from, for diagnostics that quote a

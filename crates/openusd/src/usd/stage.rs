@@ -5392,10 +5392,13 @@ pub(crate) mod tests {
     use std::fs;
     use std::panic::{self, AssertUnwindSafe};
     use std::path::Path as FsPath;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use super::*;
+    use crate::tf::par::*;
     use crate::usd;
+    use crate::usda;
     use crate::usdz;
 
     /// Assembles a [`Stage`] from hand-built layers, which the builder's
@@ -11698,12 +11701,37 @@ def \"B\" (references = @lib.usda@</P>) {}
 
     /// A text layer of `megabytes` at `path`, holding the prim `/Big` with
     /// one child, and one comment line that makes its size.
-    fn large_layer(path: &FsPath, megabytes: usize) -> Result<()> {
-        let mut text = String::from("#usda 1.0\ndef \"Big\" {\n    def \"Child\" {}\n}\n# ");
+    fn large_layer(path: &FsPath, megabytes: usize, sublayers: &[&str]) -> Result<()> {
+        let mut text = String::from("#usda 1.0\n");
+        if !sublayers.is_empty() {
+            let paths: Vec<String> = sublayers.iter().map(|sublayer| format!("@{sublayer}@")).collect();
+            text.push_str(&format!("(\n    subLayers = [{}]\n)\n", paths.join(", ")));
+        }
+        text.push_str("def \"Big\" {\n    def \"Child\" {}\n}\n# ");
         text.push_str(&"x".repeat(megabytes << 20));
         text.push('\n');
         fs::write(path, text)?;
         Ok(())
+    }
+
+    /// The paths a default traversal of `stage` visits, in order.
+    fn traversed(stage: &Stage) -> Result<Vec<String>> {
+        let mut visited = Vec::new();
+        stage.traverse(PrimPredicate::DEFAULT, |path| visited.push(path.to_string()))?;
+        Ok(visited)
+    }
+
+    /// Runs `test` on a pool of two threads under the `rayon` feature, so the
+    /// load passes read ahead whatever the host's thread count.
+    fn on_pool(test: impl FnOnce() -> Result<()> + Send) -> Result<()> {
+        #[cfg(feature = "rayon")]
+        return rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap()
+            .install(test);
+        #[cfg(not(feature = "rayon"))]
+        test()
     }
 
     /// A reference to a large text layer composes like any other when the
@@ -11711,38 +11739,271 @@ def \"B\" (references = @lib.usda@</P>) {}
     /// that leaves the large one decoding opens it in a later pass.
     #[test]
     fn large_layer_beside_others() -> Result<()> {
+        on_pool(|| {
+            let dir = tempfile::tempdir()?;
+            large_layer(&dir.path().join("big.usda"), 9, &[])?;
+            fs::write(
+                dir.path().join("small.usda"),
+                "#usda 1.0\ndef \"Small\" {\n    def \"Child\" {}\n}\n",
+            )?;
+            fs::write(
+                dir.path().join("root.usda"),
+                "#usda 1.0\ndef \"A\" (references = @big.usda@</Big>) {}\ndef \"B\" (references = @small.usda@</Small>) {}\n",
+            )?;
+            let stage = Stage::open(&dir.path().join("root.usda").to_string_lossy())?;
+            assert_eq!(traversed(&stage)?, ["/A", "/A/Child", "/B", "/B/Child"]);
+            Ok(())
+        })
+    }
+
+    /// A large text layer that is all a query's loads have to open is opened
+    /// once its decode ends.
+    #[test]
+    fn large_layer_alone() -> Result<()> {
+        on_pool(|| {
+            let dir = tempfile::tempdir()?;
+            large_layer(&dir.path().join("big.usda"), 9, &[])?;
+            fs::write(
+                dir.path().join("root.usda"),
+                "#usda 1.0\ndef \"A\" (references = @big.usda@</Big>) {}\ndef \"C\" (references = @big.usda@</Big>) {}\n",
+            )?;
+            let stage = Stage::open(&dir.path().join("root.usda").to_string_lossy())?;
+            assert_eq!(traversed(&stage)?, ["/A", "/A/Child", "/C", "/C/Child"]);
+            Ok(())
+        })
+    }
+
+    /// A large layer whose decode in the query's scope panics is read by its
+    /// load, on the calling thread, and composes: the query does not decode
+    /// it in the scope again.
+    #[cfg(feature = "rayon")]
+    #[test]
+    fn large_layer_decode_panics() -> Result<()> {
+        /// Text read as `.usda`, whose decode panics on a thread of the
+        /// pool.
+        struct PoolPanic;
+
+        impl sdf::FileFormat for PoolPanic {
+            fn format_id(&self) -> tf::Token {
+                "poolPanic".into()
+            }
+
+            fn extensions(&self) -> &[&str] {
+                &["poolpanic"]
+            }
+
+            fn reads_own_bytes(&self) -> bool {
+                true
+            }
+
+            fn decodes_eagerly(&self) -> bool {
+                true
+            }
+
+            fn read_bytes(
+                &self,
+                bytes: ar::AssetBuffer,
+                source_name: &str,
+            ) -> Result<sdf::LayerData, sdf::FormatError> {
+                assert!(rayon::current_thread_index().is_none(), "decoded on the pool");
+                usda::UsdaFileFormat.read_bytes(bytes, source_name)
+            }
+
+            fn write(
+                &self,
+                data: &dyn sdf::AbstractData,
+                sink: &mut dyn sdf::WriteSeek,
+            ) -> Result<(), sdf::FormatError> {
+                usda::UsdaFileFormat.write(data, sink)
+            }
+        }
+
+        static POOL_PANIC: PoolPanic = PoolPanic;
+        // The test thread is outside the global pool, so the load's read runs
+        // on it and only the decode in the scope runs on the pool. A pool of
+        // one thread defers nothing.
+        if !tf::par::is_parallel() {
+            return Ok(());
+        }
         let dir = tempfile::tempdir()?;
-        large_layer(&dir.path().join("big.usda"), 9)?;
-        fs::write(
-            dir.path().join("small.usda"),
-            "#usda 1.0\ndef \"Small\" {\n    def \"Child\" {}\n}\n",
-        )?;
+        large_layer(&dir.path().join("big.poolpanic"), 9, &[])?;
         fs::write(
             dir.path().join("root.usda"),
-            "#usda 1.0\ndef \"A\" (references = @big.usda@</Big>) {}\ndef \"B\" (references = @small.usda@</Small>) {}\n",
+            "#usda 1.0\ndef \"A\" (references = @big.poolpanic@</Big>) {}\n",
         )?;
-        let stage = Stage::open(&dir.path().join("root.usda").to_string_lossy())?;
-        let mut visited = Vec::new();
-        stage.traverse(PrimPredicate::DEFAULT, |path| visited.push(path.to_string()))?;
-        assert_eq!(visited, ["/A", "/A/Child", "/B", "/B/Child"]);
+        let stage = Stage::builder()
+            .format(&POOL_PANIC)
+            .open(&dir.path().join("root.usda").to_string_lossy())?;
+        assert_eq!(traversed(&stage)?, ["/A", "/A/Child"]);
         Ok(())
     }
 
-    /// A large text layer that is all a load pass has to open is opened by
-    /// that pass.
+    /// Text read as `.usda` from a `.counted` file, decoding eagerly, which
+    /// records the source of every decode in [`COUNTED_DECODES`].
+    struct Counted;
+
+    /// The one [`Counted`] format the tests give their stages.
+    static COUNTED: Counted = Counted;
+
+    /// The sources [`Counted`] has decoded, in every test.
+    static COUNTED_DECODES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    impl sdf::FileFormat for Counted {
+        fn format_id(&self) -> tf::Token {
+            "counted".into()
+        }
+
+        fn extensions(&self) -> &[&str] {
+            &["counted"]
+        }
+
+        fn reads_own_bytes(&self) -> bool {
+            true
+        }
+
+        fn decodes_eagerly(&self) -> bool {
+            true
+        }
+
+        fn read_bytes(&self, bytes: ar::AssetBuffer, source_name: &str) -> Result<sdf::LayerData, sdf::FormatError> {
+            tf::lock(&COUNTED_DECODES).push(source_name.to_owned());
+            usda::UsdaFileFormat.read_bytes(bytes, source_name)
+        }
+
+        fn write(&self, data: &dyn sdf::AbstractData, sink: &mut dyn sdf::WriteSeek) -> Result<(), sdf::FormatError> {
+            usda::UsdaFileFormat.write(data, sink)
+        }
+    }
+
+    /// How many times [`Counted`] has decoded the file `name` in `dir`.
+    fn decodes(dir: &FsPath, name: &str) -> usize {
+        let dir = dir
+            .file_name()
+            .map(|dir| dir.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        tf::lock(&COUNTED_DECODES)
+            .iter()
+            .filter(|source| source.contains(&dir) && ar::split_file_name(source).1 == name)
+            .count()
+    }
+
+    /// A stage over `root.usda` in `dir`, reading [`Counted`] layers.
+    fn counted_stage(dir: &FsPath, root: &str) -> Result<Stage> {
+        fs::write(dir.join("root.usda"), root)?;
+        Stage::builder()
+            .format(&COUNTED)
+            .open(&dir.join("root.usda").to_string_lossy())
+    }
+
+    /// A large layer a query references, and names as the sublayer of another
+    /// layer it references, decodes once: the stack that names it opens once
+    /// its decode has ended.
     #[test]
-    fn large_layer_alone() -> Result<()> {
+    fn large_sublayer_decodes_once() -> Result<()> {
+        on_pool(|| {
+            let dir = tempfile::tempdir()?;
+            large_layer(&dir.path().join("big.counted"), 9, &[])?;
+            fs::write(
+                dir.path().join("small.usda"),
+                "#usda 1.0\n(\n    subLayers = [@big.counted@]\n)\ndef \"Small\" {}\n",
+            )?;
+            let stage = counted_stage(
+                dir.path(),
+                "#usda 1.0\ndef \"A\" (references = @big.counted@</Big>) {}\ndef \"B\" (references = @small.usda@</Small>) {}\n",
+            )?;
+            assert_eq!(traversed(&stage)?, ["/A", "/A/Child", "/B"]);
+            assert_eq!(decodes(dir.path(), "big.counted"), 1);
+            Ok(())
+        })
+    }
+
+    /// Two layers a query references that share a sublayer naming a large
+    /// layer it references both wait for that layer's decode, which runs
+    /// once.
+    #[test]
+    fn large_sublayer_shared() -> Result<()> {
+        on_pool(|| {
+            let dir = tempfile::tempdir()?;
+            large_layer(&dir.path().join("big.counted"), 9, &[])?;
+            fs::write(
+                dir.path().join("mid.usda"),
+                "#usda 1.0\n(\n    subLayers = [@big.counted@]\n)\n",
+            )?;
+            for name in ["one", "two"] {
+                fs::write(
+                    dir.path().join(format!("{name}.usda")),
+                    format!("#usda 1.0\n(\n    subLayers = [@mid.usda@]\n)\ndef \"{name}\" {{}}\n"),
+                )?;
+            }
+            let stage = counted_stage(
+                dir.path(),
+                "#usda 1.0\ndef \"A\" (references = @big.counted@</Big>) {}\n\
+                 def \"B\" (references = @one.usda@</one>) {}\n\
+                 def \"C\" (references = @two.usda@</two>) {}\n",
+            )?;
+            assert_eq!(traversed(&stage)?, ["/A", "/A/Child", "/B", "/C"]);
+            assert_eq!(decodes(dir.path(), "big.counted"), 1);
+            Ok(())
+        })
+    }
+
+    /// Large layers a query references, two of them naming the third as a
+    /// sublayer, all compose, each decoded once: a layer whose stack waits
+    /// for another keeps its decode for the round that opens it.
+    #[test]
+    fn large_layers_chained() -> Result<()> {
+        on_pool(|| {
+            let dir = tempfile::tempdir()?;
+            large_layer(&dir.path().join("a.counted"), 9, &["c.counted"])?;
+            large_layer(&dir.path().join("b.counted"), 9, &["c.counted"])?;
+            large_layer(&dir.path().join("c.counted"), 9, &[])?;
+            let stage = counted_stage(
+                dir.path(),
+                "#usda 1.0\ndef \"A\" (references = @a.counted@</Big>) {}\n\
+                 def \"B\" (references = @b.counted@</Big>) {}\n\
+                 def \"C\" (references = @c.counted@</Big>) {}\n",
+            )?;
+            assert_eq!(
+                traversed(&stage)?,
+                ["/A", "/A/Child", "/B", "/B/Child", "/C", "/C/Child"]
+            );
+            for name in ["a.counted", "b.counted", "c.counted"] {
+                assert_eq!(decodes(dir.path(), name), 1, "{name}");
+            }
+            Ok(())
+        })
+    }
+
+    /// Stages opened on the pool's own threads, each loading its layers
+    /// through the read-ahead, all compose: the thread waiting for a
+    /// read-ahead's decodes runs them itself when no other thread is free.
+    #[test]
+    fn pool_thread_reads() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        large_layer(&dir.path().join("big.usda"), 9)?;
-        fs::write(
-            dir.path().join("root.usda"),
-            "#usda 1.0\ndef \"A\" (references = @big.usda@</Big>) {}\ndef \"C\" (references = @big.usda@</Big>) {}\n",
-        )?;
-        let stage = Stage::open(&dir.path().join("root.usda").to_string_lossy())?;
-        let mut visited = Vec::new();
-        stage.traverse(PrimPredicate::DEFAULT, |path| visited.push(path.to_string()))?;
-        assert_eq!(visited, ["/A", "/A/Child", "/C", "/C/Child"]);
-        Ok(())
+        let mut root = String::from("#usda 1.0\n");
+        for name in ["a", "b", "c", "d"] {
+            fs::write(
+                dir.path().join(format!("{name}.usda")),
+                format!("#usda 1.0\ndef \"{name}\" {{\n    def \"Child\" {{}}\n}}\n"),
+            )?;
+            root.push_str(&format!("def \"{name}\" (references = @{name}.usda@</{name}>) {{}}\n"));
+        }
+        let root_path = dir.path().join("root.usda");
+        fs::write(&root_path, root)?;
+        let root_path = root_path.to_string_lossy().into_owned();
+        let composed = |_: usize| -> Result<usize> {
+            let stage = Stage::open(&root_path)?;
+            let mut prims = 0;
+            stage.traverse(PrimPredicate::DEFAULT, |_| prims += 1)?;
+            Ok(prims)
+        };
+        on_pool(|| {
+            let counts: Vec<usize> = (0..8).maybe_into_par_iter().map(composed).collect::<Result<_>>()?;
+            // Each stage visits the four prims and the child each reference
+            // brings.
+            assert!(counts.iter().all(|&prims| prims == 8), "{counts:?}");
+            Ok(())
+        })
     }
 
     /// A resolver that commits on every open of an asset that cannot be read
