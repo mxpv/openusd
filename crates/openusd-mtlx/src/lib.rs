@@ -46,7 +46,11 @@
 //! `valuerange`.
 //!
 //! A node's `info:id` is the name of its nodedef: one the document declares
-//! or includes, or one of MaterialX 1.39's libraries, which the crate embeds.
+//! or includes, or one of MaterialX 1.39's libraries, which the crate embeds,
+//! for the node's `target`. An output of a type a `<typedef>` gives the
+//! `shader` semantic is a shader output, named for the typedef's `context`
+//! where that is `surface`, `displacement`, `volume` or `light`, and
+//! otherwise for the type.
 //! A document's `xi:include`s are read with it, each found from the document
 //! that includes it. A `fileprefix` is folded into each `filename` value;
 //! asset paths stay as authored, so they anchor at the `.mtlx` that authors

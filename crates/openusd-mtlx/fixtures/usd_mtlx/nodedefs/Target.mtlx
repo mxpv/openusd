@@ -1,0 +1,7 @@
+<?xml version="1.0"?>
+<materialx version="1.39">
+  <nodedef name="ND_s_glsl" node="mysrf" version="2.0" target="genglsl"><input name="g" type="float" value="0" /><output name="out" type="surfaceshader" /></nodedef>
+  <nodedef name="ND_s_osl" node="mysrf" version="2.0" target="genosl"><input name="g" type="float" value="0" /><output name="out" type="surfaceshader" /></nodedef>
+  <mysrf name="s" type="surfaceshader" version="2" target="genosl"><input name="g" type="float" value="1" /></mysrf>
+  <surfacematerial name="m" type="material"><input name="surfaceshader" type="surfaceshader" nodename="s" /></surfacematerial>
+</materialx>

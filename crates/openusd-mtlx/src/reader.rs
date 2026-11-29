@@ -5,7 +5,8 @@
 //! creates them, and authored once at the end, so each attribute is declared
 //! with its type, value, metadata and connection together.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ptr;
 use std::str::FromStr;
 
 use openusd::{gf, sdf, tf, vt};
@@ -18,15 +19,19 @@ mod looks;
 /// Where the layer roots everything (C++ `usdMtlx`'s internal path).
 const ROOT: &str = "/MaterialX";
 
-/// The shader types a material reads, each with the output a shader of the
-/// type has and the material output that one drives (C++ `_AddShaderOutput`
-/// and the end of `_Context::AddShaderNode`).
+/// The shader types, each with the output a shader of the type has and the
+/// material output that one drives, in the order C++ tries them for an
+/// output (`_AddShaderOutput` and the end of `_Context::AddShaderNode`).
 const SHADER_TYPES: &[(&str, &str, &str)] = &[
     ("surfaceshader", "surface", "mtlx:surface"),
-    ("volumeshader", "volume", "mtlx:volume"),
     ("displacementshader", "displacement", "mtlx:displacement"),
+    ("volumeshader", "volume", "mtlx:volume"),
     ("lightshader", "light", "light"),
 ];
+
+/// The types of the shader nodes a material reads, in the order C++ reads
+/// them (`_TranslateShaderNodes`).
+const MATERIAL_SHADERS: [&str; 4] = ["surfaceshader", "volumeshader", "displacementshader", "lightshader"];
 
 /// The layer `doc` translates into.
 pub(crate) fn translate(doc: &Document) -> Result<sdf::Data, ReadError> {
@@ -321,7 +326,7 @@ impl<'d> Context<'d> {
                 self.warn(format!("{}.{}: no node {node_name}", material.name, input.name));
             }
         }
-        for &(shader_type, ..) in SHADER_TYPES {
+        for shader_type in MATERIAL_SHADERS {
             let mut seen: Vec<&str> = Vec::new();
             for input in &material.inputs {
                 // TODO: read a shader node that sits inside a node graph
@@ -383,14 +388,18 @@ impl<'d> Context<'d> {
         if !self.claim(&implementation, &node.name) {
             return Ok(());
         }
+        // Each shader output, with the material output it drives.
+        let outputs: BTreeSet<(&str, &str)> = def
+            .outputs
+            .iter()
+            .filter_map(|(_, ty)| self.shader_output(ty, Some(def)))
+            .collect();
         if !self.index.contains_key(&implementation) {
             self.prim(&implementation, "Shader").doc.clone_from(&node.doc);
             self.token(&implementation, "info:id")
                 .uniform_value(vt::Value::token(def.name.clone()));
-            for (_, ty) in &def.outputs {
-                if let Some(output) = shader_output(ty) {
-                    self.token(&implementation, &output_name(output));
-                }
+            for (output, _) in &outputs {
+                self.token(&implementation, &output_name(output));
             }
         }
         let shader = mat.append_child(&name)?;
@@ -437,15 +446,9 @@ impl<'d> Context<'d> {
             self.attr(mat, &format!("primvars:{}", make_name(token)), "string")
                 .value = Some(vt::Value::String(value.clone()));
         }
-        // TODO: connect an output whose type a `<typedef>` gives a shader
-        // semantic to a material output of its name (the end of C++
-        // `_Context::AddShaderNode`); typedefs are not read.
-        // The shader's output of a shader type drives the material's.
-        for &(shader_type, output, terminal) in SHADER_TYPES {
-            if def.outputs.iter().any(|(_, ty)| ty == shader_type) {
-                self.token(mat, &format!("outputs:{terminal}")).connect =
-                    Some(shader.append_property(output_name(output))?);
-            }
+        for (output, terminal) in outputs {
+            self.token(mat, &format!("outputs:{terminal}")).connect =
+                Some(shader.append_property(output_name(output))?);
         }
         Ok(())
     }
@@ -529,7 +532,7 @@ impl<'d> Context<'d> {
                 Some(upstream) => self.source(&path, graph, upstream, output.output.as_deref(), &output.name)?,
                 None => None,
             };
-            let attr = self.output(&path, &output.name, &output.type_name);
+            let attr = self.output(&path, &output.name, &output.type_name, None);
             attr.connect = source;
             attr.doc.clone_from(&output.doc);
         }
@@ -571,21 +574,49 @@ impl<'d> Context<'d> {
                 self.attr(&path, &input_name(&input.name), &input.type_name).connect = source;
             }
         }
-        for (output, ty) in def.iter().flat_map(|d| &d.outputs) {
-            self.output(&path, output, ty);
+        if let Some(def) = def {
+            for (output, ty) in &def.outputs {
+                self.output(&path, output, ty, Some(def));
+            }
         }
         Ok(())
     }
 
     /// The output the MaterialX element at `path` calls `name`, declared
     /// with the type `mtype` unless it already is: a `token` for a shader
-    /// type (C++ `_NodeGraphBuilder::_AddOutput`).
-    fn output(&mut self, path: &sdf::Path, name: &str, mtype: &str) -> &mut Attr {
+    /// type (C++ `_NodeGraphBuilder::_AddOutput`). The output is one of
+    /// `def`, or of the document's own for `None`.
+    fn output(&mut self, path: &sdf::Path, name: &str, mtype: &str, def: Option<&NodeDef>) -> &mut Attr {
         let name = output_name(name);
-        match shader_output(mtype) {
-            Some(_) => self.token(path, &name),
-            None => self.attr(path, &name, mtype),
+        if self.shader_output(mtype, def).is_some() {
+            self.token(path, &name)
+        } else {
+            self.attr(path, &name, mtype)
         }
+    }
+
+    /// The name of the output a shader has for an output of the MaterialX
+    /// type `mtype`, and the name of the material output that one drives
+    /// (C++ `_AddShaderOutput`), `None` where the type is not a shader
+    /// type. The output is one of `def`, or of the document's own for
+    /// `None`.
+    ///
+    /// A shader type is one of [`SHADER_TYPES`], or a type a `<typedef>`
+    /// gives the `shader` semantic in the document declaring the output, as
+    /// C++ looks it up. That is the document read for its own outputs and
+    /// nodedefs; a standard nodedef's is the standard library, whose shader
+    /// types are those of [`SHADER_TYPES`]. The output is named for what it
+    /// shades: `surface`, `displacement`, `volume` or `light`, the
+    /// typedef's `context` or the type's own, and otherwise for the type
+    /// itself, as is the material output it drives.
+    fn shader_output<'a>(&self, mtype: &'a str, def: Option<&NodeDef>) -> Option<(&'a str, &'a str)> {
+        let declared_here = def.is_none_or(|def| self.local.by_name(&def.name).is_some_and(|d| ptr::eq(d, def)));
+        let context = declared_here.then(|| self.doc.shader_context(mtype)).flatten();
+        SHADER_TYPES
+            .iter()
+            .find(|&&(shader_type, output, _)| context == Some(output) || mtype == shader_type)
+            .map(|&(_, output, terminal)| (output, terminal))
+            .or_else(|| context.filter(|context| !context.is_empty()).map(|_| (mtype, mtype)))
     }
 
     /// Declares `input` on the prim at `path`, with the value it authors,
@@ -892,15 +923,6 @@ impl Attr {
         self.uniform = true;
         self.value = Some(value);
     }
-}
-
-/// The name of the output a shader of the MaterialX type `mtype` has, for a
-/// shader type (C++ `_AddShaderOutput`).
-fn shader_output(mtype: &str) -> Option<&'static str> {
-    SHADER_TYPES
-        .iter()
-        .find(|(shader_type, ..)| *shader_type == mtype)
-        .map(|&(_, output, _)| output)
 }
 
 /// The property name of the input a MaterialX element calls `name`.

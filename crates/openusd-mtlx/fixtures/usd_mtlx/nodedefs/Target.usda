@@ -1,0 +1,33 @@
+#usda 1.0
+
+def "MaterialX"
+{
+    def "Materials"
+    {
+        def Material "m" (
+            prepend apiSchemas = ["MaterialXConfigAPI"]
+        )
+        {
+            string config:mtlx:version = "1.39"
+            float inputs:g = 1
+            token outputs:mtlx:surface.connect = </MaterialX/Materials/m/s.outputs:surface>
+
+            def Shader "s" (
+                prepend references = </MaterialX/Shaders/s>
+            )
+            {
+                float inputs:g.connect = </MaterialX/Materials/m.inputs:g>
+            }
+        }
+    }
+
+    def "Shaders"
+    {
+        def Shader "s"
+        {
+            uniform token info:id = "ND_s_osl"
+            token outputs:surface
+        }
+    }
+}
+

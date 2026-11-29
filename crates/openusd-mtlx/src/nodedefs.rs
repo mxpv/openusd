@@ -52,6 +52,9 @@ pub(crate) struct NodeDef {
     pub version: Option<String>,
     /// `isdefaultversion="true"`.
     pub default_version: bool,
+    /// The targets it is for, set apart by commas or spaces, all of them
+    /// where it names none.
+    pub target: Option<String>,
     /// The nodedef it inherits ports from.
     pub inherit: Option<String>,
     /// `(name, type)`, the inherited ones first once a [`Library`] resolves
@@ -105,6 +108,7 @@ impl NodeDef {
             node: el.attribute("node").unwrap_or_default().to_owned(),
             version: el.attribute("version").map(str::to_owned),
             default_version: el.attribute("isdefaultversion") == Some("true"),
+            target: el.attribute("target").filter(|t| !t.is_empty()).map(str::to_owned),
             inherit: el.attribute("inherit").map(str::to_owned),
             inputs: ports("input"),
             outputs,
@@ -239,15 +243,17 @@ impl Library {
 
     /// The nodedef `node` instantiates among these (C++ `usdMtlx`'s
     /// `_FindMatchingNodeDef` over one document), with `inputs` only one
-    /// whose inputs take every input the node authors. A versioned node
+    /// whose inputs take every input the node authors. The nodedef shares a
+    /// target with the node, where both name one. A versioned node
     /// takes the first nodedef of its version. An unversioned one, or one
     /// whose version is none C++ reads, takes the first marked its
     /// category's default version, or else the last not marked so.
     fn matching(&self, node: &Node, inputs: bool) -> Option<&NodeDef> {
         let mut found = None;
-        // TODO: match the `target` of the node against the nodedef's too
-        // (MaterialX `targetStringsMatch`); neither is read.
-        let candidates = self.instantiated_by(node).filter(|d| !inputs || d.takes_inputs(node));
+        let candidates = self
+            .instantiated_by(node)
+            .filter(|d| targets_match(node.target.as_deref(), d.target.as_deref()))
+            .filter(|d| !inputs || d.takes_inputs(node));
         let version = node.version.as_deref().and_then(parse_version);
         for def in candidates {
             match version {
@@ -284,6 +290,18 @@ pub(crate) fn find<'d>(local: &'d Library, node: &Node) -> Option<Match<'d>> {
                 .or_else(|| standard.matching(node, false))
                 .map(Match::Closest)
         })
+}
+
+/// Whether two comma- or space-separated lists of targets share one, or
+/// either names none (MaterialX `targetStringsMatch`).
+fn targets_match(a: Option<&str>, b: Option<&str>) -> bool {
+    fn targets(text: &str) -> impl Iterator<Item = &str> {
+        text.split([',', ' ']).filter(|target| !target.is_empty())
+    }
+    let (Some(a), Some(b)) = (a, b) else {
+        return true;
+    };
+    targets(a).any(|target| targets(b).any(|other| other == target))
 }
 
 /// `text` as the version C++ reads it as (`SdrVersion`): `major` or
@@ -424,5 +442,15 @@ mod tests {
         ] {
             assert!(lib.by_name(name).is_some(), "{name}");
         }
+    }
+
+    /// Two lists of targets match where they share one, or either is empty.
+    #[test]
+    fn targets_matched() {
+        assert!(targets_match(None, Some("genosl")));
+        assert!(targets_match(Some("genglsl, genosl"), Some("genosl")));
+        assert!(targets_match(Some("genglsl genosl"), Some("genmdl,genosl")));
+        assert!(!targets_match(Some("genglsl"), Some("genosl")));
+        assert!(!targets_match(Some(","), Some("genosl")));
     }
 }

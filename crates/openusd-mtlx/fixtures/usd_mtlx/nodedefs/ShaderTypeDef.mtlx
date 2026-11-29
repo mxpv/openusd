@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<materialx version="1.39">
+  <typedef name="aovshader" semantic="shader" context="aov" />
+  <typedef name="mysurface" semantic="shader" context="surface" />
+  <nodedef name="ND_aov" node="aovnode"><input name="g" type="float" value="0" /><output name="out" type="aovshader" /></nodedef>
+  <nodedef name="ND_ms" node="msnode"><input name="g" type="float" value="0" /><output name="out" type="mysurface" /></nodedef>
+  <nodegraph name="ng">
+    <aovnode name="a" type="aovshader"><input name="g" type="float" value="1" /></aovnode>
+    <msnode name="b" type="mysurface"><input name="g" type="float" value="1" /></msnode>
+    <output name="aout" type="aovshader" nodename="a" />
+    <output name="bout" type="mysurface" nodename="b" />
+    <output name="f" type="float" value="1" />
+  </nodegraph>
+  <nodedef name="ND_srf2" node="srf2"><input name="c" type="float" value="0" /><output name="out" type="surfaceshader" /></nodedef>
+  <srf2 name="s" type="surfaceshader"><input name="c" type="float" nodegraph="ng" output="f" /></srf2>
+  <surfacematerial name="m" type="material"><input name="surfaceshader" type="surfaceshader" nodename="s" /></surfacematerial>
+  <msnode name="t" type="mysurface"><input name="g" type="float" value="2" /></msnode>
+  <surfacematerial name="m2" type="material"><input name="surfaceshader" type="mysurface" nodename="t" /></surfacematerial>
+</materialx>

@@ -33,16 +33,28 @@ pub(crate) struct Document {
     pub outputs: Vec<Output>,
     /// The `<nodedef>`s the document declares.
     pub node_defs: Vec<NodeDef>,
+    /// The `<typedef>`s the document declares.
+    pub type_defs: Vec<TypeDef>,
     /// The `<variantset>`s.
     pub variant_sets: Vec<VariantSet>,
     /// The `<collection>`s.
     pub collections: Vec<Collection>,
     /// The `<look>`s.
     pub looks: Vec<Look>,
-    /// What the read left out: one entry per kind of element the translation
-    /// has no counterpart for (`<propertyset>`, …), and one per element skipped, for
-    /// the layer's warnings.
+    /// What the read left out: one entry per kind of element the
+    /// translation has no counterpart for (`<propertyset>`, …), and one per
+    /// element skipped, for the layer's warnings.
     pub skipped: Vec<String>,
+}
+
+/// A `<typedef>`: a type a document declares.
+#[derive(Debug)]
+pub(crate) struct TypeDef {
+    pub name: String,
+    /// What its values are (`shader`, `color`).
+    pub semantic: Option<String>,
+    /// For a shader type, what it shades (`surface`, `volume`).
+    pub context: Option<String>,
 }
 
 /// A `<nodegraph>`.
@@ -70,6 +82,9 @@ pub(crate) struct Node {
     pub version: Option<String>,
     /// The `nodedef` it names, when it names one.
     pub node_def: Option<String>,
+    /// The targets it is written for, set apart by commas or spaces: the
+    /// nodedef it instantiates shares one where both name any.
+    pub target: Option<String>,
     /// The node it inherits from, for a material node.
     pub inherit: Option<String>,
     pub color_space: Option<String>,
@@ -193,6 +208,18 @@ impl Document {
         self.graphs.iter().find(|g| g.name == name)
     }
 
+    /// The `context` of the type called `name`, where a `<typedef>` of the
+    /// document gives it the `shader` semantic (MaterialX
+    /// `Document::getTypeDef`): what a shader of the type shades, empty
+    /// where the typedef does not say.
+    pub fn shader_context(&self, name: &str) -> Option<&str> {
+        self.type_defs
+            .iter()
+            .find(|def| def.name == name)
+            .filter(|def| def.semantic.as_deref() == Some("shader"))
+            .map(|def| def.context.as_deref().unwrap_or_default())
+    }
+
     /// Rewrites each `filename` value the document's nodes and node graphs
     /// author as `anchor` gives it, its `fileprefix` folded in first, for a
     /// document about to be imported by one that sits elsewhere: the layer
@@ -247,6 +274,8 @@ impl Document {
             .extend(library.outputs.into_iter().filter(|o| free(&o.name)));
         self.node_defs
             .extend(library.node_defs.into_iter().filter(|d| free(&d.name)));
+        self.type_defs
+            .extend(library.type_defs.into_iter().filter(|t| free(&t.name)));
         for mut set in library.variant_sets {
             if free(&set.name) {
                 set.file_prefix = set.file_prefix.or_else(|| library.file_prefix.clone());
@@ -483,6 +512,11 @@ pub(crate) fn parse(text: &str, source_name: &str, include: &mut Include<'_>) ->
         match el.tag_name().name() {
             "nodegraph" => doc.graphs.push(graph(el, name, &mut skipped)),
             "nodedef" => doc.node_defs.push(NodeDef::from_element(el, name, &mut skipped)),
+            "typedef" => doc.type_defs.push(TypeDef {
+                name,
+                semantic: attr(el, "semantic"),
+                context: attr(el, "context"),
+            }),
             "output" => doc.outputs.push(output(el, name)),
             "variantset" => doc.variant_sets.push(variant_set(el, name, &mut skipped)),
             "collection" => doc.collections.push(collection(el, name)),
@@ -672,6 +706,7 @@ fn node(el: roxmltree::Node<'_, '_>, name: String, graph: Option<&str>, notes: &
         type_name: el.attribute("type").unwrap_or_default().to_owned(),
         version: filled(el, "version"),
         node_def: attr(el, "nodedef"),
+        target: filled(el, "target"),
         inherit: filled(el, "inherit"),
         color_space: attr(el, "colorspace"),
         file_prefix: attr(el, "fileprefix"),

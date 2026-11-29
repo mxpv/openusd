@@ -35,7 +35,11 @@ translates the document and evaluates nothing.
   internal reference.
 - Nodedefs from MaterialX 1.39's libraries (`stdlib`, `pbrlib`, `nprlib`,
   `cmlib`, `lights` and `bxdf`), embedded under `libraries/` (Apache-2.0,
-  see `libraries/LICENSE`), and from those the document declares.
+  see `libraries/LICENSE`), and from those the document declares, for the
+  node's `target`.
+- `<typedef>`s of the `shader` semantic: an output of such a type is a
+  shader output, named for its `context` where that is `surface`,
+  `displacement`, `volume` or `light`, and otherwise for the type.
 - `xi:include`, each included document found from the one including it.
 - Values of every MaterialX type USD has a value type for; a type it has
   none for (`BSDF`) is a `token` with the type as its `renderType`.
@@ -64,7 +68,6 @@ Whatever the translation leaves out is listed in the layer's
 - An `xi:include` in a document inside a package.
 - The `namespace` of an included document: its elements keep their plain
   names.
-- The `target` of a node or nodedef, and `<typedef>`s.
 - A reload that is not forced does not notice a change in an included
   document; only the document that was opened is checked.
 - A document in an encoding other than UTF-8.

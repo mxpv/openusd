@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+<materialx version="1.39">
+  <typedef name="BSDF" semantic="shader" context="bsdf" />
+  <nodegraph name="ng">
+    <oren_nayar_diffuse_bsdf name="d" type="BSDF" />
+    <output name="b" type="BSDF" nodename="d" />
+  </nodegraph>
+  <surface name="s" type="surfaceshader"><input name="bsdf" type="BSDF" nodegraph="ng" output="b" /></surface>
+  <surfacematerial name="m" type="material"><input name="surfaceshader" type="surfaceshader" nodename="s" /></surfacematerial>
+</materialx>

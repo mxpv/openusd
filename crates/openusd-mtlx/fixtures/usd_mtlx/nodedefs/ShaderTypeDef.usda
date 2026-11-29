@@ -1,0 +1,70 @@
+#usda 1.0
+
+def "MaterialX"
+{
+    def "Materials"
+    {
+        def Material "m" (
+            prepend apiSchemas = ["MaterialXConfigAPI"]
+        )
+        {
+            string config:mtlx:version = "1.39"
+            float inputs:c
+            token outputs:mtlx:surface.connect = </MaterialX/Materials/m/s.outputs:surface>
+
+            def Shader "s" (
+                prepend references = </MaterialX/Shaders/s>
+            )
+            {
+                float inputs:c.connect = </MaterialX/Materials/m/ng.outputs:f>
+            }
+
+            def "ng" (
+                prepend references = </MaterialX/NodeGraphs/ng>
+            )
+            {
+            }
+        }
+
+        def Material "m2" (
+            prepend apiSchemas = ["MaterialXConfigAPI"]
+        )
+        {
+            string config:mtlx:version = "1.39"
+        }
+    }
+
+    def "Shaders"
+    {
+        def Shader "s"
+        {
+            uniform token info:id = "ND_srf2"
+            token outputs:surface
+        }
+    }
+
+    def "NodeGraphs"
+    {
+        def NodeGraph "ng"
+        {
+            token outputs:aout.connect = </MaterialX/NodeGraphs/ng/a.outputs:out>
+            token outputs:bout.connect = </MaterialX/NodeGraphs/ng/b.outputs:out>
+            float outputs:f
+
+            def Shader "a"
+            {
+                uniform token info:id = "ND_aov"
+                float inputs:g = 1
+                token outputs:out
+            }
+
+            def Shader "b"
+            {
+                uniform token info:id = "ND_ms"
+                float inputs:g = 1
+                token outputs:out
+            }
+        }
+    }
+}
+

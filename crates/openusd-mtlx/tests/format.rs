@@ -295,7 +295,7 @@ fn cpp_baselines() -> Result {
         "collection:c_setgeom:includes: /X/Y/b//* is not a USD path, and is left out",
     ];
     // Each document, with the version it declares and its warnings.
-    let cases: [(&str, &str, &[&str]); 8] = [
+    let cases: [(&str, &str, &[&str]); 11] = [
         ("GraphlessNodes", "1.38", &[]),
         ("usd_preview_surface_gold", "1.38", &[]),
         ("Looks", "1.38", &looks),
@@ -308,6 +308,9 @@ fn cpp_baselines() -> Result {
             &["l: the look's own variant assignment la selects no variant, as in usdMtlx"],
         ),
         ("looks/EmptySelection", "1.39", &[]),
+        ("nodedefs/Target", "1.39", &[]),
+        ("nodedefs/ShaderTypeDef", "1.39", &[]),
+        ("nodedefs/StandardType", "1.39", &[]),
     ];
     for (name, version, noted) in cases {
         let path = fixtures.join(name).with_extension("mtlx");
