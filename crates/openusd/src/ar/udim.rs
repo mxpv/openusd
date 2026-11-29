@@ -168,7 +168,7 @@ mod tests {
     use super::*;
 
     use crate::sdf::layer_registry::tests::dispatcher;
-    use crate::usdz;
+    use crate::sdf::usdz;
 
     /// A resolver under which every asset path resolves to itself and opens
     use crate::ar::tests::*;

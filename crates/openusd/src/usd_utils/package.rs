@@ -12,7 +12,7 @@ use super::discover::{Content, Discover, Discovery, Placement, Root, Source, Use
 use super::walk::{AssetKinds, Visit, apply_edits, visit_asset_paths};
 use crate::sdf::{self, AbstractData};
 use crate::usd::Stage;
-use crate::{Error, Result, ar, pcp, tf, usdz};
+use crate::{Error, Result, ar, pcp, sdf::usdz, tf};
 
 /// Writes `root` and everything it depends on into a new USDZ package at
 /// `usdz_file_path`, as C++ `UsdUtilsCreateNewUsdzPackage` does. Returns the
@@ -568,10 +568,10 @@ mod tests {
 
     use crate::ar::Resolver;
     use crate::sdf::layer_registry::tests::{BUNDLE, PLANTED, bundle};
+    use crate::sdf::usdz::ArchiveWriter;
     use crate::usd::stage::tests::attribute_value;
     use crate::usd_utils::all_dependencies;
     use crate::usd_utils::discover::tests::{open, write};
-    use crate::usdz::ArchiveWriter;
 
     /// The archive's entry names in order, and the text of its `.usda` entries.
     fn entries(path: &Path) -> (Vec<String>, HashMap<String, String>) {

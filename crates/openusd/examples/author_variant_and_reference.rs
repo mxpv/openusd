@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use openusd::gf;
+use openusd::sdf::usda::TextWriter;
 use openusd::sdf::{self, ChildrenKey, FieldKey, LayerOffset, ListOp, Reference, SpecType, Specifier};
-use openusd::usda::TextWriter;
 use openusd::vt::{self, Value};
 
 fn main() -> openusd::Result<()> {

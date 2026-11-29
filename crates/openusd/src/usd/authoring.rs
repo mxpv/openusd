@@ -1367,7 +1367,7 @@ pub(super) fn edit_existing_spec<'a, S>(
 /// through [`sdf::Layer::edit`].
 // TODO: the reserved fields belong in a per-spec-type field definition, the
 // counterpart of C++ `SdfSchema::SpecDefinition`, which would also own the
-// required-field knowledge `usda::parser::KNOWN_PROPS` keeps. Until then a
+// required-field knowledge `sdf::usda::parser::KNOWN_PROPS` keeps. Until then a
 // prim's `typeName`, `active`, `hidden`, `kind` and `instanceable` have
 // dedicated setters but stay reachable here, since gating them needs the
 // matching clear operations first.

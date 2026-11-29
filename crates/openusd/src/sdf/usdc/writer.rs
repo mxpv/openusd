@@ -1,7 +1,7 @@
 //! Binary crate file writer.
 //!
-//! Inverse of [`CrateFile`](crate::usdc::CrateFile): walks an [`AbstractData`]
-//! layer, interns tokens/strings/paths/fields/fieldsets, and emits the six
+//! Inverse of [`CrateFile`](super::CrateFile): walks an [`AbstractData`] layer,
+//! interns tokens/strings/paths/fields/fieldsets, and emits the six
 //! structural sections (`TOKENS`, `STRINGS`, `FIELDS`, `FIELDSETS`, `PATHS`,
 //! `SPECS`) followed by the table of contents, then rewrites the bootstrap
 //! header at offset 0 with the final TOC offset.

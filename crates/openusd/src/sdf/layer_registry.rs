@@ -27,10 +27,10 @@ use std::panic::{self, AssertUnwindSafe};
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, LazyLock, Mutex};
 
+use crate::sdf::usda::UsdaFileFormat;
+use crate::sdf::usdc::UsdcFileFormat;
+use crate::sdf::usdz::UsdzFileFormat;
 use crate::sdf::{self, expr};
-use crate::usda::UsdaFileFormat;
-use crate::usdc::UsdcFileFormat;
-use crate::usdz::UsdzFileFormat;
 use crate::{ar, tf, vt};
 
 static USDA: UsdaFileFormat = UsdaFileFormat;
@@ -1709,9 +1709,9 @@ pub(crate) mod tests {
     use super::*;
     use crate::Result;
     use crate::sdf::FileFormatCaps;
+    use crate::sdf::usdz::UsdzResolver;
+    use crate::sdf::usdz::tests::package;
     use crate::tf;
-    use crate::usdz::UsdzResolver;
-    use crate::usdz::tests::package;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::SystemTime;
     use std::{fs, io, str};

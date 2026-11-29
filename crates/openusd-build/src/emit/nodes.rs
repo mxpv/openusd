@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use openusd::{tf, usda};
+use openusd::{sdf::usda, tf};
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::quote;
 

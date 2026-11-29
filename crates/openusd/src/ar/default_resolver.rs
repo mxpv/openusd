@@ -587,7 +587,7 @@ mod tests {
     use super::*;
 
     use crate::sdf::layer_registry::tests::dispatcher;
-    use crate::usdz;
+    use crate::sdf::usdz;
     #[cfg(all(unix, not(target_os = "macos")))]
     use std::ffi::OsStr;
     #[cfg(all(unix, not(target_os = "macos")))]

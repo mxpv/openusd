@@ -26,7 +26,8 @@ pub use writer::ArchiveWriter;
 use std::io::{self, Cursor};
 use std::str;
 
-use crate::{ar, sdf, tf, usda, usdc};
+use crate::sdf::{self, usda, usdc};
+use crate::{ar, tf};
 
 /// How deep packages may nest, each as the first entry of the one around it,
 /// before the root layer they lead to is refused with

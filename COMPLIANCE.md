@@ -173,11 +173,11 @@ that broader spec behavior can be considered fully covered.
 | Feature | Spec | Status | Version | Notes |
 |---|---|---|---|---|
 | USDA (text) reading | `16.2` | :white_check_mark: | `0.1.4` | Recursive descent parser with logos tokenizer |
-| USDA (text) writing | `16.2` | :white_check_mark: | `0.4.0` | `usda::TextWriter`; writes C++ `testSdfParsing` baselines back byte for byte |
+| USDA (text) writing | `16.2` | :white_check_mark: | `0.4.0` | `sdf::usda::TextWriter`; writes C++ `testSdfParsing` baselines back byte for byte |
 | USDC (binary) reading | `16.3` | :white_check_mark: | `0.1.1` | Crate format with LZ4/integer compression |
-| USDC (binary) writing | `16.3` | :white_check_mark: | `0.4.0` | `usdc::CrateWriter` |
+| USDC (binary) writing | `16.3` | :white_check_mark: | `0.4.0` | `sdf::usdc::CrateWriter` |
 | USDZ (package) reading | `16.4` | :white_check_mark: | `0.2.0` | ZIP-based package reader; a nested `.usdz` entry reads as its default layer |
-| USDZ (package) writing | `16.4` | :white_check_mark: | `0.4.0` | `usdz::ArchiveWriter`; entries are stored uncompressed, aligned to 64 bytes |
+| USDZ (package) writing | `16.4` | :white_check_mark: | `0.4.0` | `sdf::usdz::ArchiveWriter`; entries are stored uncompressed, aligned to 64 bytes |
 | Format auto-detection (`.usd`) | `16.1` | :white_check_mark: | `0.2.0` | Magic byte detection |
 
 ## Beyond Core Spec

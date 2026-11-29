@@ -5,9 +5,9 @@
 
 use std::io::Cursor;
 
+use openusd::sdf::usdc::{CrateData, CrateWriter};
+use openusd::sdf::usdz::{Archive, ArchiveWriter};
 use openusd::sdf::{self, AbstractData};
-use openusd::usdc::{CrateData, CrateWriter};
-use openusd::usdz::{Archive, ArchiveWriter};
 use openusd::vt;
 use zip::ZipArchive;
 

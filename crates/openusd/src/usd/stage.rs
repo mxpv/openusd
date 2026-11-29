@@ -5396,10 +5396,10 @@ pub(crate) mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use super::*;
+    use crate::sdf::usda;
+    use crate::sdf::usdz;
     use crate::tf::par::*;
     use crate::usd;
-    use crate::usda;
-    use crate::usdz;
 
     /// Assembles a [`Stage`] from hand-built layers, which the builder's
     /// registry takes, so a test can build a multi-layer stage (references,

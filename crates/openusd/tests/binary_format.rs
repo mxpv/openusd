@@ -19,11 +19,11 @@
 use std::fs;
 
 use openusd::gf::f16;
+use openusd::sdf::usda;
+use openusd::sdf::usdc::CrateData;
 use openusd::sdf::{self, AbstractData, LayerOffset, Payload, Permission, Specifier, Variability};
 use openusd::tf;
 use openusd::ts;
-use openusd::usda;
-use openusd::usdc::CrateData;
 use openusd::vt::Value;
 
 const VENDOR: &str = concat!(

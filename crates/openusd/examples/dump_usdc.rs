@@ -10,7 +10,7 @@
 use std::{env, fs};
 
 use openusd::Result;
-use openusd::usdc::{CrateFile, Version};
+use openusd::sdf::usdc::{CrateFile, Version};
 
 fn main() -> Result<()> {
     let args = env::args().collect::<Vec<_>>();

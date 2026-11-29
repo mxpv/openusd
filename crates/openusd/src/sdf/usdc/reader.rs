@@ -6,7 +6,7 @@ use crate::gf::f16;
 use bytemuck::{AnyBitPattern, NoUninit, Pod, bytes_of, cast_slice_mut, pod_read_unaligned};
 use num_traits::{AsPrimitive, Float, PrimInt};
 
-use crate::usdc::coding;
+use super::coding;
 use crate::vt::{self, Value};
 use crate::{ar, gf, sdf, tf, ts};
 
@@ -1929,7 +1929,7 @@ fn decompress_lz4(input: &[u8], output: &mut [u8]) -> Result<usize, ReadError> {
 mod tests {
     use super::*;
     use crate::Result;
-    use crate::usdc;
+    use crate::sdf::usdc;
     use std::fs;
     use std::io;
     use std::ops::Range;

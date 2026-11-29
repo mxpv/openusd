@@ -8,9 +8,9 @@ use std::rc::Rc;
 
 use openusd::Result;
 use openusd::sdf;
+use openusd::sdf::usdc;
 use openusd::ts;
 use openusd::usd::{self, ResolveInfoSource, Stage, StageAuthoringError, TimeCode};
-use openusd::usdc;
 use openusd::vt::Value;
 
 /// Writes each `(name, text)` layer into `dir` and opens the first as a stage.

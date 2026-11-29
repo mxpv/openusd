@@ -7,7 +7,7 @@
 use std::fs;
 
 use openusd::sdf;
-use openusd::usda::{self, TextWriter};
+use openusd::sdf::usda::{self, TextWriter};
 
 #[test]
 fn cpp_baselines_reexport() {

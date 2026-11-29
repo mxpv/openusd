@@ -1,15 +1,16 @@
 //! The crate-root error type.
 //!
 //! Every module reports failures with its own error type (e.g.
-//! [`usda::ParseError`], [`pcp::QueryError`], [`sdf::AuthoringError`]); this
-//! module folds them into the one [`enum@Error`] end users consume, so `?`
+//! [`sdf::usda::ParseError`], [`pcp::QueryError`], [`sdf::AuthoringError`]);
+//! this module folds them into the one [`enum@Error`] end users consume, so `?`
 //! converges in application code and composed-stage queries have a single
 //! error type spanning the module boundaries a query crosses.
 
 use std::convert::Infallible;
 use std::{error, io, mem, result};
 
-use crate::{ar, pcp, sdf, ts, usd, usd_utils, usda, usdc, usdz, vt};
+use crate::sdf::{self, usda, usdc, usdz};
+use crate::{ar, pcp, ts, usd, usd_utils, vt};
 
 /// Largest module error nested directly in [`enum@Error`]; anything bigger is
 /// boxed so the enum stays within the size the assertion below pins. The

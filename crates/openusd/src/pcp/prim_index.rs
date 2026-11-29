@@ -2232,8 +2232,7 @@ def \"B\" { custom double y = 2 }
     // --- CompositionDiagnostic reporting ---
 
     fn parse_usda(text: &str) -> Box<dyn sdf::AbstractData> {
-        let data = crate::usda::parser::Parser::new(text).parse().expect("parse usda");
-        Box::new(sdf::Data::from_specs(data))
+        Box::new(sdf::usda::parse(text).expect("parse usda"))
     }
 
     /// The spec runs partition the spec stack: every node gets one, each holds

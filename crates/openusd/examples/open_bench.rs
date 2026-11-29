@@ -78,8 +78,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 use std::{env, fs};
 
+use openusd::sdf::{self, usdz};
 use openusd::usd::{EditTarget, InitialLoadSet, LoadPolicy, PrimPredicate, Stage, TimeCode};
-use openusd::{Error, Result, ar, pcp, sdf, usdz, vt};
+use openusd::{Error, Result, ar, pcp, vt};
 
 fn main() -> Result<()> {
     let Some(args) = Args::parse() else {

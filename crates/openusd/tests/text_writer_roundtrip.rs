@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use openusd::usda::{self, TextWriter};
+use openusd::sdf::usda::{self, TextWriter};
 use openusd::{sdf, vt};
 
 const ASSETS: &str = concat!(

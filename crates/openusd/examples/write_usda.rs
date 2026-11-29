@@ -2,8 +2,8 @@
 //!
 //! Usage: `cargo run -p openusd --example write_usda -- out.usda`
 
+use openusd::sdf::usda::TextWriter;
 use openusd::sdf::{self, ChildrenKey, FieldKey, SpecType, Specifier};
-use openusd::usda::TextWriter;
 use openusd::vt::Value;
 
 fn main() -> openusd::Result<()> {

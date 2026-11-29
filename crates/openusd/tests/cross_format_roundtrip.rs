@@ -6,8 +6,9 @@ use std::io::Cursor;
 use std::path::Path;
 
 use openusd::sdf::AbstractData;
-use openusd::usdc::{CrateData, CrateWriter};
-use openusd::{usda, vt};
+use openusd::sdf::usda;
+use openusd::sdf::usdc::{CrateData, CrateWriter};
+use openusd::vt;
 
 fn snapshot(data: &dyn AbstractData) -> serde_json::Value {
     let mut out: BTreeMap<String, BTreeMap<String, vt::Value>> = BTreeMap::new();

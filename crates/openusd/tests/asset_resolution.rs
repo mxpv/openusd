@@ -15,8 +15,8 @@ use std::time::SystemTime;
 
 use openusd::pcp;
 use openusd::sdf;
+use openusd::sdf::usdz::ArchiveWriter;
 use openusd::usd::{self, Stage};
-use openusd::usdz::ArchiveWriter;
 use openusd::{ar, gf, usd_utils, vt};
 
 /// Writes `source` as `scene.usda` under `dir` and opens it against the

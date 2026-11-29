@@ -48,8 +48,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use crate::sdf::{self, usda};
 use crate::vt::Value;
-use crate::{ar, sdf, tf, usda};
+use crate::{ar, tf};
 
 use super::commit::{
     CommitRecord, Committed, Footprint, Notification, PendingCommit, Prepared, Subscriber, TxnContext,
@@ -1878,9 +1879,7 @@ pub(crate) mod tests {
     use std::thread;
     use std::time::Duration;
 
-    use crate::sdf;
-    use crate::usda;
-    use crate::usdz;
+    use crate::sdf::{self, usda, usdc, usdz};
 
     /// A layer opened by any spelling of its path keeps the canonical
     /// identifier, so it stays one identity and `save` finds the file it loaded
@@ -2834,7 +2833,7 @@ pub(crate) mod tests {
         assert!(std::fs::metadata(&usdz_path)?.len() > 0);
 
         // The usdz should contain an entry we can read back.
-        let archive = crate::usdz::Archive::open(&usdz_path)?;
+        let archive = usdz::Archive::open(&usdz_path)?;
         let name = archive.root_entry()?.expect("usdz has a layer");
         assert!(name.ends_with(".usdc"));
         Ok(())
@@ -2861,9 +2860,9 @@ pub(crate) mod tests {
         // Writer chose binary for `.usd` — first bytes must be the USDC magic.
         let bytes = std::fs::read(&path)?;
         assert!(
-            bytes.starts_with(crate::usdc::MAGIC),
+            bytes.starts_with(usdc::MAGIC),
             "writer should emit binary for .usd, got magic {:?}",
-            &bytes[..crate::usdc::MAGIC.len().min(bytes.len())],
+            &bytes[..usdc::MAGIC.len().min(bytes.len())],
         );
 
         // The registry's content-sniff must accept it as binary.

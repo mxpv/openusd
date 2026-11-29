@@ -3484,8 +3484,7 @@ mod tests {
     use super::*;
 
     fn stack(text: &str) -> LayerGraph {
-        let data = crate::usda::parser::Parser::new(text).parse().expect("parse usda");
-        let layer = sdf::Layer::new("root.usd", Box::new(sdf::Data::from_specs(data)));
+        let layer = sdf::Layer::new("root.usd", Box::new(sdf::usda::parse(text).expect("parse usda")));
         LayerGraph::from_layers(vec![layer], 0, sdf::LayerRegistry::default())
     }
 
@@ -3528,10 +3527,7 @@ mod tests {
     fn session_stack(layers: &[(&str, &str)], session: usize) -> LayerGraph {
         let layers = layers
             .iter()
-            .map(|(id, text)| {
-                let data = crate::usda::parser::Parser::new(text).parse().expect("parse usda");
-                sdf::Layer::new(*id, Box::new(sdf::Data::from_specs(data)))
-            })
+            .map(|(id, text)| sdf::Layer::new(*id, Box::new(sdf::usda::parse(text).expect("parse usda"))))
             .collect();
         LayerGraph::from_layers(layers, session, sdf::LayerRegistry::default())
     }

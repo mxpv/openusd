@@ -5258,8 +5258,7 @@ mod tests {
     /// Parses in-memory USDA text into a layer with the given identifier, so a
     /// test can build a multi-layer stack whose `subLayers` resolve by name.
     fn parse_named_layer(identifier: &str, text: &str) -> sdf::Layer {
-        let data = crate::usda::parser::Parser::new(text).parse().expect("parse usda");
-        sdf::Layer::new(identifier, Box::new(sdf::Data::from_specs(data)))
+        sdf::Layer::new(identifier, Box::new(sdf::usda::parse(text).expect("parse usda")))
     }
 
     /// Builds a one-layer graph + cache from in-memory USDA text, for
@@ -6190,8 +6189,7 @@ def "A" (
     }
 }
 "#;
-        let data = crate::usda::parser::Parser::new(text).parse().expect("parse usda");
-        let layer = sdf::Layer::new("root.usda", Box::new(sdf::Data::from_specs(data)));
+        let layer = sdf::Layer::new("root.usda", Box::new(sdf::usda::parse(text).expect("parse usda")));
         let mut graph = LayerGraph::from_layers(vec![layer], 0, sdf::LayerRegistry::default());
         let mut cache = fresh_cache();
 
@@ -6264,8 +6262,7 @@ def "A" (
     custom string marker = "ok"
 }
 "#;
-        let data = crate::usda::parser::Parser::new(text).parse().expect("parse usda");
-        let layer = sdf::Layer::new("root.usda", Box::new(sdf::Data::from_specs(data)));
+        let layer = sdf::Layer::new("root.usda", Box::new(sdf::usda::parse(text).expect("parse usda")));
         let graph = LayerGraph::from_layers(vec![layer], 0, sdf::LayerRegistry::default());
         let mut cache = fresh_cache();
 

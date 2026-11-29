@@ -2756,7 +2756,7 @@ pub(crate) mod tests {
     fn parse_explicit_from_usda() {
         use crate::sdf::AbstractData;
 
-        let parsed = crate::usda::parser::Parser::new(
+        let parsed = sdf::usda::parser::Parser::new(
             r#"#usda 1.0
 def Xform "Geo" (
     clips = {

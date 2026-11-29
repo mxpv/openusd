@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 use std::io::Cursor;
 use std::path::Path;
 
+use openusd::sdf::usda;
+use openusd::sdf::usdc::{CrateData, CrateFile, CrateWriter};
 use openusd::sdf::{self, AbstractData, ChildrenKey, Data, FieldKey, SpecType, Specifier, path};
-use openusd::usda;
-use openusd::usdc::{CrateData, CrateFile, CrateWriter};
 use openusd::vt::{self, Value};
 
 fn snapshot(data: &dyn AbstractData) -> serde_json::Value {

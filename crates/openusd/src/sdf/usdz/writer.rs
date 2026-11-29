@@ -6,10 +6,11 @@
 //! padding in the local file header's "extra field".
 //!
 //! The writer is intentionally bytes-in, bytes-out: callers serialize their
-//! layers (e.g. via [`crate::usdc::CrateWriter`] or [`crate::usda::TextWriter`])
-//! and hand the resulting bytes to [`ArchiveWriter::add_layer`]. Packaging a
-//! layer with its dependencies (the C++ `UsdUtilsCreateNewUsdzPackage`
-//! equivalent) is [`crate::usd_utils::create_usdz_package`].
+//! layers (e.g. via [`CrateWriter`](crate::sdf::usdc::CrateWriter) or
+//! [`TextWriter`](crate::sdf::usda::TextWriter)) and hand the resulting bytes
+//! to [`ArchiveWriter::add_layer`]. Packaging a layer with its dependencies
+//! (the C++ `UsdUtilsCreateNewUsdzPackage` equivalent) is
+//! [`crate::usd_utils::create_usdz_package`].
 
 use std::fs;
 use std::io::{self, Seek, Write};
@@ -26,7 +27,7 @@ const USDZ_ALIGNMENT: u16 = 64;
 /// Writer for USDZ archives.
 ///
 /// ```no_run
-/// use openusd::usdz::ArchiveWriter;
+/// use openusd::sdf::usdz::ArchiveWriter;
 ///
 /// let out = std::fs::File::create("scene.usdz").unwrap();
 /// let mut archive = ArchiveWriter::new(out);

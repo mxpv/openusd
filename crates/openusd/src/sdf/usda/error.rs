@@ -29,7 +29,7 @@ pub struct ParseError {
     ///
     /// Boxed because the span of an ordinary token stays within one line, and
     /// [`SchemaRegistryError`](crate::usd::SchemaRegistryError) and
-    /// [`ArchiveError`](crate::usdz::ArchiveError) carry a `ParseError` by
+    /// [`ArchiveError`](crate::sdf::usdz::ArchiveError) carry a `ParseError` by
     /// value: the common failure should not grow by the rare one's cost.
     tail: Option<Box<MarkedLine>>,
     source_name: Option<Box<str>>,
@@ -278,7 +278,7 @@ impl<E: StdError + Send + Sync + 'static> From<E> for RawError {
 /// Returns `Err(RawError)` built from a format string.
 macro_rules! bail {
     ($($arg:tt)*) => {
-        return Err($crate::usda::error::RawError::new(format!($($arg)*)))
+        return Err($crate::sdf::usda::error::RawError::new(format!($($arg)*)))
     };
 }
 

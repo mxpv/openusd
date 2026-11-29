@@ -2111,10 +2111,10 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::sdf::usda;
     use crate::sdf::{self, FieldKey, LayerOffset, Specifier, Variability, path};
     use crate::usd::stage::tests::MakeStage;
     use crate::usd::{self, EditTarget, EditTargetArc, Stage};
-    use crate::usda;
 
     /// Author into `layer` and commit, for building a test layer before it joins a
     /// stage.

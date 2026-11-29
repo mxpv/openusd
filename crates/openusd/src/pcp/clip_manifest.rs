@@ -164,7 +164,7 @@ fn has_time_samples(layer: &sdf::Layer, path: &Path) -> bool {
 mod tests {
     use super::*;
     use crate::Result;
-    use crate::usda;
+    use crate::sdf::usda;
 
     /// Parses `text` as a `usda` clip layer identified as `name`. Distinct
     /// names matter: generation walks each distinct layer once.

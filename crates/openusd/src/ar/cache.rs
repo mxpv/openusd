@@ -74,7 +74,7 @@ thread_local! {
 /// the cache is released when the last of them drops.
 ///
 /// The cache holds one value of each type asked of it. Each kind of work
-/// keeps its own, such as the package cache of [`crate::usdz`].
+/// keeps its own, such as the package cache of [`crate::sdf::usdz`].
 #[derive(Clone, Default)]
 pub struct CacheHandle(Arc<Mutex<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>>);
 

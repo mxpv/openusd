@@ -1738,8 +1738,8 @@ fn is_relationship_structural_field(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sdf::{Data, path};
-    use crate::{sdf, usda};
+    use crate::sdf::usda::parser::Parser;
+    use crate::sdf::{self, Data, path, usda};
 
     /// An unregistered value is the literal a layer was written with, so it
     /// is copied out, not quoted. Quoting `(1, 2, 3)` would turn a tuple into
@@ -2037,7 +2037,7 @@ def "Mesh"
     custom rel owned
 }
 "#;
-        let data = crate::usda::parse(source).expect("parses");
+        let data = usda::parse(source).expect("parses");
         let text = TextWriter::write_to_string(&data as &dyn AbstractData).expect("writes");
 
         assert!(text.contains("rel plain"), "{text}");
@@ -2045,9 +2045,9 @@ def "Mesh"
         assert!(text.contains("varying rel moving"), "{text}");
         assert!(text.contains("custom rel owned"), "{text}");
 
-        let reparsed = crate::usda::parse(&text).expect("re-parses");
+        let reparsed = usda::parse(&text).expect("re-parses");
         for name in ["plain", "moving", "owned"] {
-            let path = crate::sdf::Path::new(&format!("/Mesh.{name}")).unwrap();
+            let path = sdf::Path::new(&format!("/Mesh.{name}")).unwrap();
             assert_eq!(
                 data.spec(&path).expect("spec").fields,
                 reparsed.spec(&path).expect("spec").fields,
@@ -2186,8 +2186,6 @@ def "Mesh"
     /// emitting `@...@` elements rather than `string[]` quoted strings.
     #[test]
     fn asset_array_roundtrip() {
-        use crate::usda::parser::Parser;
-
         let src = concat!(
             "#usda 1.0\n",
             "def Material \"M\"\n{\n",
@@ -2222,8 +2220,6 @@ def "Mesh"
     /// `GetSerializationName`).
     #[test]
     fn legacy_name_canonicalized() {
-        use crate::usda::parser::Parser;
-
         let src = "#usda 1.0\ndef \"P\"\n{\n    Color c = (1, 2, 3)\n    Vec3f[] v = [(1, 2, 3)]\n}\n";
         let parsed = Parser::new(src).parse().expect("parse legacy spellings");
         let emitted = TextWriter::write_to_string(&Data::from_specs(parsed) as &dyn AbstractData).unwrap();
@@ -2244,8 +2240,6 @@ def "Mesh"
     /// An unregistered spelling is written back as authored.
     #[test]
     fn unknown_name_verbatim() {
-        use crate::usda::parser::Parser;
-
         let src = "#usda 1.0\ndef \"P\"\n{\n    custom double3d[] baz\n}\n";
         let parsed = Parser::new(src).parse().expect("parse unregistered declaration");
         let emitted = TextWriter::write_to_string(&Data::from_specs(parsed) as &dyn AbstractData).unwrap();
@@ -2285,8 +2279,6 @@ def "Mesh"
     /// emit → re-parse.
     #[test]
     fn typed_samples_round_trip() {
-        use crate::usda::parser::Parser;
-
         let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/typed_timesamples.usda"))
             .expect("fixture readable");
         let parsed = Parser::new(&src).parse().expect("parse fixture");
@@ -2333,7 +2325,7 @@ def "Mesh"
     /// Emit `text` via `write_quoted` then re-tokenize the output and return
     /// what the lexer recovered.
     fn write_quoted_and_reparse(text: &str) -> String {
-        use crate::usda::token::Token;
+        use crate::sdf::usda::token::Token;
         use logos::Logos;
 
         let mut out = String::new();
@@ -2385,7 +2377,6 @@ def "Mesh"
         // namespaced identifiers (with `:`) as dictionary keys. Keys that are
         // none of those (spaces, hyphens, digit-leading, ...) must be emitted
         // quoted or they will tokenize into multiple lexemes and fail to parse.
-        use crate::usda::parser::Parser;
 
         let mut data = Data::new();
         let root = Path::abs_root();
@@ -2424,8 +2415,6 @@ def "Mesh"
     /// dictionary form.
     #[test]
     fn declared_by_statement() {
-        use crate::usda::parser::Parser;
-
         let text = r#"#usda 1.0
 def Shader "Mapping"
 {
@@ -2455,8 +2444,6 @@ def Shader "Mapping"
     /// as C++ quotes them, and a blank line at the end.
     #[test]
     fn layout_as_cpp() {
-        use crate::usda::parser::Parser;
-
         let source = r#"#usda 1.0
 (
     upAxis = "Y"
@@ -2552,8 +2539,6 @@ two"""
     /// `xformOp:transform` before `xformOpOrder`).
     #[test]
     fn lists_as_cpp() {
-        use crate::usda::parser::Parser;
-
         let source = r#"#usda 1.0
 
 def Xform "P" (
@@ -2609,8 +2594,6 @@ def Xform "P" (
     /// `hasOwnedSubLayers`.
     #[test]
     fn metadata_as_cpp() {
-        use crate::usda::parser::Parser;
-
         let source = r#"#usda 1.0
 (
     relocates = {
@@ -2752,8 +2735,6 @@ def "Q" (
     /// built in memory.
     #[test]
     fn empty_variant_set() {
-        use crate::usda::parser::Parser;
-
         let source = r#"#usda 1.0
 def "Q" (
     prepend variantSets = ["empty", "v"]
@@ -2804,8 +2785,6 @@ def "Q" (
     /// (`Sdf.Layer.OpenAsAnonymous(source).ExportToString()`).
     #[test]
     fn identifier_metadata() {
-        use crate::usda::parser::Parser;
-
         let source = r#"#usda 1.0
 def "P" (
     permission = private
@@ -2864,8 +2843,6 @@ def "P" (
     /// and `Layer.ExportToString`.
     #[test]
     fn numbers_as_cpp() {
-        use crate::usda::parser::Parser;
-
         let written = r#"#usda 1.0
 
 def "P" (
@@ -2898,8 +2875,6 @@ def "P" (
     /// as, though it is written without a fraction.
     #[test]
     fn whole_frame_stays_double() {
-        use crate::usda::parser::Parser;
-
         let src = "#usda 1.0
 (
     startFrame = 1.0
@@ -2928,8 +2903,6 @@ def "P" (
     /// string that ends in an escaped quote.
     #[test]
     fn edge_cases_as_cpp() {
-        use crate::usda::parser::Parser;
-
         let source = r#"#usda 1.0
 (
     ""
@@ -3004,8 +2977,6 @@ end\""""
     /// declaration, since no connection statement declares it.
     #[test]
     fn empty_connection_declared() {
-        use crate::usda::parser::Parser;
-
         let mut parsed = Parser::new("#usda 1.0\ndef \"P\" {\n    float c\n}\n")
             .parse()
             .expect("parse");
@@ -3023,8 +2994,6 @@ end\""""
     /// string delimiters alone and through a whole layer.
     #[test]
     fn string_delimiters_roundtrip() {
-        use crate::usda::parser::Parser;
-
         let mut texts = Vec::new();
         for quotes in ["", "'", "\"", "'\"", "\"\"\"", "'''"] {
             for line_break in ["", "\n", "\r\n"] {
@@ -3067,8 +3036,6 @@ end\""""
     /// statement after a plain one leaves the relationship varying.
     #[test]
     fn relocates_and_variability_as_cpp() {
-        use crate::usda::parser::Parser;
-
         let source = r#"#usda 1.0
 
 def "A" (
@@ -3109,8 +3076,6 @@ def "A" (
     /// 26.8 reads it.
     #[test]
     fn crlf_layer_reads() {
-        use crate::usda::parser::Parser;
-
         let source =
             "#usda 1.0\r\ndef \"P\"\r\n{\r\n    string s = \"\"\"a\r\nb\"\"\"\r\n    string t = \"c\"\r\n}\r\n";
         let parsed = Parser::new(source).parse().expect("parse");

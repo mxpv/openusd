@@ -75,18 +75,19 @@ source of truth for specifics.
   (`sdf/copy.rs`), and the list edits: `Spec::edit_list` rewrites a list-op
   field, and `PathListEdit` (C++ `SdfPathEditorProxy`) edits a spec's path
   lists anchored at its prim, a property's targets or connections and a
-  prim's inherits or specializes. Start at `sdf/mod.rs`.
+  prim's inherits or specializes. The built-in file formats sit under it as
+  the three submodules below. Start at `sdf/mod.rs`.
 
-- **`usda/`** - Text format `.usda`: logos lexer + recursive-descent parser.
-  `Parser` builds the scene hierarchy over a `Cursor` (one-token lookahead and
-  the span bookkeeping behind `ParseError`'s line/column diagnostics),
-  delegating value decoding to the free functions in `types`; `TextWriter`
-  emits.
+- **`sdf/usda/`** - Text format `.usda`: logos lexer + recursive-descent
+  parser. `Parser` builds the scene hierarchy over a `Cursor` (one-token
+  lookahead and the span bookkeeping behind `ParseError`'s line/column
+  diagnostics), delegating value decoding to the free functions in `types`;
+  `TextWriter` emits.
 
-- **`usdc/`** - Binary crate format `.usdc` (compressed). `CrateData` /
+- **`sdf/usdc/`** - Binary crate format `.usdc` (compressed). `CrateData` /
   `CrateWriter`.
 
-- **`usdz/`** - ZIP-based `.usdz` package. `Archive` / `ArchiveWriter`.
+- **`sdf/usdz/`** - ZIP-based `.usdz` package. `Archive` / `ArchiveWriter`.
 
 - **`ar/`** - Asset Resolution (C++ `Ar`): the `Resolver` trait maps `@...@`
   asset paths to physical locations; `DefaultResolver` searches the filesystem.
@@ -94,7 +95,7 @@ source of truth for specifics.
   its layers hold: it routes a path by its URI scheme to the scheme resolver
   declaring it, else to the primary resolver, and serves package-relative
   paths above them through a `PackageResolver` per package format
-  (`usdz::UsdzResolver` for usdz), which a package format brings
+  (`sdf::usdz::UsdzResolver` for usdz), which a package format brings
   (`sdf::FileFormat::package_resolver`).
   `CacheScope` (C++ `ArResolverScopedCache`) is the span, on one thread, over
   which opened packages are kept.

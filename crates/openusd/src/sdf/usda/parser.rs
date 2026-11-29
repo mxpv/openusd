@@ -1081,6 +1081,7 @@ fn list_op_type(op: &Token<'_>) -> Result<sdf::ListOpType, RawError> {
 mod tests {
     use super::*;
     use crate::gf;
+    use crate::sdf::usda;
     use crate::ts;
     use std::error::Error as StdError;
     use std::fs;
@@ -1088,7 +1089,7 @@ mod tests {
 
     #[test]
     fn relationship_variability() {
-        let data = crate::usda::parse(
+        let data = usda::parse(
             r#"#usda 1.0
 
 def "Mesh"
@@ -1655,7 +1656,7 @@ def Scope "Root" {
     // integers carry arrays like their signed counterparts, and `string[]` stays
     // distinct from `token[]` rather than collapsing onto the interned one.
     fn parse_array_element_types() {
-        let data = crate::usda::parse(
+        let data = usda::parse(
             r#"#usda 1.0
 
 def "Root"
@@ -3094,8 +3095,8 @@ def \"Q\" (
 {
 }
 ";
-        let data = crate::usda::parse(source).expect("parses");
-        let text = crate::usda::TextWriter::write_to_string(&data as &dyn sdf::AbstractData).expect("writes");
+        let data = usda::parse(source).expect("parses");
+        let text = usda::TextWriter::write_to_string(&data as &dyn sdf::AbstractData).expect("writes");
         assert!(text.contains("delete inactiveIds = [4, -1]"), "{text}");
         assert!(text.contains("append inactiveIds = [7, 9]"), "{text}");
 

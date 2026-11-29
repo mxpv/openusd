@@ -9,7 +9,8 @@ use zip::read::{ArchiveOffset, Config};
 use zip::{CompressionMethod, ZipArchive};
 
 use super::{ArchiveError, MAX_NESTING};
-use crate::{ar, sdf, usda, usdc};
+use crate::ar;
+use crate::sdf::{self, usda, usdc};
 
 /// A USDZ package: the entries its central directory lists, over the asset
 /// the package came from.

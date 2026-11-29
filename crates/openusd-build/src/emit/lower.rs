@@ -14,7 +14,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
 
-use openusd::{sdf, tf, usd, usda, vt};
+use openusd::sdf::{self, usda};
+use openusd::{tf, usd, vt};
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::quote;
 

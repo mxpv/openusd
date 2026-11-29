@@ -6,7 +6,7 @@
 use std::panic;
 
 use openusd::sdf::AbstractData;
-use openusd::usdc::CrateData;
+use openusd::sdf::usdc::CrateData;
 
 const FIXTURES: [&str; 5] = [
     "reference.usdc",

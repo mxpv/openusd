@@ -240,8 +240,8 @@ mod tests {
     use super::*;
     use crate::ar::Resolver as _;
     use crate::sdf::layer_registry::tests::dispatcher;
+    use crate::sdf::usdz::tests::package;
     use crate::usd;
-    use crate::usdz::tests::package;
 
     /// `path` as the string the resolver knows it by.
     fn canonical(path: &Path) -> String {

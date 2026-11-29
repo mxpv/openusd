@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use openusd::sdf::usda;
 use openusd::ts;
-use openusd::usda;
 use openusd::vt;
 
 const ASSETS: &str = concat!(

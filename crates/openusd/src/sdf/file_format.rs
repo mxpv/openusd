@@ -15,8 +15,8 @@ use std::{error, fmt, mem};
 
 use bitflags::bitflags;
 
-use super::{AbstractData, DataError, LayerData, PathParseError};
-use crate::{ar, tf, usdz};
+use super::{AbstractData, DataError, LayerData, PathParseError, usdz};
+use crate::{ar, tf};
 
 /// Error returned by [`FileFormat::read`] and [`FileFormat::write`].
 #[derive(Debug, thiserror::Error)]
@@ -293,10 +293,10 @@ pub struct Written {
 mod tests {
     use super::*;
     use crate::ar::{DefaultResolver, Resolver};
+    use crate::sdf::usda::UsdaFileFormat;
+    use crate::sdf::usdc::UsdcFileFormat;
+    use crate::sdf::usdz::UsdzFileFormat;
     use crate::sdf::{self, SpecType};
-    use crate::usda::UsdaFileFormat;
-    use crate::usdc::UsdcFileFormat;
-    use crate::usdz::UsdzFileFormat;
     use crate::vt;
 
     /// Build a one-prim layer's data for write/read round-tripping.

@@ -11,8 +11,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::{Layer, LayerRegistry, LayerStore, LivePackages, PackageListings};
-use crate::{ar, usdz};
+use super::{Layer, LayerRegistry, LayerStore, LivePackages, PackageListings, usdz};
+use crate::ar;
 
 /// What the anchoring rules read of a package: whether a location is one,
 /// and its listing.
@@ -247,7 +247,7 @@ mod tests {
     use super::*;
     use crate::Result;
     use crate::sdf::layer_registry::tests::{Repo, dispatcher};
-    use crate::usdz::tests::package;
+    use crate::sdf::usdz::tests::package;
 
     /// A package of `entries` written in a new directory, and its canonical
     /// path.

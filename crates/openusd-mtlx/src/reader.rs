@@ -957,7 +957,7 @@ fn make_name(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use openusd::usda;
+    use openusd::sdf::usda;
 
     use super::*;
 

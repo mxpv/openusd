@@ -490,9 +490,10 @@ fn may_hold_paths(kind: vt::ValueKind) -> bool {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::gf;
     use crate::sdf::layer_registry::tests::{PLANTED, Repo};
     use crate::sdf::layer_registry::{BUILTIN_FORMATS, default_resolver};
-    use crate::{gf, usdc, usdz};
+    use crate::sdf::{usdc, usdz};
 
     /// The layer `text` parses to, held in a registry of its own.
     fn held(identifier: &str, text: &[u8]) -> Result<sdf::LayerHandle> {

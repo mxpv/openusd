@@ -796,8 +796,8 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::sdf::FieldKey;
+    use crate::sdf::usdz::ArchiveWriter;
     use crate::usd_utils::{DependencyError, modify_asset_paths};
-    use crate::usdz::ArchiveWriter;
     use crate::vt::Value;
 
     /// Writes `contents` to `path` under `dir`, creating its directories.

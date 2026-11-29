@@ -1,7 +1,8 @@
 //! Scene description foundations.
 //!
-//! This module contains common data types used by parsers.
-//! Roughly this correspond to C++ SDF module <https://openusd.org/dev/api/sdf_page_front.html>
+//! The scene description data model and its built-in file formats, as C++
+//! `Sdf` holds them (<https://openusd.org/dev/api/sdf_page_front.html>): text
+//! in [`usda`], binary in [`usdc`], and packages in [`usdz`].
 
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
@@ -33,6 +34,9 @@ pub mod schema;
 pub mod sink;
 mod spec;
 mod unit;
+pub mod usda;
+pub mod usdc;
+pub mod usdz;
 mod value_type;
 
 pub(crate) use anchor::{HeldListing, Listing, ReadListing, absolute_path_at, absolute_path_with, held_packages};

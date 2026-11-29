@@ -16,11 +16,11 @@ use std::time::{Duration, SystemTime};
 
 use openusd::Result;
 use openusd::ar::Resolver as _;
+use openusd::sdf::usdz::ArchiveWriter;
 use openusd::usd::{
     CommittedChange, EditTarget, EditTargetArc, InitialLoadSet, LoadPolicy, PrimPredicate, PrimStatus, Resynced, Stage,
     StageAuthoringError, StagePopulationMask, StageSink,
 };
-use openusd::usdz::ArchiveWriter;
 use openusd::{ar, gf, kind, pcp, sdf, tf, usd, vt};
 
 /// A [`StageSink`] for tests: holds optional closures for the composed-change and

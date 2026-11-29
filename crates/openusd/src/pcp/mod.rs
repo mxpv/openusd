@@ -1180,8 +1180,7 @@ mod tests {
     use super::*;
 
     fn layer(id: &str, text: &str) -> sdf::Layer {
-        let data = crate::usda::parser::Parser::new(text).parse().expect("parse usda");
-        sdf::Layer::new(id, Box::new(sdf::Data::from_specs(data)))
+        sdf::Layer::new(id, Box::new(sdf::usda::parse(text).expect("parse usda")))
     }
 
     fn relocate_count(graph: &LayerGraph) -> usize {

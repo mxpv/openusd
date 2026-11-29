@@ -429,7 +429,7 @@ mod tests {
     use super::*;
 
     use crate::sdf::layer_registry::tests::dispatcher;
-    use crate::usdz;
+    use crate::sdf::usdz;
     use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
     /// A resolver under which every asset path resolves to itself and opens
