@@ -252,6 +252,10 @@ pub(crate) struct LayerGraph {
 pub(crate) struct GraphState {
     /// Every layer, keyed by id.
     nodes: HashMap<LayerId, LayerNode>,
+    /// How many of the [`nodes`](Self::nodes) have each identifier: two
+    /// layers read under two resolver contexts may share one, and a spelling
+    /// of a layer that leaves is still in use while another holds it.
+    identifiers: HashMap<String, u32>,
     /// The node of each store slot the graph holds. A layer joining again
     /// under another spelling collapses onto its node. Two layers sharing an
     /// identifier, read under two resolver contexts, are two slots and two
@@ -819,6 +823,7 @@ impl LayerGraph {
     pub(crate) fn new(registry: sdf::LayerRegistry) -> Self {
         let state = GraphState {
             nodes: HashMap::new(),
+            identifiers: HashMap::new(),
             by_slot: HashMap::new(),
             by_identifier: HashMap::new(),
             by_real_path: HashMap::new(),
@@ -925,6 +930,7 @@ impl LayerGraph {
             self.state.by_identifier.insert(identifier.to_owned(), id);
         }
         self.name(requested, &handle, id);
+        *self.state.identifiers.entry(identifier.to_owned()).or_default() += 1;
         self.state.nodes.insert(id, LayerNode::new(&handle));
         self.held.insert(
             id,
@@ -1726,6 +1732,8 @@ impl LayerGraph {
         let mut spellings: HashMap<LayerId, Vec<String>> = HashMap::new();
         let state = &mut self.state;
         let muted = &state.muted;
+        // TODO(perf): this visits every spelling of every layer; a node
+        // recording the spellings it was asked for by would name its own.
         state.by_identifier.retain(|identifier, id| {
             let keep = !dead.contains(id);
             if !keep {
@@ -1736,19 +1744,25 @@ impl LayerGraph {
             }
             keep
         });
-        state.by_real_path.retain(|real_path, id| {
-            let keep = !dead.contains(id);
-            if !keep {
-                departed.push(real_path.clone());
+        // A departing layer's slot and real path are on its node.
+        for id in dead {
+            let Some(node) = state.nodes.get(id) else {
+                continue;
+            };
+            state.by_slot.remove(&node.slot);
+            state.clip_only.remove(id);
+            let Some(real_path) = node.anchor.as_ref().map(ResolvedPath::as_str) else {
+                continue;
+            };
+            if state.by_real_path.get(real_path) == Some(id) {
+                state.by_real_path.remove(real_path);
+                departed.push(real_path.to_owned());
                 if muted.contains_key(id) {
-                    spellings.entry(*id).or_default().push(real_path.clone());
+                    spellings.entry(*id).or_default().push(real_path.to_owned());
                 }
             }
-            keep
-        });
-        self.state.by_slot.retain(|_, id| !dead.contains(id));
+        }
         self.state.order.retain(|id| !dead.contains(id));
-        self.state.clip_only.retain(|id| !dead.contains(id));
         // A muted layer leaving the graph stays muted under its location and
         // answers to every other spelling the graph named it by.
         for id in dead {
@@ -1793,6 +1807,12 @@ impl LayerGraph {
             if let Some(node) = self.state.nodes.remove(id) {
                 relocates |= !node.relocates.is_empty();
                 expr |= node.has_expr_sublayer;
+                if let Some(count) = self.state.identifiers.get_mut(&node.identifier) {
+                    *count -= 1;
+                    if *count == 0 {
+                        self.state.identifiers.remove(&node.identifier);
+                    }
+                }
             }
             held.extend(self.held.remove(id));
         }
@@ -1818,12 +1838,8 @@ impl LayerGraph {
             // layer retracts only its own diagnostics and pairs.
             self.recompute_relocates();
         }
-        // A diagnostic names its layer by identifier, which a layer staying
-        // in the graph may share: its diagnostics stay.
-        // TODO(perf): this scans every node; only identifiers two layers
-        // share need the check.
-        let kept: HashSet<&str> = self.nodes.values().map(|node| node.identifier.as_str()).collect();
-        departed.retain(|spelling| !kept.contains(spelling.as_str()));
+        // An identifier a layer staying in the graph shares still names it.
+        departed.retain(|spelling| !self.state.identifiers.contains_key(spelling));
         DepartedLayers {
             spellings: departed,
             _held: held,
