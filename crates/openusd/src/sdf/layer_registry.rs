@@ -28,7 +28,6 @@ use std::rc::{Rc, Weak};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::sdf::{self, expr};
-use crate::tf::par::*;
 use crate::usda::UsdaFileFormat;
 use crate::usdc::UsdcFileFormat;
 use crate::usdz::UsdzFileFormat;
@@ -1189,13 +1188,31 @@ impl ReadAhead {
         let mut canonical = HashSet::new();
         // The canonical identifiers of the layers this read leaves decoding.
         let mut spawned = HashSet::new();
-        let roots: Vec<String> = identifiers.into_iter().map(str::to_owned).collect();
-        // The canonical identifier each layer of `roots` was read under, and
-        // the literal sublayers of each layer read, by the identifier asked
-        // for.
+        // The canonical identifier each layer `identifiers` names was read
+        // under, by the identifier asked for.
         let mut read_as: HashMap<String, String> = HashMap::new();
-        let mut sublayers_of: HashMap<String, Vec<String>> = HashMap::new();
-        let mut wave = roots.clone();
+        // The layers read that name each literal sublayer, each by the
+        // identifier it was asked as, kept when a layer can be left decoding
+        // ([`postpone`](Self::postpone)).
+        let mut parents_of: HashMap<String, Vec<String>> = HashMap::new();
+        let tracked = large.is_some();
+        // Admits the layer read for `asked_as` under `identifier`, whose
+        // literal sublayers make the next wave. They are read off before the
+        // layer joins the layers read ahead: a backend's read may reach the
+        // registry.
+        let mut admit = |asked_as: &String, identifier: String, read: AheadLayer, next: &mut Vec<String>| {
+            let sublayers = read.sublayers();
+            // A layer it replaces drops once the map is released.
+            let _replaced = registry.ahead.borrow_mut().insert(identifier, read);
+            let anchored = registry.literal_sublayers(sublayers);
+            if tracked {
+                for sublayer in &anchored {
+                    parents_of.entry(sublayer.clone()).or_default().push(asked_as.clone());
+                }
+            }
+            next.extend(anchored);
+        };
+        let mut wave: Vec<String> = identifiers.into_iter().map(str::to_owned).collect();
         // Only a layer the caller asks for is left decoding: a sublayer is
         // read by the stack open of the layer above it.
         let mut asked = true;
@@ -1216,11 +1233,7 @@ impl ReadAhead {
                     self.read.push(taken.clone());
                     canonical.insert(taken.clone());
                     read_as.insert(identifier.clone(), taken.clone());
-                    let sublayers = read.sublayers();
-                    registry.ahead.borrow_mut().insert(taken, read);
-                    let anchored = registry.literal_sublayers(sublayers);
-                    next.extend(anchored.iter().cloned());
-                    sublayers_of.insert(identifier.clone(), anchored);
+                    admit(identifier, taken, read, &mut next);
                 }
             }
             wave.retain(|identifier| {
@@ -1229,16 +1242,16 @@ impl ReadAhead {
                     && !large.as_deref().is_some_and(|large| large.is_deferred(identifier))
                     && seen.insert(identifier.clone())
             });
-            // TODO(rayon): a chunk's assets open on the calling thread while
-            // the pool waits, a chunk waits for its slowest decode before the
-            // next opens, and the next wave starts once this one has decoded.
-            // Each decode could start as its asset opens, and a layer's
-            // sublayers could join the work as its decode ends.
+            // TODO(rayon): a chunk waits for its slowest decode before the
+            // next opens, and the next wave starts once this one has decoded;
+            // a layer's sublayers could join the work as its decode ends.
             for chunk in wave.chunks(2 * threads) {
-                // The layers of this chunk the pass waits for, in the order
-                // given.
-                let mut awaited = Vec::new();
-                for identifier in chunk {
+                // What each layer of the chunk decodes to, in the order given.
+                let mut decoded: Vec<Option<(String, AheadLayer)>> = chunk.iter().map(|_| None).collect();
+                // Opens the layer `identifier` names and returns its source
+                // for this pass to decode: `None` for one left decoding in
+                // the query's scope, or not read.
+                let mut open = |identifier: &String| -> Option<AheadSource> {
                     // Past as many large layers decoding as half the pool's
                     // threads, one waits, unread, for the next scope.
                     let crowded = asked
@@ -1251,9 +1264,9 @@ impl ReadAhead {
                             if let Some(large) = large.as_deref_mut() {
                                 large.decoding.insert(identifier.clone());
                             }
-                            continue;
+                            return None;
                         }
-                        Opened::Unread => continue,
+                        Opened::Unread => return None,
                     };
                     // Another spelling of a layer already read, which waits
                     // with it while it decodes.
@@ -1265,96 +1278,91 @@ impl ReadAhead {
                         {
                             large.decoding.insert(identifier.clone());
                         }
-                        continue;
+                        return None;
                     }
                     match large.as_deref_mut() {
-                        Some(large) if asked && source.large => {
+                        Some(large) if asked && source.large && !crowded => {
                             spawned.insert(source.identifier.clone());
                             large.spawn(identifier.clone(), source);
+                            None
                         }
                         _ => {
                             self.read.push(source.identifier.clone());
                             if asked {
                                 read_as.insert(identifier.clone(), source.identifier.clone());
                             }
-                            awaited.push((identifier.clone(), source));
+                            Some(source)
                         }
                     }
+                };
+                // Each decode starts on the pool as its asset opens, while the
+                // next opens here, and writes the slot of its own layer. The
+                // chunk's scope ends once they all have.
+                #[cfg(feature = "rayon")]
+                rayon::in_place_scope(|scope| {
+                    for (identifier, slot) in chunk.iter().zip(&mut decoded) {
+                        if let Some(source) = open(identifier) {
+                            scope.spawn(move |_| *slot = source.decode_caught());
+                        }
+                    }
+                });
+                // A build without the `rayon` feature reads nothing ahead
+                // ([`tf::par::is_parallel`]); here it would decode in order.
+                #[cfg(not(feature = "rayon"))]
+                for (identifier, slot) in chunk.iter().zip(&mut decoded) {
+                    if let Some(source) = open(identifier) {
+                        *slot = source.decode_caught();
+                    }
                 }
-                // The decodes run on the pool, and a thread of the pool that
-                // waits for them decodes too.
-                let decoded: Vec<(String, Option<(String, AheadLayer)>)> = awaited
-                    .maybe_into_par_iter()
-                    .map(|(identifier, source)| (identifier, source.decode_caught()))
-                    .collect();
-                for (asked_as, read) in decoded {
-                    let Some((identifier, read)) = read else {
-                        continue;
-                    };
-                    // Read off before the layer joins the layers read ahead:
-                    // a backend's read may reach the registry.
-                    let sublayers = read.sublayers();
-                    registry.ahead.borrow_mut().insert(identifier, read);
-                    let anchored = registry.literal_sublayers(sublayers);
-                    next.extend(anchored.iter().cloned());
-                    sublayers_of.insert(asked_as, anchored);
+                for (asked_as, read) in chunk.iter().zip(decoded) {
+                    if let Some((identifier, read)) = read {
+                        admit(asked_as, identifier, read, &mut next);
+                    }
                 }
             }
             wave = next;
             asked = false;
         }
         if let Some(large) = large {
-            self.postpone(large, &roots, &read_as, &sublayers_of);
+            self.postpone(large, &read_as, &parents_of);
         }
     }
 
-    /// Leaves for the next scope each of `roots` whose literal sublayers,
-    /// `sublayers_of` by identifier, reach a layer left decoding, and each
-    /// whose sublayers reach one so left: its stack open would read that
-    /// layer again. The layer read for it (`read_as`) is kept for the next
-    /// scope, so a later round does not read it again.
+    /// Leaves for the next scope each layer asked for (a key of `read_as`)
+    /// above a layer left decoding, whose stack open would read that layer
+    /// again. It climbs from the layers left decoding that this read reaches
+    /// as sublayers to the layers naming each (`parents_of`), so a layer it
+    /// leaves leaves the ones above it too. The layer read for each it
+    /// leaves is kept for the next scope, so a later round does not read it
+    /// again.
     ///
-    /// TODO(perf): the sublayers read under a root it postpones are
+    /// TODO(perf): the sublayers read under a layer it postpones are
     /// forgotten with the pass and read again in the next round, a large one
     /// it reaches only as a sublayer among them. Keeping them needs the one
     /// store by canonical identifier the [`ReadAhead`] TODO names, since a
-    /// root that opens now may share them.
+    /// layer that opens now may share them.
     fn postpone(
         &self,
         large: &mut LargeReads<'_, '_>,
-        roots: &[String],
         read_as: &HashMap<String, String>,
-        sublayers_of: &HashMap<String, Vec<String>>,
+        parents_of: &HashMap<String, Vec<String>>,
     ) {
-        let reaches_deferred = |large: &LargeReads<'_, '_>, root: &String| {
-            let mut stack: Vec<&String> = sublayers_of.get(root).into_iter().flatten().collect();
-            let mut visited = HashSet::new();
-            while let Some(layer) = stack.pop() {
-                if large.is_deferred(layer) {
-                    return true;
+        let mut climbing: Vec<&String> = parents_of.keys().filter(|layer| large.is_deferred(layer)).collect();
+        let mut reached: HashSet<&String> = climbing.iter().copied().collect();
+        while let Some(layer) = climbing.pop() {
+            for parent in parents_of.get(layer).into_iter().flatten() {
+                if !reached.insert(parent) {
+                    continue;
                 }
-                if visited.insert(layer) {
-                    stack.extend(sublayers_of.get(layer).into_iter().flatten());
+                climbing.push(parent);
+                let Some(identifier) = read_as.get(parent) else {
+                    continue;
+                };
+                let kept = self.registry.ahead.borrow_mut().remove(identifier);
+                if let Some(layer) = kept {
+                    tf::lock(&large.layers.0).insert(parent.clone(), Some((identifier.clone(), layer)));
                 }
-            }
-            false
-        };
-        loop {
-            let postponed: Vec<&String> = roots
-                .iter()
-                .filter(|root| !large.is_deferred(root) && reaches_deferred(large, root))
-                .collect();
-            if postponed.is_empty() {
-                return;
-            }
-            for root in postponed {
-                large.decoding.insert(root.clone());
-                let kept = read_as.get(root).and_then(|identifier| {
-                    Some((identifier.clone(), self.registry.ahead.borrow_mut().remove(identifier)?))
-                });
-                if let Some(kept) = kept {
-                    tf::lock(&large.layers.0).insert(root.clone(), Some(kept));
-                }
+                large.decoding.insert(parent.clone());
             }
         }
     }
