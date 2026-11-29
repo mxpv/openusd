@@ -366,9 +366,10 @@ impl IndexStore {
 
     /// Caches `index` at `path` with the `context` its children inherit and its
     /// build `errors`, registering its dependencies: the `registration`
-    /// derived from the index and its build ([`Registration::of`]). The
-    /// single insertion point: entries and dependencies are written together.
-    /// Returns whether it settled a work-set entry at `path`.
+    /// derived from the index and its build ([`Registration::of`]). An entry
+    /// whose dependencies a batch registers later goes through
+    /// [`insert_unregistered`](Self::insert_unregistered). Returns whether it
+    /// settled a work-set entry at `path`.
     pub(super) fn insert(
         &mut self,
         path: &Path,

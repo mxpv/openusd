@@ -931,7 +931,7 @@ impl IndexCache {
         let (index, context, nodes_copied) = prototype_root_index(self.cached(canonical), canonical, prototype);
         self.count_copy(nodes_copied);
         let registration = Registration::of(prototype, &index, graph, ExprVarDeps::default());
-        self.cache_index(prototype, index, context, Diagnostics::default(), registration);
+        self.cache_index(prototype, index, context, Diagnostics::default(), registration, None);
     }
 
     /// Returns the synthetic prototype path (`/__Prototype_N`) shared by
