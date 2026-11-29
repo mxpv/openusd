@@ -105,14 +105,22 @@ fn sample_times_edge() {
 }
 
 #[test]
-fn resync_forgets_subtree() {
+fn resync_keeps_flags() {
     let (_dir, index) = setup();
     let _ = value_source(&index, "/world/moving");
     index.stage().unwrap().remove_prim("/world/moving").unwrap();
     index.apply_pending_updates();
     let recorder = RecordingObserver::on(index.as_ref());
-    index.set_time(TimeCode::new(2.0));
-    assert!(recorder.take().is_empty(), "a removed prim is no longer time-varying");
+    // As `UsdImagingStageSceneIndex`, which forgets its time-varying flags
+    // only for a new stage.
+    index.set_time(TimeCode::new(3.0));
+    assert_eq!(
+        recorder.take(),
+        [Notice::Dirtied(Dirtied {
+            path: p("/world/moving"),
+            locators: LocatorSet::from(Locator::new(["primvars", "anim", "primvarValue"])),
+        })]
+    );
 }
 
 #[test]

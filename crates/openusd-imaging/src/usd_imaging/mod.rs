@@ -161,7 +161,7 @@ impl StageSceneIndex {
         self.cache.borrow_mut().clear();
         self.children.borrow_mut().clear();
         self.populated.borrow_mut().clear();
-        self.globals.forget_under(&sdf::Path::abs_root());
+        self.globals.clear();
         if had_stage {
             self.observers.send_removed(
                 self,
@@ -223,7 +223,7 @@ impl StageSceneIndex {
             roots.iter().map(|root| self.representing_ancestor(root)).collect();
         for (root, represented_by) in roots.iter().zip(&represented) {
             self.forget_under(root);
-            self.globals.forget_under(root);
+            self.globals.forget_asset_dependents_under(root);
             if represented_by.is_some() {
                 continue;
             }
@@ -263,7 +263,7 @@ impl StageSceneIndex {
                     }
                     Some(false) if held => {
                         self.forget_under(path);
-                        self.globals.forget_under(path);
+                        self.globals.forget_asset_dependents_under(path);
                         removed.extend(self.unpopulate(path).into_iter().map(|path| Removed { path }));
                     }
                     // Not held and not exposed, unreadable, or one an ancestor
@@ -292,7 +292,7 @@ impl StageSceneIndex {
         for (prim, names) in &resynced_properties {
             for name in names {
                 if let Ok(path) = prim.append_property(name) {
-                    self.globals.forget_under(&path);
+                    self.globals.forget_asset_dependents_under(&path);
                 }
             }
         }
@@ -807,8 +807,17 @@ impl Globals {
             .collect()
     }
 
-    fn forget_under(&self, root: &sdf::Path) {
-        self.time_varying.borrow_mut().remove_subtree(root);
+    /// Forgets everything recorded, as a new stage does
+    /// (`_StageGlobals::Clear`).
+    fn clear(&self) {
+        *self.time_varying.borrow_mut() = sdf::PathTable::default();
+        *self.asset_dependents.borrow_mut() = sdf::PathTable::default();
+    }
+
+    /// Forgets the asset-valued attributes recorded at or under `root`
+    /// (`RemoveAssetPathDependentsUnder`). The time-varying flags stay, as
+    /// in C++: a time change still dirties a prim resynced or removed.
+    fn forget_asset_dependents_under(&self, root: &sdf::Path) {
         self.asset_dependents.borrow_mut().remove_subtree(root);
     }
 }
