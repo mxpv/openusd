@@ -717,7 +717,10 @@ mod tests {
                 Ok(Box::new(io::Cursor::new(ar::AssetBuffer::from(bytes.clone()))))
             }
         });
-        let data = UsdcFileFormat.read(&resolver, &ar::ResolvedPath::new("shared.usdc"))?;
+        let data = UsdcFileFormat.read(
+            ar::ResolverView::new(&resolver, ar::ResolverContext::empty()),
+            &ar::ResolvedPath::new("shared.usdc"),
+        )?;
         assert!(data.has_spec(&sdf::Path::abs_root()));
         assert_eq!(Arc::strong_count(&bytes), 3);
         drop(data);

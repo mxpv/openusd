@@ -116,10 +116,10 @@ impl sdf::FileFormat for MtlxFileFormat {
     // seam `sdf::FileFormat` and `sdf::Layer::reload` do not have yet.
     fn read(
         &self,
-        resolver: &dyn ar::Resolver,
+        resolver: ar::ResolverView<'_>,
         resolved: &ar::ResolvedPath,
     ) -> Result<sdf::LayerData, sdf::FormatError> {
-        let bytes = resolver.open_asset(resolved)?.into_buffer()?;
+        let bytes = resolver.resolver.open_asset(resolved)?.into_buffer()?;
         layer(located(
             resolver,
             resolved,
@@ -163,13 +163,14 @@ fn decode(
 const MAX_INCLUDE_DEPTH: usize = 256;
 
 /// The document `bytes` hold, read from `resolved`, with the documents it
-/// includes: each is found from the document including it and opened
-/// through `resolver` (C++ `UsdMtlxReadDocument`). `parents` are the
+/// includes: each is found from the document including it, under the
+/// view's context, and opened through `resolver` (C++
+/// `UsdMtlxReadDocument`). `parents` are the
 /// documents being read, the outermost first, and `included` every document
 /// included so far. One of those is not read again: its elements' names are
 /// taken, and a second copy would add nothing.
 fn located(
-    resolver: &dyn ar::Resolver,
+    resolver: ar::ResolverView<'_>,
     resolved: &ar::ResolvedPath,
     bytes: &[u8],
     parents: &mut Vec<String>,
@@ -192,9 +193,9 @@ fn located(
                 href: href.to_owned(),
             });
         }
-        let identifier = resolver.create_identifier(href, Some(resolved), ar::ResolverContext::empty());
+        let identifier = resolver.create_identifier(href, Some(resolved));
         let target = resolver
-            .resolve(&identifier, ar::ResolverContext::empty())
+            .resolve(&identifier)
             .ok_or_else(|| ReadError::IncludeUnresolved {
                 source_name: source_name.clone(),
                 href: href.to_owned(),
@@ -210,6 +211,7 @@ fn located(
             return Ok(Included::Already);
         }
         let bytes = resolver
+            .resolver
             .open_asset(&target)
             .and_then(|asset| asset.into_buffer())
             .map_err(|error| ReadError::Open {
@@ -229,16 +231,28 @@ fn located(
         // sits elsewhere; compare the resolved location with the anchored
         // `href`.
         let directory = href.rfind(['/', '\\']).map_or("", |end| &href[..=end]);
-        let beside = identifier != href && !document::is_absolute(href);
+        // Found beside this document: the `href` anchored here resolves to
+        // the library, whatever spelling its identifier takes.
+        let beside = !document::is_absolute(href) && {
+            let here = if href.starts_with("./") || href.starts_with("../") {
+                href.to_owned()
+            } else {
+                format!("./{href}")
+            };
+            resolver
+                .resolve(&resolver.create_identifier(&here, Some(resolved)))
+                .as_ref()
+                == Some(&target)
+        };
         library.anchor_filenames(&|path| {
-            if resolver.is_uri(path) || document::is_absolute(path) {
+            if resolver.resolver.is_uri(path) || document::is_absolute(path) {
                 path.to_owned()
             } else if beside {
                 document::with_prefix(directory, path)
             } else if path.starts_with("./") || path.starts_with("../") {
-                resolver.create_identifier(path, Some(&target), ar::ResolverContext::empty())
+                resolver.create_identifier(path, Some(&target))
             } else {
-                resolver.create_identifier(&format!("./{path}"), Some(&target), ar::ResolverContext::empty())
+                resolver.create_identifier(&format!("./{path}"), Some(&target))
             }
         });
         Ok(Included::Document(Box::new(library)))

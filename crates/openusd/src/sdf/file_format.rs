@@ -199,13 +199,14 @@ pub trait FileFormat: Sync {
     fn read_bytes(&self, bytes: ar::AssetBuffer, source_name: &str) -> Result<LayerData, FormatError>;
 
     /// Read a layer's data from `resolved`, opening the asset (and any
-    /// sibling assets) through `resolver`.
+    /// sibling assets) through `resolver`, under the context the layer is
+    /// read under.
     ///
     /// A format that reads nothing but its own bytes needs only
     /// [`read_bytes`](Self::read_bytes); one that reaches for sibling assets
-    /// overrides this.
-    fn read(&self, resolver: &dyn ar::Resolver, resolved: &ar::ResolvedPath) -> Result<LayerData, FormatError> {
-        let bytes = resolver.open_asset(resolved)?.into_buffer()?;
+    /// overrides this, and resolves them under the view's context.
+    fn read(&self, resolver: ar::ResolverView<'_>, resolved: &ar::ResolvedPath) -> Result<LayerData, FormatError> {
+        let bytes = resolver.resolver.open_asset(resolved)?.into_buffer()?;
         self.read_bytes(bytes, &resolved.to_string())
     }
 
@@ -333,7 +334,12 @@ mod tests {
         let resolved = resolver
             .resolve(path.to_str().unwrap(), ar::ResolverContext::empty())
             .unwrap();
-        let read = format.read(&resolver, &resolved).unwrap();
+        let read = format
+            .read(
+                ar::ResolverView::new(&resolver, ar::ResolverContext::empty()),
+                &resolved,
+            )
+            .unwrap();
 
         let foo = sdf::path("/Foo").unwrap();
         assert_eq!(read.spec_type(&foo), Some(SpecType::Prim));

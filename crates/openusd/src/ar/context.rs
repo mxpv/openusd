@@ -1,6 +1,8 @@
 //! The state a resolver resolves under (C++ `ArResolverContext`), and the
 //! pairing of a resolver with one ([`ResolverView`]).
 
+use std::sync::LazyLock;
+
 use super::*;
 
 /// The objects a resolver reads while it resolves and identifies asset paths
@@ -8,8 +10,9 @@ use super::*;
 /// `ArResolverContext`). It holds at most one object of each type, and each
 /// resolver reads the type it knows with [`get`](Self::get).
 ///
-/// A context is immutable once built and `Send + Sync`, so threads
-/// composing one stage share it. Two contexts are equal, and hash
+/// A context is immutable once built, cheap to clone, and `Send + Sync`, so
+/// threads composing one stage share it, and each layer read under it keeps
+/// a clone. Two contexts are equal, and hash
 /// equal, when they hold equal objects of the same types, whatever order the
 /// objects were added in.
 ///
@@ -26,14 +29,10 @@ use super::*;
 ///     .with(DefaultResolverContext::new(["/show/assets"]));
 /// assert_eq!(context.get::<Tenant>(), Some(&Tenant("studio".into())));
 /// ```
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct ResolverContext {
-    /// The objects, one per type, sorted by type.
-    ///
-    /// TODO(perf): a clone of a context that holds objects allocates the
-    /// list anew. An `Arc<[_]>` would share it, once contexts are cloned
-    /// per layer stack.
-    objects: Vec<(TypeId, Arc<dyn Object>)>,
+    /// The objects, one per type, sorted by type, shared by every clone.
+    objects: Arc<Vec<(TypeId, Arc<dyn Object>)>>,
 }
 
 /// An object a [`ResolverContext`] holds, compared and hashed through its
@@ -61,13 +60,15 @@ impl<T: Any + Eq + Hash + Send + Sync + fmt::Debug> Object for T {
 impl ResolverContext {
     /// The empty context, which holds no object.
     pub fn new() -> Self {
-        Self::default()
+        Self::empty().clone()
     }
 
     /// The empty context, shared: what a consumer that names no context
-    /// resolves under.
+    /// resolves under. Every empty context shares its list of objects.
     pub fn empty() -> &'static Self {
-        static EMPTY: ResolverContext = ResolverContext { objects: Vec::new() };
+        static EMPTY: LazyLock<ResolverContext> = LazyLock::new(|| ResolverContext {
+            objects: Arc::default(),
+        });
         &EMPTY
     }
 
@@ -82,7 +83,10 @@ impl ResolverContext {
     /// of, so an object of this context wins over one of `other` (C++
     /// `ArResolverContext` built from several contexts).
     pub fn merge(mut self, other: &ResolverContext) -> Self {
-        for (id, object) in &other.objects {
+        if self.is_empty() {
+            return other.clone();
+        }
+        for (id, object) in other.objects.iter() {
             self.insert(*id, Arc::clone(object));
         }
         self
@@ -92,7 +96,7 @@ impl ResolverContext {
     /// holds an object of that type already.
     fn insert(&mut self, id: TypeId, object: Arc<dyn Object>) {
         if let Err(at) = self.objects.binary_search_by_key(&id, |(held, _)| *held) {
-            self.objects.insert(at, (id, object));
+            Arc::make_mut(&mut self.objects).insert(at, (id, object));
         }
     }
 
@@ -112,14 +116,21 @@ impl ResolverContext {
     }
 }
 
+impl Default for ResolverContext {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl PartialEq for ResolverContext {
     fn eq(&self, other: &Self) -> bool {
-        self.objects.len() == other.objects.len()
-            && self
-                .objects
-                .iter()
-                .zip(&other.objects)
-                .all(|((id, object), (other_id, other))| id == other_id && object.dyn_eq(other.as_ref()))
+        Arc::ptr_eq(&self.objects, &other.objects)
+            || self.objects.len() == other.objects.len()
+                && self
+                    .objects
+                    .iter()
+                    .zip(other.objects.iter())
+                    .all(|((id, object), (other_id, other))| id == other_id && object.dyn_eq(other.as_ref()))
     }
 }
 
@@ -128,7 +139,7 @@ impl Eq for ResolverContext {}
 impl Hash for ResolverContext {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.objects.len().hash(state);
-        for (id, object) in &self.objects {
+        for (id, object) in self.objects.iter() {
             id.hash(state);
             object.dyn_hash(state);
         }

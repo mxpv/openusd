@@ -69,7 +69,7 @@ impl AssetPreviewsAPI {
         // opened once.
         let _scope = ar::CacheScope::begin();
         let layer = registry
-            .find_or_open(layer_path)?
+            .find_or_open(layer_path, None)?
             .ok_or_else(|| openusd::Error::UnresolvedAsset(layer_path.to_owned()))?;
         let Some(default_prim) = layer.default_prim_path()? else {
             return Ok(None);

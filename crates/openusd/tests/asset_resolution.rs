@@ -2825,7 +2825,7 @@ fn aliased_package_edit() -> openusd::Result<()> {
         .open("mem://shots/root.usda")?;
     assert!(stage.prim("/Shot")?.is_valid()?);
     let model = registry
-        .find("mem://catalog/model.usdz")?
+        .find("mem://catalog/model.usdz", None)?
         .expect("the stage holds the package's root layer");
     model.edit(|edit| {
         sdf::PrimSpec::new(edit.data_mut(), "/Model/Edited", sdf::Specifier::Def, "")?;
@@ -2951,9 +2951,11 @@ fn file_uri_composes() -> openusd::Result<()> {
         stage.prim("/T/Disk")?.is_valid()?,
         "a relative path anchors beside the root"
     );
-    let by_uri = registry.find(&file_uri(&child))?.expect("the URI names the layer");
+    let by_uri = registry
+        .find(&file_uri(&child), None)?
+        .expect("the URI names the layer");
     let by_path = registry
-        .find(&child.to_string_lossy())?
+        .find(&child.to_string_lossy(), None)?
         .expect("the path names the layer");
     assert_eq!(by_uri.borrow().identifier(), by_path.borrow().identifier());
     Ok(())

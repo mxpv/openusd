@@ -2149,7 +2149,7 @@ impl StageComposition {
         // The clips that failed to open on an earlier read and open now.
         let mut recovered = Vec::new();
         for identifier in clips {
-            let failure = match registry.find_or_read(identifier) {
+            let failure = match registry.find_or_read(identifier, ar::ResolverContext::empty()) {
                 Ok(Some(layer)) => {
                     if self.layers.borrow_mut().forget_load_failure(identifier) {
                         recovered.push(identifier.as_str());
@@ -2293,7 +2293,7 @@ impl StageComposition {
         // the pass demands and on their sizes.
         let _ahead = {
             let graph = self.layers.borrow();
-            let mut ahead = sdf::ReadAhead::new(graph.layer_registry().clone());
+            let mut ahead = sdf::ReadAhead::new(graph.layer_registry().clone(), ar::ResolverContext::empty().clone());
             let mut unique = HashSet::new();
             let opened: Vec<&str> = pending
                 .iter()
@@ -2366,6 +2366,7 @@ impl StageComposition {
                     let graph = self.layers.borrow();
                     graph.layer_registry().open_stack(
                         asset_path,
+                        ar::ResolverContext::empty(),
                         graph.stack_variables(demand.context),
                         reload,
                         &|_| Ok(()),
@@ -2522,11 +2523,12 @@ impl StageComposition {
                 // `mark_load_failed` take a mutable one, as in `load_demanded`.
                 let opened = {
                     let graph = self.layers.borrow();
-                    graph
-                        .layer_registry()
-                        .open_sublayer_tree(&identifier, graph.stack_variables(demand.stack), &|id| {
-                            graph.presence(id)
-                        })
+                    graph.layer_registry().open_sublayer_tree(
+                        &identifier,
+                        ar::ResolverContext::empty(),
+                        graph.stack_variables(demand.stack),
+                        &|id| graph.presence(id),
+                    )
                 };
                 let failure = match opened {
                     Ok(Some(layers)) => {

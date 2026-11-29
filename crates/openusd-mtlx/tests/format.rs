@@ -8,9 +8,10 @@
 
 use std::env;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
-use openusd::{sdf, usd, vt};
+use openusd::{ar, sdf, usd, vt};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -42,7 +43,7 @@ fn asset(stage: &usd::Stage, prim: &str, attr: &str) -> Result<sdf::AssetPath> {
 fn exported(path: &Path) -> Result<String> {
     let registry = sdf::LayerRegistry::default().with_format(&openusd_mtlx::MTLX);
     let layer = registry
-        .find_or_open(path.to_str().expect("utf-8 path"))?
+        .find_or_open(path.to_str().expect("utf-8 path"), None)?
         .expect("resolves");
     let text = layer.borrow().export_to_string()?;
     Ok(text)
@@ -229,7 +230,7 @@ fn vendor_goldens() -> Result {
     let mut failures = Vec::new();
     for path in &documents {
         let layer = registry
-            .find_or_open(path.to_str().expect("utf-8 path"))?
+            .find_or_open(path.to_str().expect("utf-8 path"), None)?
             .expect("resolves");
         let layer = layer.borrow();
         let text = layer.export_to_string()?;
@@ -262,7 +263,7 @@ fn reports_warnings() -> Result {
     )?;
     let registry = sdf::LayerRegistry::default().with_format(&openusd_mtlx::MTLX);
     let layer = registry
-        .find_or_open(path.to_str().expect("utf-8 path"))?
+        .find_or_open(path.to_str().expect("utf-8 path"), None)?
         .expect("resolves");
     let layer = layer.borrow();
     let data = layer
@@ -346,6 +347,112 @@ fn includes_read() -> Result {
     Ok(())
 }
 
+/// A document two contexts reach as one file is read once, under the
+/// context that opened it: an include the two contexts find in different
+/// libraries is the opening context's for both.
+#[test]
+fn shared_include_context() -> Result {
+    let dir = tempfile::tempdir()?;
+    for (library, tint) in [("one", "1, 0, 0"), ("two", "0, 1, 0")] {
+        fs::create_dir_all(dir.path().join(library))?;
+        fs::write(
+            dir.path().join(library).join("shaders.mtlx"),
+            format!(
+                r#"<materialx version="1.39">
+                     <nodedef name="ND_mine" node="mine"><input name="tint" type="color3" /><output name="out" type="surfaceshader" /></nodedef>
+                     <mine name="s" type="surfaceshader"><input name="tint" type="color3" value="{tint}" /></mine>
+                   </materialx>"#
+            ),
+        )?;
+    }
+    let path = dir.path().join("look.mtlx");
+    fs::write(
+        &path,
+        r#"<materialx version="1.39">
+             <xi:include href="shaders.mtlx" />
+             <surfacematerial name="m" type="material"><input name="surfaceshader" type="surfaceshader" nodename="s" /></surfacematerial>
+           </materialx>"#,
+    )?;
+    let searching =
+        |library: &str| ar::ResolverContext::new().with(ar::DefaultResolverContext::new([dir.path().join(library)]));
+    let (one, two) = (searching("one"), searching("two"));
+    let registry = sdf::LayerRegistry::default().with_format(&openusd_mtlx::MTLX);
+    let path = path.to_str().expect("utf-8 path");
+
+    let first = registry.find_or_open(path, &one)?.expect("resolves");
+    let second = registry.find_or_open(path, &two)?.expect("resolves");
+    assert_eq!(first, second, "one file, one layer");
+    let text = second.borrow().export_to_string()?;
+    assert!(text.contains("(1, 0, 0)"), "{text}");
+    assert!(!text.contains("(0, 1, 0)"), "{text}");
+    Ok(())
+}
+
+/// A library a context's search directory holds, included by a document
+/// whose `file` URI names it, anchors the files it names beside itself: the
+/// include is not beside the document though its identifier is a URI.
+#[test]
+fn searched_include_anchors() -> Result {
+    /// A primary resolver that resolves nothing, leaving `file` URIs to the
+    /// default resolver.
+    struct Primary;
+
+    impl ar::Resolver for Primary {
+        fn create_identifier(&self, asset_path: &str, _: Option<&ar::ResolvedPath>, _: &ar::ResolverContext) -> String {
+            asset_path.to_owned()
+        }
+
+        fn resolve(&self, _: &str, _: &ar::ResolverContext) -> Option<ar::ResolvedPath> {
+            None
+        }
+
+        fn resolve_for_new_asset(&self, _: &str) -> Option<ar::ResolvedPath> {
+            None
+        }
+
+        fn open_asset(&self, _: &ar::ResolvedPath) -> io::Result<Box<dyn ar::Asset>> {
+            Err(io::ErrorKind::NotFound.into())
+        }
+
+        fn open_asset_for_write(&self, _: &ar::ResolvedPath) -> io::Result<Box<dyn ar::AssetWrite>> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
+    let dir = tempfile::tempdir()?;
+    for sub in ["show", "library"] {
+        fs::create_dir_all(dir.path().join(sub))?;
+    }
+    fs::write(dir.path().join("library/a.png"), b"")?;
+    fs::write(
+        dir.path().join("library/shaders.mtlx"),
+        r#"<materialx version="1.39">
+             <image name="albedo" type="color3"><input name="file" type="filename" value="./a.png" /></image>
+           </materialx>"#,
+    )?;
+    let look = dir.path().join("show/look.mtlx");
+    fs::write(
+        &look,
+        r#"<materialx version="1.39">
+             <xi:include href="shaders.mtlx" />
+             <standard_surface name="s" type="surfaceshader"><input name="base_color" type="color3" nodename="albedo" /></standard_surface>
+             <surfacematerial name="m" type="material"><input name="surfaceshader" type="surfaceshader" nodename="s" /></surfacematerial>
+           </materialx>"#,
+    )?;
+    let uri = |path: &Path| {
+        let path = path.to_str().expect("utf-8 path").replace('\\', "/");
+        format!("file:///{}", path.trim_start_matches('/'))
+    };
+    let schemes: Vec<Box<dyn ar::Resolver>> = vec![Box::new(ar::DefaultResolver::new())];
+    let registry = sdf::LayerRegistry::with_uri_resolvers(Box::new(Primary), schemes)?.with_format(&openusd_mtlx::MTLX);
+    let context = ar::ResolverContext::new().with(ar::DefaultResolverContext::new([dir.path().join("library")]));
+
+    let layer = registry.find_or_open(&uri(&look), &context)?.expect("resolves");
+    let text = layer.borrow().export_to_string()?;
+    assert!(text.contains("library/a.png"), "{text}");
+    Ok(())
+}
+
 /// A document that includes itself, or a document that is not there, does
 /// not read.
 #[test]
@@ -362,7 +469,7 @@ fn bad_includes_fail() -> Result {
             format!(r#"<materialx version="1.39"><xi:include href="{href}" /></materialx>"#),
         )?;
         let error = registry
-            .find_or_open(path.to_str().expect("utf-8 path"))
+            .find_or_open(path.to_str().expect("utf-8 path"), None)
             .expect_err("does not read")
             .to_string();
         assert!(error.contains(reason), "{error}");

@@ -236,7 +236,11 @@ fn root_identifier(graph: &pcp::LayerGraph, asset_path: &str) -> String {
     if graph.id_of(asset_path).is_some() {
         return asset_path.to_owned();
     }
-    sdf::absolute_path_at(graph.layer_registry().resolver(), None, asset_path)
+    sdf::absolute_path_at(
+        graph.layer_registry().view(ar::ResolverContext::empty()),
+        None,
+        asset_path,
+    )
 }
 
 /// Walks from `roots` over every file they reach, breadth first. In the scope
@@ -465,8 +469,9 @@ impl<'a> Discoverer<'a> {
         };
         let registry = self.graph.layer_registry();
         let anchor = self.sources[referrer].content.anchor();
-        let anchored: &dyn Fn(&str) -> String = &|path| registry.absolute_path(anchor.as_ref(), path);
-        let resolver = ar::ResolverView::new(registry.resolver(), ar::ResolverContext::empty());
+        let anchored: &dyn Fn(&str) -> String =
+            &|path| registry.absolute_path(anchor.as_ref(), path, ar::ResolverContext::empty());
+        let resolver = registry.view(ar::ResolverContext::empty());
         // A search path anchors to the same spelling from every layer, so the
         // anchor is part of the key.
         let key = (anchor.clone(), anchored(path));
@@ -581,7 +586,7 @@ impl<'a> Discoverer<'a> {
     fn locate(&self, referrer: usize, path: &str, kind: AssetKind) -> Located {
         let registry = self.graph.layer_registry();
         let anchor = self.sources[referrer].content.anchor();
-        let anchored = |path: &str| registry.absolute_path(anchor.as_ref(), path);
+        let anchored = |path: &str| registry.absolute_path(anchor.as_ref(), path, ar::ResolverContext::empty());
         let target = anchored(path);
         let set = self
             .udim_sets
@@ -754,7 +759,7 @@ impl<'a> SourceLayer<'a> {
         if let Some(id) = graph.id_of(identifier) {
             return Ok(Some(Self::Live(graph.layer(id))));
         }
-        if let Some(layer) = graph.held(identifier, None) {
+        if let Some(layer) = graph.held(identifier, ar::ResolverContext::empty(), None) {
             return Ok(Some(Self::Live(layer)));
         }
         if sdf::Layer::is_anonymous_identifier(identifier) {
@@ -762,13 +767,17 @@ impl<'a> SourceLayer<'a> {
         }
         let registry = graph.layer_registry();
         let _scope = ar::CacheScope::begin();
-        let Some(resolved) = registry.resolve_layer(identifier) else {
+        let Some(resolved) = registry.resolve_layer(identifier, ar::ResolverContext::empty()) else {
             return Ok(None);
         };
-        if let Some(layer) = graph.held(identifier, Some(resolved.as_str())) {
+        if let Some(layer) = graph.held(identifier, ar::ResolverContext::empty(), Some(resolved.as_str())) {
             return Ok(Some(Self::Live(layer)));
         }
-        Ok(Some(Self::Read(Box::new(registry.read_layer(identifier, resolved)?))))
+        Ok(Some(Self::Read(Box::new(registry.read_layer(
+            identifier,
+            ar::ResolverContext::empty(),
+            resolved,
+        )?))))
     }
 }
 

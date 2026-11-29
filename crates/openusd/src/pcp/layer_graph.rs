@@ -2349,7 +2349,10 @@ impl LayerGraph {
                     .resolver()
                     .resolve(asset_path, ar::ResolverContext::empty())
                     .is_none()
-                    && !matches!(self.registry.find(asset_path), Ok(Some(_)))
+                    && !matches!(
+                        self.registry.find(asset_path, ar::ResolverContext::empty()),
+                        Ok(Some(_))
+                    )
             }
         })
     }
@@ -3003,7 +3006,7 @@ impl LayerGraph {
         if anchor.is_none() {
             let view = self.read_view();
             let loaded = sdf::absolute_path_with(
-                self.registry.resolver(),
+                self.registry.view(ar::ResolverContext::empty()),
                 None,
                 canonical,
                 &mut sdf::HeldListing(view.store.packages()),
@@ -3209,7 +3212,7 @@ impl LayerGraph {
         }
         let view = self.read_view();
         sdf::absolute_path_with(
-            self.registry.resolver(),
+            self.registry.view(ar::ResolverContext::empty()),
             anchor,
             path,
             &mut sdf::HeldListing(view.store.packages()),
@@ -3696,11 +3699,16 @@ impl LayerView<'_> {
         Some(self.store.layer(&self.held.get(&id)?.handle))
     }
 
-    /// The layer the graph's registry holds under `identifier`, or, with
-    /// `real_path`, the one it read from that location, whether or not the
-    /// graph names it.
-    pub(crate) fn held(&self, identifier: &str, real_path: Option<&str>) -> Option<&sdf::Layer> {
-        self.store.find(identifier, real_path)
+    /// The layer the graph's registry holds under `identifier` for
+    /// `context`, or, with `real_path`, the one it read from that location,
+    /// whether or not the graph names it ([`sdf::LayerStore::find`]).
+    pub(crate) fn held(
+        &self,
+        identifier: &str,
+        context: &ar::ResolverContext,
+        real_path: Option<&str>,
+    ) -> Option<&sdf::Layer> {
+        self.store.find(identifier, context, real_path)
     }
 }
 
@@ -3734,7 +3742,7 @@ impl<'a> LayerRead<'a> {
     /// no asset is read.
     pub(crate) fn absolute_path(&self, anchor: LayerId, asset_path: &str) -> String {
         sdf::absolute_path_with(
-            self.state.resolver.as_ref(),
+            ar::ResolverView::new(self.state.resolver.as_ref(), ar::ResolverContext::empty()),
             self.state.anchor_location(Some(anchor)),
             asset_path,
             &mut sdf::HeldListing(self.packages),
@@ -5440,7 +5448,7 @@ mod tests {
             let path = tmp.path().join(name);
             fs::write(&path, b"#usda 1.0\n").unwrap();
             let handle = registry
-                .find_or_open(path.to_str().unwrap())
+                .find_or_open(path.to_str().unwrap(), None)
                 .unwrap()
                 .expect("the file resolves");
             graph.ensure_layer(handle.into()).0

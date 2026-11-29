@@ -84,6 +84,10 @@ pub struct Layer {
     /// The resolver the layer was opened through, which a save reopens the
     /// saved file with. `None` for a layer that was not read from an asset.
     resolver: Option<Arc<dyn ar::Resolver>>,
+    /// The context the layer was read under (C++ `Sdf_AssetInfo`'s
+    /// `resolverContext`), which a reload resolves and reads it under, or
+    /// `None` for a layer that was not read from an asset.
+    context: Option<ar::ResolverContext>,
     /// The formats of the registry the layer was opened through or is held
     /// in, or `None` for a layer no registry has had, which reads and writes
     /// in the built-in ones.
@@ -244,8 +248,8 @@ impl Layer {
         // Canonicalized first, as every other load path does: the layer is
         // addressed by the identifier it keeps, so a caller's spelling of one
         // file must not become a second identity for it.
-        let identifier = sdf::absolute_path_at(registry.resolver(), None, identifier.as_ref());
-        let layer = registry.open_layer(&identifier)?;
+        let identifier = sdf::absolute_path_at(registry.view(ar::ResolverContext::empty()), None, identifier.as_ref());
+        let layer = registry.open_layer(&identifier, ar::ResolverContext::empty())?;
         layer.ok_or(crate::Error::UnresolvedAsset(identifier))
     }
 
@@ -301,12 +305,14 @@ impl Layer {
     /// package-relative root layer, so the paths it authors anchor
     /// in-package. Only a real path that differs from the identifier is
     /// stored. The layer keeps `resolver`, the one it was read through, for
-    /// [`save`](Self::save) to reopen its file with, and `formats`, the ones
-    /// it was read among, to reload and write in.
+    /// [`save`](Self::save) to reopen its file with, `formats`, the ones it
+    /// was read among, to reload and write in, and `context`, the one it was
+    /// read under, to reload under.
     pub(crate) fn new_resolved(
         prepared: sdf::PreparedLayer,
         resolver: Arc<dyn ar::Resolver>,
         formats: sdf::layer_registry::FormatSet,
+        context: ar::ResolverContext,
     ) -> Self {
         let sdf::PreparedLayer {
             identifier,
@@ -319,6 +325,7 @@ impl Layer {
         let real_path = (real_path != identifier).then_some(real_path);
         let mut layer = Self::build(identifier, real_path, data);
         layer.resolver = Some(resolver);
+        layer.context = Some(context);
         layer.formats = Some(formats);
         layer.format = format;
         layer.modified = modified;
@@ -374,6 +381,7 @@ impl Layer {
             changes: ChangeList::new(),
             sinks: sink::Set::default(),
             resolver: None,
+            context: None,
             formats: None,
             format: None,
             unsaved: false,
@@ -580,6 +588,19 @@ impl Layer {
         self.resolver.as_ref()
     }
 
+    /// The context the layer was read under, or `None` for a layer that was
+    /// not read from an asset: an anonymous layer, or one built in memory.
+    pub(crate) fn context(&self) -> Option<&ar::ResolverContext> {
+        self.context.as_ref()
+    }
+
+    /// The layer's resolver under the context it was read under, or under
+    /// the empty context for a layer read from no asset.
+    fn resolver_view<'a>(&'a self, resolver: &'a dyn ar::Resolver) -> ar::ResolverView<'a> {
+        let context = self.context.as_ref().unwrap_or(ar::ResolverContext::empty());
+        ar::ResolverView::new(resolver, context)
+    }
+
     /// The layer's resolved physical location, the anchor for the relative
     /// asset paths it authors. Falls back to the identifier, which is what an
     /// anonymous layer anchors against; [`resolved_path`](Self::resolved_path)
@@ -599,17 +620,19 @@ impl Layer {
     /// same asset from any other layer (C++ `SdfLayer::ComputeAbsolutePath`).
     ///
     /// A relative path is anchored to the location the layer was read from,
-    /// through the resolver it was read through, or the default resolver for
-    /// a layer that was not read from an asset. The paths an anonymous layer
-    /// authors are given no anchor. An empty path and an anonymous layer
-    /// identifier are returned as they are.
+    /// through the resolver it was read through under the context it was read
+    /// under, or the default resolver under the empty context for a layer
+    /// that was not read from an asset. The paths an anonymous layer authors
+    /// are given no anchor. An empty path and an anonymous layer identifier
+    /// are returned as they are.
     ///
     /// A search path (relative, and not opening with `.`) authored inside a
     /// package is anchored beside the authoring layer when the package holds
     /// that entry, else beside the package's root layer when it holds that
     /// one, else as the resolver anchors it at the package.
     pub fn absolute_path(&self, asset_path: &str) -> String {
-        sdf::absolute_path_at(self.asset_resolver(), self.anchor_location().as_ref(), asset_path)
+        let resolver = self.resolver_view(self.asset_resolver());
+        sdf::absolute_path_at(resolver, self.anchor_location().as_ref(), asset_path)
     }
 
     /// The resolver the layer's asset paths resolve through: the one it was
@@ -860,9 +883,13 @@ impl Layer {
         // format standing for both encodings.
         let formats = self.formats();
         // The asset may have moved since it was read, so the identifier
-        // resolves again.
-        let resolved = super::LayerRegistry::resolve_layer_with(&formats, resolver.as_ref(), &self.content.identifier)
-            .ok_or_else(|| crate::Error::UnresolvedAsset(self.content.identifier.clone()))?;
+        // resolves again, under the context it was read under.
+        let resolved = super::LayerRegistry::resolve_layer_with(
+            &formats,
+            self.resolver_view(resolver.as_ref()),
+            &self.content.identifier,
+        )
+        .ok_or_else(|| crate::Error::UnresolvedAsset(self.content.identifier.clone()))?;
         // TODO: C++ reloads a layer from where its identifier resolves now
         // (`DidChangeLayerResolvedPath`). A registry, a stage's graph and a
         // handle index or anchor the layer by the real path it was read at, so
@@ -900,7 +927,7 @@ impl Layer {
         let formats = self.formats();
         let prepared = super::LayerRegistry::read(
             &formats,
-            resolver.as_ref(),
+            self.resolver_view(resolver.as_ref()),
             self.content.identifier.clone(),
             resolved,
             modified,
@@ -2403,9 +2430,17 @@ pub(crate) mod tests {
         // file beside it.
         let resolver = unsafe { ar::DefaultResolver::new().map_files() };
         let registry = crate::sdf::LayerRegistry::new(Box::new(resolver));
-        let identifier = sdf::absolute_path_at(registry.resolver(), None, &path.to_string_lossy());
-        let mut editing = registry.open_layer(&identifier)?.expect("the layer resolves");
-        let other = registry.open_layer(&identifier)?.expect("the layer resolves");
+        let identifier = sdf::absolute_path_at(
+            registry.view(ar::ResolverContext::empty()),
+            None,
+            &path.to_string_lossy(),
+        );
+        let mut editing = registry
+            .open_layer(&identifier, ar::ResolverContext::empty())?
+            .expect("the layer resolves");
+        let other = registry
+            .open_layer(&identifier, ar::ResolverContext::empty())?
+            .expect("the layer resolves");
         set_component(&mut editing);
 
         editing.save()?;
@@ -2885,7 +2920,7 @@ pub(crate) mod tests {
 
         // The `.usd` format reads it back as the crate.
         let round = sdf::LayerRegistry::default()
-            .open_layer(path.to_str().unwrap())?
+            .open_layer(path.to_str().unwrap(), ar::ResolverContext::empty())?
             .expect("the layer opens");
         let round = round.data();
         assert_eq!(round.spec_type(&bar), Some(SpecType::Prim));
@@ -3866,9 +3901,17 @@ pub(crate) mod tests {
         // file beside it.
         let resolver = unsafe { ar::DefaultResolver::new().map_files() };
         let registry = sdf::LayerRegistry::new(Box::new(resolver));
-        let identifier = sdf::absolute_path_at(registry.resolver(), None, &path.to_string_lossy());
-        let mut editing = registry.open_layer(&identifier)?.expect("the layer resolves");
-        let other = registry.open_layer(&identifier)?.expect("the layer resolves");
+        let identifier = sdf::absolute_path_at(
+            registry.view(ar::ResolverContext::empty()),
+            None,
+            &path.to_string_lossy(),
+        );
+        let mut editing = registry
+            .open_layer(&identifier, ar::ResolverContext::empty())?
+            .expect("the layer resolves");
+        let other = registry
+            .open_layer(&identifier, ar::ResolverContext::empty())?
+            .expect("the layer resolves");
         set_component(&mut editing);
 
         editing.save()?;

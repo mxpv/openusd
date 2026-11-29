@@ -5587,8 +5587,11 @@ def "Unrelated"
     /// so the resolver can anchor clip asset paths relative to it.
     fn single_layer_stack(path: &str) -> (LayerGraph, IndexCache) {
         let registry = sdf::LayerRegistry::default();
-        let id = sdf::absolute_path_at(registry.resolver(), None, path);
-        let layer = registry.open_layer(&id).expect("open root").expect("root resolves");
+        let id = sdf::absolute_path_at(registry.view(ar::ResolverContext::empty()), None, path);
+        let layer = registry
+            .open_layer(&id, ar::ResolverContext::empty())
+            .expect("open root")
+            .expect("root resolves");
         let graph = LayerGraph::from_layers(vec![layer], 0, registry);
         (graph, fresh_cache())
     }

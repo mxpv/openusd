@@ -5148,7 +5148,7 @@ impl StageBuilder {
         // its default-layer lookup, its probes and its entry reads.
         let _scope = ar::CacheScope::begin();
         let builder = self.settle()?;
-        let root = builder.registry.prepare_root(root_path)?;
+        let root = builder.registry.prepare_root(root_path, ar::ResolverContext::empty())?;
         builder.open_root(root)
     }
 
@@ -5187,7 +5187,7 @@ impl StageBuilder {
         let mut muted: HashSet<String> = self
             .muted
             .iter()
-            .map(|m| self.registry.absolute_path(anchor, m))
+            .map(|m| self.registry.absolute_path(anchor, m, ar::ResolverContext::empty()))
             .collect();
         muted.remove(&root.identifier);
         muted.remove(root.handle.identifier());
@@ -5229,7 +5229,7 @@ impl StageBuilder {
         Ok(self
             .session_layer
             .as_deref()
-            .map(|path| self.registry.prepare_root(path))
+            .map(|path| self.registry.prepare_root(path, ar::ResolverContext::empty()))
             .transpose()?)
     }
 
@@ -5258,6 +5258,7 @@ impl StageBuilder {
         // for the session stack itself (nothing sublayers it).
         let layers = self.registry.open_prepared_stack(
             root,
+            ar::ResolverContext::empty(),
             ancestor_expr_vars,
             false,
             &|error| {
@@ -5289,7 +5290,7 @@ impl StageBuilder {
     fn mutes(&self, root: Option<&ar::ResolvedPath>, identifier: &str) -> bool {
         self.muted
             .iter()
-            .any(|m| self.registry.absolute_path(root, m) == identifier)
+            .any(|m| self.registry.absolute_path(root, m, ar::ResolverContext::empty()) == identifier)
     }
 
     /// The stage root stack's single expression-variable context (C++
@@ -7616,7 +7617,7 @@ def \"Sub\" {}
         assert_eq!(stage.layer_count(), 2);
         stage.unload("/P")?;
         assert_eq!(stage.layer_count(), 1, "the payload layer left the stage");
-        assert!(registry.find(&payload)?.is_none(), "and the registry");
+        assert!(registry.find(&payload, None)?.is_none(), "and the registry");
         stage.load("/P", LoadPolicy::WithDescendants)?;
         assert!(stage.prim("/P/C")?.is_valid()?, "loading it again reads it again");
         Ok(())
@@ -7691,7 +7692,7 @@ def \"Sub\" {}
         stage.define_prim("/T")?;
         assert_eq!(during.get(), Some(2), "the layer stays through the delivery");
         assert_eq!(stage.layer_count(), 1, "and leaves when the drain ends");
-        assert!(registry.find(&payload)?.is_none());
+        assert!(registry.find(&payload, None)?.is_none());
         Ok(())
     }
 
@@ -7719,7 +7720,7 @@ def \"Sub\" {}
         assert!(unwound.is_err());
         assert!(stage.prim("/T")?.is_valid()?);
         assert_eq!(stage.layer_count(), 1, "the next call frees the layer");
-        assert!(registry.find(&payload)?.is_none());
+        assert!(registry.find(&payload, None)?.is_none());
         Ok(())
     }
 
@@ -7732,13 +7733,13 @@ def \"Sub\" {}
         let registry = sdf::LayerRegistry::default();
         let stage = Stage::builder().registry(registry.clone()).open(&root)?;
         assert!(stage.prim("/P/C")?.is_valid()?);
-        let held = registry.find(&payload)?.expect("the stage holds the payload");
+        let held = registry.find(&payload, None)?.expect("the stage holds the payload");
         stage.unload("/P")?;
         assert_eq!(stage.layer_count(), 1);
-        assert!(registry.find(&payload)?.is_some(), "the handle keeps it");
+        assert!(registry.find(&payload, None)?.is_some(), "the handle keeps it");
         drop(held);
         registry.sweep();
-        assert!(registry.find(&payload)?.is_none());
+        assert!(registry.find(&payload, None)?.is_none());
         Ok(())
     }
 
@@ -8690,7 +8691,7 @@ def "P" (payload = @./clip.usda@</M>) {}
         let weak = layer_named(&stage, "sub.usda");
         stage.mute_layer(weak.as_str());
         assert_eq!(stage.layer_count(), 1, "the muted layer left the stage");
-        assert!(registry.find(&weak)?.is_none(), "and the registry");
+        assert!(registry.find(&weak, None)?.is_none(), "and the registry");
         assert!(stage.is_layer_muted(&weak), "it stays muted");
         assert!(!stage.prim("/Sub")?.is_valid()?);
         stage.unmute_layer(&weak);
@@ -9522,16 +9523,16 @@ def "P" (payload = @./clip.usda@</M>) {}
         let a = Stage::builder().registry(registry.clone()).open(&path)?;
         let b = Stage::builder().registry(registry.clone()).open(&path)?;
         drop(a);
-        assert!(registry.find(&path)?.is_some(), "B still holds the root");
+        assert!(registry.find(&path, None)?.is_some(), "B still holds the root");
         drop(b);
-        assert!(registry.find(&path)?.is_none(), "no stage holds the root");
+        assert!(registry.find(&path, None)?.is_none(), "no stage holds the root");
 
         let sub = dir.path().join("sub.usda").to_str().expect("utf-8 path").to_owned();
         let a = Stage::builder().registry(registry.clone()).open(&path)?;
         let b = Stage::builder().registry(registry.clone()).open(&sub)?;
         drop(a);
-        assert!(registry.find(&path)?.is_none(), "only A held the root");
-        assert!(registry.find(&sub)?.is_some(), "B holds the sublayer");
+        assert!(registry.find(&path, None)?.is_none(), "only A held the root");
+        assert!(registry.find(&sub, None)?.is_some(), "B holds the sublayer");
         drop(b);
         Ok(())
     }
@@ -10570,7 +10571,7 @@ def "P" (payload = @./clip.usda@</M>) {}
         })?;
         drop(stage);
         assert!(freed.upgrade().is_none(), "the root layer is freed");
-        assert!(registry.find("other.usda")?.is_some(), "the other layer stays");
+        assert!(registry.find("other.usda", None)?.is_some(), "the other layer stays");
         assert!(!other.is_dirty()?, "the other layer reads");
         Ok(())
     }
@@ -11724,7 +11725,7 @@ def \"B\" (references = @lib.usda@</P>) {}
     /// Runs `test` on a pool of `threads` threads under the `rayon` feature,
     /// so the load passes read ahead whatever the host's thread count, and on
     /// the calling thread without it.
-    fn on_threads<T: Send>(threads: usize, test: impl FnOnce() -> Result<T> + Send) -> Result<T> {
+    pub(crate) fn on_threads<T: Send>(threads: usize, test: impl FnOnce() -> Result<T> + Send) -> Result<T> {
         #[cfg(feature = "rayon")]
         return rayon::ThreadPoolBuilder::new()
             .num_threads(threads)

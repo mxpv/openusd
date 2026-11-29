@@ -448,11 +448,17 @@ fn layer_held_reclaim() -> Result<()> {
     assert!(!stage.prim("/Ref/Child")?.is_valid()?);
     assert!(stage.layer(&reference)?.is_none(), "the layer left the stage");
     assert!(guard.prim("/Model/Child")?.is_some(), "the guard still reads its layer");
-    assert!(registry.find(&reference)?.is_some(), "the guard keeps the layer open");
+    assert!(
+        registry.find(&reference, None)?.is_some(),
+        "the guard keeps the layer open"
+    );
     assert!(freed.upgrade().is_some(), "the guard keeps the layer in memory");
     drop(guard);
     registry.sweep();
-    assert!(registry.find(&reference)?.is_none(), "the layer left the registry");
+    assert!(
+        registry.find(&reference, None)?.is_none(),
+        "the layer left the registry"
+    );
     assert!(freed.upgrade().is_none(), "the registry freed the layer");
     Ok(())
 }

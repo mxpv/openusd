@@ -16,7 +16,7 @@ fn main() -> ExitCode {
     };
     let registry = sdf::LayerRegistry::default().with_format(&openusd_mtlx::MTLX);
     let text = registry
-        .find_or_open(&path)
+        .find_or_open(&path, None)
         .map_err(|error| error.to_string())
         .and_then(|layer| layer.ok_or_else(|| format!("{path} does not resolve")))
         .and_then(|layer| layer.borrow().export_to_string().map_err(|error| error.to_string()));

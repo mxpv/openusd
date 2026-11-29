@@ -2226,14 +2226,14 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::pcp::LayerGraph;
-    use crate::sdf;
+    use crate::{ar, sdf};
 
     /// Opens the clip and manifest layers `identifiers` into `graph`, marking
     /// one that does not resolve, as the stage's query loop does.
     pub(crate) fn intern_clips(graph: &mut LayerGraph, identifiers: Vec<String>) -> crate::Result<()> {
         let registry = graph.layer_registry().clone();
         for identifier in identifiers {
-            match registry.find_or_read(&identifier)? {
+            match registry.find_or_read(&identifier, ar::ResolverContext::empty())? {
                 Some(layer) => {
                     graph.join_clip(layer);
                 }
@@ -2253,8 +2253,11 @@ pub(crate) mod tests {
             env!("CARGO_WORKSPACE_DIR")
         );
         let registry = sdf::LayerRegistry::default();
-        let id = sdf::absolute_path_at(registry.resolver(), None, &root);
-        let layer = registry.open_layer(&id).expect("open root").expect("root resolves");
+        let id = sdf::absolute_path_at(registry.view(ar::ResolverContext::empty()), None, &root);
+        let layer = registry
+            .open_layer(&id, ar::ResolverContext::empty())
+            .expect("open root")
+            .expect("root resolves");
         let mut graph = LayerGraph::from_layers(vec![layer], 0, registry);
         let root_id = graph.root_id().expect("root layer");
 
@@ -2300,8 +2303,11 @@ pub(crate) mod tests {
             std::env::var("CARGO_MANIFEST_DIR").unwrap()
         );
         let registry = sdf::LayerRegistry::default();
-        let id = sdf::absolute_path_at(registry.resolver(), None, &root);
-        let layer = registry.open_layer(&id).expect("open root").expect("root resolves");
+        let id = sdf::absolute_path_at(registry.view(ar::ResolverContext::empty()), None, &root);
+        let layer = registry
+            .open_layer(&id, ar::ResolverContext::empty())
+            .expect("open root")
+            .expect("root resolves");
         // A second layer interned under a bare name, as an in-memory layer is.
         let clip = sdf::Layer::new_in_memory("in_memory_clip.usda");
         let graph = LayerGraph::from_layers(vec![layer, clip], 0, registry);
@@ -2336,8 +2342,11 @@ pub(crate) mod tests {
             std::env::var("CARGO_MANIFEST_DIR").unwrap()
         );
         let registry = sdf::LayerRegistry::default();
-        let id = sdf::absolute_path_at(registry.resolver(), None, &root);
-        let layer = registry.open_layer(&id).expect("open root").expect("root resolves");
+        let id = sdf::absolute_path_at(registry.view(ar::ResolverContext::empty()), None, &root);
+        let layer = registry
+            .open_layer(&id, ar::ResolverContext::empty())
+            .expect("open root")
+            .expect("root resolves");
         let mut graph = LayerGraph::from_layers(vec![layer], 0, registry);
         let root_id = graph.root_id().expect("root layer");
 

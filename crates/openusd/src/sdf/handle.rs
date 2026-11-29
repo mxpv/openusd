@@ -411,7 +411,7 @@ mod tests {
             })
             .expect("the edit lands");
         assert!(registry.adopt(sdf::Layer::new_anonymous("other.usda")).is_ok());
-        let loaded = registry.find_or_open(&file.to_string_lossy())?.expect("resolves");
+        let loaded = registry.find_or_open(&file.to_string_lossy(), None)?.expect("resolves");
         assert!(loaded.prim("/Loaded")?.is_some());
         assert_eq!(prim.kind()?.as_deref(), Some("component"));
         assert_eq!(double(attr.default()?), Some(1.0));
@@ -437,7 +437,7 @@ def \"P\"
         };
         fs::write(&path, text(1.0))?;
         let registry = sdf::LayerRegistry::default();
-        let handle = registry.find_or_open(&path.to_string_lossy())?.expect("resolves");
+        let handle = registry.find_or_open(&path.to_string_lossy(), None)?.expect("resolves");
         let attr = handle.attribute("/P.x")?.expect("authored");
         let guard = handle.borrow();
         assert_eq!(handle.resolved_path(), guard.resolved_path(), "read without a borrow");

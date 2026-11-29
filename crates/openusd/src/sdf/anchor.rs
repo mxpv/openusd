@@ -96,16 +96,21 @@ impl Listing for ReadListing<'_> {
 }
 
 /// `asset_path`, authored in a layer anchored at `anchor`, as an identifier
-/// through `resolver` (C++ `SdfComputeAssetPathRelativeToLayer`), each
-/// package the rules read listed from its asset. An empty path and an
-/// anonymous layer identifier are returned as they are, and `anchor` is
-/// `None` for an anonymous layer.
+/// through `resolver`, under its context (C++
+/// `SdfComputeAssetPathRelativeToLayer`), each package the rules read listed
+/// from its asset. An empty path and an anonymous layer identifier are
+/// returned as they are, and `anchor` is `None` for an anonymous layer.
 pub(crate) fn absolute_path_at(
-    resolver: &dyn ar::Resolver,
+    resolver: ar::ResolverView<'_>,
     anchor: Option<&ar::ResolvedPath>,
     asset_path: &str,
 ) -> String {
-    absolute_path_with(resolver, anchor, asset_path, &mut ReadListing::new(resolver, None))
+    absolute_path_with(
+        resolver,
+        anchor,
+        asset_path,
+        &mut ReadListing::new(resolver.resolver, None),
+    )
 }
 
 /// [`absolute_path_at`] over the package listings `listing` answers.
@@ -129,7 +134,7 @@ pub(crate) fn absolute_path_at(
 // asset_path)` within an `ar::CacheScope`; `PackageFiles::files` is
 // searched linearly per search path.
 pub(crate) fn absolute_path_with(
-    resolver: &dyn ar::Resolver,
+    resolver: ar::ResolverView<'_>,
     anchor: Option<&ar::ResolvedPath>,
     asset_path: &str,
     listing: &mut dyn Listing,
@@ -148,7 +153,7 @@ pub(crate) fn absolute_path_with(
     // otherwise name fails to resolve.
     if let Some(anchor) = anchor.map(ar::ResolvedPath::as_str)
         && ar::is_relative_path(asset_path)
-        && !resolver.is_uri(asset_path)
+        && !resolver.resolver.is_uri(asset_path)
     {
         // C++ `Sdf_IsPackageOrPackagedLayer`: the anchor is a package itself,
         // whose root layer the path is authored in, a nested one
@@ -175,7 +180,7 @@ pub(crate) fn absolute_path_with(
             }
         }
     }
-    resolver.create_identifier(asset_path, anchor, ar::ResolverContext::empty())
+    resolver.create_identifier(asset_path, anchor)
 }
 
 /// The packages a layer read from `real_path` holds while it lives,
@@ -249,6 +254,15 @@ mod tests {
     use crate::sdf::layer_registry::tests::{Repo, dispatcher};
     use crate::sdf::usdz::tests::package;
 
+    /// [`absolute_path_at`] through `resolver` under the empty context.
+    fn at(resolver: &dyn ar::Resolver, anchor: Option<&ar::ResolvedPath>, asset_path: &str) -> String {
+        absolute_path_at(
+            ar::ResolverView::new(resolver, ar::ResolverContext::empty()),
+            anchor,
+            asset_path,
+        )
+    }
+
     /// A package of `entries` written in a new directory, and its canonical
     /// path.
     fn package_at(entries: &[(&str, &[u8])]) -> Result<(tempfile::TempDir, String)> {
@@ -269,7 +283,7 @@ mod tests {
         let anchor = ar::ResolvedPath::new(ar::join_package_relative_path(&pkg, "dir/root.usda"));
         let resolver = dispatcher();
         assert_eq!(
-            absolute_path_at(&resolver, Some(&anchor), "x.usda"),
+            at(&resolver, Some(&anchor), "x.usda"),
             ar::join_package_relative_path(&pkg, "dir/x.usda")
         );
         Ok(())
@@ -289,12 +303,12 @@ mod tests {
         let anchor = ar::ResolvedPath::new(ar::join_package_relative_path(&pkg, "sub/layer.usda"));
         let resolver = dispatcher();
         assert_eq!(
-            absolute_path_at(&resolver, Some(&anchor), "x.usda"),
+            at(&resolver, Some(&anchor), "x.usda"),
             ar::join_package_relative_path(&pkg, "dir/x.usda")
         );
         // A path that opens with `.` stays beside the layer, held or not.
         assert_eq!(
-            absolute_path_at(&resolver, Some(&anchor), "./x.usda"),
+            at(&resolver, Some(&anchor), "./x.usda"),
             ar::join_package_relative_path(&pkg, "sub/x.usda")
         );
         Ok(())
@@ -317,10 +331,7 @@ mod tests {
         let anchor = ar::ResolvedPath::new(ar::join_package_relative_path(&pkg, "root.usda"));
         let resolver = dispatcher();
         let beside = dir.path().join("x.usda").canonicalize()?;
-        assert_eq!(
-            absolute_path_at(&resolver, Some(&anchor), "x.usda"),
-            beside.to_string_lossy()
-        );
+        assert_eq!(at(&resolver, Some(&anchor), "x.usda"), beside.to_string_lossy());
         Ok(())
     }
 
@@ -350,7 +361,7 @@ mod tests {
     fn in_package_anchor_crosses_dirs() {
         let anchor = ar::ResolvedPath::new("pkg.usdz[geom/scene.usda]");
         assert_eq!(
-            absolute_path_at(&dispatcher(), Some(&anchor), "../tex/foo.usda"),
+            at(&dispatcher(), Some(&anchor), "../tex/foo.usda"),
             "pkg.usdz[tex/foo.usda]",
         );
     }
@@ -364,19 +375,16 @@ mod tests {
         let resolver = ar::Dispatcher::new(Box::new(primary), Vec::new(), &[("usdz", &usdz::UsdzResolver)]).unwrap();
         let packaged = ar::ResolvedPath::new("pkg.usdz[geom/scene.usda]");
         assert_eq!(
-            absolute_path_at(&resolver, Some(&packaged), "./tex/a.png"),
+            at(&resolver, Some(&packaged), "./tex/a.png"),
             "pkg.usdz[geom/tex/a.png]"
         );
         let package = ar::ResolvedPath::new("pkg.usdz");
-        assert_eq!(
-            absolute_path_at(&resolver, Some(&package), "./tex/a.png"),
-            "pkg.usdz[tex/a.png]"
-        );
+        assert_eq!(at(&resolver, Some(&package), "./tex/a.png"), "pkg.usdz[tex/a.png]");
         // A package nested in a package is a package too, not a layer inside
         // the outer one.
         let nested = ar::ResolvedPath::new("outer.usdz[inner.usdz]");
         assert_eq!(
-            absolute_path_at(&resolver, Some(&nested), "./tex/a.png"),
+            at(&resolver, Some(&nested), "./tex/a.png"),
             "outer.usdz[inner.usdz[tex/a.png]]"
         );
     }
@@ -416,13 +424,10 @@ mod tests {
         }
 
         let packaged = ar::ResolvedPath::new("pkg.usdz[dir/root.usda]");
-        let uri = absolute_path_at(&Web, Some(&packaged), "HTTPS://host/tex.png");
+        let uri = at(&Web, Some(&packaged), "HTTPS://host/tex.png");
         assert_eq!(uri, "HTTPS://host/tex.png");
         assert!(ar::Resolver::resolve(&Web, &uri, ar::ResolverContext::empty()).is_some());
-        assert_eq!(
-            absolute_path_at(&Web, Some(&packaged), "./tex.png"),
-            "pkg.usdz[dir/tex.png]"
-        );
+        assert_eq!(at(&Web, Some(&packaged), "./tex.png"), "pkg.usdz[dir/tex.png]");
         assert!(
             !ar::Resolver::is_uri(&ar::DefaultResolver::new(), "https://host/tex.png"),
             "the default resolver does not handle `https`"

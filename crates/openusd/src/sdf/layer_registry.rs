@@ -192,13 +192,27 @@ impl From<LoadError> for crate::Error {
 /// [`ar::Resolver`] it fronts where one is asked for, with the identifier
 /// rules below applied. This is the Rust analog of C++ `Sdf_LayerRegistry`.
 ///
-/// The registry also holds layers, one per identifier, shared through
-/// [`sdf::LayerHandle`]s: [`find_or_open`](Self::find_or_open) returns the
-/// layer already open at an identifier, unsaved edits included, and opens it
-/// only when none is (C++ `SdfLayer::FindOrOpen`). Cloning the registry shares
-/// its resolver, its formats and the layers it holds. Every stage opened on
-/// the registry holds its layers here, so stages on one registry share each
-/// layer and see each other's edits.
+/// The registry also holds layers, shared through [`sdf::LayerHandle`]s:
+/// [`find_or_open`](Self::find_or_open) returns the layer already open at an
+/// identifier under an [`ar::ResolverContext`], unsaved edits included, and
+/// opens it only when none is (C++ `SdfLayer::FindOrOpen`). Cloning the
+/// registry shares its resolver, its formats and the layers it holds. Every
+/// stage opened on the registry holds its layers here, so stages on one
+/// registry share each layer and see each other's edits.
+///
+/// An identifier such as the search path `lib/a.usda` may name another file
+/// under each context, so the registry holds a layer read from an asset by
+/// the identifier and the context it was read under. A lookup under a
+/// context finds the layer that context bound the identifier to first, so
+/// a held layer stays the one it returns while it is held, though another
+/// file comes first in the search or its own file is deleted. Failing that,
+/// the identifier resolves under the context, and a layer held from that
+/// location is returned, so contexts that reach one file share its layer;
+/// one asking for the layer's own identifier is bound to it from then on.
+/// A shared layer is read under the context that opened it, and reloads
+/// under that context (see [`sdf::FileFormat::read`]). A layer read from no
+/// asset, anonymous or built in memory, is found by its identifier alone,
+/// under every context.
 ///
 /// A layer stays held while any handle to it exists. Once its last handle
 /// drops, it is freed at the next [`sweep`](Self::sweep), or at once when no
@@ -225,8 +239,13 @@ pub struct LayerRegistry {
 
 /// Where a [`LayerRegistry`] lookup of an asset path ends.
 enum Located {
-    /// At a layer open in the registry.
+    /// At a layer open in the registry that the lookup's context finds under
+    /// the path's identifier.
     Open(sdf::LayerHandle),
+    /// At a layer open in the registry read from the location the path
+    /// resolves to, which the lookup's context does not find under the
+    /// path's identifier.
+    Reached(sdf::LayerHandle),
     /// At a location no open layer was read from.
     Closed {
         /// The canonical identifier the path names.
@@ -394,56 +413,79 @@ impl LayerRegistry {
         self.formats.list()
     }
 
-    /// The layer open in this registry at `asset_path`, if any, unsaved edits
-    /// included (C++ `SdfLayer::Find`). The path is canonicalized first, as
+    /// The layer open in this registry at `asset_path` under `context`, if
+    /// any, unsaved edits included (C++ `SdfLayer::Find`). `None` is the
+    /// empty context. The path is canonicalized first, as
     /// [`find_or_open`](Self::find_or_open) does, and a layer read from the
     /// file it resolves to under another identifier is found too. Fails with
     /// [`LayerError::Busy`](sdf::LayerError::Busy) when called from inside an
     /// edit on this registry.
-    pub fn find(&self, asset_path: &str) -> Result<Option<sdf::LayerHandle>, sdf::LayerError> {
-        Ok(
-            match self.locate(sdf::absolute_path_at(self.resolver(), None, asset_path))? {
-                Located::Open(handle) => Some(handle),
-                Located::Closed { .. } | Located::Unresolved => None,
-            },
-        )
+    pub fn find<'a>(
+        &self,
+        asset_path: &str,
+        context: impl Into<Option<&'a ar::ResolverContext>>,
+    ) -> Result<Option<sdf::LayerHandle>, sdf::LayerError> {
+        let context = context.into().unwrap_or(ar::ResolverContext::empty());
+        let identifier = sdf::absolute_path_at(self.view(context), None, asset_path);
+        Ok(match self.locate(identifier, context)? {
+            Located::Open(handle) | Located::Reached(handle) => Some(handle),
+            Located::Closed { .. } | Located::Unresolved => None,
+        })
     }
 
-    /// The layer open in this registry at `asset_path`, or else that layer read
-    /// and held here, or `None` when the path does not resolve (C++
-    /// `SdfLayer::FindOrOpen`). A layer already open is returned as it is, with
-    /// any edits not yet saved; a changed file is read again only by a reload.
+    /// The layer open in this registry at `asset_path` under `context`, or
+    /// else that layer read under it and held here, or `None` when the path
+    /// does not resolve (C++ `SdfLayer::FindOrOpen`). `None` is the empty
+    /// context. A layer already open is returned as it is, with any edits not
+    /// yet saved; a changed file is read again only by a reload.
     /// Only the layer itself is opened: the sublayers, references and payloads
     /// it declares stay the asset paths it authored. Fails with
     /// [`LayerError::Busy`](sdf::LayerError::Busy), before reading anything,
     /// when it would have to open a layer from inside an edit on this registry,
     /// or from a resolver a stage calls while it reads the registry's layers.
-    pub fn find_or_open(&self, asset_path: &str) -> crate::Result<Option<sdf::LayerHandle>> {
+    pub fn find_or_open<'a>(
+        &self,
+        asset_path: &str,
+        context: impl Into<Option<&'a ar::ResolverContext>>,
+    ) -> crate::Result<Option<sdf::LayerHandle>> {
+        let context = context.into().unwrap_or(ar::ResolverContext::empty());
         let _scope = ar::CacheScope::begin();
-        let identifier = sdf::absolute_path_at(self.resolver(), None, asset_path);
-        Ok(self.find_or_read(&identifier)?.map(|layer| layer.handle))
+        let identifier = sdf::absolute_path_at(self.view(context), None, asset_path);
+        Ok(self.find_or_read(&identifier, context)?.map(|layer| layer.handle))
     }
 
-    /// Where the canonical `identifier` leads: to a layer open here under it
-    /// or read from the location it resolves to, or to that location, or
-    /// nowhere. An anonymous layer is found by identifier only.
-    fn locate(&self, identifier: String) -> Result<Located, sdf::LayerError> {
+    /// The registry's resolver under `context`.
+    pub(crate) fn view<'a>(&'a self, context: &'a ar::ResolverContext) -> ar::ResolverView<'a> {
+        ar::ResolverView::new(self.resolver(), context)
+    }
+
+    /// Where the canonical `identifier` leads under `context`: to a layer
+    /// open here that `context` finds under it ([`sdf::LayerStore::find`]) or
+    /// read from the location it resolves to, or to that location, or
+    /// nowhere. An anonymous layer is found by identifier only. Binds
+    /// nothing.
+    fn locate(&self, identifier: String, context: &ar::ResolverContext) -> Result<Located, sdf::LayerError> {
         let store = self.held();
         if let Some(store) = &store
-            && let Some(handle) = store.find(&identifier, None)?
+            && let Some(handle) = store.find(&identifier, context, None)?
         {
             return Ok(Located::Open(handle));
         }
         if sdf::Layer::is_anonymous_identifier(&identifier) {
             return Ok(Located::Unresolved);
         }
-        let Some(resolved) = self.resolve_layer(&identifier) else {
+        let Some(resolved) = self.resolve_layer(&identifier, context) else {
             return Ok(Located::Unresolved);
         };
-        if let Some(store) = &store
-            && let Some(handle) = store.find(&identifier, Some(resolved.as_str()))?
-        {
-            return Ok(Located::Open(handle));
+        // The resolver may have held a layer under the identifier meanwhile,
+        // in a store it started.
+        if let Some(store) = &self.held() {
+            if let Some(handle) = store.find(&identifier, context, None)? {
+                return Ok(Located::Open(handle));
+            }
+            if let Some(handle) = store.read_from(resolved.as_str())? {
+                return Ok(Located::Reached(handle));
+            }
         }
         Ok(Located::Closed { identifier, resolved })
     }
@@ -478,8 +520,10 @@ impl LayerRegistry {
     /// sinks, and the registry's resolver anchors, reads and saves it from then
     /// on, as it does a layer the registry reads. Fails, handing the layer back
     /// in the [`sdf::AdoptError`], with
-    /// [`LayerError::Duplicate`](sdf::LayerError::Duplicate) when a layer with
-    /// its identifier, or read from its file, is already open here, and with
+    /// [`LayerError::Duplicate`](sdf::LayerError::Duplicate) when a layer read
+    /// from its file is already open here, or one found by its identifier
+    /// under the context it was read under (under any context, for a layer
+    /// read from no asset), and with
     /// [`LayerError::Busy`](sdf::LayerError::Busy) from inside an edit on this
     /// registry, or from a resolver a stage calls while it reads the registry's
     /// layers, and with [`LayerError::Misnamed`](sdf::LayerError::Misnamed)
@@ -595,20 +639,20 @@ impl LayerRegistry {
     /// format [delegates](sdf::FileFormat::delegate) a layer to its encoding
     /// only once its bytes are read, and keeps the identity default here, so
     /// the real path does not depend on the encoding.
-    pub(crate) fn resolve_layer(&self, identifier: &str) -> Option<ar::ResolvedPath> {
-        Self::resolve_layer_with(&self.formats.list(), self.resolver.as_ref(), identifier)
+    pub(crate) fn resolve_layer(&self, identifier: &str, context: &ar::ResolverContext) -> Option<ar::ResolvedPath> {
+        Self::resolve_layer_with(&self.formats.list(), self.view(context), identifier)
     }
 
-    /// [`resolve_layer`](Self::resolve_layer) through `resolver`, choosing
-    /// among `formats`.
+    /// [`resolve_layer`](Self::resolve_layer) through `resolver`, under its
+    /// context, choosing among `formats`.
     pub(crate) fn resolve_layer_with(
         formats: &[Format],
-        resolver: &dyn ar::Resolver,
+        resolver: ar::ResolverView<'_>,
         identifier: &str,
     ) -> Option<ar::ResolvedPath> {
-        let resolved = resolver.resolve(identifier, ar::ResolverContext::empty())?;
-        match by_extension(formats, &resolver.extension(resolved.as_str())) {
-            Some(format) => format.resolve_layer(resolver, &resolved),
+        let resolved = resolver.resolve(identifier)?;
+        match by_extension(formats, &resolver.resolver.extension(resolved.as_str())) {
+            Some(format) => format.resolve_layer(resolver.resolver, &resolved),
             None => Some(resolved),
         }
     }
@@ -663,13 +707,18 @@ impl LayerRegistry {
     }
 
     /// `asset_path`, authored in a layer anchored at `anchor`, as an
-    /// identifier through this registry ([`sdf::absolute_path_at`]), the
-    /// packages its rules read listed as the registry holds them, or else
-    /// from their assets.
-    pub(crate) fn absolute_path(&self, anchor: Option<&ar::ResolvedPath>, asset_path: &str) -> String {
+    /// identifier through this registry under `context`
+    /// ([`sdf::absolute_path_at`]), the packages its rules read listed as the
+    /// registry holds them, or else from their assets.
+    pub(crate) fn absolute_path(
+        &self,
+        anchor: Option<&ar::ResolvedPath>,
+        asset_path: &str,
+        context: &ar::ResolverContext,
+    ) -> String {
         let store = self.held();
         sdf::absolute_path_with(
-            self.resolver(),
+            self.view(context),
             anchor,
             asset_path,
             &mut sdf::ReadListing::new(self.resolver(), store.as_deref()),
@@ -701,19 +750,32 @@ impl LayerRegistry {
         by_id(&self.formats.list(), id)
     }
 
-    /// The layer the registry holds under the canonical `identifier` or read
-    /// from the file it resolves to, unsaved edits included, or else that layer
-    /// read and held from then on, or `None` when it does not resolve. Fails
-    /// with [`LayerError::Busy`](sdf::LayerError::Busy), before reading
-    /// anything, when it would have to hold a layer from inside a composition
-    /// read or an edit on this registry.
-    pub(crate) fn find_or_read(&self, identifier: &str) -> Result<Option<LoadedLayer>, LoadError> {
+    /// The layer the registry holds under the canonical `identifier` for
+    /// `context`, or read from the file it resolves to under `context`,
+    /// unsaved edits included, or else that layer read under `context` and
+    /// held from then on, or `None` when it does not resolve. A layer found
+    /// by location whose identifier is `identifier` is bound to it under
+    /// `context` from then on ([`sdf::LayerStore::bind`]). Fails with
+    /// [`LayerError::Busy`](sdf::LayerError::Busy), before reading anything,
+    /// when it would have to hold a layer from inside a composition read or
+    /// an edit on this registry.
+    pub(crate) fn find_or_read(
+        &self,
+        identifier: &str,
+        context: &ar::ResolverContext,
+    ) -> Result<Option<LoadedLayer>, LoadError> {
         let _scope = ar::CacheScope::begin();
-        let handle = match self.locate(identifier.to_owned())? {
+        let handle = match self.locate(identifier.to_owned(), context)? {
             Located::Open(handle) => handle,
+            Located::Reached(handle) => {
+                if handle.identifier() == identifier {
+                    self.store().bind(&handle, context)?;
+                }
+                handle
+            }
             Located::Closed { identifier, resolved } => {
                 self.ensure_writable()?;
-                let layer = self.read_layer(&identifier, resolved)?;
+                let layer = self.read_layer(&identifier, context, resolved)?;
                 let packages = self.package_listings(layer.real_path());
                 self.store().insert(layer, packages).map_err(|refused| refused.error)?
             }
@@ -725,45 +787,67 @@ impl LayerRegistry {
         }))
     }
 
-    /// Opens the layer at `identifier` as an [`sdf::Layer`] anchored at the
-    /// location it resolved to, which for a package is its packaged root
-    /// layer, or `None` when it does not resolve. The registry does not hold it.
-    pub(crate) fn open_layer(&self, identifier: &str) -> Result<Option<sdf::Layer>, LoadError> {
+    /// Opens the layer at `identifier` under `context` as an [`sdf::Layer`]
+    /// anchored at the location it resolved to, which for a package is its
+    /// packaged root layer, or `None` when it does not resolve. The registry
+    /// does not hold it.
+    pub(crate) fn open_layer(
+        &self,
+        identifier: &str,
+        context: &ar::ResolverContext,
+    ) -> Result<Option<sdf::Layer>, LoadError> {
         let _scope = ar::CacheScope::begin();
-        let Some(resolved) = self.resolve_layer(identifier) else {
+        let Some(resolved) = self.resolve_layer(identifier, context) else {
             return Ok(None);
         };
-        self.read_layer(identifier, resolved).map(Some)
+        self.read_layer(identifier, context, resolved).map(Some)
     }
 
     /// The literal sublayers of a layer read ahead
-    /// ([`AheadLayer::sublayers`]), anchored at its location. Anchoring runs
-    /// the resolver, which may reach the registry, so it runs with the layers
-    /// read ahead released.
-    fn literal_sublayers(&self, sublayers: Option<(ar::ResolvedPath, Vec<String>)>) -> Vec<String> {
+    /// ([`AheadLayer::sublayers`]), anchored at its location under
+    /// `context`. Anchoring runs the resolver, which may reach the registry,
+    /// so it runs with the layers read ahead released.
+    fn literal_sublayers(
+        &self,
+        sublayers: Option<(ar::ResolvedPath, Vec<String>)>,
+        context: &ar::ResolverContext,
+    ) -> Vec<String> {
         let Some((resolved, paths)) = sublayers else {
             return Vec::new();
         };
         paths
             .iter()
             .filter(|sublayer| !expr::is_expression(sublayer))
-            .map(|sublayer| self.absolute_path(Some(&resolved), sublayer))
+            .map(|sublayer| self.absolute_path(Some(&resolved), sublayer, context))
             .collect()
     }
 
-    /// The layer at `identifier`, which resolved to `resolved`: the one read
-    /// ahead for it, or else read from its asset.
-    pub(crate) fn read_layer(&self, identifier: &str, resolved: ar::ResolvedPath) -> Result<sdf::Layer, LoadError> {
+    /// The layer at `identifier`, which resolved to `resolved` under
+    /// `context`: the one read ahead for it, or else read from its asset
+    /// under `context`. The layer records `context` as the one it was read
+    /// under.
+    pub(crate) fn read_layer(
+        &self,
+        identifier: &str,
+        context: &ar::ResolverContext,
+        resolved: ar::ResolvedPath,
+    ) -> Result<sdf::Layer, LoadError> {
         // TODO(perf): one more stat of the file per layer read; the asset the
         // read opens could carry its modification time.
-        let ahead = self.ahead.borrow_mut().remove(identifier);
-        let prepared = if let Some(ahead) = ahead.filter(|ahead| ahead.resolved == resolved) {
+        // A layer read ahead from another location, under another context,
+        // stays for the load that resolves there.
+        let ahead = {
+            let mut ahead = self.ahead.borrow_mut();
+            let taken = ahead.get(identifier).is_some_and(|ahead| ahead.resolved == resolved);
+            taken.then(|| ahead.remove(identifier)).flatten()
+        };
+        let prepared = if let Some(ahead) = ahead {
             ahead.layer?
         } else {
             let modified = sdf::layer::asset_time(self.resolver.as_ref(), identifier, &resolved);
             Self::read(
                 &self.formats.list(),
-                self.resolver.as_ref(),
+                self.view(context),
                 identifier.to_owned(),
                 resolved,
                 modified,
@@ -773,6 +857,7 @@ impl LayerRegistry {
             prepared,
             self.resolver.clone(),
             self.formats.clone(),
+            context.clone(),
         ))
     }
 
@@ -786,16 +871,20 @@ impl LayerRegistry {
     /// once at open. A path that does not resolve, the empty path
     /// among them, is [`Unresolved`](LoadError::Unresolved); a read failure
     /// propagates.
-    pub(crate) fn prepare_root(&self, asset_path: &str) -> Result<LoadedLayer, LoadError> {
+    pub(crate) fn prepare_root(
+        &self,
+        asset_path: &str,
+        context: &ar::ResolverContext,
+    ) -> Result<LoadedLayer, LoadError> {
         self.ensure_writable()?;
-        let identifier = sdf::absolute_path_at(self.resolver(), None, asset_path);
+        let identifier = sdf::absolute_path_at(self.view(context), None, asset_path);
         let unresolved = || LoadError::Unresolved {
             asset_path: asset_path.to_owned(),
         };
         if identifier.is_empty() {
             return Err(unresolved());
         }
-        self.find_or_read(&identifier)?.ok_or_else(unresolved)
+        self.find_or_read(&identifier, context)?.ok_or_else(unresolved)
     }
 
     /// Opens the layer at `identifier` — a canonical identifier, as
@@ -844,6 +933,7 @@ impl LayerRegistry {
     pub(crate) fn open_stack(
         &self,
         identifier: &str,
+        context: &ar::ResolverContext,
         ancestor_expr_vars: &HashMap<String, vt::Value>,
         reload: bool,
         on_error: &dyn Fn(Error) -> Result<(), Error>,
@@ -853,8 +943,8 @@ impl LayerRegistry {
         if identifier.is_empty() {
             return Ok(None);
         }
-        self.find_or_read(identifier)?
-            .map(|root| self.open_prepared_stack(root, ancestor_expr_vars, reload, on_error, presence))
+        self.find_or_read(identifier, context)?
+            .map(|root| self.open_prepared_stack(root, context, ancestor_expr_vars, reload, on_error, presence))
             .transpose()
     }
 
@@ -863,6 +953,7 @@ impl LayerRegistry {
     pub(crate) fn open_prepared_stack(
         &self,
         root: LoadedLayer,
+        context: &ar::ResolverContext,
         ancestor_expr_vars: &HashMap<String, vt::Value>,
         reload: bool,
         on_error: &dyn Fn(Error) -> Result<(), Error>,
@@ -879,7 +970,14 @@ impl LayerRegistry {
             .handle
             .read(|layer| expr::stack_variables(layer.data(), ancestor_expr_vars))??;
 
-        self.open_sublayers(root, &stack_vars, reload, on_error, presence, &mut visited, &mut layers)?;
+        let walk = Walk {
+            context,
+            stack_vars: &stack_vars,
+            reload,
+            on_error,
+            presence,
+        };
+        self.open_sublayers(root, &walk, &mut visited, &mut layers)?;
         Ok(layers)
     }
 
@@ -905,43 +1003,44 @@ impl LayerRegistry {
     pub(crate) fn open_sublayer_tree(
         &self,
         identifier: &str,
+        context: &ar::ResolverContext,
         stack_vars: &HashMap<String, vt::Value>,
         presence: &dyn Fn(&str) -> Presence,
     ) -> Result<Option<Vec<LoadedLayer>>, LoadError> {
         self.ensure_writable()?;
-        let Some(layer) = self.find_or_read(identifier)? else {
+        let Some(layer) = self.find_or_read(identifier, context)? else {
             return Ok(None);
         };
         let mut layers = Vec::new();
         let mut visited = HashSet::from([identifier.to_string()]);
-        self.open_sublayers(
-            layer,
+        let walk = Walk {
+            context,
             stack_vars,
-            false,
-            &|_| Ok(()),
+            reload: false,
+            on_error: &|_| Ok(()),
             presence,
-            &mut visited,
-            &mut layers,
-        )?;
+        };
+        self.open_sublayers(layer, &walk, &mut visited, &mut layers)?;
         Ok(Some(layers))
     }
 
     /// Reads the layer `identifier` resolved to at `resolved` through
-    /// `resolver`, with the format of `formats` claiming its extension (C++
-    /// `SdfFileFormat::FindByExtension`), or the one it
+    /// `resolver`, under its context, with the format of `formats` claiming
+    /// its extension (C++ `SdfFileFormat::FindByExtension`), or the one it
     /// [delegates](sdf::FileFormat::delegate) the layer's bytes to.
     /// `modified` is the asset's modification time, taken before the read.
     pub(crate) fn read(
         formats: &[Format],
-        resolver: &dyn ar::Resolver,
+        resolver: ar::ResolverView<'_>,
         identifier: String,
         resolved: ar::ResolvedPath,
         modified: sdf::layer::AssetTime,
     ) -> Result<PreparedLayer, LoadError> {
         let path = resolved.as_str();
-        let format = chosen_format(formats, resolver, path)?;
+        let format = chosen_format(formats, resolver.resolver, path)?;
         let (data, format) = if format.reads_own_bytes() {
             let bytes = resolver
+                .resolver
                 .open_asset(&resolved)
                 .and_then(|asset| asset.into_buffer())
                 .map_err(sdf::FormatError::from)?;
@@ -965,23 +1064,26 @@ impl LayerRegistry {
     /// the loop below) so a sublayer's read failure is routed to `on_error`
     /// while the root's propagates.
     ///
-    /// `stack_vars` is the one context the whole stack resolves against (the root
-    /// layer's own `expressionVariables` overlaid by the inherited overrides,
-    /// computed once in [`open_prepared_stack`](Self::open_prepared_stack)).
-    /// This layer's own `expressionVariables` do not contribute — only the
-    /// stack root's do (C++ `PcpExpressionVariables`) — so it is passed down
-    /// unchanged.
-    #[allow(clippy::too_many_arguments)]
+    /// `walk` is what the whole stack opens under, unchanged down the walk:
+    /// its expression variables are the root layer's own
+    /// `expressionVariables` overlaid by the inherited overrides, computed
+    /// once in [`open_prepared_stack`](Self::open_prepared_stack). This
+    /// layer's own `expressionVariables` do not contribute; only the stack
+    /// root's do (C++ `PcpExpressionVariables`).
     fn open_sublayers(
         &self,
         layer: LoadedLayer,
-        stack_vars: &HashMap<String, vt::Value>,
-        reload: bool,
-        on_error: &dyn Fn(Error) -> Result<(), Error>,
-        presence: &dyn Fn(&str) -> Presence,
+        walk: &Walk<'_>,
         visited: &mut HashSet<String>,
         layers: &mut Vec<LoadedLayer>,
     ) -> Result<(), LoadError> {
+        let Walk {
+            context,
+            stack_vars,
+            reload,
+            on_error,
+            presence,
+        } = *walk;
         let anchor = layer.handle.anchor_location().cloned();
         let identifier = layer.identifier.clone();
         let held = presence(&identifier);
@@ -1045,7 +1147,7 @@ impl LayerRegistry {
                 sub_path
             };
 
-            let sub_id = self.absolute_path(anchor.as_ref(), &sub_asset);
+            let sub_id = self.absolute_path(anchor.as_ref(), &sub_asset, context);
             // A sublayer already opened this pass is skipped, and so is one the
             // caller excludes. One the caller holds is skipped too, except in a
             // reload pass, where it is re-walked to reach the `${VAR}` sublayers
@@ -1070,7 +1172,7 @@ impl LayerRegistry {
             // reported at this referencing site and, being a leaf, left out of
             // `visited` (dropping only this layer; the root's read failure propagated
             // from `open_stack`).
-            let sublayer = match self.find_or_read(&sub_id) {
+            let sublayer = match self.find_or_read(&sub_id, context) {
                 Ok(Some(sublayer)) => sublayer,
                 Ok(None) => {
                     on_error(Error::UnresolvedAsset {
@@ -1096,7 +1198,7 @@ impl LayerRegistry {
             // `visited` before recursing so a diamond or cycle does not re-emit it.
             visited.insert(sub_id);
 
-            self.open_sublayers(sublayer, stack_vars, reload, on_error, presence, visited, layers)?;
+            self.open_sublayers(sublayer, walk, visited, layers)?;
         }
 
         Ok(())
@@ -1108,6 +1210,24 @@ impl LayerRegistry {
             .and_then(|root| root.sublayers())
             .unwrap_or_default()
     }
+}
+
+/// What a sublayer walk ([`LayerRegistry::open_sublayers`]) opens the
+/// layers of one stack under, the same for every layer it reaches.
+#[derive(Clone, Copy)]
+struct Walk<'a> {
+    /// The context the sublayers are anchored, resolved and read under.
+    context: &'a ar::ResolverContext,
+    /// The expression variables the stack's `${VAR}` sublayers evaluate
+    /// against.
+    stack_vars: &'a HashMap<String, vt::Value>,
+    /// Whether layers the caller holds are walked again (see
+    /// [`LayerRegistry::open_stack`]).
+    reload: bool,
+    /// Where a sublayer's load failure goes.
+    on_error: &'a dyn Fn(Error) -> Result<(), Error>,
+    /// What the caller has of a layer, by canonical identifier.
+    presence: &'a dyn Fn(&str) -> Presence,
 }
 
 /// The layers one load pass reads ahead in a registry, for the loads of the
@@ -1126,16 +1246,21 @@ impl LayerRegistry {
 pub(crate) struct ReadAhead {
     /// The registry the layers are read into.
     registry: LayerRegistry,
+    /// The context the pass's loads open their layers under, which the
+    /// layers read ahead are resolved and anchored under.
+    context: ar::ResolverContext,
     /// The identifiers this pass read layers for. A load pass can run inside
     /// another on the same registry, so a pass forgets only its own layers.
     read: Vec<String>,
 }
 
 impl ReadAhead {
-    /// A read-ahead into `registry`, which has read nothing yet.
-    pub(crate) fn new(registry: LayerRegistry) -> Self {
+    /// A read-ahead into `registry` for loads under `context`, which has
+    /// read nothing yet.
+    pub(crate) fn new(registry: LayerRegistry, context: ar::ResolverContext) -> Self {
         Self {
             registry,
+            context,
             read: Vec::new(),
         }
     }
@@ -1180,6 +1305,7 @@ impl ReadAhead {
         }
         let threads = tf::par::threads();
         let registry = &self.registry;
+        let context = &self.context;
         let formats = registry.formats.list();
         // The identifiers asked for, and the canonical ones read.
         let mut seen = HashSet::new();
@@ -1202,7 +1328,7 @@ impl ReadAhead {
             let sublayers = read.sublayers();
             // A layer it replaces drops once the map is released.
             let _replaced = registry.ahead.borrow_mut().insert(identifier, read);
-            let anchored = registry.literal_sublayers(sublayers);
+            let anchored = registry.literal_sublayers(sublayers, context);
             if tracked {
                 for sublayer in &anchored {
                     parents_of.entry(sublayer.clone()).or_default().push(asked_as.clone());
@@ -1253,7 +1379,7 @@ impl ReadAhead {
                         && large
                             .as_deref()
                             .is_some_and(|large| large.spawned >= threads.div_ceil(2));
-                    let source = match AheadSource::open(registry, &formats, identifier, crowded) {
+                    let source = match AheadSource::open(registry, &formats, identifier, context, crowded) {
                         Opened::Source(source) => source,
                         Opened::Crowded => {
                             if let Some(large) = large.as_deref_mut() {
@@ -1520,14 +1646,21 @@ enum Opened {
 }
 
 impl AheadSource {
-    /// Opens the layer at `identifier` in `registry` to read ahead. A layer
-    /// the registry holds, that does not resolve or open, or whose format
-    /// reads more than its own bytes is not read. When `crowded`, a layer
-    /// that may be large is not read either.
-    fn open(registry: &LayerRegistry, formats: &[Format], identifier: &str, crowded: bool) -> Opened {
+    /// Opens the layer at `identifier` in `registry` to read ahead, as a
+    /// load under `context` would find it. A layer the registry holds, that
+    /// does not resolve or open, or whose format reads more than its own
+    /// bytes is not read. When `crowded`, a layer that may be large is not
+    /// read either.
+    fn open(
+        registry: &LayerRegistry,
+        formats: &[Format],
+        identifier: &str,
+        context: &ar::ResolverContext,
+        crowded: bool,
+    ) -> Opened {
         // TODO(perf): the load that takes the layer resolves its identifier
         // again; the entry could carry the resolution for it.
-        let Ok(Located::Closed { identifier, resolved }) = registry.locate(identifier.to_owned()) else {
+        let Ok(Located::Closed { identifier, resolved }) = registry.locate(identifier.to_owned(), context) else {
             return Opened::Unread;
         };
         let resolver = registry.resolver();
@@ -1689,9 +1822,12 @@ pub(crate) mod tests {
     use super::*;
     use crate::Result;
     use crate::sdf::FileFormatCaps;
+    use crate::sdf::layer_store::tests::{document, documentation};
     use crate::sdf::usdz::UsdzResolver;
     use crate::sdf::usdz::tests::package;
     use crate::tf;
+    use crate::usd::stage::tests::on_threads;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::SystemTime;
     use std::{fs, io, str};
@@ -1711,7 +1847,11 @@ pub(crate) mod tests {
         let handle = match store.insert(layer, Vec::new()) {
             Ok(handle) => handle,
             Err(refused) => store
-                .find(refused.layer.identifier(), Some(refused.layer.real_path()))
+                .find(
+                    refused.layer.identifier(),
+                    ar::ResolverContext::empty(),
+                    Some(refused.layer.real_path()),
+                )
                 .expect("the store is free")
                 .expect("a refused duplicate is held"),
         };
@@ -1823,18 +1963,18 @@ pub(crate) mod tests {
         layers: &mut Vec<sdf::Layer>,
         visited: &mut HashSet<String>,
     ) -> Result<(), LoadError> {
-        let identifier = sdf::absolute_path_at(registry.resolver(), anchor, asset_path);
+        let identifier = sdf::absolute_path_at(registry.view(ar::ResolverContext::empty()), anchor, asset_path);
         if identifier.is_empty() || visited.contains(&identifier) {
             return Ok(());
         }
-        let Some(resolved) = registry.resolve_layer(&identifier) else {
+        let Some(resolved) = registry.resolve_layer(&identifier, ar::ResolverContext::empty()) else {
             return Ok(());
         };
         visited.insert(identifier.clone());
         let modified = sdf::layer::AssetTime::Unknown;
         let layer = LayerRegistry::read(
             &registry.formats(),
-            registry.resolver.as_ref(),
+            registry.view(ar::ResolverContext::empty()),
             identifier,
             resolved,
             modified,
@@ -1858,6 +1998,7 @@ pub(crate) mod tests {
             layer,
             registry.resolver.clone(),
             registry.formats.clone(),
+            ar::ResolverContext::new(),
         ));
         Ok(())
     }
@@ -1998,9 +2139,9 @@ pub(crate) mod tests {
         let path = path.to_str().expect("utf-8 path");
 
         let added = registry().with_format(&PLANTED);
-        let layer = added.find_or_open(path)?.expect("resolves");
+        let layer = added.find_or_open(path, None)?.expect("resolves");
         assert!(layer.borrow().prim("/B")?.is_some());
-        assert!(registry().find_or_open(path).is_err(), "no format reads it");
+        assert!(registry().find_or_open(path, None).is_err(), "no format reads it");
         Ok(())
     }
 
@@ -2165,7 +2306,10 @@ pub(crate) mod tests {
         let path = path.canonicalize()?.to_string_lossy().into_owned();
         let child = format!("{path}[dir/child.usda]");
         let registry = registry();
-        assert!(registry.find_or_open(&child)?.is_none(), "no reader reads a bundle yet");
+        assert!(
+            registry.find_or_open(&child, None)?.is_none(),
+            "no reader reads a bundle yet"
+        );
 
         registry.add_format(&BUNDLE);
         assert!(
@@ -2173,10 +2317,10 @@ pub(crate) mod tests {
             "a format with a reader is a package"
         );
         let root = registry
-            .find_or_open(&path)?
+            .find_or_open(&path, None)?
             .expect("the bundle opens at its root layer");
         assert!(root.borrow().prim("/Root")?.is_some());
-        let entry = registry.find_or_open(&child)?.expect("the entry resolves");
+        let entry = registry.find_or_open(&child, None)?.expect("the entry resolves");
         assert!(entry.borrow().prim("/Child")?.is_some());
         assert_eq!(root.borrow().absolute_path("child.usda"), child);
         Ok(())
@@ -2355,7 +2499,7 @@ pub(crate) mod tests {
         fs::write(&path, &bytes)?;
         let registry = LayerRegistry::new(Box::new(Masked(ar::DefaultResolver::new()))).with_format(&BUNDLE);
         let root = registry
-            .find_or_open(&path.to_string_lossy())?
+            .find_or_open(&path.to_string_lossy(), None)?
             .expect("the archive opens at its root layer");
         assert!(root.borrow().prim("/Root")?.is_some());
         assert!(root.save().is_err());
@@ -2478,7 +2622,7 @@ pub(crate) mod tests {
         fs::write(&path, "A\n")?;
         let layer = registry()
             .with_format(&PLANTED)
-            .find_or_open(path.to_str().expect("utf-8 path"))?
+            .find_or_open(path.to_str().expect("utf-8 path"), None)?
             .expect("resolves");
         let copy = dir.path().join("b.planted");
         let refused = layer.borrow().export(copy.to_str().expect("utf-8 path"));
@@ -2498,7 +2642,7 @@ pub(crate) mod tests {
         fs::write(&path, "#usda 1.0\n")?;
         let path = path.to_str().expect("utf-8 path");
         let registry = registry().with_format(&PLANTED);
-        let _held = registry.find_or_open(path)?.expect("resolves");
+        let _held = registry.find_or_open(path, None)?.expect("resolves");
         let refused = registry.adopt(sdf::Layer::open(path)?).expect_err("already open");
         let copy = dir.path().join("b.planted");
         let export = refused.layer.export(copy.to_str().expect("utf-8 path"));
@@ -2529,7 +2673,7 @@ pub(crate) mod tests {
         fs::write(&path, "A\n")?;
         let layer = registry()
             .with_format(&PLANTED)
-            .find_or_open(path.to_str().expect("utf-8 path"))?
+            .find_or_open(path.to_str().expect("utf-8 path"), None)?
             .expect("resolves");
         fs::write(&path, "A\nC\n")?;
         assert!(layer.reload(true)?);
@@ -2569,9 +2713,16 @@ pub(crate) mod tests {
     /// or an unresolvable root.
     fn open_stack(path: &str) -> Result<Vec<LoadedLayer>> {
         let registry = registry();
-        let identifier = sdf::absolute_path_at(registry.resolver(), None, path);
+        let identifier = sdf::absolute_path_at(registry.view(ar::ResolverContext::empty()), None, path);
         Ok(registry
-            .open_stack(&identifier, &HashMap::new(), false, &Err, &|_| Presence::Absent)?
+            .open_stack(
+                &identifier,
+                ar::ResolverContext::empty(),
+                &HashMap::new(),
+                false,
+                &Err,
+                &|_| Presence::Absent,
+            )?
             .expect("root did not resolve"))
     }
 
@@ -2686,10 +2837,11 @@ pub(crate) mod tests {
         let layers = registry
             .open_stack(
                 &sdf::absolute_path_at(
-                    registry.resolver(),
+                    registry.view(ar::ResolverContext::empty()),
                     None,
                     &composition_path("subLayer/sublayer_invalid.usda"),
                 ),
+                ar::ResolverContext::empty(),
                 &HashMap::new(),
                 false,
                 &|e| {
@@ -2711,5 +2863,211 @@ pub(crate) mod tests {
         };
         assert!(referencing_layer.contains("sublayer_invalid.usda"));
         Ok(())
+    }
+
+    /// Writes `lib/a.usda` beneath `dir`'s directory `name`, its `/P`
+    /// documented as `name`, and returns that directory.
+    fn shelf(dir: &Path, name: &str) -> Result<PathBuf> {
+        let shelf = dir.join(name);
+        shelve(&shelf, name)?;
+        Ok(shelf)
+    }
+
+    /// Writes `lib/a.usda` beneath `shelf`, its `/P` documented as `text`.
+    fn shelve(shelf: &Path, text: &str) -> Result<()> {
+        fs::create_dir_all(shelf.join("lib"))?;
+        let layer = format!("#usda 1.0\n\ndef \"P\" (\n    doc = \"{text}\"\n)\n{{\n}}\n");
+        fs::write(shelf.join("lib/a.usda"), layer)?;
+        Ok(())
+    }
+
+    /// A context searching `dirs`, in order.
+    fn searching(dirs: &[&Path]) -> ar::ResolverContext {
+        ar::ResolverContext::new().with(ar::DefaultResolverContext::new(dirs.iter().copied()))
+    }
+
+    /// Two contexts that resolve one search path to two files hold two
+    /// layers under the one identifier, each found again under its own
+    /// context and saving to its own file.
+    #[test]
+    fn contexts_split_layer() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (one, two) = (shelf(dir.path(), "one")?, shelf(dir.path(), "two")?);
+        let (in_one, in_two) = (searching(&[&one]), searching(&[&two]));
+        let registry = LayerRegistry::default();
+
+        let a = registry.find_or_open("lib/a.usda", &in_one)?.expect("found in one");
+        let b = registry.find_or_open("lib/a.usda", &in_two)?.expect("found in two");
+        assert_ne!(a, b);
+        assert_eq!((a.identifier(), b.identifier()), ("lib/a.usda", "lib/a.usda"));
+        assert_eq!(documentation(&a).as_deref(), Some("one"));
+        assert_eq!(documentation(&b).as_deref(), Some("two"));
+        assert_eq!(registry.find_or_open("lib/a.usda", &in_one)?.as_ref(), Some(&a));
+        assert_eq!(registry.find("lib/a.usda", &in_two)?.as_ref(), Some(&b));
+        assert_eq!(registry.find("lib/a.usda", None)?, None, "nothing searches the shelves");
+
+        let untouched = fs::read(two.join("lib/a.usda"))?;
+        document(&a, "saved")?;
+        a.save()?;
+        assert!(fs::read_to_string(one.join("lib/a.usda"))?.contains("saved"));
+        assert_eq!(fs::read(two.join("lib/a.usda"))?, untouched);
+        Ok(())
+    }
+
+    /// A context that reaches by location the layer another context opened
+    /// shares it and is held to it, though a composition read holds the store
+    /// as it does: a file appearing earlier in its search, read ahead for or
+    /// not, leaves it the layer the context finds.
+    #[test]
+    fn contexts_share_layer() -> Result<()> {
+        on_threads(2, || {
+            let dir = tempfile::tempdir()?;
+            let one = shelf(dir.path(), "one")?;
+            let shadow = dir.path().join("shadow");
+            let (first, second) = (searching(&[&one]), searching(&[&shadow, &one]));
+            let registry = LayerRegistry::default();
+
+            let a = registry.find_or_open("lib/a.usda", &first)?.expect("found in one");
+            // The binding is recorded inside a composition read of the store.
+            let store = registry.store();
+            let read = store.read()?;
+            let b = registry.find_or_open("lib/a.usda", &second)?.expect("found in one");
+            drop(read);
+            assert_eq!(a, b, "one file, one layer");
+
+            shelve(&shadow, "shadow")?;
+            let mut ahead = ReadAhead::new(registry.clone(), second.clone());
+            ahead.read(["lib/a.usda"], &|_| Presence::Absent, None);
+            assert!(registry.ahead.borrow().is_empty(), "the held layer is not read ahead");
+            drop(ahead);
+            assert_eq!(registry.find_or_open("lib/a.usda", &second)?.as_ref(), Some(&a));
+            assert_eq!(documentation(&a).as_deref(), Some("one"));
+            Ok(())
+        })
+    }
+
+    /// A held layer stays the one its context finds while a file earlier in
+    /// the search shadows it or its own file is gone, and saves to the file
+    /// it was read from.
+    #[test]
+    fn held_layer_stays() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let one = shelf(dir.path(), "one")?;
+        let shadow = dir.path().join("shadow");
+        let context = searching(&[&shadow, &one]);
+        let registry = LayerRegistry::default();
+
+        let held = registry.find_or_open("lib/a.usda", &context)?.expect("found in one");
+        shelve(&shadow, "shadow")?;
+        let untouched = fs::read(shadow.join("lib/a.usda"))?;
+        assert_eq!(registry.find_or_open("lib/a.usda", &context)?.as_ref(), Some(&held));
+        document(&held, "saved")?;
+        held.save()?;
+        assert!(fs::read_to_string(one.join("lib/a.usda"))?.contains("saved"));
+        assert_eq!(fs::read(shadow.join("lib/a.usda"))?, untouched);
+
+        fs::remove_file(one.join("lib/a.usda"))?;
+        fs::remove_file(shadow.join("lib/a.usda"))?;
+        assert_eq!(registry.find_or_open("lib/a.usda", &context)?.as_ref(), Some(&held));
+        assert_eq!(registry.find("lib/a.usda", &context)?.as_ref(), Some(&held));
+        Ok(())
+    }
+
+    /// A layer opened by its absolute path and then found through a search
+    /// path that resolves to it is not bound to the search path: once a file
+    /// earlier in the search appears, the search path opens that one.
+    #[test]
+    fn absolute_first_unbound() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let low = shelf(dir.path(), "low")?.canonicalize()?;
+        let high = dir.path().join("high");
+        let resolver = ar::DefaultResolver::with_search_paths([&high, &low]);
+        let registry = LayerRegistry::new(Box::new(resolver));
+
+        let path = low.join("lib/a.usda");
+        let absolute = registry.find_or_open(&path.to_string_lossy(), None)?.expect("resolves");
+        let searched = registry.find_or_open("lib/a.usda", None)?.expect("found in low");
+        assert_eq!(searched, absolute, "found by the file it was read from");
+
+        shelve(&high, "high")?;
+        let shadowing = registry.find_or_open("lib/a.usda", None)?.expect("found in high");
+        assert_ne!(shadowing, absolute);
+        assert_eq!(documentation(&shadowing).as_deref(), Some("high"));
+        Ok(())
+    }
+
+    /// A layer read under a context anchors the paths it authors under that
+    /// context: a search path its `file` URI root names is the `file` URI of
+    /// the file the context's search directory holds.
+    #[test]
+    fn absolute_path_context() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let one = shelf(dir.path(), "one")?;
+        let root = dir.path().join("root.usda");
+        fs::write(
+            &root,
+            "#usda 1.0
+",
+        )?;
+        // The default resolver serves `file` beneath a primary resolver.
+        let registry = || {
+            let schemes: Vec<Box<dyn ar::Resolver>> = vec![Box::new(ar::DefaultResolver::new())];
+            LayerRegistry::with_uri_resolvers(Box::new(Repo(Vec::new())), schemes).expect("serves `file`")
+        };
+        let root = ar::tests::uri_of(&root);
+
+        let (searched, unbound) = (registry(), registry());
+        let layer = searched.find_or_open(&root, &searching(&[&one]))?.expect("resolves");
+        let anchored = layer.borrow().absolute_path("lib/a.usda");
+        assert_eq!(anchored, ar::tests::uri_of(&one.join("lib/a.usda")));
+        let layer = unbound.find_or_open(&root, None)?.expect("resolves");
+        let beside = layer.borrow().absolute_path("lib/a.usda");
+        assert_ne!(beside, anchored, "the empty context finds no search directory");
+        Ok(())
+    }
+
+    /// A load pass under a context reads ahead the search-path sublayer that
+    /// context finds, and the stack open under it takes the layer read ahead.
+    #[cfg(feature = "rayon")]
+    #[test]
+    fn read_ahead_context() -> Result<()> {
+        on_threads(2, || {
+            let dir = tempfile::tempdir()?;
+            let one = shelf(dir.path(), "one")?;
+            let root = dir.path().join("root.usda");
+            fs::write(
+                &root,
+                "#usda 1.0
+(
+    subLayers = [@lib/a.usda@]
+)
+",
+            )?;
+            let context = searching(&[&one]);
+            let registry = LayerRegistry::default();
+            let identifier = sdf::absolute_path_at(registry.view(&context), None, &root.to_string_lossy());
+
+            let mut ahead = ReadAhead::new(registry.clone(), context.clone());
+            ahead.read([identifier.as_str()], &|_| Presence::Absent, None);
+            let resolved = registry
+                .ahead
+                .borrow()
+                .get("lib/a.usda")
+                .map(|read| read.resolved.clone());
+            assert_eq!(resolved, registry.resolve_layer("lib/a.usda", &context));
+            // The stack open takes what was read ahead, not the file as it is
+            // now.
+            shelve(&one, "rewritten")?;
+            let layers = registry
+                .open_stack(&identifier, &context, &HashMap::new(), false, &Err, &|_| {
+                    Presence::Absent
+                })?
+                .expect("root resolves");
+            let sublayer = &layers[1].handle;
+            assert_eq!(sublayer.identifier(), "lib/a.usda");
+            assert_eq!(documentation(sublayer).as_deref(), Some("one"));
+            assert!(registry.ahead.borrow().is_empty());
+            Ok(())
+        })
     }
 }
