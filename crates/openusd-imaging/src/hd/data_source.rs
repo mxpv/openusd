@@ -17,7 +17,7 @@ use std::rc::Rc;
 
 use openusd::{tf, vt};
 
-use crate::hd::locator::Locator;
+use crate::hd::locator::{Locator, LocatorSet};
 
 /// Named children, read on demand (`HdContainerDataSource`).
 pub trait Container {
@@ -25,6 +25,19 @@ pub trait Container {
     fn names(&self) -> Vec<tf::Token>;
     /// The child named `name`, or `None` when it has none.
     fn get(&self, name: &tf::Token) -> Option<DataSource>;
+    /// This container as one that can drop part of what it caches, or `None`
+    /// when it cannot (C++ `HdInvalidatableContainerDataSource::Cast`).
+    fn as_invalidatable(&self) -> Option<&dyn Invalidatable> {
+        None
+    }
+}
+
+/// A container that caches what it computes and can drop the part a set of
+/// locators names (`HdInvalidatableContainerDataSource`).
+pub trait Invalidatable {
+    /// Drops what `dirty` names, relative to this container. Whether
+    /// anything was dropped.
+    fn invalidate(&self, dirty: &LocatorSet) -> bool;
 }
 
 /// Indexed elements, read on demand (`HdVectorDataSource`).
