@@ -1,0 +1,115 @@
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use common::{Notice, RecordingObserver};
+use common::{p, stage};
+use openusd::usd::TimeCode;
+use openusd::vt::Value;
+use openusd_imaging::hd::data_source::{DataSource, locate};
+use openusd_imaging::hd::locator::{Locator, LocatorSet};
+use openusd_imaging::hd::scene_index::{Dirtied, SceneIndex};
+use openusd_imaging::usd_imaging::StageSceneIndex;
+
+const SCENE: &str = r#"#usda 1.0
+def Xform "world"
+{
+    def Mesh "moving"
+    {
+        float primvars:anim.timeSamples = {
+            1: 10,
+            2: 20,
+            3: 30,
+        }
+    }
+    def Mesh "still"
+    {
+        float primvars:anim = 5
+    }
+}
+"#;
+
+fn value_source(index: &StageSceneIndex, prim: &str) -> DataSource {
+    let data = index.prim(&p(prim)).data.unwrap();
+    locate(&data, &Locator::parse("primvars/anim/primvarValue")).unwrap()
+}
+
+fn setup() -> (common::TempDir, std::rc::Rc<StageSceneIndex>) {
+    let (dir, stage) = stage(SCENE);
+    let index = StageSceneIndex::new();
+    index.set_stage(stage);
+    index.set_time(TimeCode::new(1.0));
+    (dir, index)
+}
+
+#[test]
+fn animated_prim_dirtied() {
+    let (_dir, index) = setup();
+    // Data sources flag themselves time-varying when built, as in Hydra.
+    let moving = value_source(&index, "/world/moving");
+    let still = value_source(&index, "/world/still");
+    assert_eq!(moving.value(), Some(Value::Float(10.0)));
+    let recorder = RecordingObserver::on(index.as_ref());
+    index.set_time(TimeCode::new(3.0));
+    assert_eq!(
+        recorder.take(),
+        [Notice::Dirtied(Dirtied {
+            path: p("/world/moving"),
+            locators: LocatorSet::from(Locator::new(["primvars", "anim", "primvarValue"])),
+        })]
+    );
+    assert_eq!(moving.value(), Some(Value::Float(30.0)));
+    assert_eq!(still.value(), Some(Value::Float(5.0)));
+}
+
+#[test]
+fn same_time_silent() {
+    let (_dir, index) = setup();
+    let _ = value_source(&index, "/world/moving");
+    let recorder = RecordingObserver::on(index.as_ref());
+    index.set_time(TimeCode::new(1.0));
+    assert!(recorder.take().is_empty());
+}
+
+#[test]
+fn sample_times_bracket() {
+    let (_dir, index) = setup();
+    index.set_time(TimeCode::new(2.0));
+    let moving = value_source(&index, "/world/moving");
+    let sampled = moving.as_sampled().unwrap();
+    assert_eq!(sampled.sample_times(-0.25, 0.25), Some(vec![-1.0, 0.0, 1.0]));
+    assert_eq!(sampled.value(-1.0), Some(Value::Float(10.0)));
+    assert_eq!(
+        sampled.value(0.5),
+        Some(Value::Float(25.0)),
+        "interpolated between samples"
+    );
+    let still = value_source(&index, "/world/still");
+    assert_eq!(
+        still.as_sampled().unwrap().sample_times(-0.25, 0.25),
+        None,
+        "a uniform value"
+    );
+}
+
+#[test]
+fn resync_forgets_subtree() {
+    let (_dir, index) = setup();
+    let _ = value_source(&index, "/world/moving");
+    index.stage().unwrap().remove_prim("/world/moving").unwrap();
+    index.apply_pending_updates();
+    let recorder = RecordingObserver::on(index.as_ref());
+    index.set_time(TimeCode::new(2.0));
+    assert!(recorder.take().is_empty(), "a removed prim is no longer time-varying");
+}
+
+#[test]
+fn replace_resets_time() {
+    let (_dir, usd) = stage(SCENE);
+    let index = StageSceneIndex::new();
+    index.set_stage(usd);
+    index.set_time(TimeCode::new(2.0));
+    let (_other_dir, other) = stage(SCENE);
+    index.set_stage(other);
+    assert!(index.time().is_earliest());
+}
