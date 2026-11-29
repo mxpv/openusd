@@ -312,9 +312,22 @@ fn cpp_baselines() -> Result {
         ("nodedefs/ShaderTypeDef", "1.39", &[]),
         ("nodedefs/StandardType", "1.39", &[]),
     ];
-    for (name, version, noted) in cases {
-        let path = fixtures.join(name).with_extension("mtlx");
-        let (text, warnings) = split_warnings(&path)?;
+    let documents = cases
+        .into_iter()
+        .map(|(name, version, noted)| (fixtures.join(name).with_extension("mtlx"), name, version, noted));
+    // A document inside a package includes the documents beside it there.
+    let package = fixtures.join("include/Include.usdz");
+    let packaged = (
+        PathBuf::from(ar::join_package_relative_path(
+            &package.to_string_lossy(),
+            "Include.mtlx",
+        )),
+        "include/Include_From_Usdz",
+        "1.38",
+        &looks[..],
+    );
+    for (document, name, version, noted) in documents.chain([packaged]) {
+        let (text, warnings) = split_warnings(&document)?;
         assert_eq!(warnings, noted, "{name}");
         let expected = fs::read_to_string(fixtures.join(name).with_extension("usda"))?
             .replace("\r\n", "\n")

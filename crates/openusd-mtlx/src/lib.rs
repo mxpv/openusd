@@ -193,21 +193,29 @@ fn located(
     let source_name = resolved.to_string();
     parents.push(source_name.clone());
     let doc = decode(bytes, &source_name, &mut |href| {
-        // TODO: read the includes of a document inside a package. C++ joins
-        // the `href` onto the document's packaged path
-        // (`ArJoinPackageRelativePath`); the resolver's `create_identifier`
-        // anchors at the package file, where another document of the name
-        // may sit.
-        if ar::is_package_relative_path(&source_name) {
-            return Ok(Included::Unfound);
-        }
         if parents.len() >= MAX_INCLUDE_DEPTH {
             return Err(ReadError::IncludeDepth {
                 source_name: source_name.clone(),
                 href: href.to_owned(),
             });
         }
-        let identifier = resolver.create_identifier(href, Some(resolved));
+        // A document inside a package includes the document its `href`
+        // names beside it in the package, as C++ joins the `href` onto the
+        // document's packaged path.
+        let packaged = ar::is_package_relative_path(&source_name);
+        let identifier = ar::split_package_relative_path_inner(&source_name).map_or_else(
+            || resolver.create_identifier(href, Some(resolved)),
+            |(package, path)| {
+                let directory = ar::packaged_parent(&path);
+                // An absolute `href` of a document at the package's root
+                // names no entry, as in C++.
+                let entry = match directory.is_empty() && document::is_absolute(href) {
+                    true => href.to_owned(),
+                    false => ar::join_packaged_path(directory, href),
+                };
+                ar::join_package_relative_path(&package, &entry)
+            },
+        );
         let target = resolver
             .resolve(&identifier)
             .ok_or_else(|| ReadError::IncludeUnresolved {
@@ -246,18 +254,20 @@ fn located(
         // `href`.
         let directory = href.rfind(['/', '\\']).map_or("", |end| &href[..=end]);
         // Found beside this document: the `href` anchored here resolves to
-        // the library, whatever spelling its identifier takes.
-        let beside = !document::is_absolute(href) && {
-            let here = if href.starts_with("./") || href.starts_with("../") {
-                href.to_owned()
-            } else {
-                format!("./{href}")
-            };
-            resolver
-                .resolve(&resolver.create_identifier(&here, Some(resolved)))
-                .as_ref()
-                == Some(&target)
-        };
+        // the library, whatever spelling its identifier takes. One inside a
+        // package is found nowhere else.
+        let beside = !document::is_absolute(href)
+            && (packaged || {
+                let here = if href.starts_with("./") || href.starts_with("../") {
+                    href.to_owned()
+                } else {
+                    format!("./{href}")
+                };
+                resolver
+                    .resolve(&resolver.create_identifier(&here, Some(resolved)))
+                    .as_ref()
+                    == Some(&target)
+            });
         library.anchor_filenames(&|path| {
             if resolver.resolver.is_uri(path) || document::is_absolute(path) {
                 path.to_owned()

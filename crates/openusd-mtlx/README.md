@@ -40,7 +40,8 @@ translates the document and evaluates nothing.
 - `<typedef>`s of the `shader` semantic: an output of such a type is a
   shader output, named for its `context` where that is `surface`,
   `displacement`, `volume` or `light`, and otherwise for the type.
-- `xi:include`, each included document found from the one including it.
+- `xi:include`, each included document found from the one including it,
+  inside a package too.
 - Values of every MaterialX type USD has a value type for; a type it has
   none for (`BSDF`) is a `token` with the type as its `renderType`.
 - `fileprefix`, folded into each `filename` value.
@@ -65,7 +66,6 @@ Whatever the translation leaves out is listed in the layer's
 - Custom nodedefs implemented by a `<nodegraph>`, and a shader node inside
   a node graph.
 - A document older than MaterialX 1.39 is not upgraded before it is read.
-- An `xi:include` in a document inside a package.
 - The `namespace` of an included document: its elements keep their plain
   names.
 - A reload that is not forced does not notice a change in an included
