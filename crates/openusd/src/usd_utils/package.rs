@@ -7,10 +7,12 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Seek, Write};
 use std::path::Path;
+use std::sync::Arc;
 
 use super::discover::{Content, Discover, Discovery, Placement, Root, Source, Use, discover};
 use super::walk::{AssetKinds, Visit, apply_edits, visit_asset_paths};
 use crate::sdf::{self, AbstractData};
+use crate::tf::par::*;
 use crate::usd::Stage;
 use crate::{Error, Result, ar, pcp, sdf::usdz, tf};
 
@@ -282,30 +284,168 @@ fn moved_entry(
 }
 
 /// Writes every stored source of the root scope to `archive` at its entry,
-/// in source order.
-///
-/// TODO(rayon): each entry's bytes are produced independently of the others;
-/// only the writes are in order.
+/// in source order. With threads to share the work, the bytes of a window of
+/// entries, twice as many as the pool has threads, are produced on the pool
+/// at once; otherwise each entry's bytes are produced as it is written. The
+/// window bounds the bytes held. A package among them is rebuilt on the
+/// calling thread. Every entry's bytes are produced in one resolver cache
+/// scope, which shares the one open on the calling thread.
 fn write_entries<W: Write + Seek>(
     graph: &pcp::LayerGraph,
     discovery: &Discovery<'_>,
     entries: &Entries,
     archive: &mut usdz::ArchiveWriter<W>,
 ) -> Result<()> {
-    for (index, source) in discovery
+    let stored: Vec<(&Source<'_>, &str)> = discovery
         .sources
         .iter()
-        .enumerate()
-        .filter(|(_, source)| source.stored())
-    {
-        let bytes = source_bytes(graph, source, &entries.by_source[index], &entries.by_source, None)?;
-        archive.add_layer(&entries.by_source[index], &bytes)?;
-    }
-    for (index, entry) in &entries.again {
-        let bytes = source_bytes(graph, &discovery.sources[*index], entry, &entries.by_source, None)?;
-        archive.add_layer(entry, &bytes)?;
+        .zip(&entries.by_source)
+        .filter(|(source, _)| source.stored())
+        .map(|(source, entry)| (source, entry.as_str()))
+        .chain(
+            entries
+                .again
+                .iter()
+                .map(|(index, entry)| (&discovery.sources[*index], entry.as_str())),
+        )
+        .collect();
+    let registry = graph.layer_registry();
+    let resolver = registry.resolver();
+    let formats = registry.formats();
+    let formats: &[&'static dyn sdf::FileFormat] = &formats;
+    let scope = ar::CacheScope::begin();
+    let cache = scope.handle();
+    let window = match tf::par::is_parallel() {
+        true => 2 * tf::par::threads(),
+        false => 1,
+    };
+    for window in stored.chunks(window) {
+        let jobs: Vec<_> = window.iter().map(|&(source, entry)| (Job::of(source), entry)).collect();
+        let produced: Vec<_> = jobs
+            .maybe_par_iter()
+            .map(|(job, entry)| {
+                let job = job.as_ref()?;
+                let _scope = ar::CacheScope::begin_shared(&cache);
+                Some(job.bytes(resolver, formats, entry, &entries.by_source, None))
+            })
+            .collect();
+        for (&(source, entry), produced) in window.iter().zip(produced) {
+            let bytes = match produced {
+                Some(bytes) => bytes?,
+                None => source_bytes(graph, source, entry, &entries.by_source, None)?,
+            };
+            archive.add_layer(entry, &bytes)?;
+        }
     }
     Ok(())
+}
+
+/// What the bytes of a layer or file source are produced from, which a
+/// thread of the pool can read.
+enum Job<'s> {
+    /// A layer, rewritten or copied.
+    Layer(StoredLayer<'s>),
+    /// Any other file, copied from where it resolved.
+    Asset(&'s ar::ResolvedPath),
+}
+
+impl<'s> Job<'s> {
+    /// The job of `source`, or `None` for a package, which is rebuilt on
+    /// the calling thread, and a set of tiles, which is stored as no entry.
+    fn of(source: &'s Source<'_>) -> Option<Self> {
+        match &source.content {
+            Content::Layer { layer, uses } => Some(Self::Layer(StoredLayer::new(layer, uses))),
+            Content::Asset(resolved) => Some(Self::Asset(resolved)),
+            Content::Package { .. } | Content::Tiles(_) => None,
+        }
+    }
+
+    /// The bytes the source is stored as at `location`, its scope's sources
+    /// at `entries` ([`source_bytes`]); `original` is its bytes as an entry
+    /// of the enclosing package.
+    fn bytes(
+        &self,
+        resolver: &dyn ar::Resolver,
+        formats: &[&'static dyn sdf::FileFormat],
+        location: &str,
+        entries: &[String],
+        original: Option<Vec<u8>>,
+    ) -> Result<Vec<u8>> {
+        match (self, original) {
+            (Self::Layer(layer), original) => layer.bytes(resolver, formats, location, entries, original),
+            (Self::Asset(_), Some(bytes)) => Ok(bytes),
+            (Self::Asset(resolved), None) => read_asset(resolver, resolved),
+        }
+    }
+}
+
+/// A layer source as its bytes are produced: the layer's content, shared
+/// with the layer, and what else they read of the layer.
+struct StoredLayer<'s> {
+    /// What the layer holds.
+    content: Arc<sdf::Content>,
+    /// Where the layer anchors the paths it authors.
+    anchor: Option<ar::ResolvedPath>,
+    /// Whether the layer holds unsaved edits.
+    dirty: bool,
+    /// The file the layer was read from.
+    real_path: &'s str,
+    /// The source each path the layer authors leads to.
+    uses: &'s HashMap<String, Use>,
+}
+
+impl<'s> StoredLayer<'s> {
+    /// The source `layer`, whose paths lead where `uses` says.
+    fn new(layer: &'s sdf::Layer, uses: &'s HashMap<String, Use>) -> Self {
+        Self {
+            content: layer.shared_content(),
+            anchor: layer.anchor_location(),
+            dirty: layer.is_dirty(),
+            real_path: layer.real_path(),
+            uses,
+        }
+    }
+
+    /// The layer stored at `location`, its scope's sources at `entries`,
+    /// with its paths rewritten to reach their entries; `original` is its
+    /// bytes as an entry of the enclosing package.
+    fn bytes(
+        &self,
+        resolver: &dyn ar::Resolver,
+        formats: &[&'static dyn sdf::FileFormat],
+        location: &str,
+        entries: &[String],
+        original: Option<Vec<u8>>,
+    ) -> Result<Vec<u8>> {
+        let kinds = AssetKinds {
+            resolver,
+            formats,
+            anchor: self.anchor.as_ref(),
+        };
+        let data = self.content.data();
+        let edits = visit_asset_paths(kinds, data, self.content.identifier(), Visit::DISCOVER, |asset| {
+            Ok(rewrite(location, asset.path, self.uses, entries))
+        })?;
+        if edits.is_empty()
+            && !self.dirty
+            && sdf::LayerRegistry::export_format(formats, location, ar::extension(location)).is_err()
+        {
+            // A layer its format cannot write, unedited and with no path to
+            // rewrite, is stored as it was read, as C++ copies an unmodified
+            // layer from its real path.
+            return match original {
+                Some(bytes) => Ok(bytes),
+                None => read_asset(resolver, &ar::ResolvedPath::new(self.real_path)),
+            };
+        }
+        if edits.is_empty() {
+            serialize(formats, data, location)
+        } else {
+            let mut data = sdf::Data::from_abstract(data)?;
+            apply_edits(&mut data, edits);
+            serialize(formats, &data, location)
+        }
+    }
 }
 
 /// The bytes `source` is stored as at `location`, its scope's sources at
@@ -320,52 +460,21 @@ fn source_bytes(
     entries: &[String],
     original: Option<Vec<u8>>,
 ) -> Result<Vec<u8>> {
-    match &source.content {
-        Content::Layer { layer, uses } => {
-            let registry = graph.layer_registry();
-            let formats = registry.formats();
-            let anchor = layer.anchor_location();
-            let kinds = AssetKinds {
-                resolver: registry.resolver(),
-                formats: &formats,
-                anchor: anchor.as_ref(),
-            };
-            let edits = visit_asset_paths(kinds, layer.data(), layer.identifier(), Visit::DISCOVER, |asset| {
-                Ok(rewrite(location, asset.path, uses, entries))
-            })?;
-            if edits.is_empty()
-                && !layer.is_dirty()
-                && sdf::LayerRegistry::export_format(&formats, location, ar::extension(location)).is_err()
-            {
-                // A layer its format cannot write, unedited and with no path to
-                // rewrite, is stored as it was read, as C++ copies an unmodified
-                // layer from its real path.
-                return match original {
-                    Some(bytes) => Ok(bytes),
-                    None => read_asset(graph, &ar::ResolvedPath::new(layer.real_path())),
-                };
-            }
-            if edits.is_empty() {
-                serialize(graph, layer.data(), location)
-            } else {
-                let mut data = sdf::Data::from_abstract(layer.data())?;
-                apply_edits(&mut data, edits);
-                serialize(graph, &data, location)
-            }
-        }
+    let registry = graph.layer_registry();
+    let resolver = registry.resolver();
+    let job = match &source.content {
+        Content::Layer { layer, uses } => Job::Layer(StoredLayer::new(layer, uses)),
+        Content::Asset(resolved) => Job::Asset(resolved),
         Content::Package { resolved, inside } => {
             let bytes = match original {
                 Some(bytes) => bytes,
-                None => read_asset(graph, resolved)?,
+                None => read_asset(resolver, resolved)?,
             };
-            rebuild_package(graph, resolved, bytes, inside)
+            return rebuild_package(graph, resolved, bytes, inside);
         }
-        Content::Asset(resolved) => match original {
-            Some(bytes) => Ok(bytes),
-            None => read_asset(graph, resolved),
-        },
         Content::Tiles(_) => unreachable!("a set of tiles is stored as no entry"),
-    }
+    };
+    job.bytes(resolver, &registry.formats(), location, entries, original)
 }
 
 /// `bytes`, the package at `resolved`, as they are when the stage holds no
@@ -416,6 +525,9 @@ fn rebuild_package(
         })
         .collect();
     let mut rebuilt = usdz::ArchiveWriter::new(Cursor::new(Vec::new()));
+    // TODO(rayon): each entry's bytes are produced independently of the
+    // others, as `write_entries` produces the root scope's on the pool; only
+    // the writes are in order.
     // Entries are copied in the order they are stored, so the entry stored
     // first, the package's root layer, stays first; the central directory
     // may list them in another order.
@@ -547,16 +659,15 @@ fn path_to(location: &str, entry: &str) -> String {
 }
 
 /// The bytes of the asset at `resolved`.
-fn read_asset(graph: &pcp::LayerGraph, resolved: &ar::ResolvedPath) -> Result<Vec<u8>> {
-    Ok(graph.layer_registry().resolver().open_asset(resolved)?.read_all()?)
+fn read_asset(resolver: &dyn ar::Resolver, resolved: &ar::ResolvedPath) -> Result<Vec<u8>> {
+    Ok(resolver.open_asset(resolved)?.read_all()?)
 }
 
-/// Serializes `data` in the format of the graph's registry that the
-/// extension of `location` names.
-fn serialize(graph: &pcp::LayerGraph, data: &dyn AbstractData, location: &str) -> Result<Vec<u8>> {
+/// Serializes `data` in the format among `formats` that the extension of
+/// `location` names.
+fn serialize(formats: &[&'static dyn sdf::FileFormat], data: &dyn AbstractData, location: &str) -> Result<Vec<u8>> {
     let mut bytes = Cursor::new(Vec::new());
-    let formats = graph.layer_registry().formats();
-    sdf::LayerRegistry::export_format(&formats, location, ar::extension(location))?.write(data, &mut bytes)?;
+    sdf::LayerRegistry::export_format(formats, location, ar::extension(location))?.write(data, &mut bytes)?;
     Ok(bytes.into_inner())
 }
 
@@ -1648,6 +1759,56 @@ def \"A\" {
             dependencies.assets
         );
         assert!(dependencies.unresolved.is_empty(), "{:?}", dependencies.unresolved);
+        Ok(())
+    }
+
+    /// The layers a stage holds inside a package are discovered in
+    /// identifier order, however many threads composed them: a serial
+    /// traversal opens the deeper prim's entry first and a parallel one opens
+    /// it last, and the files they name outside the package are numbered in
+    /// the order discovery finds them.
+    #[test]
+    fn nested_scope_order() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut writer = ArchiveWriter::create(dir.path().join("pkg.usdz"))?;
+        writer.add_layer("first.usda", b"#usda 1.0\ndef \"R\" {}\n")?;
+        for (entry, prim) in [("y.usda", "Y"), ("z.usda", "Z")] {
+            let texture = dir.path().join(prim).join("t.png");
+            write(dir.path(), &format!("{prim}/t.png"), "PNG");
+            let texture = texture.to_str().unwrap().replace('\\', "/");
+            writer.add_layer(
+                entry,
+                format!("#usda 1.0\ndef \"{prim}\" {{\n    asset tex = @{texture}@\n}}\n").as_bytes(),
+            )?;
+        }
+        writer.finish()?;
+        write(
+            dir.path(),
+            "root.usda",
+            "#usda 1.0\n\
+             def \"A\" {\n    def \"X\" (references = @./pkg.usdz[z.usda]@</Z>) {}\n}\n\
+             def \"B\" (references = @./pkg.usdz[y.usda]@</Y>) {}\n",
+        );
+        for threads in [1, 2, 8] {
+            let texts = crate::tf::par::tests::on_threads(threads, || {
+                let (root, stage) = open(dir.path(), "root.usda")?;
+                stage.traverse(crate::usd::PrimPredicate::DEFAULT, |_| {})?;
+                let output = dir.path().join(format!("out{threads}.usdz"));
+                create_usdz_package(&stage, &root, &output, None)?;
+                let nested = ar::join_package_relative_path(output.to_str().unwrap(), "pkg.usdz");
+                Ok(nested_entries(&nested).1)
+            })?;
+            assert!(
+                texts["y.usda"].contains("@0/t.png@"),
+                "{threads} threads: {}",
+                texts["y.usda"]
+            );
+            assert!(
+                texts["z.usda"].contains("@1/t.png@"),
+                "{threads} threads: {}",
+                texts["z.usda"]
+            );
+        }
         Ok(())
     }
 

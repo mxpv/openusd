@@ -1,11 +1,12 @@
 //! Dependency discovery (C++ `UsdUtilsComputeAllDependencies`): the walk from
 //! a root layer over every file it reaches.
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::Deref;
 
 use super::walk::{AssetKind, AssetKinds, Visit, visit_asset_paths};
 use crate::sdf;
+use crate::tf::{self, par::*};
 use crate::usd::Stage;
 use crate::{Error, Result, ar, pcp};
 
@@ -258,6 +259,7 @@ fn discover_scope<'a>(
         package,
         index: HashMap::new(),
         udim_sets: HashMap::new(),
+        probed: HashMap::new(),
         queue: VecDeque::new(),
         sources: Vec::new(),
         unresolved: Vec::new(),
@@ -265,11 +267,36 @@ fn discover_scope<'a>(
     for root in roots {
         discoverer.admit(root);
     }
-    // TODO(rayon): the layers queued at one level open independently of each
-    // other; open them in parallel and visit them in queue order.
-    while let Some(current) = discoverer.queue.pop_front() {
-        for (path, kind) in discoverer.authored_in(current)? {
-            discoverer.follow(current, path, kind)?;
+    // The layers one level of the walk names are read together, ahead of the
+    // walk that opens each in turn. The read-ahead forgets what no open took
+    // once the walk ends.
+    let mut ahead = sdf::ReadAhead::new(graph.layer_registry().clone(), ar::ResolverContext::empty().clone());
+    while !discoverer.queue.is_empty() {
+        // The level's layers are walked together, then followed in queue
+        // order. What they admit makes the next level.
+        let level: Vec<usize> = discoverer.queue.drain(..).collect();
+        let authored = discoverer.authored_in(&level);
+        // With threads to share them, the UDIM sets the level names are
+        // probed, and the layers it opens are read, ahead of the walk.
+        if tf::par::is_parallel() {
+            discoverer.probe_udim_sets(&level, &authored);
+            let targets = discoverer.layer_targets(&level, &authored);
+            ahead.read(
+                targets.iter().map(String::as_str),
+                &|identifier| match held_layer(graph, identifier) {
+                    Some(_) => sdf::Presence::Held,
+                    None => sdf::Presence::Absent,
+                },
+                None,
+            );
+        }
+        // TODO(rayon): the assets a level names resolve independently of each
+        // other. Resolving them on the pool ahead of this loop, as its layers
+        // are read, would leave the loop only the bookkeeping.
+        for (current, paths) in level.into_iter().zip(authored) {
+            for (path, kind) in paths? {
+                discoverer.follow(current, path, kind)?;
+            }
         }
     }
     Ok(Discovery {
@@ -279,16 +306,17 @@ fn discover_scope<'a>(
 }
 
 /// The scope of the package at `package`: the layers `graph` holds directly
-/// inside it, at their entries, and the packages nested in it that hold such
-/// layers deeper down, each with its own scope; then what those layers reach
-/// outside the package. Empty when the stage holds no layer inside it.
+/// inside it, at their entries, in [`listed_ids`](pcp::LayerGraph::listed_ids)
+/// order, and the packages nested in it that hold such layers deeper down,
+/// by name, each with its own scope; then what those layers reach outside
+/// the package. Empty when the stage holds no layer inside it.
 fn discover_inside<'a>(graph: &'a pcp::LayerView<'a>, policy: Discover, package: &str) -> Result<Discovery<'a>> {
     let packages = nesting(package);
     // A package nested in another closes its own brackets after its entries.
     let base = package.trim_end_matches(']');
     let mut roots = Vec::new();
     let mut nested = BTreeSet::new();
-    for &id in graph.all_ids() {
+    for id in graph.listed_ids() {
         let layer = graph.layer(id);
         let Some(real) = layer.resolved_path().filter(|real| real.starts_with(base)) else {
             continue;
@@ -351,12 +379,21 @@ struct Discoverer<'a> {
     /// Each UDIM set probed, by the anchor of the layer authoring it and its
     /// anchored identifier, or `None` where no tile of it resolves. A set
     /// authored by several layers that anchor it alike is probed once.
-    udim_sets: HashMap<(Option<ar::ResolvedPath>, String), Option<UdimSet>>,
+    udim_sets: HashMap<UdimKey, Option<UdimSet>>,
+    /// The UDIM sets the current level's paths name, probed ahead of the
+    /// walk ([`probe_udim_sets`](Self::probe_udim_sets)). Each joins
+    /// `udim_sets` when the walk meets it.
+    probed: HashMap<UdimKey, Option<UdimSet>>,
     /// The layer sources still to walk.
     queue: VecDeque<usize>,
     sources: Vec<Source<'a>>,
     unresolved: Vec<(String, AssetKind)>,
 }
+
+/// What a UDIM set is probed by: the anchor of the layer authoring it and
+/// its anchored identifier. A search path anchors to the same spelling from
+/// every layer, so the anchor is part of the key.
+type UdimKey = (Option<ar::ResolvedPath>, String);
 
 /// What discovery found for a UDIM set.
 struct UdimSet {
@@ -467,34 +504,81 @@ impl<'a> Discoverer<'a> {
         let Some(udim) = ar::UdimPath::parse(path) else {
             return Vec::new();
         };
-        let registry = self.graph.layer_registry();
-        let anchor = self.sources[referrer].content.anchor();
-        let anchored: &dyn Fn(&str) -> String =
-            &|path| registry.absolute_path(anchor.as_ref(), path, ar::ResolverContext::empty());
-        let resolver = registry.view(ar::ResolverContext::empty());
-        // A search path anchors to the same spelling from every layer, so the
-        // anchor is part of the key.
-        let key = (anchor.clone(), anchored(path));
+        let key = self.udim_key(referrer, path);
+        let graph = self.graph;
+        let resolver = graph.layer_registry().resolver();
+        let probed = &mut self.probed;
         self.udim_sets
             .entry(key)
-            .or_insert_with(|| {
+            .or_insert_with_key(|key| {
+                if let Some(set) = probed.remove(key) {
+                    return set;
+                }
                 // One scope over the probe for the first tile and the walk of
                 // the rest: a packaged set opens its package once.
                 let _scope = ar::CacheScope::begin();
-                let first = udim.tiles(resolver, anchor.as_ref().map(|_| anchored)).next()?;
-                let named = udim.identified(resolver, Some(anchored));
-                let identifier = udim.identified_pattern(&named, &anchored(&udim.tile(first.number)))?;
-                let resolved = udim.identified_pattern(&named, first.path.as_str())?;
-                let numbers = ar::UdimPath::parse(&resolved)?
-                    .resolve_tiles(resolver, None)
-                    .iter()
-                    .map(|tile| tile.number)
-                    .collect();
+                let anchor = &key.0;
+                let (identifier, resolved) = first_tile(graph, anchor.as_ref(), &udim)?;
+                let numbers = tile_numbers(resolver, &resolved)?;
                 Some(UdimSet { identifier, numbers })
             })
             .iter()
             .flat_map(|set| set.numbers.iter().map(|&number| (number, udim.tile(number))))
             .collect()
+    }
+
+    /// Probes each UDIM set the paths `authored` by the sources of `level`
+    /// name that the walk has not probed, as [`udim_tiles`](Self::udim_tiles)
+    /// would on meeting them in order. Each set's first tile is found here
+    /// and the rest are listed on the thread pool, all in one resolver cache
+    /// scope, which shares the one open on the calling thread.
+    fn probe_udim_sets(&mut self, level: &[usize], authored: &[Result<Vec<(String, AssetKind)>>]) {
+        let scope = ar::CacheScope::begin();
+        let cache = scope.handle();
+        let mut seen = HashSet::new();
+        let mut probes = Vec::new();
+        for (&current, paths) in level.iter().zip(authored) {
+            let Ok(paths) = paths else {
+                break;
+            };
+            for (path, _) in paths.iter().filter(|(_, kind)| *kind == AssetKind::Asset) {
+                let Some(udim) = ar::UdimPath::parse(path) else {
+                    continue;
+                };
+                let key = self.udim_key(current, path);
+                if self.udim_sets.contains_key(&key) || !seen.insert(key.clone()) {
+                    continue;
+                }
+                let first = first_tile(self.graph, key.0.as_ref(), &udim);
+                probes.push((key, first));
+            }
+        }
+        let resolver = self.graph.layer_registry().resolver();
+        let numbers: Vec<_> = probes
+            .maybe_par_iter()
+            .map(|(_, first)| {
+                let (_, resolved) = first.as_ref()?;
+                let _scope = ar::CacheScope::begin_shared(&cache);
+                tile_numbers(resolver, resolved)
+            })
+            .collect();
+        for ((key, first), numbers) in probes.into_iter().zip(numbers) {
+            let set = first
+                .zip(numbers)
+                .map(|((identifier, _), numbers)| UdimSet { identifier, numbers });
+            self.probed.insert(key, set);
+        }
+    }
+
+    /// The key [`udim_sets`](Self::udim_sets) holds the UDIM set `path`,
+    /// authored in the layer source `referrer`, under.
+    fn udim_key(&self, referrer: usize, path: &str) -> UdimKey {
+        let anchor = self.sources[referrer].content.anchor();
+        let anchored = self
+            .graph
+            .layer_registry()
+            .absolute_path(anchor.as_ref(), path, ar::ResolverContext::empty());
+        (anchor, anchored)
     }
 
     /// What `path`, authored in the layer source `current` as `kind`, names,
@@ -544,31 +628,75 @@ impl<'a> Discoverer<'a> {
         )))
     }
 
-    /// The paths the layer source `current` authors, each once, with what it
-    /// names: every path, or only the ones that add an opinion.
-    fn authored_in(&self, current: usize) -> Result<Vec<(String, AssetKind)>> {
-        let Content::Layer { layer, uses } = &self.sources[current].content else {
-            return Ok(Vec::new());
-        };
-        let mut found = Vec::new();
+    /// The paths each layer source of `level` authors, in level order, each
+    /// once, with what it names: every path, or only the ones that add an
+    /// opinion. The layers are walked on the thread pool.
+    fn authored_in(&self, level: &[usize]) -> Vec<Result<Vec<(String, AssetKind)>>> {
         let registry = self.graph.layer_registry();
+        let resolver = registry.resolver();
         let formats = registry.formats();
-        let anchor = layer.anchor_location();
-        let kinds = AssetKinds {
-            resolver: registry.resolver(),
-            formats: &formats,
-            anchor: anchor.as_ref(),
-        };
-        visit_asset_paths(kinds, layer.data(), layer.identifier(), Visit::DISCOVER, |asset| {
-            if (asset.applied || self.policy.inactive)
-                && !uses.contains_key(asset.path)
-                && !found.iter().any(|(path, _)| path == asset.path)
-            {
-                found.push((asset.path.to_owned(), asset.kind));
+        let inactive = self.policy.inactive;
+        // A layer is walked through its shared content, which a thread of the
+        // pool can read.
+        let walks: Vec<_> = level
+            .iter()
+            .map(|&current| match &self.sources[current].content {
+                Content::Layer { layer, uses } => Some((layer.shared_content(), layer.anchor_location(), uses)),
+                Content::Package { .. } | Content::Asset(_) | Content::Tiles(_) => None,
+            })
+            .collect();
+        let formats: &[&'static dyn sdf::FileFormat] = &formats;
+        walks
+            .maybe_par_iter()
+            .map(|walk| {
+                let Some((content, anchor, uses)) = walk else {
+                    return Ok(Vec::new());
+                };
+                let kinds = AssetKinds {
+                    resolver,
+                    formats,
+                    anchor: anchor.as_ref(),
+                };
+                let mut found: Vec<(String, AssetKind)> = Vec::new();
+                visit_asset_paths(kinds, content.data(), content.identifier(), Visit::DISCOVER, |asset| {
+                    if (asset.applied || inactive)
+                        && !uses.contains_key(asset.path)
+                        && !found.iter().any(|(path, _)| path == asset.path)
+                    {
+                        found.push((asset.path.to_owned(), asset.kind));
+                    }
+                    Ok(None)
+                })?;
+                Ok(found)
+            })
+            .collect()
+    }
+
+    /// The identifiers of the layers the paths `authored` by the sources of
+    /// `level` name and the walk has not found yet, each once: the layers the
+    /// walk of `level` opens.
+    fn layer_targets(&self, level: &[usize], authored: &[Result<Vec<(String, AssetKind)>>]) -> Vec<String> {
+        let mut seen = HashSet::new();
+        let mut targets = Vec::new();
+        for (&current, paths) in level.iter().zip(authored) {
+            let Ok(paths) = paths else {
+                break;
+            };
+            for (path, kind) in paths {
+                let layer = *kind == AssetKind::Layer || (*kind == AssetKind::Package && self.policy.open_packages);
+                if !layer {
+                    continue;
+                }
+                let located = self.locate(current, path, *kind);
+                if matches!(located.admit, Admission::Layer)
+                    && !self.index.contains_key(&located.identifier)
+                    && seen.insert(located.identifier.clone())
+                {
+                    targets.push(located.identifier);
+                }
             }
-            Ok(None)
-        })?;
-        Ok(found)
+        }
+        targets
     }
 
     /// The uses of the layer source `current`.
@@ -585,13 +713,10 @@ impl<'a> Discoverer<'a> {
     /// names the entry there, in place already.
     fn locate(&self, referrer: usize, path: &str, kind: AssetKind) -> Located {
         let registry = self.graph.layer_registry();
-        let anchor = self.sources[referrer].content.anchor();
+        let key = self.udim_key(referrer, path);
+        let set = self.udim_sets.get(&key).and_then(Option::as_ref);
+        let (anchor, target) = key;
         let anchored = |path: &str| registry.absolute_path(anchor.as_ref(), path, ar::ResolverContext::empty());
-        let target = anchored(path);
-        let set = self
-            .udim_sets
-            .get(&(anchor.clone(), target.clone()))
-            .and_then(Option::as_ref);
         let (identifier, placement, admit, packaged) = if let Some(package) = &self.package
             && let Some(part) = packaged_part(&target, package)
         {
@@ -756,10 +881,7 @@ impl<'a> SourceLayer<'a> {
     /// The layer at `identifier`, as the registry holds it (C++
     /// `SdfLayer::FindOrOpen`), or `None` when it does not resolve.
     fn open(graph: &'a pcp::LayerView<'a>, identifier: &str) -> Result<Option<Self>> {
-        if let Some(id) = graph.id_of(identifier) {
-            return Ok(Some(Self::Live(graph.layer(id))));
-        }
-        if let Some(layer) = graph.held(identifier, ar::ResolverContext::empty(), None) {
+        if let Some(layer) = held_layer(graph, identifier) {
             return Ok(Some(Self::Live(layer)));
         }
         if sdf::Layer::is_anonymous_identifier(identifier) {
@@ -790,6 +912,42 @@ impl Deref for SourceLayer<'_> {
             Self::Read(layer) => layer,
         }
     }
+}
+
+/// The layer at `identifier` that `graph` composes, or else that its
+/// registry holds.
+fn held_layer<'a>(graph: &'a pcp::LayerView<'a>, identifier: &str) -> Option<&'a sdf::Layer> {
+    match graph.id_of(identifier) {
+        Some(id) => Some(graph.layer(id)),
+        None => graph.held(identifier, ar::ResolverContext::empty(), None),
+    }
+}
+
+/// The first tile of the UDIM set `udim`, authored in a layer anchored at
+/// `anchor`, that resolves through `graph`'s resolver: the set's identifier,
+/// the first tile's with the pattern put back, and the pattern that tile
+/// resolved to. `None` where no tile resolves.
+fn first_tile(
+    graph: &pcp::LayerView<'_>,
+    anchor: Option<&ar::ResolvedPath>,
+    udim: &ar::UdimPath,
+) -> Option<(String, String)> {
+    let registry = graph.layer_registry();
+    let anchored: &dyn Fn(&str) -> String = &|path| registry.absolute_path(anchor, path, ar::ResolverContext::empty());
+    let resolver = ar::ResolverView::new(registry.resolver(), ar::ResolverContext::empty());
+    let first = udim.tiles(resolver, anchor.map(|_| anchored)).next()?;
+    let named = udim.identified(resolver, Some(anchored));
+    let identifier = udim.identified_pattern(&named, &anchored(&udim.tile(first.number)))?;
+    let resolved = udim.identified_pattern(&named, first.path.as_str())?;
+    Some((identifier, resolved))
+}
+
+/// The numbers of the tiles `resolver` finds for the resolved UDIM pattern
+/// `resolved`, or `None` where it is no UDIM pattern.
+fn tile_numbers(resolver: &dyn ar::Resolver, resolved: &str) -> Option<Vec<u16>> {
+    let resolver = ar::ResolverView::new(resolver, ar::ResolverContext::empty());
+    let tiles = ar::UdimPath::parse(resolved)?.resolve_tiles(resolver, None);
+    Some(tiles.iter().map(|tile| tile.number).collect())
 }
 
 /// The packaged path the identifier `target` holds inside the package whose
