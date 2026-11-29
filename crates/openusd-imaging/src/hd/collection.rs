@@ -186,14 +186,15 @@ fn token_arg(args: &[FnArg]) -> Token {
 }
 
 /// The first argument as a locator, its elements separated by `.`, empty
-/// when it is missing or not a string (Hydra's
-/// `_BuildLocatorFromPredicateArg`).
+/// when it is missing, empty or not a string (Hydra's
+/// `_BuildLocatorFromPredicateArg`). As `TfStringSplit`, an empty piece is
+/// an element: `materialBindings.` names the all-purpose binding.
 fn locator_arg(args: &[FnArg]) -> Locator {
     match args.first() {
         Some(FnArg {
             value: PredicateArg::String(s),
             ..
-        }) => Locator::new(s.split('.').filter(|e| !e.is_empty())),
+        }) if !s.is_empty() => Locator::new(s.split('.')),
         _ => Locator::default(),
     }
 }
@@ -372,6 +373,25 @@ mod tests {
         assert_eq!(matches("//{hdHasMaterialBinding:GlossyMat}"), [p("/world/geo")]);
         assert_eq!(matches("//{hasMaterialBinding:\"/looks/\"}"), [p("/world/geo")]);
         assert!(matches("//{hdHasMaterialBinding:Matte}").is_empty());
+    }
+
+    #[test]
+    fn locator_empty_element() {
+        let index = scene();
+        let preview = RetainedContainer::new([(
+            "materialBindings",
+            container([(
+                "preview",
+                container([("path", value(Value::Path(p("/looks/Preview"))))]),
+            )]),
+        )]);
+        index.add_prims([(p("/world/preview"), Prim::new("mesh", preview.into_handle()))]);
+        // `materialBindings.` is `materialBindings`, then the empty element:
+        // the all-purpose binding only.
+        let expression = PathExpression::parse("//{hdHasDataSource:\"materialBindings.\"}");
+        let eval = CollectionExpressionEvaluator::new(&expression);
+        let found = eval.populate_matches(index.as_ref(), &sdf::Path::abs_root(), MatchKind::MatchAll);
+        assert_eq!(found, [p("/world/geo")]);
     }
 
     #[test]

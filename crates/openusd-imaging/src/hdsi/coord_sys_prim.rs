@@ -15,9 +15,9 @@
 //! its own). A `coordSys` prim is shared by the bindings of its name to its
 //! target, counted, and removed with the last of them.
 //!
-//! It is in no UsdImaging chain, nor registered by any renderer plugin
-//! OpenUSD ships: a renderer that wants it adds it over its input, after
-//! flattening has given each prim the bindings it inherits.
+//! It is in no UsdImaging chain: a renderer that wants it adds it over its
+//! input, after flattening has given each prim the bindings it inherits
+//! (hdPrman adds it at phase 900, `AtEnd`).
 //!
 //! Notices are Hydra's, quirk included: an added entry, or a dirtied one
 //! intersecting `coordSysBinding`, drops the prim's bindings and counts them
@@ -25,7 +25,13 @@
 //! removed. A prim that held the only binding of its `coordSys` prim and is
 //! added again, or dirtied at `coordSysBinding`, without its binding
 //! changing, therefore has that prim notified added, then removed, while the
-//! index still answers it.
+//! index still answers it. Removing a targeted prim does not release the
+//! bindings to it: its `coordSys` prims are still listed and answered, and
+//! are not notified added again when the target comes back.
+//!
+//! A binding whose name is not an identifier (`ns:foo`) names the empty
+//! path, as Hydra's. Hydra also lists that empty path among the target's
+//! children and notifies it; this index adds no prim for it.
 //!
 //! As Hydra's, it does not look for a prim of the input at the path it
 //! generates: an authored child `Q/__coordSys_FOO` is hidden behind the
@@ -64,12 +70,12 @@ fn ignored(target: &sdf::Path) -> bool {
 }
 
 /// The `coordSys` prim for the binding of `name` to `target`
-/// (`_PathForCoordSysPrim`). `None` where the name makes no valid prim
-/// name (a namespaced instance name), where C++ `AppendChild` gives an
-/// empty path.
+/// (`_PathForCoordSysPrim`). `None` where the prim name is not an
+/// identifier (a namespaced instance name), where C++ `AppendChild` gives
+/// the empty path.
 pub fn coord_sys_prim_path(target: &sdf::Path, name: &Token) -> Option<sdf::Path> {
     target
-        .append_path(format!("{COORD_SYS_PRIM_PREFIX}{}", name.as_str()).as_str())
+        .append_child(format!("{COORD_SYS_PRIM_PREFIX}{}", name.as_str()))
         .ok()
 }
 
@@ -400,8 +406,9 @@ impl Container for RewrittenBindings {
         if ignored(&target) {
             return Some(source);
         }
-        // Where C++ would name the empty path, nothing.
-        coord_sys_prim_path(&target, name).map(|path| value(Value::Path(path)))
+        // A name that is not an identifier names the empty path, as in C++.
+        let path = coord_sys_prim_path(&target, name).unwrap_or_default();
+        Some(value(Value::Path(path)))
     }
 }
 
@@ -642,5 +649,19 @@ mod tests {
         input.add_prims([(p("/a"), binder(&[("foo", "/q.attr")]))]);
         assert_eq!(recorder.take(), [added("/a", "mesh")]);
         assert_eq!(bindings(index.as_ref(), "/a"), pairs(&[("foo", "/q.attr")]));
+    }
+
+    #[test]
+    fn non_identifier_name() {
+        let (input, index, recorder) = retained();
+        input.add_prims([(p("/a"), binder(&[("ns:foo", "/q"), ("a.b", "/q"), ("a/b", "/q")]))]);
+        // No name makes a child prim: nothing is added under `/q`.
+        assert_eq!(recorder.take(), [added("/a", "mesh")]);
+        assert_eq!(index.children(&p("/q")), Vec::<openusd::sdf::Path>::new());
+        // Each binding names the empty path, masking any weaker one.
+        assert_eq!(
+            bindings(index.as_ref(), "/a"),
+            pairs(&[("a.b", ""), ("a/b", ""), ("ns:foo", "")])
+        );
     }
 }
