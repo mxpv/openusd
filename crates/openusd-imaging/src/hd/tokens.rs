@@ -84,6 +84,10 @@ pub mod primvars {
     pub const NORMALS: &str = "normals";
     pub const WIDTHS: &str = "widths";
 
+    /// `HdTokens->velocities` and `accelerations`, the motion primvars.
+    pub const VELOCITIES: &str = "velocities";
+    pub const ACCELERATIONS: &str = "accelerations";
+
     pub const PRIMVAR_VALUE: &str = "primvarValue";
     pub const INDEXED_PRIMVAR_VALUE: &str = "indexedPrimvarValue";
     pub const INDICES: &str = "indices";
@@ -119,6 +123,8 @@ pub mod imageable {
     pub const PURPOSE: &str = "purpose";
     pub const INHERITABLE: &str = "inheritable";
     pub const FALLBACK: &str = "fallback";
+    /// `HdTokens->geometry`, the purpose USD names `default`.
+    pub const GEOMETRY: &str = "geometry";
     pub const EXTENT: &str = "extent";
     pub const MIN: &str = "min";
     pub const MAX: &str = "max";
@@ -208,6 +214,12 @@ pub mod instancing {
     pub const INSTANCED_BY: &str = "instancedBy";
     pub const PATHS: &str = "paths";
     pub const PROTOTYPE_ROOTS: &str = "prototypeRoots";
+
+    /// The instance primvars (`HdInstancerTokens`).
+    pub const INSTANCE_TRANSFORMS: &str = "hydra:instanceTransforms";
+    pub const INSTANCE_ROTATIONS: &str = "hydra:instanceRotations";
+    pub const INSTANCE_SCALES: &str = "hydra:instanceScales";
+    pub const INSTANCE_TRANSLATIONS: &str = "hydra:instanceTranslations";
 }
 
 /// `HdSceneGlobalsSchemaTokens`.
@@ -244,4 +256,80 @@ pub mod material_bindings {
     /// The purpose every renderer reads (`allPurpose`, the empty token).
     pub const ALL_PURPOSE: &str = "";
     pub const PATH: &str = "path";
+}
+
+/// `HdBasisCurvesSchemaTokens`, `HdBasisCurvesTopologySchemaTokens` and
+/// `HdNurbsCurvesSchemaTokens`.
+pub mod curves {
+    pub const BASIS_CURVES: &str = "basisCurves";
+    pub const NURBS_CURVES: &str = "nurbsCurves";
+    pub const TOPOLOGY: &str = "topology";
+    pub const CURVE_VERTEX_COUNTS: &str = "curveVertexCounts";
+    pub const CURVE_INDICES: &str = "curveIndices";
+    pub const BASIS: &str = "basis";
+    pub const TYPE: &str = "type";
+    pub const WRAP: &str = "wrap";
+    pub const ORDER: &str = "order";
+    pub const KNOTS: &str = "knots";
+    pub const RANGES: &str = "ranges";
+}
+
+/// `HdNurbsPatchSchemaTokens` and `HdNurbsPatchTrimCurveSchemaTokens`.
+pub mod nurbs_patch {
+    pub const NURBS_PATCH: &str = "nurbsPatch";
+    pub const U_VERTEX_COUNT: &str = "uVertexCount";
+    pub const V_VERTEX_COUNT: &str = "vVertexCount";
+    pub const U_ORDER: &str = "uOrder";
+    pub const V_ORDER: &str = "vOrder";
+    pub const U_KNOTS: &str = "uKnots";
+    pub const V_KNOTS: &str = "vKnots";
+    pub const U_FORM: &str = "uForm";
+    pub const V_FORM: &str = "vForm";
+    pub const U_RANGE: &str = "uRange";
+    pub const V_RANGE: &str = "vRange";
+    pub const TRIM_CURVE: &str = "trimCurve";
+    pub const ORIENTATION: &str = "orientation";
+    pub const DOUBLE_SIDED: &str = "doubleSided";
+
+    pub const COUNTS: &str = "counts";
+    pub const ORDERS: &str = "orders";
+    pub const VERTEX_COUNTS: &str = "vertexCounts";
+    pub const KNOTS: &str = "knots";
+    pub const RANGES: &str = "ranges";
+    pub const POINTS: &str = "points";
+}
+
+/// `HdGeomSubsetSchemaTokens`.
+pub mod geom_subset {
+    pub const GEOM_SUBSET: &str = "geomSubset";
+    pub const TYPE: &str = "type";
+    pub const INDICES: &str = "indices";
+    pub const TYPE_FACE_SET: &str = "typeFaceSet";
+    pub const TYPE_POINT_SET: &str = "typePointSet";
+    pub const TYPE_CURVE_SET: &str = "typeCurveSet";
+}
+
+/// The implicit shape schemas' members (`HdSphereSchemaTokens`,
+/// `HdCubeSchemaTokens`, ...). Each schema's own token is its prim type.
+pub mod implicit {
+    pub const RADIUS: &str = "radius";
+    pub const RADIUS_TOP: &str = "radiusTop";
+    pub const RADIUS_BOTTOM: &str = "radiusBottom";
+    pub const HEIGHT: &str = "height";
+    pub const SIZE: &str = "size";
+    pub const AXIS: &str = "axis";
+    pub const WIDTH: &str = "width";
+    pub const LENGTH: &str = "length";
+    pub const DOUBLE_SIDED: &str = "doubleSided";
+}
+
+/// `HdPrimOriginSchemaTokens`.
+pub mod prim_origin {
+    pub const PRIM_ORIGIN: &str = "primOrigin";
+    pub const SCENE_PATH: &str = "scenePath";
+}
+
+/// `HdMaterialSchemaTokens`.
+pub mod material {
+    pub const MATERIAL: &str = "material";
 }

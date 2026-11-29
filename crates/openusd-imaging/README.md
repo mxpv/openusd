@@ -39,6 +39,10 @@ index follow. See [issue #200](https://github.com/mxpv/openusd/issues/200).
 | `HdsiSceneGlobalsSceneIndex` | `hdsi::SceneGlobalsSceneIndex` | |
 | `HdsiCoordSysPrimSceneIndex` | `hdsi::CoordSysPrimSceneIndex` | |
 | `HdsiLegacyDisplayStyleOverrideSceneIndex` | `hdsi::LegacyDisplayStyleOverrideSceneIndex` | |
+| `UsdImagingStageSceneIndex` | `usd_imaging::StageSceneIndex` | Edits queued until `apply_pending_updates`; the stage's load set and population mask are read, never changed |
+| `UsdImagingPrimAdapter`, the adapter registry | `usd_imaging::adapter::{Adapter, AdapterRegistry}` | Base adapters apply to every prim, others by type (and derived types) or applied API schema |
+| Data on every prim | `usd_imaging::{xform, primvars, imageable, prim_info, prim_origin, globals}` | Transform and `geomXformVectors`, primvars, visibility, purpose, extent, `__usdPrimInfo`, `primOrigin`; the root's `sceneGlobals` and `__usdUpAxis` |
+| Geometry adapters | `usd_imaging::{mesh, curves, nurbs_patch, implicit, geom_subset}` | Mesh, basis and NURBS curves, NURBS patches, points, the implicit shapes and geometry subsets. Cameras, materials, lights, volumes, render prims and point instancers follow |
 
 A scene index and its data sources stay on the thread that owns the index.
 The values they hand out are openusd values, which can cross threads.
