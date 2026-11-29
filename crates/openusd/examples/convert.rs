@@ -1,8 +1,8 @@
 //! Convert a layer from one file format to another, the way `usdcat -o` does.
 //!
 //! The input is opened the way the library opens any layer, so its format is
-//! whatever claims the file: the extension, or the content for the ambiguous
-//! `.usd`. The output format comes from its own extension. `--from` and `--to`
+//! the one its extension names, and a `.usd` reads in the encoding its content
+//! is in. The output format comes from its own extension. `--from` and `--to`
 //! override either with a format id, for a path whose extension names no
 //! format.
 //!

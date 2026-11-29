@@ -26,7 +26,7 @@ pub use writer::ArchiveWriter;
 use std::io::{self, Cursor};
 use std::str;
 
-use crate::sdf::{self, usda, usdc};
+use crate::sdf::{self, usdc};
 use crate::{ar, tf};
 
 /// How deep packages may nest, each as the first entry of the one around it,
@@ -77,23 +77,9 @@ pub enum ArchiveError {
         reason: &'static str,
     },
 
-    /// A packaged crate layer failed to decode.
+    /// A packaged layer failed to decode in the format its name gives it.
     #[error(transparent)]
-    Read(#[from] usdc::ReadError),
-
-    /// A packaged text layer failed to parse.
-    #[error(transparent)]
-    Parse(#[from] usda::ParseError),
-
-    /// A packaged text layer is not valid UTF-8.
-    #[error("file {name:?} is not valid UTF-8")]
-    Utf8 {
-        /// The archive-relative entry name.
-        name: String,
-        /// The underlying UTF-8 failure.
-        #[source]
-        source: str::Utf8Error,
-    },
+    Format(#[from] sdf::FormatError),
 
     /// An entry is compressed, which the USDZ specification forbids: only a
     /// stored entry can be served in place.
@@ -476,6 +462,39 @@ pub(crate) mod tests {
             "the view lies inside the package"
         );
         assert_eq!(&*view, layer);
+        Ok(())
+    }
+
+    /// A `.usd` entry, and one named by no format, reads in the encoding its
+    /// content is in; bytes in neither are refused.
+    #[test]
+    fn entry_by_content() -> Result<()> {
+        let mut crate_bytes = Vec::new();
+        usdc::CrateWriter::write(&sdf::Data::rooted(), &mut Cursor::new(&mut crate_bytes))?;
+        let mut writer = ArchiveWriter::new(Cursor::new(Vec::new()));
+        writer.add_layer(
+            "root.usd",
+            b"#usda 1.0
+def \"Root\" {}
+",
+        )?;
+        writer.add_layer("binary.usd", &crate_bytes)?;
+        writer.add_layer(
+            "layer.dat",
+            b"#usda 1.0
+",
+        )?;
+        writer.add_layer("junk.usd", b"neither")?;
+        let mut archive = Archive::from_bytes(writer.finish()?.into_inner())?;
+
+        assert!(archive.read("root.usd")?.has_spec(&sdf::Path::new("/Root")?));
+        assert!(archive.read("binary.usd")?.has_spec(&sdf::Path::abs_root()));
+        assert!(archive.read("layer.dat")?.has_spec(&sdf::Path::abs_root()));
+        assert!(matches!(
+            archive.read("junk.usd"),
+            Err(ArchiveError::Entry { source, .. })
+                if matches!(*source, ArchiveError::Format(sdf::FormatError::Unrecognized(_)))
+        ));
         Ok(())
     }
 

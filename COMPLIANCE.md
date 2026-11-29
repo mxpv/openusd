@@ -178,7 +178,7 @@ that broader spec behavior can be considered fully covered.
 | USDC (binary) writing | `16.3` | :white_check_mark: | `0.4.0` | `sdf::usdc::CrateWriter` |
 | USDZ (package) reading | `16.4` | :white_check_mark: | `0.2.0` | ZIP-based package reader; a nested `.usdz` entry reads as its default layer |
 | USDZ (package) writing | `16.4` | :white_check_mark: | `0.4.0` | `sdf::usdz::ArchiveWriter`; entries are stored uncompressed, aligned to 64 bytes |
-| Format auto-detection (`.usd`) | `16.1` | :white_check_mark: | `0.2.0` | Magic byte detection |
+| Format auto-detection (`.usd`) | `16.1` | :white_check_mark: | `main` | `sdf::UsdFileFormat` reads a `.usd` layer as crate or text by its magic and writes a new one as crate |
 
 ## Beyond Core Spec
 

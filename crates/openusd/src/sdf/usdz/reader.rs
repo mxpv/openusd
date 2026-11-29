@@ -10,7 +10,7 @@ use zip::{CompressionMethod, ZipArchive};
 
 use super::{ArchiveError, MAX_NESTING};
 use crate::ar;
-use crate::sdf::{self, usda, usdc};
+use crate::sdf;
 
 /// A USDZ package: the entries its central directory lists, over the asset
 /// the package came from.
@@ -210,30 +210,16 @@ impl Archive {
                 .map_err(|e| ArchiveError::entry(file_path, e));
         }
 
-        // The named extension decides crate vs text; a format-agnostic `.usd`
-        // (or any other name) falls back to the crate magic, mirroring USD's
-        // content-based format detection. Per the USDZ spec the root layer may be
-        // `.usd`, and Pixar's reference assets (e.g. Kitchen_set.usdz) ship it
-        // that way.
-        let is_crate = if file_path.ends_with(".usdc") {
-            true
-        } else if file_path.ends_with(".usda") {
-            false
-        } else {
-            bytes.starts_with(usdc::MAGIC)
+        // The built-in format the entry's extension names reads it; per the
+        // USDZ spec the root layer may be `.usd`, as Pixar's reference assets
+        // (e.g. Kitchen_set.usdz) ship it. An entry named by no format is read
+        // in the built-in format its content is in.
+        let read = match sdf::layer_registry::builtin_format(ar::extension(file_path)) {
+            Some(format) => sdf::layer_registry::decode(format, bytes, file_path),
+            None => sdf::layer_registry::read_bytes_in(sdf::layer_registry::BUILTIN_FORMATS, bytes, file_path),
         };
-
-        if is_crate {
-            let data = usdc::CrateData::open(bytes, true).map_err(|e| ArchiveError::entry(file_path, e))?;
-            Ok(Box::new(data))
-        } else {
-            let content = str::from_utf8(&bytes).map_err(|source| ArchiveError::Utf8 {
-                name: file_path.to_owned(),
-                source,
-            })?;
-            let data = usda::parse(content).map_err(|error| error.with_source_name(file_path))?;
-            Ok(Box::new(data))
-        }
+        read.map(|(data, _)| data)
+            .map_err(|e| ArchiveError::entry(file_path, e))
     }
 }
 

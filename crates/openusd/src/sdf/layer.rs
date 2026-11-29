@@ -628,10 +628,10 @@ impl Layer {
     /// identifier is unchanged.
     ///
     /// `.usda` writes text, `.usdc` writes the binary crate, `.usd` writes
-    /// binary (the C++ `USD_WRITE_NEW_USD_FILES_AS_BINARY` default), and
-    /// `.usdz` writes an archive wrapping one crate-encoded layer. The reader
-    /// auto-detects the format regardless of extension, so text written to a
-    /// `.usd` path still reads back correctly. A layer a registry holds is
+    /// the crate too ([`UsdFileFormat`](super::UsdFileFormat)), and `.usdz`
+    /// writes an archive wrapping one crate-encoded layer. A `.usd` layer
+    /// reads in the encoding its content is in, so text written to a `.usd`
+    /// path reads back as text. A layer a registry holds is
     /// also written in the formats added to that registry, and the format the
     /// layer was read in is the first asked.
     ///
@@ -2865,7 +2865,7 @@ pub(crate) mod tests {
             &bytes[..usdc::MAGIC.len().min(bytes.len())],
         );
 
-        // The registry's content-sniff must accept it as binary.
+        // The `.usd` format reads it back as the crate.
         let round = sdf::LayerRegistry::default()
             .open_layer(path.to_str().unwrap())?
             .expect("the layer opens");

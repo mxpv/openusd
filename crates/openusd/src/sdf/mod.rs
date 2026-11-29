@@ -2,7 +2,8 @@
 //!
 //! The scene description data model and its built-in file formats, as C++
 //! `Sdf` holds them (<https://openusd.org/dev/api/sdf_page_front.html>): text
-//! in [`usda`], binary in [`usdc`], and packages in [`usdz`].
+//! in [`usda`], binary in [`usdc`], either one in [`UsdFileFormat`], and
+//! packages in [`usdz`].
 
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
@@ -34,6 +35,7 @@ pub mod schema;
 pub mod sink;
 mod spec;
 mod unit;
+mod usd_format;
 pub mod usda;
 pub mod usdc;
 pub mod usdz;
@@ -91,6 +93,7 @@ pub use spec::{
 };
 pub(crate) use spec::{prim_chain, remove_inert};
 pub use unit::{Unit, UnitCategory};
+pub use usd_format::UsdFileFormat;
 pub use value_type::{Dimensions, Role, ValueTypeError, ValueTypeName};
 
 #[repr(i32)]

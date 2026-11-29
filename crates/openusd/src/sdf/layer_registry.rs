@@ -36,11 +36,12 @@ use crate::{ar, tf, vt};
 static USDA: UsdaFileFormat = UsdaFileFormat;
 static USDC: UsdcFileFormat = UsdcFileFormat;
 static USDZ: UsdzFileFormat = UsdzFileFormat;
+static USD: sdf::UsdFileFormat = sdf::UsdFileFormat;
 
 /// The built-in formats, in lookup order: the formats C++ `Sdf` itself
 /// registers. Every [`LayerRegistry`] reads these; one may add others after
 /// them ([`LayerRegistry::add_format`]).
-pub(crate) static BUILTIN_FORMATS: &[&dyn sdf::FileFormat] = &[&USDA, &USDC, &USDZ];
+pub(crate) static BUILTIN_FORMATS: &[&dyn sdf::FileFormat] = &[&USDA, &USDC, &USDZ, &USD];
 
 /// A file format of a registry's set.
 type Format = &'static dyn sdf::FileFormat;
@@ -590,11 +591,10 @@ impl LayerRegistry {
     /// format claims passes through unchanged, so [`read`](Self::read) reports
     /// the missing format.
     ///
-    /// The format is chosen by extension alone — unlike [`read`](Self::read),
-    /// which content-sniffs the ambiguous `.usd`. That is sound because every
-    /// `.usd` claimant keeps the identity default, so which one is picked does
-    /// not change the real path; a future `.usd` format with a non-identity
-    /// `resolve_layer` would need the content sniff here too.
+    /// The format is chosen by extension alone, with no bytes read. The `.usd`
+    /// format [delegates](sdf::FileFormat::delegate) a layer to its encoding
+    /// only once its bytes are read, and keeps the identity default here, so
+    /// the real path does not depend on the encoding.
     pub(crate) fn resolve_layer(&self, identifier: &str) -> Option<ar::ResolvedPath> {
         Self::resolve_layer_with(&self.formats.list(), self.resolver.as_ref(), identifier)
     }
@@ -927,11 +927,9 @@ impl LayerRegistry {
     }
 
     /// Reads the layer `identifier` resolved to at `resolved` through
-    /// `resolver`, dispatching to the format of `formats` claiming its
-    /// extension. The `.usd` extension is the one ambiguous case — binary
-    /// crate or text — so it reads the bytes once and lets them choose
-    /// among the built-in formats by content. C++
-    /// `SdfFileFormat::FindByExtension` + `CanRead`.
+    /// `resolver`, with the format of `formats` claiming its extension (C++
+    /// `SdfFileFormat::FindByExtension`), or the one it
+    /// [delegates](sdf::FileFormat::delegate) the layer's bytes to.
     /// `modified` is the asset's modification time, taken before the read.
     pub(crate) fn read(
         formats: &[Format],
@@ -941,15 +939,15 @@ impl LayerRegistry {
         modified: sdf::layer::AssetTime,
     ) -> Result<PreparedLayer, LoadError> {
         let path = resolved.as_str();
-        let (data, format) = match chosen_format(formats, resolver, path)? {
-            None => {
-                let bytes = resolver
-                    .open_asset(&resolved)
-                    .and_then(|asset| asset.into_buffer())
-                    .map_err(sdf::FormatError::from)?;
-                decode(None, bytes, path)?
-            }
-            Some(format) => (format.read(resolver, &resolved)?, format),
+        let format = chosen_format(formats, resolver, path)?;
+        let (data, format) = if format.reads_own_bytes() {
+            let bytes = resolver
+                .open_asset(&resolved)
+                .and_then(|asset| asset.into_buffer())
+                .map_err(sdf::FormatError::from)?;
+            decode(format, bytes, path)?
+        } else {
+            (format.read(resolver, &resolved)?, format)
         };
         Ok(PreparedLayer {
             identifier,
@@ -1500,7 +1498,7 @@ struct AheadSource {
     /// Where the layer was found.
     resolved: ar::ResolvedPath,
     /// The format [`LayerRegistry::read`] decodes it with.
-    format: Option<Format>,
+    format: Format,
     /// When the asset was modified, taken before it was opened.
     modified: sdf::layer::AssetTime,
     /// The asset's bytes.
@@ -1536,26 +1534,23 @@ impl AheadSource {
         let Ok(format) = chosen_format(formats, resolver, resolved.as_str()) else {
             return Opened::Unread;
         };
-        if format.is_some_and(|format| !format.reads_own_bytes()) {
+        if !format.reads_own_bytes() {
             return Opened::Unread;
         }
         let modified = sdf::layer::asset_time(resolver, &identifier, &resolved);
         let Ok(asset) = resolver.open_asset(&resolved) else {
             return Opened::Unread;
         };
-        // TODO(perf): a layer whose format its bytes tell is taken to decode
-        // eagerly here; its content prefix would tell a crate apart.
-        if crowded
-            && format.is_none_or(|format| format.decodes_eagerly())
-            && asset.size().is_ok_and(|size| size >= LARGE_LAYER as u64)
-        {
+        // TODO(perf): a layer whose format delegates to the one its bytes are
+        // in is taken as that format says here; its content prefix would tell
+        // a crate apart.
+        if crowded && format.decodes_eagerly() && asset.size().is_ok_and(|size| size >= LARGE_LAYER as u64) {
             return Opened::Crowded;
         }
         let Ok(bytes) = asset.into_buffer() else {
             return Opened::Unread;
         };
-        let large =
-            bytes.len() >= LARGE_LAYER && content_format(format, &bytes).is_some_and(|format| format.decodes_eagerly());
+        let large = bytes.len() >= LARGE_LAYER && format.delegate(&bytes).unwrap_or(format).decodes_eagerly();
         Opened::Source(Self {
             identifier,
             resolved,
@@ -1595,16 +1590,10 @@ impl AheadSource {
 /// composes what it has.
 const LARGE_LAYER: usize = 8 << 20;
 
-/// `format`, or for `None`, the built-in format `bytes` are in, as
-/// [`decode`] chooses it.
-fn content_format(format: Option<Format>, bytes: &[u8]) -> Option<Format> {
-    format.or_else(|| content_match(BUILTIN_FORMATS, bytes))
-}
-
 /// The first of `formats` whose
 /// [`matches_content`](sdf::FileFormat::matches_content) claims what `bytes`
 /// begin with.
-fn content_match(formats: &[Format], bytes: &[u8]) -> Option<Format> {
+pub(crate) fn content_match(formats: &[Format], bytes: &[u8]) -> Option<Format> {
     formats.iter().copied().find(|format| format.matches_content(bytes))
 }
 
@@ -1629,31 +1618,25 @@ pub(crate) fn builtin_format(ext: &str) -> Option<Format> {
     by_extension(BUILTIN_FORMATS, ext)
 }
 
-/// The format [`LayerRegistry::read`] reads the layer at `path` with:
-/// the one its extension names among `formats`, or `None` for a `.usd`
-/// layer, whose bytes decide between the built-in formats.
-fn chosen_format(formats: &[Format], resolver: &dyn ar::Resolver, path: &str) -> Result<Option<Format>, LoadError> {
-    let ext = resolver.extension(path);
-    if ext.eq_ignore_ascii_case("usd") {
-        return Ok(None);
-    }
-    let format = by_extension(formats, &ext).ok_or_else(|| LoadError::UnsupportedFormat {
+/// The format [`LayerRegistry::read`] reads the layer at `path` with: the
+/// one its extension names among `formats`.
+fn chosen_format(formats: &[Format], resolver: &dyn ar::Resolver, path: &str) -> Result<Format, LoadError> {
+    by_extension(formats, &resolver.extension(path)).ok_or_else(|| LoadError::UnsupportedFormat {
         resolved: path.to_string(),
-    })?;
-    Ok(Some(format))
+    })
 }
 
-/// Decodes `bytes`, read out of `path`, with `format`, or with the built-in
-/// format they are in for a [`chosen_format`] of `None`.
-fn decode(
-    format: Option<Format>,
+/// Decodes `bytes`, read out of `path`, as a layer of `format`: in the format
+/// `format` [delegates](sdf::FileFormat::delegate) them to, or else in
+/// `format` itself. Returns the data with the format that read it, which the
+/// layer records.
+pub(crate) fn decode(
+    format: Format,
     bytes: ar::AssetBuffer,
     path: &str,
 ) -> Result<(sdf::LayerData, Format), sdf::FormatError> {
-    match format {
-        Some(format) => format.read_bytes(bytes, path).map(|data| (data, format)),
-        None => read_bytes_in(BUILTIN_FORMATS, bytes, path),
-    }
+    let format = format.delegate(&bytes).unwrap_or(format);
+    Ok((format.read_bytes(bytes, path)?, format))
 }
 
 /// Decodes `bytes` as a layer in the first of `formats` whose
@@ -1665,7 +1648,7 @@ pub(crate) fn read_bytes_in(
     source_name: &str,
 ) -> Result<(sdf::LayerData, Format), sdf::FormatError> {
     let format = content_match(formats, &bytes).ok_or_else(|| sdf::FormatError::Unrecognized(source_name.into()))?;
-    Ok((format.read_bytes(bytes, source_name)?, format))
+    decode(format, bytes, source_name)
 }
 
 /// The [`ar::Dispatcher`] over `primary` and the scheme resolvers `schemed`
@@ -2565,7 +2548,7 @@ pub(crate) mod tests {
     fn lookup_by_extension() {
         assert_eq!(registry().find_by_extension("usda").unwrap().format_id(), "usda");
         assert_eq!(registry().find_by_extension("usdc").unwrap().format_id(), "usdc");
-        assert_eq!(registry().find_by_extension("usd").unwrap().format_id(), "usdc");
+        assert_eq!(registry().find_by_extension("usd").unwrap().format_id(), "usd");
         assert_eq!(registry().find_by_extension("USDA").unwrap().format_id(), "usda");
         assert_eq!(registry().find_by_extension("usdz").unwrap().format_id(), "usdz");
         assert!(registry().find_by_extension("xyz").is_none());
@@ -2574,8 +2557,8 @@ pub(crate) mod tests {
 
     #[test]
     fn lookup_by_id() {
-        assert_eq!(registry().find_by_id("usdc").unwrap().extensions(), &["usdc", "usd"]);
-        assert!(registry().find_by_id("usd").is_none());
+        assert_eq!(registry().find_by_id("usdc").unwrap().extensions(), &["usdc"]);
+        assert_eq!(registry().find_by_id("usd").unwrap().extensions(), &["usd"]);
     }
 
     #[test]
@@ -2593,7 +2576,7 @@ pub(crate) mod tests {
 
     // References and payloads are not followed here — composition opens those
     // targets on demand — so loading walks only the root and its sublayer stack.
-    // The binary-`.usd` content-sniff round-trip is covered by
+    // The binary-`.usd` round-trip is covered by
     // `sdf::layer::tests::export_usd_writes_binary`.
 
     #[test]

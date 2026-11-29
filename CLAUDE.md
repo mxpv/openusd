@@ -76,7 +76,9 @@ source of truth for specifics.
   field, and `PathListEdit` (C++ `SdfPathEditorProxy`) edits a spec's path
   lists anchored at its prim, a property's targets or connections and a
   prim's inherits or specializes. The built-in file formats sit under it as
-  the three submodules below. Start at `sdf/mod.rs`.
+  the three submodules below, with `UsdFileFormat` (C++ `SdfUsdFileFormat`,
+  `sdf/usd_format.rs`) for a `.usd` layer in either encoding. Start at
+  `sdf/mod.rs`.
 
 - **`sdf/usda/`** - Text format `.usda`: logos lexer + recursive-descent
   parser. `Parser` builds the scene hierarchy over a `Cursor` (one-token

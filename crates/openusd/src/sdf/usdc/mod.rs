@@ -527,8 +527,7 @@ pub fn read_file(path: impl AsRef<Path>) -> crate::Result<Box<dyn sdf::AbstractD
 }
 
 /// Binary crate format (`.usdc`) as an [`sdf::FileFormat`], wrapping
-/// [`CrateData`] and [`CrateWriter`]. Also the default writer for the ambiguous
-/// `.usd` extension (C++ `USD_WRITE_NEW_USD_FILES_AS_BINARY`).
+/// [`CrateData`] and [`CrateWriter`].
 pub struct UsdcFileFormat;
 
 impl sdf::FileFormat for UsdcFileFormat {
@@ -537,7 +536,7 @@ impl sdf::FileFormat for UsdcFileFormat {
     }
 
     fn extensions(&self) -> &[&str] {
-        &["usdc", "usd"]
+        &["usdc"]
     }
 
     fn reads_own_bytes(&self) -> bool {

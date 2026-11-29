@@ -140,8 +140,7 @@ pub trait FileFormat: Sync {
     fn format_id(&self) -> tf::Token;
 
     /// File extensions this format claims, without the leading dot. The first
-    /// is the canonical one; additional entries (e.g. `usdc` also claiming
-    /// `usd`) let one format be the default for an ambiguous extension.
+    /// is the canonical one.
     fn extensions(&self) -> &[&str];
 
     /// The operations this format supports (C++ `SdfFileFormat`'s
@@ -253,11 +252,21 @@ pub trait FileFormat: Sync {
     }
 
     /// Whether this format can read an asset whose leading bytes are `prefix`
-    /// (C++ `SdfFileFormat::CanRead`). Used to disambiguate an extension claimed
-    /// by more than one format — binary vs text `.usd` — by content. The default
-    /// has no content signature; a binary format overrides it to match its magic.
+    /// (C++ `SdfFileFormat::CanRead`), which tells the format of bytes that
+    /// came with no extension. The default has no content signature; a format
+    /// with one overrides it to match its magic.
     fn matches_content(&self, _prefix: &[u8]) -> bool {
         false
+    }
+
+    /// The format a layer of this one whose leading bytes are `prefix` is
+    /// read and saved in, for a format standing for others (C++
+    /// `SdfUsdFileFormat`, a `.usd` layer in the crate or text encoding), or
+    /// `None` for a format that reads its layers itself, the default. A load
+    /// that reads the layer's bytes before decoding them asks it, and the
+    /// layer records the format named here as the one it was read in.
+    fn delegate(&self, _prefix: &[u8]) -> Option<&'static dyn FileFormat> {
+        None
     }
 
     /// Serialize `data` to `sink` in this format.
