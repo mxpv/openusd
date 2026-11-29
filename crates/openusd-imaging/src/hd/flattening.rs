@@ -131,6 +131,11 @@ pub struct FlatteningSceneIndex {
     /// data source is a prim added again since it was read, kept as C++
     /// keeps its table entry.
     prims: RefCell<BTreeMap<sdf::Path, Option<Rc<PrimLevel>>>>,
+    /// The prims read since the last notice (C++ `_recentPrims`), moved
+    /// into `prims` when the next one arrives: until then they are not in
+    /// the hierarchy, so an ancestor without data read before them is not
+    /// wrapped.
+    recent: RefCell<BTreeMap<sdf::Path, Rc<PrimLevel>>>,
     observers: Observers,
 }
 
@@ -148,6 +153,7 @@ impl FlatteningSceneIndex {
             names,
             providers,
             prims: RefCell::default(),
+            recent: RefCell::default(),
             observers: Observers::default(),
         });
         let observer: Weak<dyn Observer> = index.me.clone();
@@ -158,6 +164,16 @@ impl FlatteningSceneIndex {
     /// The names flattened, in the order of their providers.
     pub fn flattened_data_source_names(&self) -> &[tf::Token] {
         &self.names
+    }
+
+    /// `_ConsolidateRecentPrims`: the prims read since the last notice join
+    /// the prim table.
+    fn consolidate_recent_prims(&self) {
+        let recent = std::mem::take(&mut *self.recent.borrow_mut());
+        let mut prims = self.prims.borrow_mut();
+        for (path, level) in recent {
+            prims.insert(path, Some(level));
+        }
     }
 
     /// Whether `path`, or a prim below it, has an entry in the prim table.
@@ -255,6 +271,12 @@ impl SceneIndex for FlatteningSceneIndex {
                 data: Some(level.clone()),
             };
         }
+        if let Some(level) = self.recent.borrow().get(path) {
+            return Prim {
+                ty: level.ty.clone(),
+                data: Some(level.clone()),
+            };
+        }
         let input = self.input.prim(path);
         // A prim without data is wrapped only when the table holds it or a
         // prim below it, so that dirtying walks down through it.
@@ -268,7 +290,7 @@ impl SceneIndex for FlatteningSceneIndex {
             prim_source: RefCell::new(Cached::Held(input.data)),
             computed: RefCell::new(vec![Cached::Empty; self.names.len()]),
         });
-        self.prims.borrow_mut().insert(path.clone(), Some(level.clone()));
+        self.recent.borrow_mut().insert(path.clone(), level.clone());
         Prim {
             ty: input.ty,
             data: Some(level),
@@ -289,6 +311,7 @@ impl Observer for FlatteningSceneIndex {
     /// data, for every flattened name, after the added entries; its own data
     /// is read anew.
     fn added(&self, _: &dyn SceneIndex, entries: &[Added]) {
+        self.consolidate_recent_prims();
         // TODO(rayon): C++ walks each entry's subtree in parallel
         // (`WorkParallelForN`); the prim table would need to be shared.
         let relative = vec![LocatorSet::universal(); self.names.len()];
@@ -312,6 +335,7 @@ impl Observer for FlatteningSceneIndex {
     }
 
     fn removed(&self, _: &dyn SceneIndex, entries: &[Removed]) {
+        self.consolidate_recent_prims();
         {
             let mut prims = self.prims.borrow_mut();
             for entry in entries {
@@ -326,6 +350,7 @@ impl Observer for FlatteningSceneIndex {
     }
 
     fn dirtied(&self, _: &dyn SceneIndex, entries: &[Dirtied]) {
+        self.consolidate_recent_prims();
         // TODO(rayon): C++ handles the entries in parallel, as for additions.
         let mut out = entries.to_vec();
         for entry in entries {
@@ -1038,6 +1063,43 @@ mod tests {
         let recorder = RecordingObserver::on(index.as_ref());
         scene.dirty_prims([(p("/a"), LocatorSet::from(Locator::parse("visibility")))]);
         assert_eq!(dirtied(recorder.take()), [("/a".to_owned(), "visibility".to_owned())]);
+    }
+
+    /// A retained scene whose ancestors of held prims have no data, as a
+    /// rerooting index answers them.
+    struct Sparse(Rc<RetainedSceneIndex>);
+
+    impl SceneIndex for Sparse {
+        fn prim(&self, path: &sdf::Path) -> Prim {
+            if path.as_str() == "/a" {
+                return Prim::default();
+            }
+            self.0.prim(path)
+        }
+
+        fn children(&self, path: &sdf::Path) -> Vec<sdf::Path> {
+            self.0.children(path)
+        }
+
+        fn add_observer(&self, observer: Weak<dyn Observer>) {
+            self.0.add_observer(observer);
+        }
+    }
+
+    #[test]
+    fn ancestor_bare_until_notice() {
+        let scene = RetainedSceneIndex::new();
+        scene.add_prims([(p("/a/b"), prim(vec![]))]);
+        let index = FlatteningSceneIndex::new(Rc::new(Sparse(scene.clone())), flattened_data_source_providers());
+        // As C++: a read prim joins the hierarchy at the next notice, so its
+        // ancestor without data is not wrapped before then.
+        index.prim(&p("/a/b"));
+        assert!(index.prim(&p("/a")).data.is_none());
+        scene.dirty_prims([(p("/a/b"), LocatorSet::from(Locator::parse("visibility")))]);
+        assert_eq!(
+            read(index.as_ref(), "/a", "visibility/visibility"),
+            Some(vt::Value::Bool(true))
+        );
     }
 
     #[test]
