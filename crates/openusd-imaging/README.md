@@ -32,6 +32,12 @@ index follow. See [issue #200](https://github.com/mxpv/openusd/issues/200).
 | `HdDependencyForwardingSceneIndex` | `hd::DependencyForwardingSceneIndex` | |
 | Schemas | `hd::schema` | Xform, mesh, mesh topology, subdivision tags, primvars (flattened as Hydra flattens them), visibility, purpose, extent, dependencies, coordinate systems, render settings and products. Remaining — a product's render vars (`HdRenderVarSchema`) |
 | `HdPrimTypeTokens` and the schemas' tokens | `hd::tokens` | |
+| `HdCollectionExpressionEvaluator`, `HdGetCollectionPredicateLibrary` | `hd::{CollectionExpressionEvaluator, collection::predicate_library}` | Predicates are judged on the scene index's prim |
+| `HdsiLightLinkingSceneIndex` | `hdsi::LightLinkingSceneIndex` | Category ids `group_N` in the order collections are met |
+| `HdsiPrimTypeNoticeBatchingSceneIndex` | `hdsi::PrimTypeNoticeBatchingSceneIndex` | |
+| `HdsiSceneGlobalsSceneIndex` | `hdsi::SceneGlobalsSceneIndex` | |
+| `HdsiCoordSysPrimSceneIndex` | `hdsi::CoordSysPrimSceneIndex` | |
+| `HdsiLegacyDisplayStyleOverrideSceneIndex` | `hdsi::LegacyDisplayStyleOverrideSceneIndex` | |
 
 A scene index and its data sources stay on the thread that owns the index.
 The values they hand out are openusd values, which can cross threads.
