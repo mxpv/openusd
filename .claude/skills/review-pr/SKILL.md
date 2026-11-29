@@ -60,8 +60,8 @@ node ~/.claude/plugins/marketplaces/openai-codex/plugins/codex/scripts/codex-com
   needs `! codex login`.
 
 If Codex can't be made ready, ask the user whether to stop or to continue
-without step 7. Never skip it silently. Say in the report that the
-Codex review did not run.
+without the Codex second opinions (steps 3 and 6) and the Codex review
+(step 7). Never skip them silently. Say in the report that they did not run.
 
 ## 1. Check out the PR
 
@@ -145,6 +145,42 @@ things:
   code mixed into production code. For C++ parity, read the C++ source in
   `D:\Projects\cpp_OpenUSD`; don't trust the PR's own claims.
 
+### Second opinion from Codex
+
+For a complicated PR, get a second opinion from Codex, independent of yours.
+A PR is complicated when it spans several modules, changes composition,
+value resolution or another shared engine, introduces a new concept or
+public API, or leaves you unsure of its direction. A small, contained fix
+doesn't need one; say in the verdict that you skipped it.
+
+Write the prompt to `.scratch/codex-opinion.md` and run a read-only task (no
+`--write`), with a long Bash timeout:
+
+```bash
+node ~/.claude/plugins/marketplaces/openai-codex/plugins/codex/scripts/codex-companion.mjs task --prompt-file .scratch/codex-opinion.md
+```
+
+The prompt names the PR's purpose, the diff to read
+(`git diff origin/main...HEAD`), `CLAUDE.md`'s Code Standards and Code
+Quality sections, and the C++ checkout at `D:\Projects\cpp_OpenUSD`. It asks
+Codex:
+
+- whether the direction is right: is this the problem worth solving, and is
+  this the way to solve it;
+- how the change could be improved: a simpler shape, a missing
+  generalization, a primitive the change works around instead of building,
+  a closer fit to the C++ model;
+- what the change relies on that could break it, and what it leaves out.
+
+Give Codex the code and the questions, not your conclusion, so its read
+isn't anchored on yours. Use `--resume-last` for a follow-up in the same
+thread, such as a point where its read and yours disagree.
+
+Codex's answer is a set of claims like any other: check each against the
+code and the C++ source before adopting it. Fold the suggestions you accept
+into the verdict below, as rework to ask for or follow-up work to do in
+step 6. Note each one you reject, and why, for the report.
+
 ### Verify, don't trust
 
 Start from the assumption that the PR is wrong somewhere, and look for where.
@@ -185,12 +221,13 @@ no rebase. Say so now, because it changes the plan. Note `mergeable` too; a
 `CONFLICTING` PR needs step 4.
 
 Report a short verdict: what the PR does, whether it is worth taking, any
-architectural concern that would need rework, and whether it conflicts with
-`main`. Say which of the PR's claims you verified and which you could not,
-and each ambiguity you settled from C++. Then ask the user once with
-`AskUserQuestion` whether to take it (full review), decline it, or discuss
-it. Stop until they answer. If they decline, draft a short, courteous reply
-for the contributor in the terminal and finish.
+architectural concern that would need rework, Codex's second opinion when you
+asked for one and which of its suggestions you would take, and whether it
+conflicts with `main`. Say which of the PR's claims you verified and which you
+could not, and each ambiguity you settled from C++. Then ask the user once with
+`AskUserQuestion` whether to take it (full review), decline it, or discuss it.
+Stop until they answer. If they decline, draft a short, courteous reply for the
+contributor in the terminal and finish.
 
 ## 4. Resolve merge conflicts
 
@@ -274,6 +311,13 @@ open, and don't undo a fix without a reason the earlier pass did not already
 weigh. A clean pass means only that the reviewers found nothing. It does not
 cover what they did not read, such as the helpers the change relies on.
 
+When a fix is not obvious, such as one that needs a design decision of its
+own (where a new concept lives, which type carries the missing state,
+whether to generalize a mechanism), ask Codex for a second opinion before
+making it, with a read-only `task` as in step 3: the problem, the options
+you see, and the code they touch. Weigh its answer against the C++ source
+and `CLAUDE.md` as you would a review finding.
+
 Run the fixes through the `writing-review` skill for any comments or docs
 they touch.
 
@@ -334,6 +378,7 @@ Then report to the user:
 - the PR's claims you checked, with the source each was checked against, and
   any you could not verify;
 - each ambiguity you settled from C++, with the C++ behavior you followed;
+- Codex's second opinions, what you adopted, and what you rejected and why;
 - whether the branch was rebased, and the conflicts resolved;
 - the follow-up commits about to go out, one line each
   (`git log --oneline origin/main..HEAD`);
