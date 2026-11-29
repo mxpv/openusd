@@ -24,7 +24,7 @@ use crate::sdf::{self, Path};
 use super::dependencies::{Dependencies, Registration};
 use super::diagnostics::Diagnostics;
 use super::instancing::RetiredPrototype;
-use super::layer_graph::{GraphState, LayerView};
+use super::layer_graph::{GraphState, LayerRead, LayerView};
 use super::layer_stack::{LayerStackId, StackMarks};
 use super::prim_index::{CompositionContext, NodeRuns, PrimEntry, PrimIndex, TargetMemo, TargetMemoKey};
 use super::{CompositionDiagnostic, LayerId, QueryError};
@@ -867,7 +867,7 @@ impl IndexStore {
     /// once per entry revision ([`PrimEntry::instanceable`]). A path with no
     /// cached entry answers `false`, as the empty stand-in index
     /// [`cached`](Self::cached) returns would.
-    pub(super) fn instanceable(&mut self, graph: &LayerView<'_>, prim: &Path) -> Result<bool, QueryError> {
+    pub(super) fn instanceable(&mut self, layers: LayerRead<'_>, prim: &Path) -> Result<bool, QueryError> {
         let Some(entry) = self.entries.get_mut(prim) else {
             return Ok(false);
         };
@@ -876,7 +876,7 @@ impl IndexStore {
         {
             return Ok(instanceable);
         }
-        let instanceable = entry.index.is_instanceable(graph, prim.prim_element_count() as u16)?;
+        let instanceable = entry.index.is_instanceable(layers, prim.prim_element_count() as u16)?;
         entry.instanceable = Some((entry.revision, instanceable));
         Ok(instanceable)
     }
@@ -1462,13 +1462,13 @@ pub(crate) mod tests {
         register(&mut store, &g, &prim, PrimIndex::default());
         store.seed_instanceable(&prim, true);
         assert!(
-            store.instanceable(&g.read_view(), &prim)?,
+            store.instanceable(g.read_view().shared(), &prim)?,
             "the recorded answer is read"
         );
 
         store.restale(&prim, &BTreeSet::new());
         assert!(
-            !store.instanceable(&g.read_view(), &prim)?,
+            !store.instanceable(g.read_view().shared(), &prim)?,
             "a new revision answers afresh"
         );
         Ok(())

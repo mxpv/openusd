@@ -9,7 +9,6 @@ use std::collections::{BTreeSet, HashMap};
 use std::ops::Deref;
 use std::{iter, mem};
 
-use super::asset_resolve::AssetMode;
 use super::compose_site::{compose_arc_list_in, compose_token_children};
 use crate::sdf::schema::{ChildrenKey, FieldKey};
 use crate::sdf::{self, LayerOffset, Path};
@@ -22,7 +21,7 @@ use super::layer_stack::LayerStackId;
 use super::mapping::MapFunction;
 use super::prim_graph::{ArcType, Node, NodeFlags, NodeId, PrimIndexGraph, RelocateKind, SpecSite, extend_reversed};
 use super::prim_indexer::{BuildResult, ExprVarDeps};
-use super::{GraphState, LayerGraph, LayerId, LayerRead, LayerView, QueryError, VariantFallbackMap};
+use super::{GraphState, LayerGraph, LayerId, LayerRead, QueryError, VariantFallbackMap};
 
 /// How much of the composition graph a value-resolution walk visits
 /// ([`PrimIndex::live_sites`]) — C++ `Usd_Resolver`'s `skipEmptyNodes`.
@@ -285,6 +284,14 @@ pub(crate) struct Demand {
     /// the work loading the target invalidates is recorded for; `None` for
     /// a demand no settlement unit raised.
     pub owner: Option<Owner>,
+}
+
+impl Demand {
+    /// Whether the build waited for the target: the index it produced is
+    /// incomplete, and is not cached.
+    pub(crate) fn waits(&self) -> bool {
+        !self.recheck
+    }
 }
 
 impl PrimIndex {
@@ -956,17 +963,12 @@ impl PrimIndex {
     /// The metadata is read first: few prims author it, and the node test
     /// partitions the whole graph. A failed read counts only for an index
     /// that has an instanceable node.
-    pub(crate) fn is_instanceable(&self, graph: &LayerView<'_>, depth: u16) -> Result<bool, QueryError> {
-        match self.resolve_field(
-            FieldKey::Instanceable.as_str(),
-            graph,
-            None,
-            AssetMode::Resolve,
-            &mut Diagnostics::default(),
-        ) {
-            Ok(Some(Value::Bool(true))) => Ok(self.has_instanceable_node(depth)),
-            Err(error) if self.has_instanceable_node(depth) => Err(error),
-            Ok(_) | Err(_) => Ok(false),
+    pub(crate) fn is_instanceable(&self, layers: LayerRead<'_>, depth: u16) -> Result<bool, QueryError> {
+        // An `asset`-typed opinion composes to a value other than a boolean.
+        match self.resolve_plain(FieldKey::Instanceable.as_str(), layers) {
+            Some(Ok(Some(Value::Bool(true)))) => Ok(self.has_instanceable_node(depth)),
+            Some(Err(error)) if self.has_instanceable_node(depth) => Err(error),
+            None | Some(Ok(_) | Err(_)) => Ok(false),
         }
     }
 
@@ -3127,7 +3129,7 @@ def "Model"
         )?;
 
         let samples = index
-            .resolve_time_samples(&stack.read_view(), Some(".radius"))?
+            .resolve_time_samples(stack.read_view().shared(), Some(".radius"))?
             .expect("retimed samples");
         let times: Vec<f64> = samples.iter().map(|(t, _)| *t).collect();
         assert_eq!(times, vec![12.0, 20.0]);

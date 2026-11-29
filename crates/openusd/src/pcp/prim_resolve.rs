@@ -22,7 +22,7 @@ use super::mapping::MapFunction;
 use super::prim_graph::{ArcType, Node};
 use super::prim_index::PrimIndex;
 use super::value_resolve::{self, OpinionSite, Step};
-use super::{LayerGraph, LayerId, LayerView, QueryError};
+use super::{LayerGraph, LayerId, LayerRead, LayerView, QueryError};
 
 /// A single authored opinion surfaced by [`PrimIndex::opinions`].
 ///
@@ -34,7 +34,7 @@ struct Opinion<'a> {
     node: Node<'a>,
     /// Id of the contributing layer, as yielded by
     /// [`Node::layers`](super::prim_graph::Node::layers) and used with
-    /// [`LayerView::layer`](super::LayerView::layer) — not a position within
+    /// [`LayerRead::layer`](super::LayerRead::layer) — not a position within
     /// the node's layer stack.
     layer: LayerId,
     /// The path queried in the contributing layer (the node path with the
@@ -599,21 +599,53 @@ impl PrimIndex {
         assets: AssetMode,
         errors: &mut Diagnostics,
     ) -> Result<Option<Value>, QueryError> {
+        self.compose_field(field, stack.shared(), prop_suffix, asset_step(stack, assets, errors))
+    }
+
+    /// [`resolve_field`](Self::resolve_field) of a prim's own `field` under
+    /// [`AssetMode::Resolve`], for a field whose opinions hold no
+    /// `asset`-typed value, such as `active`, `specifier`, `payload` or
+    /// `instanceable`: it reads only the layers' content, so it runs on any
+    /// thread. `None` when an opinion the read reaches holds an `asset`-typed
+    /// value anyway, which only `resolve_field` evaluates and reports on.
+    pub(crate) fn resolve_plain(
+        &self,
+        field: &str,
+        layers: LayerRead<'_>,
+    ) -> Option<Result<Option<Value>, QueryError>> {
+        let mut plain = true;
+        let composed = self.compose_field(field, layers, None, |value, _, _, _| {
+            plain &= !AssetMode::Resolve.reaches(&value);
+            value
+        });
+        plain.then_some(composed)
+    }
+
+    /// The field resolution [`resolve_field`](Self::resolve_field) and
+    /// [`resolve_plain`](Self::resolve_plain) share, each opinion's value
+    /// passed through `assets` before it composes.
+    fn compose_field(
+        &self,
+        field: &str,
+        layers: LayerRead<'_>,
+        prop_suffix: Option<&str>,
+        mut assets: impl FnMut(Value, &Node<'_>, LayerId, &Path) -> Value,
+    ) -> Result<Option<Value>, QueryError> {
         if field == FieldKey::Specifier.as_str() {
-            return self.resolve_specifier(stack, prop_suffix);
+            return self.resolve_specifier(layers, prop_suffix);
         }
         if field == FieldKey::Variability.as_str() {
-            return self.resolve_variability(stack, prop_suffix);
+            return self.resolve_variability(layers, prop_suffix);
         }
         if field == FieldKey::Custom.as_str() {
-            return self.resolve_custom(stack, prop_suffix);
+            return self.resolve_custom(layers, prop_suffix);
         }
         if field == FieldKey::TimeSamples.as_str() {
-            return Ok(self.resolve_time_samples(stack, prop_suffix)?.map(Value::TimeSamples));
+            return Ok(self.resolve_time_samples(layers, prop_suffix)?.map(Value::TimeSamples));
         }
-        let composed = match self.resolve_strongest(field, stack, prop_suffix, assets, errors)? {
+        let composed = match self.compose_strongest(field, layers, prop_suffix, &mut assets)? {
             Some(strongest) if sdf::folds_list_ops(field) => {
-                Some(self.resolve_list_op(field, stack, prop_suffix, strongest)?)
+                Some(self.resolve_list_op(field, layers, prop_suffix, strongest)?)
             }
             other => other,
         };
@@ -645,14 +677,14 @@ impl PrimIndex {
     fn resolve_list_op(
         &self,
         field: &str,
-        stack: &LayerView<'_>,
+        layers: LayerRead<'_>,
         prop_suffix: Option<&str>,
         strongest: Value,
     ) -> Result<Value, QueryError> {
         macro_rules! fold {
             ($variant:ident) => {{
                 let mut ops = Vec::new();
-                for opinion in self.opinions(field, stack, prop_suffix) {
+                for opinion in self.opinions(field, layers, prop_suffix) {
                     match opinion?.value.into_owned() {
                         Value::ValueBlock => break,
                         Value::$variant(op) => {
@@ -718,7 +750,7 @@ impl PrimIndex {
         // An explicit opinion replaces everything weaker, so weaker opinions never
         // contribute and are not validated — only their stronger survivors are.
         let mut seen_explicit = false;
-        for opinion in self.opinions(field.as_str(), stack, prop_suffix) {
+        for opinion in self.opinions(field.as_str(), stack.shared(), prop_suffix) {
             let Opinion {
                 node,
                 layer,
@@ -803,7 +835,7 @@ impl PrimIndex {
     ) -> Result<Vec<sdf::PathListOp>, QueryError> {
         let field = field.as_str();
         let mut ops = Vec::new();
-        for opinion in self.opinions(field, stack, prop_suffix) {
+        for opinion in self.opinions(field, stack.shared(), prop_suffix) {
             let Opinion {
                 node,
                 query_path,
@@ -937,10 +969,10 @@ impl PrimIndex {
     fn opinions<'a>(
         &'a self,
         field: &'a str,
-        stack: &'a LayerView<'a>,
+        layers: LayerRead<'a>,
         prop_suffix: Option<&'a str>,
     ) -> impl Iterator<Item = Result<Opinion<'a>, QueryError>> + 'a {
-        self.opinions_in_layer_time(field, stack, prop_suffix)
+        self.opinions_in_layer_time(field, layers, prop_suffix)
             .map(|opinion| opinion.map(Opinion::retimed))
     }
 
@@ -953,7 +985,7 @@ impl PrimIndex {
     fn opinions_in_layer_time<'a>(
         &'a self,
         field: &'a str,
-        stack: &'a LayerView<'a>,
+        layers: LayerRead<'a>,
         prop_suffix: Option<&'a str>,
     ) -> impl Iterator<Item = Result<Opinion<'a>, QueryError>> + 'a {
         self.contributing_sites(prop_suffix).filter_map(move |site| {
@@ -961,7 +993,7 @@ impl PrimIndex {
                 Ok(site) => site,
                 Err(err) => return Some(Err(err)),
             };
-            match stack.layer(site.layer).data().try_field(&site.query_path, field) {
+            match layers.layer(site.layer).data().try_field(&site.query_path, field) {
                 Ok(Some(value)) => Some(Ok(Opinion {
                     node: site.node,
                     layer: site.layer,
@@ -1001,16 +1033,34 @@ impl PrimIndex {
         assets: AssetMode,
         errors: &mut Diagnostics,
     ) -> Result<Option<Value>, QueryError> {
+        self.compose_strongest(
+            field,
+            stack.shared(),
+            prop_suffix,
+            &mut asset_step(stack, assets, errors),
+        )
+    }
+
+    /// [`resolve_strongest`](Self::resolve_strongest) over `layers`, each
+    /// opinion's value passed through `assets`, with the node, layer and
+    /// path that authored it, before it folds in.
+    fn compose_strongest(
+        &self,
+        field: &str,
+        layers: LayerRead<'_>,
+        prop_suffix: Option<&str>,
+        assets: &mut impl FnMut(Value, &Node<'_>, LayerId, &Path) -> Value,
+    ) -> Result<Option<Value>, QueryError> {
         let mut composing = Composing::new();
-        for opinion in self.opinions(field, stack, prop_suffix) {
+        for opinion in self.opinions(field, layers, prop_suffix) {
             let opinion = opinion?;
             let anchor = opinion.query_path.prim_path();
-            let mut value = opinion.value.into_owned();
-            if assets.reaches(&value) {
-                let site =
-                    AssetSite::in_graph(stack, opinion.node.layer_stack_id(), opinion.layer, &opinion.query_path);
-                value = asset_resolve::resolve_values(stack, value, Some(&site), assets, errors);
-            }
+            let value = assets(
+                opinion.value.into_owned(),
+                &opinion.node,
+                opinion.layer,
+                &opinion.query_path,
+            );
             let folded = composing.fold(value, &anchor, opinion.node.map_to_root());
             if folded.step().stop() {
                 break;
@@ -1031,10 +1081,10 @@ impl PrimIndex {
     /// strongest authored opinion wins as a whole.
     pub(crate) fn resolve_time_samples(
         &self,
-        stack: &LayerView<'_>,
+        layers: LayerRead<'_>,
         prop_suffix: Option<&str>,
     ) -> Result<Option<sdf::TimeSampleMap>, QueryError> {
-        self.first_time_samples(stack, prop_suffix, |map, opinion| {
+        self.first_time_samples(layers, prop_suffix, |map, opinion| {
             let mut samples = map.clone();
             opinion.offset.apply_to_samples(&mut samples);
             samples
@@ -1058,12 +1108,12 @@ impl PrimIndex {
     /// borrowed map directly.
     fn first_time_samples<R>(
         &self,
-        stack: &LayerView<'_>,
+        layers: LayerRead<'_>,
         prop_suffix: Option<&str>,
         extract: impl FnOnce(&sdf::TimeSampleMap, &Opinion<'_>) -> R,
     ) -> Result<Option<R>, QueryError> {
         let field = FieldKey::TimeSamples.as_str();
-        for opinion in self.opinions_in_layer_time(field, stack, prop_suffix) {
+        for opinion in self.opinions_in_layer_time(field, layers, prop_suffix) {
             let opinion = opinion?;
             match &*opinion.value {
                 Value::ValueBlock => return Ok(None),
@@ -1135,7 +1185,7 @@ impl PrimIndex {
     /// decode the field either way (spec 12.2.6).
     fn clip_sets_ops(&self, stack: &LayerView<'_>) -> Result<Vec<sdf::StringListOp>, QueryError> {
         let mut ops = Vec::new();
-        for opinion in self.opinions_in_layer_time(FieldKey::ClipSets.as_str(), stack, None) {
+        for opinion in self.opinions_in_layer_time(FieldKey::ClipSets.as_str(), stack.shared(), None) {
             match opinion?.value.into_owned() {
                 // Stop weaker opinions while keeping any stronger composed edits.
                 Value::ValueBlock => break,
@@ -1195,7 +1245,7 @@ impl PrimIndex {
 
         // Opinions fan out per contributing sublayer, strongest first; a value
         // block on any layer stops every weaker opinion (spec 12.3.4).
-        for opinion in self.opinions_in_layer_time(FieldKey::Clips.as_str(), stack, None) {
+        for opinion in self.opinions_in_layer_time(FieldKey::Clips.as_str(), stack.shared(), None) {
             let Opinion {
                 node,
                 layer,
@@ -1336,12 +1386,12 @@ impl PrimIndex {
     /// [`Value::ValueBlock`] still blocks weaker opinions.
     fn resolve_variability(
         &self,
-        stack: &LayerView<'_>,
+        layers: LayerRead<'_>,
         prop_suffix: Option<&str>,
     ) -> Result<Option<Value>, QueryError> {
         let field = FieldKey::Variability.as_str();
         let mut weakest = None;
-        for opinion in self.opinions(field, stack, prop_suffix) {
+        for opinion in self.opinions(field, layers, prop_suffix) {
             let value = opinion?.value;
             if matches!(value.as_ref(), Value::ValueBlock) {
                 break;
@@ -1357,10 +1407,10 @@ impl PrimIndex {
     /// Returns `Bool(true)` as soon as any opinion is true, `Bool(false)` if
     /// at least one opinion was authored but none were true, and `None`
     /// otherwise.
-    fn resolve_custom(&self, stack: &LayerView<'_>, prop_suffix: Option<&str>) -> Result<Option<Value>, QueryError> {
+    fn resolve_custom(&self, layers: LayerRead<'_>, prop_suffix: Option<&str>) -> Result<Option<Value>, QueryError> {
         let field = FieldKey::Custom.as_str();
         let mut saw_opinion = false;
-        for opinion in self.opinions(field, stack, prop_suffix) {
+        for opinion in self.opinions(field, layers, prop_suffix) {
             let value = opinion?.value;
             if matches!(value.as_ref(), Value::ValueBlock) {
                 break;
@@ -1375,10 +1425,10 @@ impl PrimIndex {
 
     /// Specifier resolution per spec 12.2.1, over the opinions in strength
     /// order up to the first block ([`compose_specifier`]).
-    fn resolve_specifier(&self, stack: &LayerView<'_>, prop_suffix: Option<&str>) -> Result<Option<Value>, QueryError> {
+    fn resolve_specifier(&self, layers: LayerRead<'_>, prop_suffix: Option<&str>) -> Result<Option<Value>, QueryError> {
         let field = FieldKey::Specifier.as_str();
         let mut specs: Vec<(Specifier, ArcType)> = Vec::new();
-        for opinion in self.opinions(field, stack, prop_suffix) {
+        for opinion in self.opinions(field, layers, prop_suffix) {
             let Opinion { node, value, .. } = opinion?;
             if matches!(value.as_ref(), Value::ValueBlock) {
                 break;
@@ -1388,6 +1438,23 @@ impl PrimIndex {
             }
         }
         Ok(compose_specifier(&specs).map(Value::Specifier))
+    }
+}
+
+/// The asset step of a field read through `stack`: each opinion's `asset`
+/// paths taken as `assets` says, against the layer that authored it, with an
+/// expression that fails to evaluate recorded in `errors`.
+fn asset_step<'s>(
+    stack: &'s LayerView<'_>,
+    assets: AssetMode,
+    errors: &'s mut Diagnostics,
+) -> impl FnMut(Value, &Node<'_>, LayerId, &Path) -> Value + 's {
+    move |value, node, layer, query_path| {
+        if !assets.reaches(&value) {
+            return value;
+        }
+        let site = AssetSite::in_graph(stack, node.layer_stack_id(), layer, query_path);
+        asset_resolve::resolve_values(stack, value, Some(&site), assets, errors)
     }
 }
 

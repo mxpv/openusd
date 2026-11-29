@@ -215,6 +215,10 @@ struct Built {
     registration: Registration,
     /// How many nodes the index copied from its parent's.
     nodes_copied: usize,
+    /// Whether the prim is an instance ([`PrimIndex::is_instanceable`]),
+    /// read where it was built, and taken only once the index is admitted.
+    /// A build that waits on a layer is not admitted, and reads `false`.
+    instanceable: Result<bool, QueryError>,
 }
 
 impl Built {
@@ -267,12 +271,74 @@ impl Built {
         // TODO(perf): a build `admit` then discards for a demanded layer has
         // derived its registration for nothing.
         let registration = Registration::of(path, &index, &layers, expr_var_deps);
+        let instanceable = match demands.iter().any(Demand::waits) {
+            true => Ok(false),
+            false => index.is_instanceable(layers, path.prim_element_count() as u16),
+        };
         Ok(Self {
             index,
             errors,
             demands,
             registration,
             nodes_copied,
+            instanceable,
+        })
+    }
+}
+
+/// What a prefetch reads off a prim it built, on the worker that built it:
+/// the prim's own status, and the names of the children a default traversal
+/// visits below it.
+struct Expansion {
+    /// The prim's own status ([`IndexCache::own_status`]), `None` where
+    /// nothing composes.
+    own: Option<OwnStatus>,
+    /// The composed child names, before the population mask filters them;
+    /// none where the traversal does not descend.
+    children: Vec<Token>,
+}
+
+impl Expansion {
+    /// Reads `built`, the prim at a path no prototype redirects, through
+    /// `layers`, under load rules when `ruled` that include it when
+    /// `loaded`. `None` when the build waits on a layer, which leaves the
+    /// prim uncached, or when a field fails to read or holds an `asset`-typed
+    /// opinion, which the cache's own read reports.
+    ///
+    /// TODO(perf): a prim admission then leaves waiting for a layer its
+    /// own build did not demand has its names composed for nothing.
+    fn read(built: &Built, layers: LayerRead<'_>, ruled: bool, loaded: bool) -> Option<Self> {
+        if built.demands.iter().any(Demand::waits) {
+            return None;
+        }
+        let index = &built.index;
+        if index.is_empty() {
+            return Some(Self {
+                own: None,
+                children: Vec::new(),
+            });
+        }
+        let mut plain = true;
+        let own = OwnStatus::read(false, ruled, &mut |field| {
+            index.resolve_plain(field, layers).unwrap_or_else(|| {
+                plain = false;
+                Ok(None)
+            })
+        })
+        .ok()?
+        .include(|| loaded);
+        if !plain {
+            return None;
+        }
+        // An instance stops the traversal; admission records it.
+        let descends = own.descends() && matches!(built.instanceable, Ok(false));
+        Some(Self {
+            own: Some(own),
+            children: if descends {
+                compose_child_names(index, layers, None).0
+            } else {
+                Vec::new()
+            },
         })
     }
 }
@@ -308,6 +374,54 @@ pub(crate) struct OwnStatus {
     /// Whether the load rules include the prim's own payload: `true` for a
     /// prim without one, and under no rules at all.
     pub payload_included: bool,
+}
+
+impl OwnStatus {
+    /// The own status of a prim that composes, each field resolved through
+    /// `read`, short of the load rules: when `ruled`, a prim with a payload
+    /// reads as excluded, for [`include`](Self::include) to decide. A
+    /// prototype root (`prototype`) reads no opinions: it is an active `def`
+    /// without a payload, as C++ `Usd_PrimData` sets it.
+    pub(crate) fn read(
+        prototype: bool,
+        ruled: bool,
+        read: &mut impl FnMut(&str) -> Result<Option<Value>, QueryError>,
+    ) -> Result<Self, QueryError> {
+        if prototype {
+            return Ok(Self {
+                active: true,
+                defining: true,
+                class: false,
+                payload_included: true,
+            });
+        }
+        let active = read_active(false, read)?;
+        let specifier = read(FieldKey::Specifier.as_str())?
+            .map(sdf::Specifier::try_from)
+            .transpose()?;
+        let payload_included = !ruled || !read_has_payload(false, read)?;
+        Ok(Self {
+            active,
+            defining: matches!(specifier, Some(sdf::Specifier::Def | sdf::Specifier::Class)),
+            class: specifier == Some(sdf::Specifier::Class),
+            payload_included,
+        })
+    }
+
+    /// The status with the load rules' answer for a prim whose payload they
+    /// decide, which `loaded` gives and is asked for only then.
+    pub(crate) fn include(mut self, loaded: impl FnOnce() -> bool) -> Self {
+        if !self.payload_included {
+            self.payload_included = loaded();
+        }
+        self
+    }
+
+    /// Whether a default traversal descends below the prim, unless the prim
+    /// is an instance: it is active, loaded, defined and not abstract.
+    pub(crate) fn descends(&self) -> bool {
+        self.active && self.payload_included && self.defining && !self.class
+    }
 }
 
 /// The resolved source of an attribute's value at a time code, the cacheable
@@ -1682,9 +1796,7 @@ impl IndexCache {
     /// demand that only asks the barrier to look again for a target already
     /// reported unresolved leaves the work complete.
     pub(super) fn awaits_load(&self, pending_before: usize) -> bool {
-        self.pending_loads[pending_before..]
-            .iter()
-            .any(|demand| !demand.recheck)
+        self.pending_loads[pending_before..].iter().any(Demand::waits)
     }
 
     /// Adds to `kept` every layer the cache's composition depends on outside
@@ -2689,7 +2801,7 @@ impl IndexCache {
     /// Whether the cached index at `path` makes its prim an instance
     /// ([`IndexStore::instanceable`]).
     pub(super) fn cached_instanceable(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<bool, QueryError> {
-        self.store.instanceable(graph, path)
+        self.store.instanceable(graph.shared(), path)
     }
 
     /// Number of cached prim indices.
@@ -3066,31 +3178,15 @@ impl IndexCache {
         if !self.has_spec_at(graph, at)? {
             return Ok(None);
         }
-        let active = self.active_at(graph, at)?;
-        let specifier = self.specifier_at(graph, at)?;
+        let prototype = self.is_prototype(at);
         // No rule anywhere means every path resolves loaded (`LoadRules`'
         // documented default). The rules are keyed by the prim's own path,
         // not by the index it reads through.
-        let payload_included = self.load_rules().is_empty() || !self.has_payload_at(graph, at)? || self.is_loaded(path);
-        Ok(Some(OwnStatus {
-            active,
-            defining: matches!(specifier, Some(sdf::Specifier::Def | sdf::Specifier::Class)),
-            class: specifier == Some(sdf::Specifier::Class),
-            payload_included,
-        }))
-    }
-
-    /// The composed specifier at `path`, a path already redirected onto the
-    /// index that composes it. A prototype root is `def` whatever its source
-    /// says, as C++ `Usd_PrimData` sets it (`_GetPrimSpecifierImpl`).
-    fn specifier_at(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<Option<sdf::Specifier>, QueryError> {
-        if self.is_prototype(path) {
-            return Ok(Some(sdf::Specifier::Def));
-        }
-        Ok(self
-            .resolve_field_at(graph, path, FieldKey::Specifier.as_str(), AssetMode::Resolve)?
-            .map(sdf::Specifier::try_from)
-            .transpose()?)
+        let ruled = !self.load_rules().is_empty();
+        let own = OwnStatus::read(prototype, ruled, &mut |field| {
+            self.resolve_field_at(graph, at, field, AssetMode::Resolve)
+        })?;
+        Ok(Some(own.include(|| self.is_loaded(path))))
     }
 
     /// Whether a non-empty `payload` opinion composes at `path`'s own sites;
@@ -3104,16 +3200,10 @@ impl IndexCache {
     /// the index that composes it. A prototype root reads no opinions and has
     /// none.
     fn has_payload_at(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<bool, QueryError> {
-        if self.is_prototype(path) {
-            return Ok(false);
-        }
-        Ok(
-            match self.resolve_field_at(graph, path, FieldKey::Payload.as_str(), AssetMode::Resolve)? {
-                Some(Value::Payload(payload)) => payload_has_target(&payload),
-                Some(Value::PayloadListOp(op)) => op.reduced().flatten().iter().any(payload_has_target),
-                _ => false,
-            },
-        )
+        let prototype = self.is_prototype(path);
+        read_has_payload(prototype, &mut |field| {
+            self.resolve_field_at(graph, path, field, AssetMode::Resolve)
+        })
     }
 
     /// This prim's own composed `active` opinion, defaulting to `true`. The
@@ -3131,13 +3221,10 @@ impl IndexCache {
     /// `Usd_PrimData` sets it: the instance-local opinion that activated the
     /// instance is inert in the prototype, so the source can read `false`.
     pub(super) fn active_at(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<bool, QueryError> {
-        if self.is_prototype(path) {
-            return Ok(true);
-        }
-        match self.resolve_field_at(graph, path, FieldKey::Active.as_str(), AssetMode::Resolve)? {
-            Some(value) => Ok(bool::try_from(value)?),
-            None => Ok(true),
-        }
+        let prototype = self.is_prototype(path);
+        read_active(prototype, &mut |field| {
+            self.resolve_field_at(graph, path, field, AssetMode::Resolve)
+        })
     }
 
     /// Resolves a value over the sites of a property's owning prim, strongest
@@ -3826,24 +3913,10 @@ impl IndexCache {
 
     /// Composes a prim's child names alongside the names prohibited at it (C++
     /// `PcpPrimIndex::ComputePrimChildNames` / `_ComposePrimChildNames`, whose
-    /// `nameOrder` and `prohibitedNames` out-params this returns as a pair).
-    ///
-    /// The composition graph is walked weakest-to-strongest. At each contributing
-    /// node, the relocates authored in that node's layer stack are applied to the
-    /// names contributed so far (`relocates::apply_child_relocates`) — a child renamed
-    /// within the same parent keeps the source's position, a child relocated to a
-    /// different parent is removed, and a child relocated in from elsewhere is
-    /// appended in the normative element order (spec §8.2) — and then the node's own `primChildren` /
-    /// `primOrder` compose over the running order (mirroring C++
-    /// `_ComposePrimChildNamesAtNode`). Every relocation source becomes a
-    /// prohibited name, removed from the final order.
-    ///
-    /// Within a node, the contributing layers fold weakest-first: each appends
-    /// its not-yet-seen names in authored order, then its `primOrder` opinion
-    /// reshuffles the running list, so several sublayers can contribute partial
-    /// orderings. The recursive build already grafts inherit/specialize/reference
-    /// targets with their subtrees, so a single structural walk covers class
-    /// children. On an instance prim, locally-authored children are dropped (spec
+    /// `nameOrder` and `prohibitedNames` out-params this returns as a pair),
+    /// the prohibited names in the normative element order (spec §8.2): the
+    /// fold [`compose_child_names`] runs over the index that composes the
+    /// prim. On an instance prim, locally-authored children are dropped (spec
     /// 11.3.3) so the children come only from the composition arcs.
     pub fn compute_prim_child_names(
         &mut self,
@@ -3861,80 +3934,17 @@ impl IndexCache {
 
         let index = self.cached(&path);
         // The instance-local partition is keyed by the prim's own namespace depth
-        // ([`PrimIndex::instance_local_nodes`]); empty when not dropping locals.
-        let local = if drop_local {
+        // ([`PrimIndex::instance_local_nodes`]).
+        let local = drop_local.then(|| {
             let depth = path.prim_element_count() as u16;
             index.instance_local_nodes(depth, depth)
-        } else {
-            Vec::new()
-        };
-
-        let has_relocates = graph.has_relocates();
-        let mut name_order: Vec<Token> = Vec::new();
-        let mut name_set: HashSet<Token> = HashSet::new();
-        let mut prohibited: HashSet<Token> = HashSet::new();
-
-        // Contributing nodes are walked in reverse strength order (weak-to-
-        // strong) — the order in which C++ `_ComposePrimChildNames` finishes each
-        // node, visiting every descendant before its ancestor. A non-contributing
-        // node (inert or culled) is skipped (C++ `_ComposePrimChildNamesAtNode`'s
-        // `CanContributeSpecs` guard): an inert relocate placeholder or salted-
-        // earth source must not inject names or relocates at its site.
-        let runs = index
-            .spec_runs_weakest_first()
-            .filter(|(node, _)| !(node.is_inert() || node.is_culled() || drop_local && local[node.id().idx()]));
-
-        for (node, run) in runs {
-            // Apply this node's layer-stack relocates to the names contributed so
-            // far, then compose the node's own children on top. A relocation
-            // source is always a namespace child introduced by a composition arc
-            // (a strictly weaker node), so by the time this node's relocates run
-            // the source name is already in `name_order`; the relocates therefore
-            // correctly run before this node's own `primChildren` fold.
-            //
-            // The pairs are chained within the node's layer stack
-            // (`combined_relocates`, C++ `GetRelocatesSourceToTarget`): a same-
-            // parent chain `A -> B`, `B -> C` resolves `A` straight to `C`, so the
-            // intermediate `B` (a prohibited source) does not survive as the final
-            // name. TODO(perf): `combined_relocates` rescans and re-allocates the
-            // node's layer-stack relocates on every contributing node (here and in
-            // the indexer's arc-map fold), gated on `has_relocates`. Precompute it
-            // once per distinct ambient, keyed by `LayerStackId` on the composed
-            // stack instance, so this becomes a lookup (C++ caches these on
-            // `PcpLayerStack`).
-            if has_relocates {
-                let pairs = graph.combined_relocates(node.layer_stack_id());
-                apply_child_relocates(node.path(), &pairs, &mut name_order, &mut name_set, &mut prohibited);
-            }
-            // The layers that author the prim fold weakest-first; the run is
-            // strongest-first, so it is reversed here.
-            for site in run.iter().rev() {
-                let layer_data = graph.layer(site.layer);
-                append_unseen_names(
-                    layer_data,
-                    node.path(),
-                    ChildrenKey::PrimChildren,
-                    &mut name_order,
-                    &mut name_set,
-                );
-                if let Ok(Some(order)) = layer_data.data().try_field(node.path(), FieldKey::PrimOrder.as_str())
-                    && let Value::TokenVec(order) = order.as_ref()
-                {
-                    sdf::apply_ordering(&mut name_order, order);
-                }
-            }
-        }
-
-        // Names relocated away cannot reappear here (C++ removes the prohibited
-        // set from the composed order after the walk).
-        if !prohibited.is_empty() {
-            name_order.retain(|name| !prohibited.contains(name));
-        }
+        });
+        let (names, prohibited) = compose_child_names(index, graph.shared(), local.as_deref());
         let mut prohibited: Vec<Token> = prohibited.into_iter().collect();
         // Order the prohibited set the same way as the child names (spec §8.2),
         // so the two outputs of this function stay consistent.
         prohibited.sort_by(|a, b| sdf::element_cmp(a.as_str(), b.as_str()));
-        Ok((name_order, prohibited))
+        Ok((names, prohibited))
     }
 
     /// Returns the composed list of property names for a prim path.
@@ -4390,9 +4400,10 @@ impl IndexCache {
             demands,
             registration,
             nodes_copied,
+            instanceable,
         } = built;
         self.count_copy(nodes_copied);
-        self.tally.demands += demands.iter().filter(|demand| !demand.recheck).count() as u64;
+        self.tally.demands += demands.iter().filter(|demand| demand.waits()).count() as u64;
         self.pending_loads.extend(demands);
         // A reference/payload arc demanded a layer that is not yet loaded — here,
         // or in an ancestor that then seeded this build incompletely —
@@ -4408,7 +4419,7 @@ impl IndexCache {
         // inherit `within_instance`. A nested instance therefore re-arms the
         // flag for its own subtree. The answer is recorded on the entry below,
         // where a later `Prim::is_instance` reads it.
-        let is_instance = index.is_instanceable(graph, path.prim_element_count() as u16)?;
+        let is_instance = instanceable?;
 
         let mut child_context = index.context_for_children(parent_ctx);
         // A nested instance re-arms the depth to its own (deeper) level, so an
@@ -4477,27 +4488,43 @@ impl IndexCache {
                 })
                 .collect();
             let (layers, fallbacks, entries) = (graph.shared(), &self.variant_fallbacks, self.store.entries());
+            let ruled = !self.load_rules().is_empty();
             // TODO(perf): each job opens a scope on the shared cache; one per
             // worker for the whole level would do.
             let compose = |(path, context, load_payloads): &(&Path, CompositionContext, bool)| {
                 let _scope = ar::CacheScope::begin_shared(&cache);
-                Built::compose(path, layers, context, fallbacks, entries, *load_payloads)
+                let built = Built::compose(path, layers, context, fallbacks, entries, *load_payloads)?;
+                let expansion = Expansion::read(&built, layers, ruled, *load_payloads);
+                Ok((built, expansion))
             };
-            let built: Vec<_> = jobs.maybe_par_iter().map(compose).collect();
+            let built: Vec<Result<_, QueryError>> = jobs.maybe_par_iter().map(compose).collect();
             self.tally.builds += jobs.len() as u64;
             // TODO(rayon): admission runs here, in the level's order, on the
             // calling thread: the layers a build demands and instancing. The
             // walk stops at an instance, so a prototype's subtree composes
             // prim by prim when it is read.
             let mut batch = Vec::new();
+            // The children of each prim admitted with its expansion read.
+            let mut expanded: HashMap<&Path, Vec<Token>, sdf::PathHasher> = HashMap::default();
             for ((path, context, _), built) in jobs.into_iter().zip(built) {
-                let Ok(built) = built else {
+                let Ok((built, expansion)) = built else {
                     continue;
                 };
                 let pending_before = self.pending_loads.len();
-                let admitted = self.admit(graph, path, &context, pending_before, built, Some(&mut batch));
-                if admitted.is_ok() && !self.is_indexed(path) {
+                if self
+                    .admit(graph, path, &context, pending_before, built, Some(&mut batch))
+                    .is_err()
+                {
+                    continue;
+                }
+                // Admitted and cached, the prim waits on no layer, and no
+                // prefetched prim lies in a prototype namespace: its read
+                // is the cache's answer.
+                if !self.is_indexed(path) {
                     waiting.push(path.clone());
+                } else if let Some(expansion) = expansion {
+                    self.record_mut(path).own = Answer::Known(expansion.own);
+                    expanded.insert(path, expansion.children);
                 }
             }
             // The level's dependencies are registered before anything reads
@@ -4506,6 +4533,12 @@ impl IndexCache {
             let mut next = Vec::new();
             for path in &level {
                 if !self.is_indexed(path) {
+                    continue;
+                }
+                // A prim built here was read where it was built; one cached
+                // before, or whose read failed, is read here.
+                if let Some(children) = expanded.remove(path) {
+                    next.extend(child_paths_of(path, &self.filter_child_names(path, children)));
                     continue;
                 }
                 // A status read that demands a layer answers provisionally, so
@@ -4549,7 +4582,7 @@ impl IndexCache {
         let Some(own) = self.own_status(graph, path)? else {
             return Ok(false);
         };
-        Ok(own.active && own.payload_included && own.defining && !own.class && !self.is_instance(graph, path)?)
+        Ok(own.descends() && !self.is_instance(graph, path)?)
     }
 
     /// The paths of the child prims the stage holds below `path`.
@@ -4559,8 +4592,7 @@ impl IndexCache {
     /// the stage from its root; a memo beside the own-status one in
     /// `records` would serve both walks.
     fn child_paths(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<Vec<Path>, QueryError> {
-        let names = self.populated_children(graph, path)?;
-        Ok(names.iter().filter_map(|name| path.append_child(name).ok()).collect())
+        Ok(child_paths_of(path, &self.populated_children(graph, path)?))
     }
 
     /// Ensures a path and all its ancestors are cached (built on the fly if needed).
@@ -5058,18 +5090,107 @@ fn property_type_conflicts(graph: &LayerView<'_>, index: &PrimIndex, prim_path: 
     conflicts
 }
 
-/// Appends a layer's not-yet-seen `field` children (`primChildren` /
-/// `propertyChildren`) to `order` in authored order, recording each in `seen`.
-/// A name already present keeps its weaker position. Shared by the prim- and
-/// property-name folds (C++ `PcpComposeSiteChildNames`'s append step).
+/// The child names `index` composes, in order, and the names prohibited at
+/// it, read from `layers`. `local` marks the instance-local nodes of an
+/// instance prim, whose opinions it skips.
+///
+/// The composition graph is walked weakest-to-strongest. At each contributing
+/// node, the relocates authored in that node's layer stack are applied to the
+/// names contributed so far (`relocates::apply_child_relocates`) — a child renamed
+/// within the same parent keeps the source's position, a child relocated to a
+/// different parent is removed, and a child relocated in from elsewhere is
+/// appended in the normative element order (spec §8.2) — and then the node's own `primChildren` /
+/// `primOrder` compose over the running order (mirroring C++
+/// `_ComposePrimChildNamesAtNode`). Every relocation source becomes a
+/// prohibited name, removed from the final order.
+///
+/// Within a node, the contributing layers fold weakest-first: each appends
+/// its not-yet-seen names in authored order, then its `primOrder` opinion
+/// reshuffles the running list, so several sublayers can contribute partial
+/// orderings. The recursive build already grafts inherit/specialize/reference
+/// targets with their subtrees, so a single structural walk covers class
+/// children.
+fn compose_child_names(
+    index: &PrimIndex,
+    layers: LayerRead<'_>,
+    local: Option<&[bool]>,
+) -> (Vec<Token>, HashSet<Token>) {
+    let has_relocates = layers.has_relocates();
+    let mut name_order: Vec<Token> = Vec::new();
+    let mut name_set: HashSet<Token> = HashSet::new();
+    let mut prohibited: HashSet<Token> = HashSet::new();
+
+    // Contributing nodes are walked in reverse strength order (weak-to-
+    // strong) — the order in which C++ `_ComposePrimChildNames` finishes each
+    // node, visiting every descendant before its ancestor. A non-contributing
+    // node (inert or culled) is skipped (C++ `_ComposePrimChildNamesAtNode`'s
+    // `CanContributeSpecs` guard): an inert relocate placeholder or salted-
+    // earth source must not inject names or relocates at its site.
+    let runs = index.spec_runs_weakest_first().filter(|(node, _)| {
+        !(node.is_inert() || node.is_culled() || local.is_some_and(|local| local[node.id().idx()]))
+    });
+
+    for (node, run) in runs {
+        // Apply this node's layer-stack relocates to the names contributed so
+        // far, then compose the node's own children on top. A relocation
+        // source is always a namespace child introduced by a composition arc
+        // (a strictly weaker node), so by the time this node's relocates run
+        // the source name is already in `name_order`; the relocates therefore
+        // correctly run before this node's own `primChildren` fold.
+        //
+        // The pairs are chained within the node's layer stack
+        // (`combined_relocates`, C++ `GetRelocatesSourceToTarget`): a same-
+        // parent chain `A -> B`, `B -> C` resolves `A` straight to `C`, so the
+        // intermediate `B` (a prohibited source) does not survive as the final
+        // name. TODO(perf): `combined_relocates` rescans and re-allocates the
+        // node's layer-stack relocates on every contributing node (here and in
+        // the indexer's arc-map fold), gated on `has_relocates`. Precompute it
+        // once per distinct ambient, keyed by `LayerStackId` on the composed
+        // stack instance, so this becomes a lookup (C++ caches these on
+        // `PcpLayerStack`).
+        if has_relocates {
+            let pairs = layers.combined_relocates(node.layer_stack_id());
+            apply_child_relocates(node.path(), &pairs, &mut name_order, &mut name_set, &mut prohibited);
+        }
+        // The layers that author the prim fold weakest-first; the run is
+        // strongest-first, so it is reversed here.
+        for site in run.iter().rev() {
+            let layer_data = layers.layer(site.layer).data();
+            append_unseen_names(
+                layer_data,
+                node.path(),
+                ChildrenKey::PrimChildren,
+                &mut name_order,
+                &mut name_set,
+            );
+            if let Ok(Some(order)) = layer_data.try_field(node.path(), FieldKey::PrimOrder.as_str())
+                && let Value::TokenVec(order) = order.as_ref()
+            {
+                sdf::apply_ordering(&mut name_order, order);
+            }
+        }
+    }
+
+    // Names relocated away cannot reappear here (C++ removes the prohibited
+    // set from the composed order after the walk).
+    if !prohibited.is_empty() {
+        name_order.retain(|name| !prohibited.contains(name));
+    }
+    (name_order, prohibited)
+}
+
+/// Appends a layer's not-yet-seen `field` children to `order` in authored
+/// order, recording each in `seen`. A name already present keeps its weaker
+/// position. The prim-name fold's append step ([`compose_child_names`], C++
+/// `PcpComposeSiteChildNames`).
 fn append_unseen_names(
-    layer: &sdf::Layer,
+    layer: &dyn sdf::AbstractData,
     path: &Path,
     field: ChildrenKey,
     order: &mut Vec<Token>,
     seen: &mut HashSet<Token>,
 ) {
-    if let Ok(Some(names)) = layer.data().try_field(path, field.as_str())
+    if let Ok(Some(names)) = layer.try_field(path, field.as_str())
         && let Value::TokenVec(names) = names.as_ref()
     {
         for name in names {
@@ -5117,9 +5238,46 @@ fn target_prim_inherits_class(
     })
 }
 
+/// The paths of the children `names` names below `path`.
+fn child_paths_of(path: &Path, names: &[Token]) -> Vec<Path> {
+    names.iter().filter_map(|name| path.append_child(name).ok()).collect()
+}
+
 /// Whether `payload` names a target, by asset path or prim path.
 fn payload_has_target(payload: &sdf::Payload) -> bool {
     !payload.asset_path.is_empty() || !payload.prim_path.is_empty()
+}
+
+/// A prim's own `active`, from the field `read` resolves: `true` when none
+/// is authored, and for a prototype root, which reads no opinions.
+fn read_active(
+    prototype: bool,
+    read: &mut impl FnMut(&str) -> Result<Option<Value>, QueryError>,
+) -> Result<bool, QueryError> {
+    if prototype {
+        return Ok(true);
+    }
+    match read(FieldKey::Active.as_str())? {
+        Some(value) => Ok(bool::try_from(value)?),
+        None => Ok(true),
+    }
+}
+
+/// Whether a non-empty `payload` opinion composes at a prim's own sites,
+/// from the field `read` resolves. A prototype root reads no opinions and
+/// has none.
+fn read_has_payload(
+    prototype: bool,
+    read: &mut impl FnMut(&str) -> Result<Option<Value>, QueryError>,
+) -> Result<bool, QueryError> {
+    if prototype {
+        return Ok(false);
+    }
+    Ok(match read(FieldKey::Payload.as_str())? {
+        Some(Value::Payload(payload)) => payload_has_target(&payload),
+        Some(Value::PayloadListOp(op)) => op.reduced().flatten().iter().any(payload_has_target),
+        _ => false,
+    })
 }
 
 /// What settling one work-set prim decided.

@@ -11721,17 +11721,208 @@ def \"B\" (references = @lib.usda@</P>) {}
         Ok(visited)
     }
 
-    /// Runs `test` on a pool of two threads under the `rayon` feature, so the
-    /// load passes read ahead whatever the host's thread count.
-    fn on_pool(test: impl FnOnce() -> Result<()> + Send) -> Result<()> {
+    /// Runs `test` on a pool of `threads` threads under the `rayon` feature,
+    /// so the load passes read ahead whatever the host's thread count, and on
+    /// the calling thread without it.
+    fn on_threads<T: Send>(threads: usize, test: impl FnOnce() -> Result<T> + Send) -> Result<T> {
         #[cfg(feature = "rayon")]
         return rayon::ThreadPoolBuilder::new()
-            .num_threads(2)
+            .num_threads(threads)
             .build()
             .unwrap()
             .install(test);
         #[cfg(not(feature = "rayon"))]
-        test()
+        {
+            let _ = threads;
+            test()
+        }
+    }
+
+    /// Writes a scene a default traversal prefetches into `dir` and returns
+    /// its root: siblings with nested children, two instances of one asset,
+    /// a reference read on demand beside a local child, a large text layer,
+    /// and an inactive prim, a class and an `over`, which the walk prunes.
+    fn prefetch_scene(dir: &FsPath) -> Result<String> {
+        fs::write(
+            dir.join("asset.usda"),
+            "#usda 1.0\ndef \"Asset\" {\n    def \"Geo\" {\n        def \"Mesh\" {}\n    }\n}\n",
+        )?;
+        fs::write(
+            dir.join("ref.usda"),
+            "#usda 1.0\ndef \"Ref\" {\n    def \"Inner\" {}\n}\n",
+        )?;
+        large_layer(&dir.join("big.usda"), 9, &[])?;
+        fs::write(
+            dir.join("root.usda"),
+            "#usda 1.0\n\
+             def \"A\" {\n    double x = 1\n    def \"B\" {\n        def \"C\" {}\n    }\n}\n\
+             def \"I1\" (instanceable = true\n    references = @asset.usda@</Asset>) {}\n\
+             def \"I2\" (instanceable = true\n    references = @asset.usda@</Asset>) {}\n\
+             def \"R\" (references = @ref.usda@</Ref>) {\n    def \"Local\" {}\n}\n\
+             def \"Big\" (references = @big.usda@</Big>) {}\n\
+             def \"Off\" (active = false) {\n    def \"Hidden\" {}\n}\n\
+             class \"Klass\" {\n    def \"K\" {}\n}\n\
+             over \"Over\" {\n    def \"O\" {}\n}\n",
+        )?;
+        Ok(dir.join("root.usda").to_string_lossy().into_owned())
+    }
+
+    /// One prim a traversal visited, with its child and property names.
+    type Visited = (String, Vec<Token>, Vec<Token>);
+
+    /// Each prim a default traversal of the stage at `root` visits on a pool
+    /// of `threads` ([`on_threads`]). One thread composes without the
+    /// prefetch.
+    fn composed_on(root: &str, threads: usize) -> Result<Vec<Visited>> {
+        on_threads(threads, || {
+            let stage = Stage::open(root)?;
+            let mut composed = Vec::new();
+            for path in traversed(&stage)? {
+                let prim = stage.prim(path.as_str())?;
+                composed.push((path, prim.child_names()?, prim.property_names()?));
+            }
+            Ok(composed)
+        })
+    }
+
+    /// A traversal that prefetches composes what one that does not composes,
+    /// at any thread count.
+    #[test]
+    fn prefetch_matches_serial() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = prefetch_scene(dir.path())?;
+        let serial = composed_on(&root, 1)?;
+        let visited: Vec<&str> = serial.iter().map(|(path, _, _)| path.as_str()).collect();
+        assert_eq!(
+            visited,
+            [
+                "/A",
+                "/A/B",
+                "/A/B/C",
+                "/I1",
+                "/I2",
+                "/R",
+                "/R/Inner",
+                "/R/Local",
+                "/Big",
+                "/Big/Child"
+            ]
+        );
+        for threads in [2, 8] {
+            assert_eq!(composed_on(&root, threads)?, serial, "{threads} threads");
+        }
+        Ok(())
+    }
+
+    /// A traversal after a read that composed part of the stage visits what
+    /// a traversal of a fresh stage visits.
+    #[test]
+    fn prefetch_partially_warm() -> Result<()> {
+        on_threads(2, || {
+            let dir = tempfile::tempdir()?;
+            let root = prefetch_scene(dir.path())?;
+            let cold = traversed(&Stage::open(&root)?)?;
+            let warm = Stage::open(&root)?;
+            assert_eq!(warm.prim("/A/B")?.child_names()?, ["C"]);
+            assert_eq!(traversed(&warm)?, cold);
+            Ok(())
+        })
+    }
+
+    /// A prim whose reference names a missing layer, which its build asks the
+    /// loader to look for again without waiting on it, keeps its local child.
+    #[test]
+    fn prefetch_recheck_parent() -> Result<()> {
+        on_threads(2, || {
+            let dir = tempfile::tempdir()?;
+            fs::write(
+                dir.path().join("root.usda"),
+                "#usda 1.0\ndef \"P\" (references = @missing.usda@</X>) {\n    def \"C\" {}\n}\n",
+            )?;
+            let stage = Stage::open(&dir.path().join("root.usda").to_string_lossy())?;
+            assert_eq!(traversed(&stage)?, ["/P", "/P/C"]);
+            Ok(())
+        })
+    }
+
+    /// An instance the default traversal stops at still has its children for
+    /// a traversal of the instance proxies.
+    #[test]
+    fn pruned_instance_proxies() -> Result<()> {
+        on_threads(2, || {
+            let dir = tempfile::tempdir()?;
+            let stage = Stage::open(&prefetch_scene(dir.path())?)?;
+            assert!(!traversed(&stage)?.iter().any(|path| path.starts_with("/I1/")));
+            let mut proxies = Vec::new();
+            stage.traverse(PrimPredicate::DEFAULT_PROXIES, |path| proxies.push(path.to_string()))?;
+            assert!(proxies.iter().any(|path| path == "/I1/Geo/Mesh"), "{proxies:?}");
+            Ok(())
+        })
+    }
+
+    /// A `primOrder` edit after a traversal reorders the children the next
+    /// traversal visits.
+    #[test]
+    fn prim_order_after_warm() -> Result<()> {
+        on_threads(2, || {
+            let dir = tempfile::tempdir()?;
+            fs::write(
+                dir.path().join("root.usda"),
+                "#usda 1.0\ndef \"Parent\" {\n    def \"X\" {}\n    def \"Y\" {}\n}\n",
+            )?;
+            let stage = Stage::open(&dir.path().join("root.usda").to_string_lossy())?;
+            assert_eq!(traversed(&stage)?, ["/Parent", "/Parent/X", "/Parent/Y"]);
+            stage
+                .root_layer()
+                .edit(|e| {
+                    e.data_mut().set_field(
+                        &sdf::Path::new("/Parent")?,
+                        sdf::FieldKey::PrimOrder.as_str(),
+                        vt::Value::TokenVec(vec!["Y".into(), "X".into()]),
+                    );
+                    Ok(())
+                })
+                .expect("the layer is free");
+            assert_eq!(traversed(&stage)?, ["/Parent", "/Parent/Y", "/Parent/X"]);
+            Ok(())
+        })
+    }
+
+    /// An expression in an `asset` value authored under `payload` reports its
+    /// failure to evaluate at any thread count.
+    #[test]
+    fn asset_payload_diagnostic() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("root.usda");
+        fs::write(&root, "#usda 1.0\ndef \"P\" {\n    def \"C\" {}\n}\n")?;
+        let failures = |threads| {
+            on_threads(threads, || {
+                let stage = Stage::builder()
+                    .load(InitialLoadSet::LoadNone)
+                    .open(&root.to_string_lossy())?;
+                stage
+                    .root_layer()
+                    .edit(|e| {
+                        e.data_mut().set_field(
+                            &sdf::Path::new("/P")?,
+                            sdf::FieldKey::Payload.as_str(),
+                            vt::Value::AssetPath(sdf::AssetPath::new("`if(`")),
+                        );
+                        Ok(())
+                    })
+                    .expect("the layer is free");
+                assert_eq!(traversed(&stage)?, ["/P", "/P/C"]);
+                Ok(stage
+                    .composition_errors()
+                    .into_iter()
+                    .filter(|error| matches!(error, pcp::CompositionDiagnostic::InvalidExpression { .. }))
+                    .count())
+            })
+        };
+        let serial = failures(1)?;
+        assert!(serial > 0);
+        assert_eq!(failures(2)?, serial);
+        Ok(())
     }
 
     /// A reference to a large text layer composes like any other when the
@@ -11739,7 +11930,7 @@ def \"B\" (references = @lib.usda@</P>) {}
     /// that leaves the large one decoding opens it in a later pass.
     #[test]
     fn large_layer_beside_others() -> Result<()> {
-        on_pool(|| {
+        on_threads(2, || {
             let dir = tempfile::tempdir()?;
             large_layer(&dir.path().join("big.usda"), 9, &[])?;
             fs::write(
@@ -11760,7 +11951,7 @@ def \"B\" (references = @lib.usda@</P>) {}
     /// once its decode ends.
     #[test]
     fn large_layer_alone() -> Result<()> {
-        on_pool(|| {
+        on_threads(2, || {
             let dir = tempfile::tempdir()?;
             large_layer(&dir.path().join("big.usda"), 9, &[])?;
             fs::write(
@@ -11900,7 +12091,7 @@ def \"B\" (references = @lib.usda@</P>) {}
     /// its decode has ended.
     #[test]
     fn large_sublayer_decodes_once() -> Result<()> {
-        on_pool(|| {
+        on_threads(2, || {
             let dir = tempfile::tempdir()?;
             large_layer(&dir.path().join("big.counted"), 9, &[])?;
             fs::write(
@@ -11922,7 +12113,7 @@ def \"B\" (references = @lib.usda@</P>) {}
     /// once.
     #[test]
     fn large_sublayer_shared() -> Result<()> {
-        on_pool(|| {
+        on_threads(2, || {
             let dir = tempfile::tempdir()?;
             large_layer(&dir.path().join("big.counted"), 9, &[])?;
             fs::write(
@@ -11952,7 +12143,7 @@ def \"B\" (references = @lib.usda@</P>) {}
     /// for another keeps its decode for the round that opens it.
     #[test]
     fn large_layers_chained() -> Result<()> {
-        on_pool(|| {
+        on_threads(2, || {
             let dir = tempfile::tempdir()?;
             large_layer(&dir.path().join("a.counted"), 9, &["c.counted"])?;
             large_layer(&dir.path().join("b.counted"), 9, &["c.counted"])?;
@@ -11997,7 +12188,7 @@ def \"B\" (references = @lib.usda@</P>) {}
             stage.traverse(PrimPredicate::DEFAULT, |_| prims += 1)?;
             Ok(prims)
         };
-        on_pool(|| {
+        on_threads(2, || {
             let counts: Vec<usize> = (0..8).maybe_into_par_iter().map(composed).collect::<Result<_>>()?;
             // Each stage visits the four prims and the child each reference
             // brings.
