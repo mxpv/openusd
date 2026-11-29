@@ -86,6 +86,13 @@ impl<V> PathTable<V> {
         self.nodes.get(path).is_some_and(|n| n.value.is_some())
     }
 
+    /// Whether `path` or one of its descendants holds a value: whether
+    /// `path` has a node, value-bearing or intermediate (C++
+    /// `SdfPathTable::find`, which finds the entries made for ancestors).
+    pub fn contains_subtree(&self, path: &Path) -> bool {
+        self.nodes.contains_key(path)
+    }
+
     /// Borrows the value at `path`, if any.
     pub fn get(&self, path: &Path) -> Option<&V> {
         self.nodes.get(path).and_then(|n| n.value.as_ref())
@@ -387,6 +394,18 @@ mod tests {
         assert_eq!(t.get(&p("/A")), None);
         assert_eq!(t.get(&p("/A/B")), None);
         assert_eq!(t.iter().count(), 1);
+    }
+
+    #[test]
+    fn contains_subtree_ancestors() {
+        let mut t: PathTable<i32> = PathTable::new();
+        t.insert(p("/A/B"), 1);
+        assert!(t.contains_subtree(&p("/A")));
+        assert!(!t.contains_key(&p("/A")));
+        assert!(t.contains_subtree(&p("/A/B")));
+        assert!(!t.contains_subtree(&p("/C")));
+        t.remove(&p("/A/B"));
+        assert!(!t.contains_subtree(&p("/A")));
     }
 
     #[test]
