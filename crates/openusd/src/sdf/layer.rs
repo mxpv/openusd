@@ -49,6 +49,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use crate::sdf::{self, usda};
+use crate::tf::par::*;
 use crate::vt::Value;
 use crate::{ar, tf};
 
@@ -1856,34 +1857,50 @@ fn content_edits(old: &dyn AbstractData, new: &dyn AbstractData) -> Result<Vec<C
             edits.push(ContentEdit::EraseSpec(path.clone()));
         }
     }
-    // Parents first, as the paths sort.
-    for path in new.spec_paths() {
-        let Some(ty) = new.spec_type(&path) else {
+    // Parents first, as the paths sort. Comparing a spec reads its fields,
+    // which decodes the values of a lazily read layer. The specs are
+    // compared on the pool, and their edits are kept in path order.
+    let specs: Vec<_> = new
+        .spec_paths()
+        .maybe_into_par_iter()
+        .map(|path| spec_edits(old, new, path))
+        .collect();
+    for spec in specs {
+        edits.extend(spec?);
+    }
+    Ok(edits)
+}
+
+/// The edits of [`content_edits`] that bring the spec at `path` in `old`
+/// to the one `new` holds there. The spec is created when `old` holds none
+/// of its type there.
+fn spec_edits(old: &dyn AbstractData, new: &dyn AbstractData, path: Path) -> Result<Vec<ContentEdit>, DataError> {
+    let mut edits = Vec::new();
+    let Some(ty) = new.spec_type(&path) else {
+        return Ok(edits);
+    };
+    // A spec erased or missing above is created with no fields.
+    let kept = old.spec_type(&path) == Some(ty);
+    if !kept {
+        edits.push(ContentEdit::CreateSpec(path.clone(), ty));
+    }
+    let fields = new.list_fields(&path).unwrap_or_default();
+    if kept {
+        for field in old.list_fields(&path).unwrap_or_default() {
+            if !fields.contains(&field) {
+                edits.push(ContentEdit::EraseField(path.clone(), field));
+            }
+        }
+    }
+    for field in fields {
+        let Some(value) = new.try_field(&path, &field)? else {
             continue;
         };
-        // A spec erased or missing above is created with no fields.
-        let kept = old.spec_type(&path) == Some(ty);
-        if !kept {
-            edits.push(ContentEdit::CreateSpec(path.clone(), ty));
-        }
-        let fields = new.list_fields(&path).unwrap_or_default();
-        if kept {
-            for field in old.list_fields(&path).unwrap_or_default() {
-                if !fields.contains(&field) {
-                    edits.push(ContentEdit::EraseField(path.clone(), field));
-                }
-            }
-        }
-        for field in fields {
-            let Some(value) = new.try_field(&path, &field)? else {
-                continue;
-            };
-            // A value the old content cannot decode differs, so a reload
-            // repairs it.
-            let same = kept && matches!(old.try_field(&path, &field), Ok(Some(old)) if *old == *value);
-            if !same {
-                edits.push(ContentEdit::SetField(path.clone(), field, value.into_owned()));
-            }
+        // A value the old content cannot decode differs, so a reload
+        // repairs it.
+        let same = kept && matches!(old.try_field(&path, &field), Ok(Some(old)) if *old == *value);
+        if !same {
+            edits.push(ContentEdit::SetField(path.clone(), field, value.into_owned()));
         }
     }
     Ok(edits)
