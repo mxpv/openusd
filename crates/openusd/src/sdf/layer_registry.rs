@@ -1242,9 +1242,6 @@ impl ReadAhead {
                     && !large.as_deref().is_some_and(|large| large.is_deferred(identifier))
                     && seen.insert(identifier.clone())
             });
-            // TODO(rayon): a chunk waits for its slowest decode before the
-            // next opens, and the next wave starts once this one has decoded;
-            // a layer's sublayers could join the work as its decode ends.
             for chunk in wave.chunks(2 * threads) {
                 // What each layer of the chunk decodes to, in the order given.
                 let mut decoded: Vec<Option<(String, AheadLayer)>> = chunk.iter().map(|_| None).collect();
