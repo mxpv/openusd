@@ -1,0 +1,7 @@
+<?xml version="1.0"?>
+<materialx version="1.39">
+  <nodedef name="nd" node="lgt"><input name="gain" type="float" /><output name="out" type="lightshader" /></nodedef>
+  <lgt name="s" type="lightshader" />
+  <surfacematerial name="m" type="material"><input name="lightshader" type="lightshader" nodename="s" /></surfacematerial>
+  <look name="l"><materialassign name="ma" material="m"><variantassign name="v" /></materialassign></look>
+</materialx>

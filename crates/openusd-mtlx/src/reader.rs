@@ -8,10 +8,12 @@
 use std::collections::{BTreeMap, HashMap};
 use std::str::FromStr;
 
-use openusd::{gf, sdf, vt};
+use openusd::{gf, sdf, tf, vt};
 
 use crate::document::{self, Document, Graph, Input, Node, Output, ReadError};
 use crate::nodedefs::{self, Library, Match, NodeDef};
+
+mod looks;
 
 /// Where the layer roots everything (C++ `usdMtlx`'s internal path).
 const ROOT: &str = "/MaterialX";
@@ -29,7 +31,7 @@ const SHADER_TYPES: &[(&str, &str, &str)] = &[
 /// The layer `doc` translates into.
 pub(crate) fn translate(doc: &Document) -> Result<sdf::Data, ReadError> {
     let root = sdf::Path::new(ROOT)?;
-    let local = Library::local(doc.nodedefs.clone());
+    let local = Library::local(doc.node_defs.clone());
     let mut cx = Context {
         doc,
         local: &local,
@@ -46,16 +48,13 @@ pub(crate) fn translate(doc: &Document) -> Result<sdf::Data, ReadError> {
     // node's `NodeGraph` (C++ `ReadNodeGraphsWithDefs`, `_IsLocalCustomNode`),
     // with the `sourceAsset` of the shaders that instantiate it.
     for graph in &doc.graphs {
-        if let Some(nodedef) = &graph.nodedef {
+        if let Some(node_def) = &graph.node_def {
             cx.warn(format!(
-                "{}: the node graph implementing {nodedef} is not translated, so its custom node is not",
+                "{}: the node graph implementing {node_def} is not translated, so its custom node is not",
                 graph.name
             ));
         }
     }
-    // TODO: translate `<look>`s, `<collection>`s and `<variantset>`s: the
-    // material variants, the collections and the `LookVariant` set of C++
-    // `UsdMtlxRead` after its `ReadMaterials`.
     let materials = || doc.nodes.iter().filter(|n| n.type_name == "material");
     for material in materials() {
         cx.material(material)?;
@@ -65,6 +64,7 @@ pub(crate) fn translate(doc: &Document) -> Result<sdf::Data, ReadError> {
     for material in materials() {
         cx.inherit(material)?;
     }
+    cx.looks()?;
     cx.author()
 }
 
@@ -92,19 +92,29 @@ struct Context<'d> {
     warnings: Vec<String>,
 }
 
-/// A prim to author.
+/// A prim to author, or a variant: a path whose leaf is a variant selection
+/// is the variant's spec, with no specifier.
 #[derive(Debug)]
 struct Prim {
     path: sdf::Path,
+    specifier: sdf::Specifier,
     type_name: &'static str,
-    api_schemas: Vec<&'static str>,
-    /// The prim it internally references.
-    reference: Option<sdf::Path>,
+    api_schemas: Vec<String>,
+    /// The prims it internally references.
+    references: sdf::ReferenceListOp,
     /// The prim it specializes.
     specializes: Option<sdf::Path>,
+    /// The variant sets it names.
+    variant_sets: sdf::StringListOp,
+    /// Variant set → the variant it selects.
+    selections: BTreeMap<String, String>,
+    /// The `propertyOrder` it authors.
+    property_order: Vec<String>,
     doc: Option<String>,
     /// Property name → the attribute, authored in name order.
     attrs: BTreeMap<String, Attr>,
+    /// Property name → the relationship, authored in name order.
+    rels: BTreeMap<String, Rel>,
 }
 
 /// An attribute to author.
@@ -113,6 +123,8 @@ struct Attr {
     type_name: &'static str,
     uniform: bool,
     value: Option<vt::Value>,
+    /// Its time samples, as `(frame, value)`.
+    samples: Vec<(f64, vt::Value)>,
     connect: Option<sdf::Path>,
     /// The MaterialX type of a value USD has no type for (`BSDF`).
     render_type: Option<String>,
@@ -121,6 +133,13 @@ struct Attr {
     display_name: Option<String>,
     display_group: Option<String>,
     allowed_tokens: Vec<String>,
+}
+
+/// A relationship to author.
+#[derive(Debug, Default)]
+struct Rel {
+    targets: sdf::PathListOp,
+    doc: Option<String>,
 }
 
 impl<'d> Context<'d> {
@@ -136,12 +155,17 @@ impl<'d> Context<'d> {
             }
             self.prims.push(Prim {
                 path: path.clone(),
+                specifier: sdf::Specifier::Def,
                 type_name: "",
                 api_schemas: Vec::new(),
-                reference: None,
+                references: sdf::ListOp::default(),
                 specializes: None,
+                variant_sets: sdf::ListOp::default(),
+                selections: BTreeMap::new(),
+                property_order: Vec::new(),
                 doc: None,
                 attrs: BTreeMap::new(),
+                rels: BTreeMap::new(),
             });
             self.index.insert(path.clone(), self.prims.len() - 1);
             self.prims.len() - 1
@@ -204,7 +228,7 @@ impl<'d> Context<'d> {
     /// The nodedef `node` instantiates, with a warning where none matches
     /// exactly. `without` is what becomes of a node no nodedef matches at
     /// all, for that warning.
-    fn nodedef(&mut self, node: &Node, without: &str) -> Option<&'d NodeDef> {
+    fn node_def(&mut self, node: &Node, without: &str) -> Option<&'d NodeDef> {
         let (def, exact) = match nodedefs::find(self.local, node) {
             Some(Match::Exact(def)) => (def, true),
             Some(Match::Closest(def)) => (def, false),
@@ -258,16 +282,16 @@ impl<'d> Context<'d> {
         &mut self,
         parent: &sdf::Path,
         graph: Option<&'d Graph>,
-        nodename: &str,
+        node_name: &str,
         output: Option<&str>,
         from: &str,
     ) -> Result<Option<sdf::Path>, ReadError> {
         let upstream = self
             .graphs
             .get(&graph.map(|g| g.name.as_str()))
-            .and_then(|(_, nodes)| nodes.iter().copied().find(|node| node.name == nodename));
+            .and_then(|(_, nodes)| nodes.iter().copied().find(|node| node.name == node_name));
         let Some(upstream) = upstream else {
-            self.warn(format!("{from}: no node {nodename}"));
+            self.warn(format!("{from}: no node {node_name}"));
             return Ok(None);
         };
         let Some(output) = self.output_of(upstream, output) else {
@@ -287,14 +311,14 @@ impl<'d> Context<'d> {
             return Ok(());
         }
         let prim = self.prim(&path, "Material");
-        prim.api_schemas.push("MaterialXConfigAPI");
+        prim.apply("MaterialXConfigAPI".to_owned());
         prim.doc.clone_from(&material.doc);
         self.attr(&path, "config:mtlx:version", "string").value = Some(vt::Value::String(doc.version.clone()));
         for input in &material.inputs {
-            if let Some(nodename) = &input.nodename
-                && !doc.nodes.iter().any(|node| node.name == *nodename)
+            if let Some(node_name) = &input.node_name
+                && !doc.nodes.iter().any(|node| node.name == *node_name)
             {
-                self.warn(format!("{}.{}: no node {nodename}", material.name, input.name));
+                self.warn(format!("{}.{}: no node {node_name}", material.name, input.name));
             }
         }
         for &(shader_type, ..) in SHADER_TYPES {
@@ -302,14 +326,14 @@ impl<'d> Context<'d> {
             for input in &material.inputs {
                 // TODO: read a shader node that sits inside a node graph
                 // (MaterialX `getShaderNodes` follows the graph's output).
-                if input.nodegraph.is_some() && input.type_name == shader_type {
+                if input.node_graph.is_some() && input.type_name == shader_type {
                     self.warn(format!(
                         "{}.{}: a shader inside a node graph is not translated",
                         material.name, input.name
                     ));
                 }
                 let Some(node) = input
-                    .nodename
+                    .node_name
                     .as_deref()
                     .and_then(|n| doc.nodes.iter().find(|x| x.name == n))
                     .filter(|n| n.type_name == shader_type)
@@ -331,24 +355,27 @@ impl<'d> Context<'d> {
         let Some(base) = &material.inherit else {
             return Ok(());
         };
-        let path = self.materials.append_child(make_name(&material.name))?;
-        // A material left out for its USD name has no prim of its own.
-        if self.named.get(&path) != Some(&material.name.as_str()) {
+        let Some(path) = self.material_path(&material.name)? else {
             return Ok(());
-        }
-        let base_path = self.materials.append_child(make_name(base))?;
-        if self.named.get(&base_path) == Some(&base.as_str()) {
-            self.prim(&path, "").specializes = Some(base_path);
-        } else {
-            self.warn(format!("{}: no material {base} to inherit from", material.name));
+        };
+        match self.material_path(base)? {
+            Some(base_path) => self.prim(&path, "").specializes = Some(base_path),
+            None => self.warn(format!("{}: no material {base} to inherit from", material.name)),
         }
         Ok(())
+    }
+
+    /// The prim of the material called `name`, `None` where it has none: a
+    /// material left out for its USD name has no prim of its own.
+    fn material_path(&self, name: &str) -> Result<Option<sdf::Path>, ReadError> {
+        let path = self.materials.append_child(make_name(name))?;
+        Ok((self.named.get(&path).copied() == Some(name)).then_some(path))
     }
 
     /// A shader node of the material at `mat` (C++ `_Context::AddShaderNode`).
     fn shader_node(&mut self, mat: &sdf::Path, node: &'d Node) -> Result<(), ReadError> {
         let doc = self.doc;
-        let Some(def) = self.nodedef(node, "not translated") else {
+        let Some(def) = self.node_def(node, "not translated") else {
             return Ok(());
         };
         let name = make_name(&node.name);
@@ -370,7 +397,7 @@ impl<'d> Context<'d> {
         if !self.claim(&shader, &node.name) {
             return Ok(());
         }
-        self.prim(&shader, "Shader").reference = Some(implementation);
+        self.prim(&shader, "Shader").reference(implementation);
         // Every nodedef input is an interface input of the material, which
         // the shader's input reads.
         for (input, ty) in &def.inputs {
@@ -380,7 +407,7 @@ impl<'d> Context<'d> {
         }
         for input in &node.inputs {
             self.input(mat, Some(node), input, Some(def), None);
-            let source = match (&input.nodegraph, &input.output, &input.nodename) {
+            let source = match (&input.node_graph, &input.output, &input.node_name) {
                 (Some(graph), Some(_), _) => {
                     if let Some(graph) = doc.graph(graph) {
                         self.bind(mat, Some(graph), input)?
@@ -441,12 +468,12 @@ impl<'d> Context<'d> {
         if !self.claim(&referencing, graph.map_or("the document's node graph", |g| &g.name)) {
             return Ok(None);
         }
-        self.prim(&referencing, "").reference.get_or_insert(graph_path);
+        self.prim(&referencing, "").reference(graph_path);
         let outputs = outputs_of(doc, graph);
         if let Some(output) = input.output.as_deref().filter(|o| outputs.iter().any(|x| x.name == *o)) {
             return Ok(Some(referencing.append_property(output_name(output))?));
         }
-        let Some(nodename) = input.nodename.as_deref() else {
+        let Some(node_name) = input.node_name.as_deref() else {
             self.warn(format!(
                 "{}: no output {} to read",
                 input.name,
@@ -454,7 +481,7 @@ impl<'d> Context<'d> {
             ));
             return Ok(None);
         };
-        self.source(&referencing, graph, nodename, input.output.as_deref(), &input.name)
+        self.source(&referencing, graph, node_name, input.output.as_deref(), &input.name)
     }
 
     /// The prim path of `graph` (the document's own nodes for `None`), built
@@ -498,7 +525,7 @@ impl<'d> Context<'d> {
             self.graph_node(&path, node, graph)?;
         }
         for output in outputs_of(doc, graph) {
-            let source = match output.nodename.as_deref() {
+            let source = match output.node_name.as_deref() {
                 Some(upstream) => self.source(&path, graph, upstream, output.output.as_deref(), &output.name)?,
                 None => None,
             };
@@ -513,7 +540,7 @@ impl<'d> Context<'d> {
     /// is at `parent` (C++ `_NodeGraphBuilder::_AddNode`).
     fn graph_node(&mut self, parent: &sdf::Path, node: &'d Node, graph: Option<&'d Graph>) -> Result<(), ReadError> {
         let path = parent.append_child(make_name(&node.name))?;
-        let def = self.nodedef(node, "written with no info:id");
+        let def = self.node_def(node, "written with no info:id");
         self.prim(&path, "Shader").doc.clone_from(&node.doc);
         if let Some(def) = def {
             self.token(&path, "info:id")
@@ -523,19 +550,19 @@ impl<'d> Context<'d> {
             self.input(&path, Some(node), input, def, graph);
             self.ui(&path, input);
             let from = format!("{}.{}", node.name, input.name);
-            if let Some(read) = &input.nodegraph {
+            if let Some(read) = &input.node_graph {
                 self.warn(format!(
                     "{from}: a node graph ({read}) read inside a node graph is not translated"
                 ));
             }
-            let source = if let Some(interface) = &input.interfacename {
+            let source = if let Some(interface) = &input.interface_name {
                 if graph.is_some_and(|g| g.inputs.iter().any(|i| i.name == *interface)) {
                     Some(parent.append_property(input_name(interface))?)
                 } else {
                     self.warn(format!("{from}: no interface input {interface}"));
                     None
                 }
-            } else if let Some(upstream) = &input.nodename {
+            } else if let Some(upstream) = &input.node_name {
                 self.source(parent, graph, upstream, input.output.as_deref(), &from)?
             } else {
                 None
@@ -577,27 +604,28 @@ impl<'d> Context<'d> {
         def: Option<&NodeDef>,
         graph: Option<&Graph>,
     ) {
-        // TODO: author a `valuecurve` over its `valuerange` as time samples
-        // (C++ `_CopyValue`).
-        let dropped = [
-            ("channels", &input.channels),
-            ("member", &input.member),
-            ("valuecurve", &input.valuecurve),
-        ];
+        let dropped = [("channels", &input.channels), ("member", &input.member)];
         for (what, dropped) in dropped {
             if let Some(dropped) = dropped {
                 self.warn(format!("{}: its {what} {dropped} is not translated", input.name));
             }
         }
+        let outer = node
+            .and_then(|n| n.file_prefix.as_deref())
+            .or_else(|| graph.and_then(|g| g.file_prefix.as_deref()));
         let value = input
             .value
             .as_deref()
-            .and_then(|text| self.value_text(text, input, node, graph));
-        let color_space = self.colorspace(node, input, def, graph);
+            .and_then(|text| self.value_text(text, input, outer));
+        let samples = self.samples(input);
+        let outer_space = node
+            .and_then(|n| n.color_space.as_deref())
+            .or_else(|| graph.and_then(|g| g.color_space.as_deref()));
+        let color_space = self.color_space(input, outer_space, def);
         let attr = self.attr(path, &input_name(&input.name), &input.type_name);
         let declared = attr.type_name;
         if declared != usd_type(&input.type_name).0 {
-            if value.is_some() {
+            if value.is_some() || !samples.is_empty() {
                 self.warn(format!(
                     "{}: its {} value is left out of an input declared {declared}",
                     input.name, input.type_name
@@ -607,6 +635,9 @@ impl<'d> Context<'d> {
         }
         if value.is_some() {
             attr.value = value;
+        }
+        if !samples.is_empty() {
+            attr.samples = samples;
         }
         if color_space.is_some() {
             attr.color_space = color_space;
@@ -624,32 +655,27 @@ impl<'d> Context<'d> {
     fn ui(&mut self, path: &sdf::Path, input: &Input) {
         let attr = self.attr(path, &input_name(&input.name), &input.type_name);
         if attr.doc.is_none() {
-            attr.doc.clone_from(&input.helptext);
+            attr.doc.clone_from(&input.help_text);
         }
         attr.allowed_tokens.clone_from(&input.enums);
-        attr.display_group = input.uifolder.as_deref().map(|folder| folder.replace('/', ":"));
-        attr.display_name.clone_from(&input.uiname);
+        attr.display_group = input.ui_folder.as_deref().map(|folder| folder.replace('/', ":"));
+        attr.display_name.clone_from(&input.ui_name);
     }
 
     /// The value `text` that `input` authors, a `filename` with its
-    /// effective `fileprefix` folded in (MaterialX `flattenFilenames`).
-    fn value_text(
-        &mut self,
-        text: &str,
-        input: &Input,
-        node: Option<&Node>,
-        graph: Option<&Graph>,
-    ) -> Option<vt::Value> {
+    /// effective `fileprefix` folded in (MaterialX `flattenFilenames`): its
+    /// own, or `outer`, that of the nearest element around it that sets one,
+    /// or the document's.
+    fn value_text(&mut self, text: &str, input: &Input, outer: Option<&str>) -> Option<vt::Value> {
         let doc = self.doc;
         let mtype = input.type_name.as_str();
         let prefixed;
         let text = if mtype == "filename" {
             let prefix = input
-                .fileprefix
+                .file_prefix
                 .as_deref()
-                .or_else(|| node.and_then(|n| n.fileprefix.as_deref()))
-                .or_else(|| graph.and_then(|g| g.fileprefix.as_deref()))
-                .or(doc.fileprefix.as_deref())
+                .or(outer)
+                .or(doc.file_prefix.as_deref())
                 .unwrap_or_default();
             prefixed = document::with_prefix(prefix, text);
             prefixed.as_str()
@@ -663,29 +689,60 @@ impl<'d> Context<'d> {
         value
     }
 
-    /// The colour space to write on `input` of `node`: its effective one,
-    /// where that differs from the document's (C++ `_SetColorSpace`), on the
-    /// inputs that carry one: colours, and the file of an image with a
-    /// colour output (C++ `_TypeSupportsColorSpace`).
-    fn colorspace(
-        &self,
-        node: Option<&Node>,
-        input: &Input,
-        def: Option<&NodeDef>,
-        graph: Option<&Graph>,
-    ) -> Option<String> {
+    /// The time samples `input` authors: one value of its `valuecurve` for
+    /// each frame of its `valuerange`, the first and last frame (C++
+    /// `_CopyValue`). The curve's values are set apart by commas. As in C++,
+    /// a value of a type that holds several numbers, a vector or an array,
+    /// does not read. A curve that does not read, or does not fit its range,
+    /// is reported and left out.
+    fn samples(&mut self, input: &Input) -> Vec<(f64, vt::Value)> {
+        let (Some(curve), Some(range)) = (&input.value_curve, &input.value_range) else {
+            return Vec::new();
+        };
+        let mtype = input.type_name.as_str();
+        let values: Option<Vec<vt::Value>> = match mtype.ends_with("array") {
+            true => None,
+            false => curve.split(',').map(|value| parse_value(value.trim(), mtype)).collect(),
+        };
+        let Some(values) = values.filter(|values| !values.is_empty()) else {
+            self.warn(format!("{}: its valuecurve {curve} does not read", input.name));
+            return Vec::new();
+        };
+        let frames: Option<Vec<i32>> = range.split(',').map(|frame| leading_int(frame.trim())).collect();
+        let warning = match frames.as_deref() {
+            Some(&[first, last]) if last < first => format!("its valuerange {range} ends before it starts"),
+            Some(&[first, last])
+                if usize::try_from(i64::from(last) - i64::from(first) + 1).ok() != Some(values.len()) =>
+            {
+                format!("its valuerange {range} does not fit its {} values", values.len())
+            }
+            Some(&[first, _]) => {
+                return (first..).map(f64::from).zip(values).collect();
+            }
+            _ => format!("its valuerange {range} is not two frames"),
+        };
+        self.warn(format!("{}: {warning}; its valuecurve is left out", input.name));
+        Vec::new()
+    }
+
+    /// The colour space to write on `input`: its effective one, where that
+    /// differs from the document's (C++ `_SetColorSpace`). The effective one
+    /// is its own, or `outer`, that of the nearest element around it that
+    /// sets one, or the document's. Only the inputs that carry one have it:
+    /// colours, and the file of an image whose nodedef `def` has a colour
+    /// output (C++ `_TypeSupportsColorSpace`).
+    fn color_space(&self, input: &Input, outer: Option<&str>, def: Option<&NodeDef>) -> Option<String> {
         let colour = |t: &str| t == "color3" || t == "color4";
         let carries = colour(&input.type_name)
             || (input.type_name == "filename" && def.is_some_and(|d| d.outputs.iter().any(|(_, t)| colour(t))));
         if !carries {
             return None;
         }
-        let document = self.doc.colorspace.as_deref();
+        let document = self.doc.color_space.as_deref();
         input
-            .colorspace
+            .color_space
             .as_deref()
-            .or_else(|| node.and_then(|n| n.colorspace.as_deref()))
-            .or_else(|| graph.and_then(|g| g.colorspace.as_deref()))
+            .or(outer)
             .or(document)
             .filter(|space| !space.is_empty() && Some(*space) != document)
             .map(str::to_owned)
@@ -705,7 +762,7 @@ impl<'d> Context<'d> {
                 vt::Value::token(cms),
             );
         }
-        if let Some(config) = filled(&doc.cmsconfig) {
+        if let Some(config) = filled(&doc.cms_config) {
             sdf::AbstractData::set_field(
                 &mut data,
                 &root,
@@ -714,7 +771,7 @@ impl<'d> Context<'d> {
             );
         }
         let mut entries = Vec::new();
-        if let Some(space) = filled(&doc.colorspace) {
+        if let Some(space) = filled(&doc.color_space) {
             entries.push(("colorSpace".to_owned(), vt::Value::String(space.to_owned())));
         }
         if !self.warnings.is_empty() {
@@ -731,22 +788,41 @@ impl<'d> Context<'d> {
             );
         }
         for prim in &self.prims {
-            let mut spec = sdf::PrimSpec::new(&mut data, &prim.path, sdf::Specifier::Def, prim.type_name)?;
+            let mut spec = match prim.path.is_variant_selection() {
+                true => sdf::PrimSpec::over(&mut data, &prim.path)?,
+                false => sdf::PrimSpec::new(&mut data, &prim.path, prim.specifier, prim.type_name)?,
+            };
             for schema in &prim.api_schemas {
-                spec.add_applied_schema(*schema)?;
+                spec.add_applied_schema(schema.as_str())?;
             }
             if let Some(doc) = &prim.doc {
                 spec.set(sdf::FieldKey::Documentation.as_str(), vt::Value::String(doc.clone()));
             }
-            if let Some(target) = &prim.reference {
-                let reference = sdf::Reference {
-                    prim_path: target.clone(),
-                    ..sdf::Reference::default()
-                };
-                spec.edit_list::<sdf::Reference, _>(sdf::FieldKey::References, |op| op.prepend(reference))?;
+            if !prim.references.is_empty() {
+                spec.edit_list(sdf::FieldKey::References, |op| op.clone_from(&prim.references))?;
             }
             if let Some(base) = &prim.specializes {
                 spec.edit_specializes().prepend(base)?;
+            }
+            if !prim.variant_sets.is_empty() {
+                spec.edit_list(sdf::FieldKey::VariantSetNames, |op| op.clone_from(&prim.variant_sets))?;
+            }
+            for (set, variant) in &prim.selections {
+                spec.set_variant_selection(set, variant)?;
+            }
+            if !prim.property_order.is_empty() {
+                let order = prim.property_order.iter().map(tf::Token::from).collect();
+                spec.set(sdf::FieldKey::PropertyOrder.as_str(), vt::Value::TokenVec(order));
+            }
+            for (name, rel) in &prim.rels {
+                let path = prim.path.append_property(name)?;
+                let mut spec = sdf::RelationshipSpec::new(&mut data, &path, sdf::Variability::Uniform, false)?;
+                if let Some(doc) = &rel.doc {
+                    spec.set(sdf::FieldKey::Documentation.as_str(), vt::Value::String(doc.clone()));
+                }
+                if !rel.targets.is_empty() {
+                    spec.edit_list(sdf::FieldKey::TargetPaths, |op| op.clone_from(&rel.targets))?;
+                }
             }
             for (name, attr) in &prim.attrs {
                 let variability = match attr.uniform {
@@ -757,6 +833,9 @@ impl<'d> Context<'d> {
                 let mut spec = sdf::AttributeSpec::new(&mut data, &path, attr.type_name, variability, false)?;
                 if let Some(value) = &attr.value {
                     spec.set_default(value.clone())?;
+                }
+                for (frame, value) in &attr.samples {
+                    spec.set_time_sample(*frame, value.clone())?;
                 }
                 if let Some(space) = &attr.color_space {
                     spec.set_color_space(space.as_str());
@@ -783,6 +862,27 @@ impl<'d> Context<'d> {
             }
         }
         Ok(data)
+    }
+}
+
+impl Prim {
+    /// Adds an internal reference to `target`, last among those prepended
+    /// (C++ `UsdReferences::AddInternalReference`), moving it there where
+    /// the prim references it already.
+    fn reference(&mut self, target: sdf::Path) {
+        let reference = sdf::Reference {
+            prim_path: target,
+            ..sdf::Reference::default()
+        };
+        self.references.append_to(sdf::ListOpType::Prepended, reference);
+    }
+
+    /// Applies the API schema `schema` where the prim has not yet (C++
+    /// `UsdPrim::ApplyAPI`).
+    fn apply(&mut self, schema: String) {
+        if !self.api_schemas.contains(&schema) {
+            self.api_schemas.push(schema);
+        }
     }
 }
 
@@ -888,6 +988,13 @@ fn leading_int(text: &str) -> Option<i32> {
     text[..text.len() - digits.len() + end].parse().ok()
 }
 
+/// The comma-separated names of a MaterialX string array, each trimmed
+/// (C++ `UsdMtlxSplitStringArray`): an empty one between two commas is left
+/// out, one of spaces alone is kept empty.
+fn split(text: &str) -> impl Iterator<Item = &str> + Clone {
+    text.split(',').filter(|name| !name.is_empty()).map(str::trim)
+}
+
 /// `text` as a value of the MaterialX type `mtype`, or `None` when it is not
 /// one (MaterialX `fromValueString`): the components of a vector or matrix
 /// are set apart by commas or spaces, the elements of an array by commas.
@@ -901,7 +1008,7 @@ fn parse_value(text: &str, mtype: &str) -> Option<vt::Value> {
             .collect::<Option<_>>()?;
         v.try_into().ok()
     }
-    let elements = || text.split(',').filter(|s| !s.is_empty()).map(str::trim);
+    let elements = || split(text);
     let floats = || -> Option<Vec<f32>> { elements().map(leading).collect() };
     /// `floats` as elements of `N` components each, none left over.
     fn chunks<const N: usize, T: From<[f32; N]>>(floats: Vec<f32>) -> Option<Vec<T>> {
@@ -1103,6 +1210,107 @@ mod tests {
             text.contains("ns__c: not translated, its USD name is that of ns:c"),
             "{text}"
         );
+    }
+
+    /// Looks and collections whose names make one USD name, an include of no
+    /// collection, and collections of a document with no look are reported.
+    #[test]
+    fn looks_reported() {
+        let text = translated(&light(
+            "",
+            r#"<collection name="c.x" includegeom="/a" includecollection="missing" />
+               <collection name="c_x" includegeom="/b" />
+               <look name="l.a"><materialassign name="ma" material="m" collection="c.x" /></look>
+               <look name="l_a"><materialassign name="mb" material="m" /></look>"#,
+        ));
+        assert!(
+            text.contains("prepend rel collection:c_x:includes = </MaterialX/Collections/a>"),
+            "{text}"
+        );
+        assert!(!text.contains("/MaterialX/Collections/b"), "{text}");
+        assert!(!text.contains("def \"mb\""), "{text}");
+        for warning in [
+            "c.x: no collection missing to include",
+            "c_x: not translated, its USD name is that of c.x",
+            "l_a: not translated, its USD name is that of l.a",
+        ] {
+            assert!(text.contains(warning), "no {warning} in:\n{text}");
+        }
+        let text = translated(&light("", r#"<collection name="c" includegeom="/a" />"#));
+        assert!(
+            text.contains("<collection> elements are not translated in a document with no <look>"),
+            "{text}"
+        );
+    }
+
+    /// A light shader node of a material, with `inputs`, as a document with
+    /// `rest` after it.
+    fn light(inputs: &str, rest: &str) -> String {
+        format!(
+            r#"<materialx version="1.39">
+                 <nodedef name="nd" node="lgt"><input name="gain" type="float" /><output name="out" type="lightshader" /></nodedef>
+                 <lgt name="s" type="lightshader">{inputs}</lgt>
+                 <surfacematerial name="m" type="material"><input name="lightshader" type="lightshader" nodename="s" /></surfacematerial>
+                 {rest}
+               </materialx>"#
+        )
+    }
+
+    /// A curve that does not fit its range, or holds no number, is
+    /// reported and left out.
+    #[test]
+    fn curves_checked() {
+        for (attrs, warning) in [
+            (
+                r#"valuerange="1,3" valuecurve="1,2""#,
+                "gain: its valuerange 1,3 does not fit its 2 values; its valuecurve is left out",
+            ),
+            (
+                r#"valuerange="3,1" valuecurve="1,2,3""#,
+                "gain: its valuerange 3,1 ends before it starts; its valuecurve is left out",
+            ),
+            (
+                r#"valuerange="1" valuecurve="1""#,
+                "gain: its valuerange 1 is not two frames; its valuecurve is left out",
+            ),
+            (
+                r#"valuerange="1,2" valuecurve="a,b""#,
+                "gain: its valuecurve a,b does not read",
+            ),
+        ] {
+            let text = translated(&light(&format!(r#"<input name="gain" type="float" {attrs} />"#), ""));
+            assert!(!text.contains("timeSamples"), "{text}");
+            assert!(text.contains(warning), "no {warning} in:\n{text}");
+        }
+    }
+
+    /// A look that inherits from itself fails the read.
+    #[test]
+    fn look_cycle_fails() {
+        let text = light("", r#"<look name="a" inherit="b" /><look name="b" inherit="a" />"#);
+        let doc = document::parse(&text, "t", &mut |_| Ok(document::Included::Unfound)).expect("parses");
+        assert!(matches!(translate(&doc), Err(ReadError::LookCycle { .. })));
+    }
+
+    /// A variant set is listed on a material once, last for the variant
+    /// added last, and a selection names a variant of any set with one of
+    /// its name.
+    #[test]
+    fn variant_sets_reordered() {
+        let text = translated(&light(
+            "",
+            r#"<variantset name="a"><variant name="x"><input name="gain" type="float" value="1" /></variant></variantset>
+               <variantset name="b"><variant name="x"><input name="gain" type="float" value="2" /></variant>
+                                     <variant name="y"><input name="gain" type="float" value="3" /></variant></variantset>
+               <look name="l">
+                 <materialassign name="m1" material="m"><variantassign name="v" variantset="b" variant="y" /></materialassign>
+                 <materialassign name="m2" material="m"><variantassign name="v" variantset="a" variant="x" /></materialassign>
+               </look>"#,
+        ));
+        assert!(text.contains(r#"prepend variantSets = ["a", "b"]"#), "{text}");
+        for value in ["= 1", "= 2", "= 3"] {
+            assert!(text.contains(&format!("float inputs:gain {value}")), "{text}");
+        }
     }
 
     /// A document with no material is a layer with no prim.

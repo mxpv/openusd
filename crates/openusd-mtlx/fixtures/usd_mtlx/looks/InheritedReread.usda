@@ -1,0 +1,95 @@
+#usda 1.0
+
+def "MaterialX"
+{
+    def "Materials"
+    {
+        def Material "m" (
+            prepend apiSchemas = ["MaterialXConfigAPI"]
+        )
+        {
+            string config:mtlx:version = "1.39"
+            float inputs:gain
+            token outputs:light.connect = </MaterialX/Materials/m/s.outputs:light>
+
+            def Shader "s" (
+                prepend references = </MaterialX/Shaders/s>
+            )
+            {
+                float inputs:gain.connect = </MaterialX/Materials/m.inputs:gain>
+            }
+        }
+    }
+
+    def "Shaders"
+    {
+        def Shader "s"
+        {
+            uniform token info:id = "nd"
+            token outputs:light
+        }
+    }
+
+    def "Looks"
+    {
+        def "lookA" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            reorder properties = ["material:binding", "material:binding"]
+            rel material:binding = </MaterialX/Looks/lookA/Materials/ma_1>
+
+            def "Materials"
+            {
+                def "ma" (
+                    prepend references = </MaterialX/Materials/m>
+                )
+                {
+                }
+
+                def "ma_1" (
+                    prepend references = </MaterialX/Materials/m>
+                )
+                {
+                }
+            }
+        }
+
+        def "lookC" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+            prepend references = </MaterialX/Looks/lookA>
+        )
+        {
+            reorder properties = ["material:binding", "material:binding", "material:binding"]
+            rel material:binding = </MaterialX/Looks/lookC/Materials/ma_2>
+
+            over "Materials"
+            {
+                def "ma_2" (
+                    prepend references = </MaterialX/Materials/m>
+                )
+                {
+                }
+            }
+        }
+    }
+}
+
+def "ModelRoot" (
+    prepend variantSets = "LookVariant"
+)
+{
+    variantSet "LookVariant" = {
+        "lookA" (
+            prepend references = </MaterialX/Looks/lookA>
+        ) {
+
+        }
+        "lookC" (
+            prepend references = </MaterialX/Looks/lookC>
+        ) {
+
+        }
+    }
+}
+

@@ -2,7 +2,7 @@
 //! and outputs, with the attributes `usdMtlx` carries into USD.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::str::Utf8Error;
 
@@ -16,13 +16,15 @@ pub(crate) struct Document {
     /// The `version` the document declares.
     pub version: String,
     /// The document's `colorspace`.
-    pub colorspace: Option<String>,
+    pub color_space: Option<String>,
     /// The document's `fileprefix`.
-    pub fileprefix: Option<String>,
+    pub file_prefix: Option<String>,
     /// The document's `cms`, its colour management system.
     pub cms: Option<String>,
     /// The document's `cmsconfig`, the configuration of its `cms`.
-    pub cmsconfig: Option<String>,
+    pub cms_config: Option<String>,
+    /// The document's `geomprefix`.
+    pub geom_prefix: Option<String>,
     /// The nodes at the document's own level, in document order.
     pub nodes: Vec<Node>,
     /// The `<nodegraph>`s.
@@ -30,9 +32,15 @@ pub(crate) struct Document {
     /// The `<output>`s at the document's own level.
     pub outputs: Vec<Output>,
     /// The `<nodedef>`s the document declares.
-    pub nodedefs: Vec<NodeDef>,
+    pub node_defs: Vec<NodeDef>,
+    /// The `<variantset>`s.
+    pub variant_sets: Vec<VariantSet>,
+    /// The `<collection>`s.
+    pub collections: Vec<Collection>,
+    /// The `<look>`s.
+    pub looks: Vec<Look>,
     /// What the read left out: one entry per kind of element the translation
-    /// has no counterpart for (`<look>`, …), and one per element skipped, for
+    /// has no counterpart for (`<propertyset>`, …), and one per element skipped, for
     /// the layer's warnings.
     pub skipped: Vec<String>,
 }
@@ -42,9 +50,9 @@ pub(crate) struct Document {
 pub(crate) struct Graph {
     pub name: String,
     /// The nodedef the graph implements, for a custom node's graph.
-    pub nodedef: Option<String>,
-    pub colorspace: Option<String>,
-    pub fileprefix: Option<String>,
+    pub node_def: Option<String>,
+    pub color_space: Option<String>,
+    pub file_prefix: Option<String>,
     pub doc: Option<String>,
     /// The graph's interface inputs.
     pub inputs: Vec<Input>,
@@ -61,11 +69,11 @@ pub(crate) struct Node {
     pub type_name: String,
     pub version: Option<String>,
     /// The `nodedef` it names, when it names one.
-    pub nodedef: Option<String>,
+    pub node_def: Option<String>,
     /// The node it inherits from, for a material node.
     pub inherit: Option<String>,
-    pub colorspace: Option<String>,
-    pub fileprefix: Option<String>,
+    pub color_space: Option<String>,
+    pub file_prefix: Option<String>,
     pub doc: Option<String>,
     pub inputs: Vec<Input>,
     /// Its `<token>`s, as `(name, value)`.
@@ -79,28 +87,30 @@ pub(crate) struct Input {
     pub type_name: String,
     /// The value it authors, when it holds one.
     pub value: Option<String>,
-    /// The values it takes over a range of frames.
-    pub valuecurve: Option<String>,
+    /// The values it takes over the frames of its `valuerange`.
+    pub value_curve: Option<String>,
+    /// The first and last frame of its `valuecurve`.
+    pub value_range: Option<String>,
     /// The node it reads, at its own level.
-    pub nodename: Option<String>,
+    pub node_name: Option<String>,
     /// The node graph it reads an output of.
-    pub nodegraph: Option<String>,
+    pub node_graph: Option<String>,
     /// The output it reads, of `nodename`'s node or `nodegraph`'s graph.
     pub output: Option<String>,
     /// The enclosing graph's interface input it reads.
-    pub interfacename: Option<String>,
+    pub interface_name: Option<String>,
     /// The channels it reads of its source, a swizzle.
     pub channels: Option<String>,
     /// The member it reads of its source.
     pub member: Option<String>,
-    pub colorspace: Option<String>,
-    pub fileprefix: Option<String>,
+    pub color_space: Option<String>,
+    pub file_prefix: Option<String>,
     pub doc: Option<String>,
-    pub helptext: Option<String>,
+    pub help_text: Option<String>,
     /// The values its `enum` lists.
     pub enums: Vec<String>,
-    pub uifolder: Option<String>,
-    pub uiname: Option<String>,
+    pub ui_folder: Option<String>,
+    pub ui_name: Option<String>,
 }
 
 /// An `<output>` of a node graph or of the document.
@@ -108,10 +118,73 @@ pub(crate) struct Input {
 pub(crate) struct Output {
     pub name: String,
     pub type_name: String,
-    pub nodename: Option<String>,
+    pub node_name: Option<String>,
     /// The output of `nodename`'s node it forwards.
     pub output: Option<String>,
     pub doc: Option<String>,
+}
+
+/// A `<variantset>`: the variants a material assign selects among, each a
+/// set of values for a material's inputs.
+#[derive(Debug, Default)]
+pub(crate) struct VariantSet {
+    pub name: String,
+    pub color_space: Option<String>,
+    pub file_prefix: Option<String>,
+    pub variants: Vec<Variant>,
+}
+
+/// A `<variant>` of a variant set.
+#[derive(Debug, Default)]
+pub(crate) struct Variant {
+    pub name: String,
+    pub color_space: Option<String>,
+    pub file_prefix: Option<String>,
+    /// The values it gives, its `<input>`s and `<token>`s.
+    pub inputs: Vec<Input>,
+}
+
+/// A `<collection>`: geometry named by path, and the collections it
+/// includes.
+#[derive(Debug, Default)]
+pub(crate) struct Collection {
+    pub name: String,
+    pub include_geom: Option<String>,
+    pub exclude_geom: Option<String>,
+    /// The collections it includes, by name.
+    pub include_collection: Option<String>,
+    pub geom_prefix: Option<String>,
+    pub doc: Option<String>,
+}
+
+/// A `<look>`: materials assigned to geometry.
+#[derive(Debug, Default)]
+pub(crate) struct Look {
+    pub name: String,
+    /// The look it inherits from.
+    pub inherit: Option<String>,
+    pub doc: Option<String>,
+    pub geom_prefix: Option<String>,
+    /// Its `<materialassign>`s.
+    pub assigns: Vec<MaterialAssign>,
+}
+
+/// A `<materialassign>` of a look.
+#[derive(Debug, Default)]
+pub(crate) struct MaterialAssign {
+    pub name: String,
+    /// The material node it assigns.
+    pub material: Option<String>,
+    /// The collection it assigns the material to.
+    pub collection: Option<String>,
+    /// The geometry it assigns the material to, where it names no
+    /// collection.
+    pub geom: Option<String>,
+    pub geom_prefix: Option<String>,
+    pub doc: Option<String>,
+    /// Its `<variantassign>`s: variant set → the variant it selects, the
+    /// last one naming the set (C++ `VariantAssignments::_Get`).
+    pub variants: BTreeMap<String, String>,
 }
 
 impl Document {
@@ -125,25 +198,32 @@ impl Document {
     /// document about to be imported by one that sits elsewhere: the layer
     /// anchors every asset path at the document that was opened.
     pub(crate) fn anchor_filenames(&mut self, anchor: &dyn Fn(&str) -> String) {
-        let document = self.fileprefix.as_deref();
+        let document = self.file_prefix.as_deref();
         for node in &mut self.nodes {
-            let outer = node.fileprefix.as_deref().or(document);
+            let outer = node.file_prefix.as_deref().or(document);
             node.inputs.iter_mut().for_each(|input| input.anchor(outer, anchor));
         }
         for graph in &mut self.graphs {
-            let outer = graph.fileprefix.as_deref().or(document);
+            let outer = graph.file_prefix.as_deref().or(document);
             graph.inputs.iter_mut().for_each(|input| input.anchor(outer, anchor));
             for node in &mut graph.nodes {
-                let outer = node.fileprefix.as_deref().or(outer);
+                let outer = node.file_prefix.as_deref().or(outer);
                 node.inputs.iter_mut().for_each(|input| input.anchor(outer, anchor));
+            }
+        }
+        for set in &mut self.variant_sets {
+            let outer = set.file_prefix.as_deref().or(document);
+            for variant in &mut set.variants {
+                let outer = variant.file_prefix.as_deref().or(outer);
+                variant.inputs.iter_mut().for_each(|input| input.anchor(outer, anchor));
             }
         }
     }
 
     /// Takes the elements of `library`, a document this one includes
     /// (MaterialX `Document::importLibrary`): each one whose name is not in
-    /// `taken`, which then holds it. A node or node graph that sets no
-    /// `fileprefix` or `colorspace` of its own keeps the library's.
+    /// `taken`, which then holds it. An element that sets no `fileprefix`,
+    /// `colorspace` or `geomprefix` of its own keeps the library's.
     // TODO: qualify each imported name with the library's `namespace`
     // (MaterialX `getQualifiedName`), and look a node's nodedef up by its
     // qualified category first; a namespace is not read.
@@ -151,22 +231,41 @@ impl Document {
         let mut free = |name: &str| taken.insert(name.to_owned());
         for mut node in library.nodes {
             if free(&node.name) {
-                node.fileprefix = node.fileprefix.or_else(|| library.fileprefix.clone());
-                node.colorspace = node.colorspace.or_else(|| library.colorspace.clone());
+                node.file_prefix = node.file_prefix.or_else(|| library.file_prefix.clone());
+                node.color_space = node.color_space.or_else(|| library.color_space.clone());
                 self.nodes.push(node);
             }
         }
         for mut graph in library.graphs {
             if free(&graph.name) {
-                graph.fileprefix = graph.fileprefix.or_else(|| library.fileprefix.clone());
-                graph.colorspace = graph.colorspace.or_else(|| library.colorspace.clone());
+                graph.file_prefix = graph.file_prefix.or_else(|| library.file_prefix.clone());
+                graph.color_space = graph.color_space.or_else(|| library.color_space.clone());
                 self.graphs.push(graph);
             }
         }
         self.outputs
             .extend(library.outputs.into_iter().filter(|o| free(&o.name)));
-        self.nodedefs
-            .extend(library.nodedefs.into_iter().filter(|d| free(&d.name)));
+        self.node_defs
+            .extend(library.node_defs.into_iter().filter(|d| free(&d.name)));
+        for mut set in library.variant_sets {
+            if free(&set.name) {
+                set.file_prefix = set.file_prefix.or_else(|| library.file_prefix.clone());
+                set.color_space = set.color_space.or_else(|| library.color_space.clone());
+                self.variant_sets.push(set);
+            }
+        }
+        for mut collection in library.collections {
+            if free(&collection.name) {
+                collection.geom_prefix = collection.geom_prefix.or_else(|| library.geom_prefix.clone());
+                self.collections.push(collection);
+            }
+        }
+        for mut look in library.looks {
+            if free(&look.name) {
+                look.geom_prefix = look.geom_prefix.or_else(|| library.geom_prefix.clone());
+                self.looks.push(look);
+            }
+        }
         self.skipped.extend(library.skipped);
     }
 }
@@ -182,9 +281,9 @@ impl Input {
         let Some(value) = &self.value else {
             return;
         };
-        let prefix = self.fileprefix.as_deref().or(outer).unwrap_or_default();
+        let prefix = self.file_prefix.as_deref().or(outer).unwrap_or_default();
         self.value = Some(anchor(&with_prefix(prefix, value)));
-        self.fileprefix = Some(String::new());
+        self.file_prefix = Some(String::new());
     }
 }
 
@@ -261,6 +360,13 @@ pub enum ReadError {
         /// The `href` of the include.
         href: String,
     },
+    /// A look inherits from itself, directly or through the looks it
+    /// inherits from, which fails the read in C++ `usdMtlx`.
+    #[error("the look {look} inherits from itself")]
+    LookCycle {
+        /// A look on the cycle.
+        look: String,
+    },
     /// A document's includes nest deeper than MaterialX reads.
     #[error("{source_name}: including {href} nests too deep")]
     IncludeDepth {
@@ -315,12 +421,9 @@ const NOT_NODES: &[&str] = &[
 const REPORTED: &[&str] = &[
     // A material of a document older than MaterialX 1.38.
     "material",
-    "look",
     "lookgroup",
-    "collection",
     "geominfo",
     "propertyset",
-    "variantset",
 ];
 
 /// The namespace of an `xi:include` element.
@@ -357,10 +460,11 @@ pub(crate) fn parse(text: &str, source_name: &str, include: &mut Include<'_>) ->
     // `<shaderref>` elements, renamed nodes and inputs.
     let mut doc = Document {
         version: root.attribute("version").unwrap_or("1.39").to_owned(),
-        colorspace: attr(root, "colorspace"),
-        fileprefix: attr(root, "fileprefix"),
+        color_space: attr(root, "colorspace"),
+        file_prefix: attr(root, "fileprefix"),
         cms: attr(root, "cms"),
-        cmsconfig: attr(root, "cmsconfig"),
+        cms_config: attr(root, "cmsconfig"),
+        geom_prefix: attr(root, "geomprefix"),
         ..Document::default()
     };
     let mut skipped = Vec::new();
@@ -378,14 +482,12 @@ pub(crate) fn parse(text: &str, source_name: &str, include: &mut Include<'_>) ->
     for (el, name) in children(root, "the document", taken, &mut skipped) {
         match el.tag_name().name() {
             "nodegraph" => doc.graphs.push(graph(el, name, &mut skipped)),
-            "nodedef" => doc.nodedefs.push(NodeDef::from_element(el, name, &mut skipped)),
+            "nodedef" => doc.node_defs.push(NodeDef::from_element(el, name, &mut skipped)),
             "output" => doc.outputs.push(output(el, name)),
-            tag if REPORTED.contains(&tag) => {
-                let note = format!("<{tag}> elements are not translated");
-                if !skipped.contains(&note) {
-                    skipped.push(note);
-                }
-            }
+            "variantset" => doc.variant_sets.push(variant_set(el, name, &mut skipped)),
+            "collection" => doc.collections.push(collection(el, name)),
+            "look" => doc.looks.push(look(el, name, &mut skipped)),
+            tag if REPORTED.contains(&tag) => not_translated(tag, &mut skipped),
             tag if NOT_NODES.contains(&tag) => {}
             _ => doc.nodes.push(node(el, name, None, &mut skipped)),
         }
@@ -541,9 +643,9 @@ fn filled(el: roxmltree::Node<'_, '_>, name: &str) -> Option<String> {
 fn graph(el: roxmltree::Node<'_, '_>, name: String, notes: &mut Vec<String>) -> Graph {
     let mut g = Graph {
         name,
-        nodedef: attr(el, "nodedef"),
-        colorspace: attr(el, "colorspace"),
-        fileprefix: attr(el, "fileprefix"),
+        node_def: attr(el, "nodedef"),
+        color_space: attr(el, "colorspace"),
+        file_prefix: attr(el, "fileprefix"),
         doc: filled(el, "doc"),
         ..Graph::default()
     };
@@ -569,10 +671,10 @@ fn node(el: roxmltree::Node<'_, '_>, name: String, graph: Option<&str>, notes: &
         name,
         type_name: el.attribute("type").unwrap_or_default().to_owned(),
         version: filled(el, "version"),
-        nodedef: attr(el, "nodedef"),
+        node_def: attr(el, "nodedef"),
         inherit: filled(el, "inherit"),
-        colorspace: attr(el, "colorspace"),
-        fileprefix: attr(el, "fileprefix"),
+        color_space: attr(el, "colorspace"),
+        file_prefix: attr(el, "fileprefix"),
         doc: filled(el, "doc"),
         ..Node::default()
     };
@@ -593,6 +695,100 @@ fn node(el: roxmltree::Node<'_, '_>, name: String, graph: Option<&str>, notes: &
     n
 }
 
+fn variant_set(el: roxmltree::Node<'_, '_>, name: String, notes: &mut Vec<String>) -> VariantSet {
+    let mut set = VariantSet {
+        name,
+        color_space: attr(el, "colorspace"),
+        file_prefix: attr(el, "fileprefix"),
+        ..VariantSet::default()
+    };
+    for (child, name) in children(el, &set.name, HashSet::new(), notes) {
+        if child.tag_name().name() != "variant" {
+            continue;
+        }
+        let scope = format!("{}/{name}", set.name);
+        let mut variant = Variant {
+            name,
+            color_space: attr(child, "colorspace"),
+            file_prefix: attr(child, "fileprefix"),
+            ..Variant::default()
+        };
+        for (value, name) in children(child, &scope, HashSet::new(), notes) {
+            match value.tag_name().name() {
+                "input" | "token" if untyped(value) => {
+                    notes.push(format!("{scope}: the value {name} has no type and is left out"));
+                }
+                "input" | "token" => variant.inputs.push(input(value, name)),
+                _ => {}
+            }
+        }
+        set.variants.push(variant);
+    }
+    set
+}
+
+fn collection(el: roxmltree::Node<'_, '_>, name: String) -> Collection {
+    Collection {
+        name,
+        include_geom: filled(el, "includegeom"),
+        exclude_geom: filled(el, "excludegeom"),
+        include_collection: filled(el, "includecollection"),
+        geom_prefix: attr(el, "geomprefix"),
+        doc: filled(el, "doc"),
+    }
+}
+
+/// The look `el` declares as `name`. A `<variantassign>` of the look itself
+/// is noted and left out, as C++ `usdMtlx` leaves it out of every material
+/// assign's selections.
+fn look(el: roxmltree::Node<'_, '_>, name: String, notes: &mut Vec<String>) -> Look {
+    let mut look = Look {
+        name,
+        inherit: filled(el, "inherit"),
+        doc: filled(el, "doc"),
+        geom_prefix: attr(el, "geomprefix"),
+        ..Look::default()
+    };
+    for (child, name) in children(el, &look.name, HashSet::new(), notes) {
+        match child.tag_name().name() {
+            "materialassign" => {
+                let scope = format!("{}/{name}", look.name);
+                let variants = children(child, &scope, HashSet::new(), notes)
+                    .into_iter()
+                    .filter(|(assign, _)| assign.tag_name().name() == "variantassign")
+                    .map(|(assign, _)| {
+                        let attr = |name| assign.attribute(name).unwrap_or_default().to_owned();
+                        (attr("variantset"), attr("variant"))
+                    })
+                    .collect();
+                look.assigns.push(MaterialAssign {
+                    name,
+                    material: filled(child, "material"),
+                    collection: filled(child, "collection"),
+                    geom: filled(child, "geom"),
+                    geom_prefix: attr(child, "geomprefix"),
+                    doc: filled(child, "doc"),
+                    variants,
+                });
+            }
+            "variantassign" => notes.push(format!(
+                "{}: the look's own variant assignment {name} selects no variant, as in usdMtlx",
+                look.name
+            )),
+            tag => not_translated(tag, notes),
+        }
+    }
+    look
+}
+
+/// Notes, once, that `<tag>` elements are left out.
+fn not_translated(tag: &str, notes: &mut Vec<String>) {
+    let note = format!("<{tag}> elements are not translated");
+    if !notes.contains(&note) {
+        notes.push(note);
+    }
+}
+
 /// Whether `el` declares no `type`. C++ `usdMtlx` skips such an input.
 fn untyped(el: roxmltree::Node<'_, '_>) -> bool {
     el.attribute("type").unwrap_or_default().is_empty()
@@ -603,17 +799,18 @@ fn input(el: roxmltree::Node<'_, '_>, name: String) -> Input {
         name,
         type_name: el.attribute("type").unwrap_or_default().to_owned(),
         value: filled(el, "value"),
-        valuecurve: filled(el, "valuecurve"),
-        nodename: filled(el, "nodename"),
-        nodegraph: filled(el, "nodegraph"),
+        value_curve: filled(el, "valuecurve"),
+        value_range: filled(el, "valuerange"),
+        node_name: filled(el, "nodename"),
+        node_graph: filled(el, "nodegraph"),
         output: filled(el, "output"),
-        interfacename: filled(el, "interfacename"),
+        interface_name: filled(el, "interfacename"),
         channels: filled(el, "channels"),
         member: filled(el, "member"),
-        colorspace: attr(el, "colorspace"),
-        fileprefix: attr(el, "fileprefix"),
+        color_space: attr(el, "colorspace"),
+        file_prefix: attr(el, "fileprefix"),
         doc: filled(el, "doc"),
-        helptext: filled(el, "helptext"),
+        help_text: filled(el, "helptext"),
         enums: el
             .attribute("enum")
             .into_iter()
@@ -621,8 +818,8 @@ fn input(el: roxmltree::Node<'_, '_>, name: String) -> Input {
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
             .collect(),
-        uifolder: filled(el, "uifolder"),
-        uiname: filled(el, "uiname"),
+        ui_folder: filled(el, "uifolder"),
+        ui_name: filled(el, "uiname"),
     }
 }
 
@@ -630,7 +827,7 @@ fn output(el: roxmltree::Node<'_, '_>, name: String) -> Output {
     Output {
         name,
         type_name: el.attribute("type").unwrap_or_default().to_owned(),
-        nodename: filled(el, "nodename"),
+        node_name: filled(el, "nodename"),
         output: filled(el, "output"),
         doc: filled(el, "doc"),
     }
@@ -670,15 +867,41 @@ mod tests {
         assert_eq!(inputs[2].value.as_deref(), Some("wood & metal & A"));
     }
 
+    /// A look reads with its material assigns and their variant
+    /// assignments; what it holds besides is reported.
     #[test]
-    fn looks_reported() {
+    fn looks_parse() {
         let doc = read(
-            r#"<materialx version="1.39"><look name="a" /><look name="b" /><nodegraph name="g"><output name="out" type="float" /></nodegraph></materialx>"#,
+            r#"<materialx version="1.39" geomprefix="/G">
+                 <variantset name="vs"><variant name="v"><input name="x" type="float" value="1" /><input name="y" value="2" /></variant></variantset>
+                 <collection name="c" includegeom="/a, /b" />
+                 <look name="l" inherit="base">
+                   <variantassign name="la" variantset="vs" variant="v" />
+                   <materialassign name="ma" material="m" collection="c">
+                     <variantassign name="va" variantset="vs" variant="v" />
+                   </materialassign>
+                   <visibility name="vis" />
+                 </look>
+               </materialx>"#,
         )
         .expect("parses");
-        assert_eq!(doc.skipped, ["<look> elements are not translated"]);
-        assert!(doc.nodes.is_empty());
-        assert_eq!(doc.graphs[0].outputs[0].name, "out");
+        assert_eq!(doc.geom_prefix.as_deref(), Some("/G"));
+        let variant = &doc.variant_sets[0].variants[0];
+        assert_eq!((variant.name.as_str(), variant.inputs.len()), ("v", 1));
+        assert_eq!(doc.collections[0].include_geom.as_deref(), Some("/a, /b"));
+        let look = &doc.looks[0];
+        assert_eq!(look.inherit.as_deref(), Some("base"));
+        let assign = &look.assigns[0];
+        assert_eq!(assign.material.as_deref(), Some("m"));
+        assert_eq!(assign.variants, BTreeMap::from([("vs".to_owned(), "v".to_owned())]));
+        assert_eq!(
+            doc.skipped,
+            [
+                "vs/v: the value y has no type and is left out",
+                "l: the look's own variant assignment la selects no variant, as in usdMtlx",
+                "<visibility> elements are not translated",
+            ]
+        );
     }
 
     #[test]
@@ -696,7 +919,7 @@ mod tests {
         let inputs = &doc.nodes[1].inputs;
         assert_eq!(inputs.len(), 1);
         assert_eq!(inputs[0].value.as_deref(), Some("0, 0, 1"));
-        assert!(inputs[0].nodename.is_none());
+        assert!(inputs[0].node_name.is_none());
         assert_eq!(
             doc.skipped,
             ["s: a second element named base_color is ignored, as MaterialX reads the first"]
@@ -782,7 +1005,7 @@ mod tests {
         let nodes: Vec<_> = doc
             .nodes
             .iter()
-            .map(|n| (n.name.as_str(), n.category.as_str(), n.fileprefix.as_deref()))
+            .map(|n| (n.name.as_str(), n.category.as_str(), n.file_prefix.as_deref()))
             .collect();
         assert_eq!(
             nodes,
@@ -792,7 +1015,7 @@ mod tests {
                 ("c", "constant", None)
             ]
         );
-        assert_eq!(doc.nodes[0].colorspace.as_deref(), Some("acescg"));
+        assert_eq!(doc.nodes[0].color_space.as_deref(), Some("acescg"));
         assert_eq!(
             doc.skipped,
             ["the document: a second element named a is ignored, as MaterialX reads the first"]

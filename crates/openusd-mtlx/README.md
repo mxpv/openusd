@@ -44,6 +44,12 @@ translates the document and evaluates nothing.
   document's, and the document's `colorspace`, `cms` and `cmsconfig` as
   layer metadata.
 - `<token>`s of a shader node, as string primvars of its material.
+- `<look>`s, each a prim under `/MaterialX/Looks` binding its material
+  assigns, and a variant of the `LookVariant` set of `/ModelRoot`. A
+  `<variantset>` a material assign selects from is a variant set of the
+  material; a `<collection>`, and the `geom` of a material assign, is a
+  `CollectionAPI` instance of `/MaterialX/Collections`.
+- `valuecurve` over `valuerange`, as time samples.
 - `doc`, `helptext`, `enum`, `uifolder` and `uiname`, as documentation,
   allowed tokens, display group and display name.
 
@@ -52,11 +58,9 @@ Whatever the translation leaves out is listed in the layer's
 
 ## What it does not read yet
 
-- `<look>`s as material variants, and collections.
 - Custom nodedefs implemented by a `<nodegraph>`, and a shader node inside
   a node graph.
 - A document older than MaterialX 1.39 is not upgraded before it is read.
-- `valuecurve` animation.
 - An `xi:include` in a document inside a package.
 - The `namespace` of an included document: its elements keep their plain
   names.

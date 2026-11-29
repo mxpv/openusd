@@ -33,7 +33,17 @@
 //! - a `<nodegraph>` is a `NodeGraph` at `/MaterialX/NodeGraphs/<name>`, and
 //!   the nodes at the document's own level are the `NodeGraph` at
 //!   `/MaterialX/NodeGraphs`; a material reading one brings it under itself
-//!   by an internal reference.
+//!   by an internal reference;
+//! - each `<look>` is a prim at `/MaterialX/Looks/<name>`, a variant of the
+//!   `LookVariant` set of `/ModelRoot`, with a prim under its `Materials` for
+//!   each material assign, referencing the material with the variants the
+//!   assign selects; a `<variantset>` is a variant set of each material an
+//!   assign selects from, and a `<collection>`, or the `geom` of a material
+//!   assign, a `CollectionAPI` instance of `/MaterialX/Collections` that the
+//!   look binds the material to.
+//!
+//! An input's `valuecurve` is a time sample for each frame of its
+//! `valuerange`.
 //!
 //! A node's `info:id` is the name of its nodedef: one the document declares
 //! or includes, or one of MaterialX 1.39's libraries, which the crate embeds.

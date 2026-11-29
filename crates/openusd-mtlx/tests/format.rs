@@ -4,7 +4,8 @@
 //!
 //! The goldens regenerate with `UPDATE_EXPECTED=1`. `fixtures/usd_mtlx`
 //! holds documents of C++ `testUsdMtlxFileFormat` with the layers C++
-//! `usdMtlx` wrote for them.
+//! `usdMtlx` wrote for them, and under `looks/` documents of the crate's own
+//! with the layers `usdcat` of OpenUSD 25.08 wrote for them.
 
 use std::env;
 use std::fs;
@@ -258,29 +259,14 @@ fn reports_warnings() -> Result {
              <subsurface_bsdf name="b" type="BSDF"><input name="radius" type="vector3" value="1, 1, 1" /></subsurface_bsdf>
              <surface name="s" type="surfaceshader"><input name="bsdf" type="BSDF" nodename="b" /></surface>
              <surfacematerial name="m" type="material"><input name="surfaceshader" type="surfaceshader" nodename="s" /></surfacematerial>
-             <look name="l" />
+             <propertyset name="p" />
            </materialx>"#,
     )?;
-    let registry = sdf::LayerRegistry::default().with_format(&openusd_mtlx::MTLX);
-    let layer = registry
-        .find_or_open(path.to_str().expect("utf-8 path"), None)?
-        .expect("resolves");
-    let layer = layer.borrow();
-    let data = layer
-        .pseudo_root()
-        .expect("a pseudo-root")
-        .field(sdf::FieldKey::CustomLayerData.as_str())?
-        .and_then(vt::Value::try_as_dictionary)
-        .expect("customLayerData");
-    let warnings = data
-        .get_at("mtlx:warnings")
-        .and_then(vt::Value::try_as_string_vec_ref)
-        .expect("warnings");
     assert_eq!(
-        warnings,
-        &[
-            "<look> elements are not translated".to_owned(),
-            "b: no subsurface_bsdf nodedef takes radius (vector3); written as ND_subsurface_bsdf".to_owned(),
+        split_warnings(&path)?.1,
+        [
+            "<propertyset> elements are not translated",
+            "b: no subsurface_bsdf nodedef takes radius (vector3); written as ND_subsurface_bsdf",
         ]
     );
     // Still translated, so a renderer can read it.
@@ -293,19 +279,84 @@ fn reports_warnings() -> Result {
 }
 
 /// Documents of C++ `testUsdMtlxFileFormat` translate into the layers C++
-/// `usdMtlx` wrote for them, but for the version: C++ writes the one
-/// MaterialX upgraded the document to.
+/// `usdMtlx` wrote for them, but for the version, C++ writing the one
+/// MaterialX upgraded the document to, and for the warnings, which C++
+/// posts.
 #[test]
 fn cpp_baselines() -> Result {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/usd_mtlx");
-    for name in ["GraphlessNodes", "usd_preview_surface_gold"] {
-        let text = exported(&fixtures.join(name).with_extension("mtlx"))?;
+    // What the looks leave out: the elements C++ does not read either, and
+    // the collection paths USD cannot hold, which C++ warns of.
+    let looks = [
+        "<propertyset> elements are not translated",
+        "<visibility> elements are not translated",
+        "<propertysetassign> elements are not translated",
+        "collection:c_lamphouse:includes: /X/Y/a/lamp1/housing*Mesh is not a USD path, and is left out",
+        "collection:c_setgeom:includes: /X/Y/b//* is not a USD path, and is left out",
+    ];
+    // Each document, with the version it declares and its warnings.
+    let cases: [(&str, &str, &[&str]); 8] = [
+        ("GraphlessNodes", "1.38", &[]),
+        ("usd_preview_surface_gold", "1.38", &[]),
+        ("Looks", "1.38", &looks),
+        ("include/Include", "1.38", &looks),
+        ("looks/GeomBinding", "1.39", &[]),
+        ("looks/InheritedReread", "1.39", &[]),
+        (
+            "looks/LookVariantAssign",
+            "1.39",
+            &["l: the look's own variant assignment la selects no variant, as in usdMtlx"],
+        ),
+        ("looks/EmptySelection", "1.39", &[]),
+    ];
+    for (name, version, noted) in cases {
+        let path = fixtures.join(name).with_extension("mtlx");
+        let (text, warnings) = split_warnings(&path)?;
+        assert_eq!(warnings, noted, "{name}");
         let expected = fs::read_to_string(fixtures.join(name).with_extension("usda"))?
             .replace("\r\n", "\n")
-            .replace("config:mtlx:version = \"1.39\"", "config:mtlx:version = \"1.38\"");
+            .replace(
+                "config:mtlx:version = \"1.39\"",
+                &format!("config:mtlx:version = \"{version}\""),
+            );
         assert_eq!(text, expected, "{name}");
     }
     Ok(())
+}
+
+/// The layer the document at `path` translates into, in `usda`, with the
+/// `mtlx` dictionary taken out of its `customLayerData`, and the warnings
+/// that dictionary held. The layer's `customLayerData` goes with it where
+/// the dictionary was all it held.
+fn split_warnings(path: &Path) -> Result<(String, Vec<String>)> {
+    let registry = sdf::LayerRegistry::default().with_format(&openusd_mtlx::MTLX);
+    let layer = registry
+        .find_or_open(path.to_str().expect("utf-8 path"), None)?
+        .expect("resolves");
+    let key = sdf::FieldKey::CustomLayerData.as_str();
+    let mut data = layer
+        .borrow()
+        .pseudo_root()
+        .expect("a pseudo-root")
+        .field(key)?
+        .and_then(vt::Value::try_as_dictionary)
+        .unwrap_or_default();
+    let warnings = data
+        .get_at("mtlx:warnings")
+        .and_then(vt::Value::try_as_string_vec_ref)
+        .cloned()
+        .unwrap_or_default();
+    data.remove("mtlx");
+    layer.edit(|edit| {
+        let root = sdf::Path::abs_root();
+        match data.is_empty() {
+            true => edit.data_mut().erase_field(&root, key),
+            false => edit.data_mut().set_field(&root, key, vt::Value::Dictionary(data)),
+        }
+        Ok(())
+    })?;
+    let text = layer.borrow().export_to_string()?;
+    Ok((text, warnings))
 }
 
 /// A document reads the documents it includes, each found from the one

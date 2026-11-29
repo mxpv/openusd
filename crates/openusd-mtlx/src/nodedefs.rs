@@ -144,7 +144,7 @@ impl Library {
             let defs = LIBRARIES
                 .iter()
                 .filter_map(|text| document::parse(text, "an embedded library", &mut |_| Ok(Included::Unfound)).ok())
-                .flat_map(|doc| doc.nodedefs)
+                .flat_map(|doc| doc.node_defs)
                 .collect();
             Self::with_base(defs, None)
         })
@@ -229,7 +229,7 @@ impl Library {
     /// An unversioned node is at a nodedef's version when the nodedef has
     /// none or is its category's default.
     fn declared(&self, node: &Node) -> Option<&NodeDef> {
-        if let Some(name) = &node.nodedef {
+        if let Some(name) = &node.node_def {
             return self.by_name(name);
         }
         self.instantiated_by(node).find(|d| {
@@ -271,7 +271,7 @@ pub(crate) fn find<'d>(local: &'d Library, node: &Node) -> Option<Match<'d>> {
     // each connection reading it; the result depends on the node alone and
     // could be kept per node.
     let standard = Library::standard();
-    let named = || node.nodedef.as_deref().and_then(|name| standard.by_name(name));
+    let named = || node.node_def.as_deref().and_then(|name| standard.by_name(name));
     local
         .declared(node)
         .or_else(|| local.matching(node, true))
