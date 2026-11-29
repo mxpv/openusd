@@ -235,7 +235,7 @@ pub trait FileFormat: Sync {
             let Some(root) = reader.files(resolver, &package).and_then(|files| files.root) else {
                 return Some(package);
             };
-            let nested = ar::ResolvedPath::new(ar::nest_packaged_path(package.as_str(), &root));
+            let nested = ar::ResolvedPath::new(ar::join_package_relative_path(package.as_str(), &root));
             let Some(next) = resolver.package(nested.as_str()) else {
                 return Some(nested);
             };

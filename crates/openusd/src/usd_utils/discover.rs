@@ -328,7 +328,7 @@ fn discover_inside<'a>(graph: &'a pcp::LayerView<'a>, policy: Discover, package:
             // A layer is keyed by its entry's path, as a path leading back
             // to it is located, whatever identifier it opened under.
             Some([entry]) => roots.push(Source {
-                identifier: ar::nest_packaged_path(package, entry),
+                identifier: ar::join_package_relative_path(package, entry),
                 placement: Placement::Entry(entry.clone()),
                 content: Content::Layer {
                     layer: SourceLayer::Live(layer),
@@ -339,7 +339,7 @@ fn discover_inside<'a>(graph: &'a pcp::LayerView<'a>, policy: Discover, package:
         }
     }
     for name in nested {
-        let identifier = ar::nest_packaged_path(package, &name);
+        let identifier = ar::join_package_relative_path(package, &name);
         let inside = discover_inside(graph, policy, &identifier)?;
         roots.push(Source {
             placement: Placement::Entry(name),
@@ -736,7 +736,7 @@ impl<'a> Discoverer<'a> {
                 Admission::Asset
             };
             (
-                ar::nest_packaged_path(package, &name),
+                ar::join_package_relative_path(package, &name),
                 Placement::Entry(name),
                 admit,
                 packaged,

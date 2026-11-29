@@ -146,7 +146,7 @@ pub(crate) fn absolute_path_with(
     // and keeps the entry it names.
     if let Some((package, entry)) = ar::split_authored_package(asset_path) {
         let package = absolute_path_with(resolver, anchor, &package, listing);
-        return ar::nest_packaged_path(&package, &entry);
+        return ar::join_package_relative_path(&package, &entry);
     }
     // A URI the resolver handles names its asset whole, wherever it is
     // authored: C++ hands it that resolver once the packaged path it would
@@ -166,16 +166,16 @@ pub(crate) fn absolute_path_with(
             (ar::split_package_relative_path_inner(anchor), false)
         };
         if let Some((package, layer)) = site {
-            let entry = ar::join_packaged_path(parent(&layer), asset_path);
+            let entry = ar::join_packaged_path(ar::packaged_parent(&layer), asset_path);
             // C++ tells a search path by its first character alone.
             if asset_path.starts_with('.') || holds(listing, &package, &entry) {
-                return ar::nest_packaged_path(&package, &entry);
+                return ar::join_package_relative_path(&package, &entry);
             }
             if !at_root {
                 let (package, root) = expand_root(listing, package);
-                let entry = ar::join_packaged_path(parent(&root), asset_path);
+                let entry = ar::join_packaged_path(ar::packaged_parent(&root), asset_path);
                 if holds(listing, &package, &entry) {
-                    return ar::nest_packaged_path(&package, &entry);
+                    return ar::join_package_relative_path(&package, &entry);
                 }
             }
         }
@@ -214,7 +214,7 @@ pub(crate) fn held_packages(real_path: &str, listing: &mut dyn Listing) -> Packa
 fn expand_root(listing: &mut dyn Listing, mut package: String) -> (String, String) {
     let mut root = package_root(listing, &package);
     for _ in 0..usdz::MAX_NESTING {
-        let nested = ar::nest_packaged_path(&package, &root);
+        let nested = ar::join_package_relative_path(&package, &root);
         if root.is_empty() || !listing.is_package(&nested) {
             break;
         }
@@ -237,11 +237,6 @@ fn holds(listing: &mut dyn Listing, package: &str, entry: &str) -> bool {
     listing
         .files(package)
         .is_some_and(|held| held.files.iter().any(|stored| stored == entry))
-}
-
-/// The directory part of a packaged path, empty at the package's root.
-fn parent(path: &str) -> &str {
-    path.rsplit_once('/').map_or("", |(dir, _)| dir)
 }
 
 #[cfg(test)]

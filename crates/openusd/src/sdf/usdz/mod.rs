@@ -178,7 +178,7 @@ impl sdf::FileFormat for UsdzFileFormat {
             let Some(root) = root else {
                 return Some(package);
             };
-            let nested = ar::ResolvedPath::new(ar::nest_packaged_path(package.as_str(), &root));
+            let nested = ar::ResolvedPath::new(ar::join_package_relative_path(package.as_str(), &root));
             if resolver.package(nested.as_str()).is_none() {
                 return Some(nested);
             }
@@ -1265,7 +1265,7 @@ def \"Root\" {}
         fs::write(&path, package(&[("inner.usdz", &inner), ("a.usda", b"#usda 1.0\n")]))?;
         let outer = path.canonicalize()?.to_string_lossy().into_owned();
         let inner = ar::join_package_relative_path(&outer, "inner.usdz");
-        let deep = ar::nest_packaged_path(&inner, "deep.usdz");
+        let deep = ar::join_package_relative_path(&inner, "deep.usdz");
         let registry = sdf::LayerRegistry::new(Box::new(ar::DefaultResolver::new()));
         let a = registry
             .find_or_open(&ar::join_package_relative_path(&outer, "a.usda"), None)?

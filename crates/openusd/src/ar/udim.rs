@@ -126,7 +126,7 @@ impl UdimPath {
     pub fn with_pattern(&self, tile_path: &str) -> Option<String> {
         self.pattern_of(tile_path).or_else(|| {
             let (package, inner) = split_package_relative_path_outer(tile_path)?;
-            Some(nest_packaged_path(&package, &self.with_pattern(&inner)?))
+            Some(join_package_relative_path(&package, &self.with_pattern(&inner)?))
         })
     }
 

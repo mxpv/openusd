@@ -161,7 +161,15 @@ pub(crate) fn enclosing_packages(path: &str) -> Vec<String> {
     packages
 }
 
-/// Joins a package path and an inner path into a package-relative path.
+/// Joins a package path and an inner path into a package-relative path (C++
+/// `ArJoinPackageRelativePath`). A package path that is package-relative
+/// itself, a package inside another, holds the inner path in its innermost
+/// bracket.
+///
+/// An empty path is kept between its brackets, where C++ joins it as
+/// nothing: `pkg.usdz[]` names no entry, where `pkg.usdz` would name the
+/// package. Brackets inside either path are not escaped, as the splits do not
+/// unescape them.
 ///
 /// # Examples
 ///
@@ -172,9 +180,14 @@ pub(crate) fn enclosing_packages(path: &str) -> Vec<String> {
 ///     join_package_relative_path("Model.usdz", "Geom.usd"),
 ///     "Model.usdz[Geom.usd]"
 /// );
+/// assert_eq!(
+///     join_package_relative_path("Outer.usdz[Inner.usdz]", "Geom.usd"),
+///     "Outer.usdz[Inner.usdz[Geom.usd]]"
+/// );
 /// ```
 pub fn join_package_relative_path(package_path: &str, packaged_path: &str) -> String {
-    format!("{}[{}]", package_path, packaged_path)
+    let at = package_path.trim_end_matches(']').len();
+    format!("{}[{packaged_path}]{}", &package_path[..at], &package_path[at..])
 }
 
 /// The byte range of the innermost packaged path of `path`, or of the whole
@@ -211,13 +224,19 @@ pub(crate) fn split_file_name(path: &str) -> (&str, &str) {
 /// it, producing the entry name a packaged layer is stored under.
 ///
 /// Package entry names are always `/`-separated and carry no filesystem
-/// semantics, so unlike [`lexically_normalize`] this collapses `..` as well as
-/// `.` and always emits forward slashes — the spelling
-/// [`zip::ZipArchive::by_name`] matches against. `dir` is the directory of the
+/// semantics, so this collapses `.` and `..` and always emits forward
+/// slashes, the spelling [`zip::ZipArchive::by_name`] matches against (C++
+/// `TfNormPath` over `TfStringCatPaths`). `dir` is the directory of the
 /// anchoring inner layer (empty for a layer at the package root); `rel` is the
 /// relative path it references. A `..` that climbs above the package root is
 /// kept, as C++ `TfNormPath` keeps it, and the path names no entry.
-pub(crate) fn join_packaged_path(dir: &str, rel: &str) -> String {
+///
+/// ```
+/// use openusd::ar::join_packaged_path;
+///
+/// assert_eq!(join_packaged_path("geom", "../tex/a.png"), "tex/a.png");
+/// ```
+pub fn join_packaged_path(dir: &str, rel: &str) -> String {
     let mut components: Vec<&str> = dir.split('/').filter(|c| !c.is_empty()).collect();
     for part in rel.split(SEPARATORS) {
         match part {
@@ -229,6 +248,12 @@ pub(crate) fn join_packaged_path(dir: &str, rel: &str) -> String {
         }
     }
     components.join("/")
+}
+
+/// The directory part of the packaged path `path`, empty at the package's
+/// root (C++ `TfGetPathName` over a packaged path).
+pub fn packaged_parent(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(dir, _)| dir)
 }
 
 /// [`join_packaged_path`] for a reference that must stay inside the package:
@@ -255,20 +280,6 @@ fn normalize_packaged_path(packaged: &str) -> String {
     match split_authored_package(packaged) {
         Some((package, inner)) => join_package_relative_path(&entry(&package), &inner),
         None => entry(packaged),
-    }
-}
-
-/// Attaches `leaf` as a packaged layer inside the deepest package of `base`.
-///
-/// For a plain `base` this is [`join_package_relative_path`]. When `base` is
-/// itself package-relative — its outer package holds a nested package — the
-/// `leaf` is nested into the innermost bracket so the result stays well-formed
-/// (`pkg[inner[leaf]]`) rather than gaining a stray second bracket pair
-/// (`pkg[inner][leaf]`), which no split or resolve step can interpret.
-pub(crate) fn nest_packaged_path(base: &str, leaf: &str) -> String {
-    match split_package_relative_path_outer(base) {
-        Some((package, inner)) => join_package_relative_path(&package, &nest_packaged_path(&inner, leaf)),
-        None => join_package_relative_path(base, leaf),
     }
 }
 
@@ -357,5 +368,11 @@ mod tests {
             join_package_relative_path("Model.usdz", "Geom.usd"),
             "Model.usdz[Geom.usd]"
         );
+        assert_eq!(
+            join_package_relative_path("a.usdz[b.usdz[c.usdz]]", "d.usd"),
+            "a.usdz[b.usdz[c.usdz[d.usd]]]",
+        );
+        assert_eq!(join_package_relative_path("", "Geom.usd"), "[Geom.usd]");
+        assert_eq!(join_package_relative_path("Model.usdz", ""), "Model.usdz[]");
     }
 }

@@ -214,7 +214,7 @@ impl Resolver for Dispatcher {
         let anchor = outer.as_ref().or(anchor);
         match split_authored_package(asset_path) {
             Some((package, entry)) => {
-                nest_packaged_path(&resolver.create_identifier(&package, anchor, context), &entry)
+                join_package_relative_path(&resolver.create_identifier(&package, anchor, context), &entry)
             }
             None => resolver.create_identifier(asset_path, anchor, context),
         }
@@ -236,7 +236,7 @@ impl Resolver for Dispatcher {
         let _scope = is_package_relative_path(&packaged).then(CacheScope::begin);
         for level in package_levels(packaged) {
             let found = self.package(resolved.as_str())?.resolve(self, &resolved, &level)?;
-            resolved = ResolvedPath::new(nest_packaged_path(resolved.as_str(), &found));
+            resolved = ResolvedPath::new(join_package_relative_path(resolved.as_str(), &found));
         }
         Some(resolved)
     }
@@ -265,7 +265,10 @@ impl Resolver for Dispatcher {
             return self.route(asset_path).resolve_for_new_asset(asset_path);
         };
         let package = self.route(&package).resolve_for_new_asset(&package)?;
-        Some(ResolvedPath::new(nest_packaged_path(package.as_str(), &packaged)))
+        Some(ResolvedPath::new(join_package_relative_path(
+            package.as_str(),
+            &packaged,
+        )))
     }
 
     /// Writes a plain resolved location through the resolver its scheme
@@ -298,7 +301,7 @@ impl Resolver for Dispatcher {
         let package = ResolvedPath::new(
             levels
                 .iter()
-                .fold(outer, |package, level| nest_packaged_path(&package, level)),
+                .fold(outer, |package, level| join_package_relative_path(&package, level)),
         );
         let reader = self.package(package.as_str()).ok_or_else(|| {
             io::Error::new(
@@ -355,7 +358,7 @@ impl Resolver for Dispatcher {
     /// reaches.
     fn in_memory_identifier<'a>(&self, asset_path: &'a str) -> Cow<'a, str> {
         match split_authored_package(asset_path) {
-            Some((package, packaged)) => Cow::Owned(nest_packaged_path(
+            Some((package, packaged)) => Cow::Owned(join_package_relative_path(
                 &self.route(&package).in_memory_identifier(&package),
                 &packaged,
             )),
@@ -376,7 +379,7 @@ impl Resolver for Dispatcher {
         let asset_path = outer_package(asset_path).map_or(Cow::Borrowed(asset_path), Cow::Owned);
         let mut info = resolver.asset_info(&asset_path, &ResolvedPath::new(resolved));
         if !info.repo_path.is_empty() {
-            info.repo_path = nest_packaged_path(&info.repo_path, &packaged);
+            info.repo_path = join_package_relative_path(&info.repo_path, &packaged);
         }
         info
     }
@@ -511,7 +514,7 @@ mod tests {
         writer.finish().unwrap();
         let resolver = dispatcher();
         let package = package.to_string_lossy();
-        let climbed = nest_packaged_path(&package, &join_packaged_path("", "../a.usda"));
+        let climbed = join_package_relative_path(&package, &join_packaged_path("", "../a.usda"));
         assert_eq!(climbed, format!("{package}[../a.usda]"));
         assert!(
             resolver.resolve(&climbed, ResolverContext::empty()).is_none(),
@@ -666,21 +669,6 @@ mod tests {
         assert_eq!(
             resolver.create_identifier("./tex.png", Some(&packaged), ResolverContext::empty()),
             resolver.create_identifier("./tex.png", Some(&package), ResolverContext::empty()),
-        );
-    }
-
-    #[test]
-    fn nest_packaged_well_formed() {
-        // A leaf nests into the innermost package rather than appending a stray
-        // second bracket pair.
-        assert_eq!(nest_packaged_path("pkg.usdz", "geom.usd"), "pkg.usdz[geom.usd]");
-        assert_eq!(
-            nest_packaged_path("pkg.usdz[model.usdz]", "geom.usd"),
-            "pkg.usdz[model.usdz[geom.usd]]",
-        );
-        assert_eq!(
-            nest_packaged_path("a.usdz[b.usdz[c.usdz]]", "d.usd"),
-            "a.usdz[b.usdz[c.usdz[d.usd]]]",
         );
     }
 
