@@ -130,7 +130,7 @@ git diff --stat origin/main...HEAD
 ```
 
 Read the diff and any issue the body links. The project doesn't have to take
-every PR; declining one that isn't correct is a fine outcome. Judge three
+every PR; declining one that isn't correct is a fine outcome. Judge four
 things:
 
 - Does the PR make sense? Is the problem it solves real, and does the change
@@ -144,6 +144,9 @@ things:
   for special cases on shared infrastructure, compatibility shims, and test
   code mixed into production code. For C++ parity, read the C++ source in
   `D:\Projects\cpp_OpenUSD`; don't trust the PR's own claims.
+- Does it keep performance? When the PR touches a hot path, run the
+  benchmarks in the Performance section of `CLAUDE.md` on `origin/main` and
+  on the PR. A regression is rework to ask for, or a fix to make in step 6.
 
 ### Second opinion from Codex
 
@@ -375,6 +378,8 @@ cargo test --workspace --all-targets --all-features
 Then report to the user:
 
 - what the PR does and the verdict from step 3;
+- the benchmark figures before and after, for a PR that touches a hot path,
+  measured again on the final branch with the follow-ups;
 - the PR's claims you checked, with the source each was checked against, and
   any you could not verify;
 - each ambiguity you settled from C++, with the C++ behavior you followed;

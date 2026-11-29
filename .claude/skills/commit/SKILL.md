@@ -20,6 +20,7 @@ Follow these steps:
 2. **Verify test coverage** (skip if no code changes):
    - Check if the changes are covered by existing tests.
    - If new functionality was added without tests, add them before proceeding.
+   - If the change touches a hot path, check that its current code was measured as the Performance section of `CLAUDE.md` asks and shows no regression. If not, run the benchmarks before proceeding. The figures go in the commit message.
 
 3. **Analyze changes**:
    - Run `git status` and `git diff` to understand staged and unstaged changes.

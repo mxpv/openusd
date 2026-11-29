@@ -327,8 +327,6 @@ When implementing a new feature from the spec:
   gap that needs its own planning, or for one whose fix diverges
   significantly from the work currently planned. Name the missing
   generalization in it. A `TODO` never stands in for a fix that fits in the current change.
-  `TODO(rayon)` / `TODO(perf)` markers for performance seams are separate
-  (see Code Quality).
 
 ## Code Quality
 
@@ -383,10 +381,6 @@ When implementing a new feature from the spec:
   for deferred work, name the missing feature in a `TODO`
 - Wrap prose at 80 characters — Markdown, plans, design write-ups, and
   doc-comment text; Rust code still follows rustfmt (120)
-- Mark performance/parallelism opportunities with a `TODO(rayon)` (or
-  `TODO(perf)`) comment in new code and when refactoring existing code, instead
-  of optimizing prematurely; say what is independent or parallelizable so the
-  seam is actionable later
 - Prefer laconic names. Pick the shortest name that reads clearly beside its
   siblings, and cite the C++ counterpart in the doc comment; a C++ name is not
   transliterated into the identifier (`PointInstancer::mask_at` for C++
@@ -421,6 +415,50 @@ When implementing a new feature from the spec:
   `RefCell`) for a `Copy` field like a counter or flag
 - Don't add "Generated with Claude Code" or "Co-Authored-By: Claude" to commits,
   PRs, or release notes
+
+## Performance
+
+The crate aims to match or beat C++ OpenUSD on open, traversal and edit time
+and on memory. A change must not make any of them worse, and a PR under
+review is held to the same bar.
+
+- A change to a hot path, or an optimization anywhere, is measured against
+  `main` before it lands, with the figures in its commit message (or the PR
+  report). The hot paths are layer reading (`sdf/usda`, `sdf/usdc`,
+  `sdf/usdz`), asset resolution, `pcp` composition, value resolution, stage
+  traversal and population, and change processing.
+- Measure with the `rayon` feature at one thread and at eight
+  (`RAYON_NUM_THREADS`), and without the feature. A parallel gain never pays
+  for a single-thread loss. A parallel build gives the serial build's result:
+  the same output in the same order, whatever the thread count.
+- A slowdown or memory growth beyond run-to-run noise is a finding to fix,
+  like a bug. When a correctness fix has a cost that can't be avoided, show
+  the figures and ask the user.
+- Read a hot-path diff for what it adds per prim, per layer or per value: an
+  allocation, a clone, a lock, a scan inside a loop, a serial step inside a
+  parallel walk.
+- Work that is independent (sibling prims, layers, prototypes, the items of a
+  batch) runs on the thread pool when it is written or refactored: through
+  `tf::par` in the core, and through a `rayon` feature of its own in another
+  crate. A `TODO(rayon)` or `TODO(perf)` is left only for a seam too large for
+  the change, under the gap rule in Code Standards. An existing marker in code
+  the change touches is fixed, or dropped when it measures negligible.
+
+Benchmarks run on a release build. Time with `--mmap --no-heap`, taking the
+median of three runs; read heap figures from one run without `--no-heap`.
+Measure `main` once and reuse its figures, and rerun the branch only after its
+hot-path code changes.
+
+```bash
+cargo run --release -p openusd --features rayon,mmap --example open_bench -- --mmap --no-heap <root>
+cargo run --release -p openusd --features rayon --example edit_bench -- [cascade|undo|clips|reclaim]...
+```
+
+Run the `open_bench` phases and `edit_bench` scenarios the change touches:
+`--no-arrays` or `--until <phase>` skip what it does not, and `--proxies`,
+`--edit` and `--mute` add the instance-proxy traversal, an edit and a mute.
+The scenes are the public production scenes ALab, Moana Island and Caldera,
+from wherever the local machine keeps them.
 
 ## Testing
 

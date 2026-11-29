@@ -111,5 +111,6 @@ A `TODO` names the missing feature or generalisation, in the present tense:
 "TODO(perf): the interval is applied after every sample time has been
 resolved; carrying it into `IndexCache::time_sample_times` would clip each
 source first." Not the planning step it belongs to, and not the history of
-why it is not done yet. `TODO(rayon)` and `TODO(perf)` say what is
-independent or parallelisable so the seam is actionable later.
+why it is not done yet. A `TODO(rayon)` or `TODO(perf)`, where the
+Performance section of `CLAUDE.md` allows one, says what is independent or
+parallelisable.
