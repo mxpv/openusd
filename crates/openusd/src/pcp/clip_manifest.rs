@@ -9,6 +9,7 @@
 //! the value blocks that let value resolution skip opening a clip.
 
 use std::collections::HashSet;
+use std::ptr;
 
 use crate::sdf::{self, AttributeSpec, AttributeSpecMut, Path, Variability};
 use crate::vt::Value;
@@ -63,9 +64,9 @@ pub(crate) fn generate_manifest(
         // A clip the schedule activates more than once declares the same
         // attributes each time, so each distinct layer is walked once.
         let mut declared: Vec<Path> = Vec::new();
-        let mut walked: HashSet<&str> = HashSet::new();
+        let mut walked: HashSet<*const sdf::Layer> = HashSet::new();
         for &(clip, _) in clips {
-            if !walked.insert(clip.identifier()) {
+            if !walked.insert(ptr::from_ref(clip)) {
                 continue;
             }
             for (path, type_name, variability) in sampled_attributes(clip, clip_prim_path)? {

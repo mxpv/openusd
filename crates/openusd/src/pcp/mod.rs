@@ -390,11 +390,11 @@ pub(crate) use index_cache::{Descent, Standing};
 pub use index_cache::{GraphStats, SpecSiteRecord, Tally};
 pub(crate) use index_store::{Owner, PrimRevision};
 pub(crate) use instancing::is_prototype_namespace;
-pub use layer_graph::StackIdentity;
 pub(crate) use layer_graph::{
     GraphState, LayerGraph, LayerRead, LayerView, LoadFailure, MuteChange, Reclaim, SublayerDemand,
 };
 pub use layer_graph::{LayerId, LayerStackIdentifier};
+pub use layer_graph::{StackIdentity, StackLayer};
 pub(crate) use layer_stack::{LayerStackId, StackMarks};
 pub use load_rules::{LoadRules, Rule};
 pub(crate) use load_rules::{Requested, RuleVictims};

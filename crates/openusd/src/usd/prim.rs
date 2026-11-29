@@ -1822,21 +1822,22 @@ impl VariantSet {
         };
         let stage = &self.prim.stage;
         let current = stage.edit_target();
-        let requested = layer.unwrap_or(current.layer_identifier());
         // The local layer's own identifier, whichever spelling named it.
-        let local = stage
-            .edit_target_for_local_layer(requested)
-            .ok_or_else(|| StageAuthoringError::LayerNotFound {
-                layer: requested.to_string(),
-            })?;
+        let local = match layer {
+            Some(name) => stage.edit_target_for_local_layer(name),
+            None => stage.edit_target_for_local(current.target_layer()),
+        }
+        .ok_or_else(|| StageAuthoringError::LayerNotFound {
+            layer: layer.unwrap_or(current.layer_identifier()).to_string(),
+        })?;
         let spec =
             current
                 .map_to_spec_path(self.prim.path())
                 .ok_or_else(|| StageAuthoringError::OutsideEditTarget {
                     path: self.prim.path().clone(),
                 })?;
-        Ok(EditTarget::for_local_direct_variant(
-            local.layer_identifier(),
+        Ok(EditTarget::variant_of(
+            &local,
             spec.append_variant_selection(&self.name, &selection)?,
         )?)
     }

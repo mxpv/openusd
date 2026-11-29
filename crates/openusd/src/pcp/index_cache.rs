@@ -54,10 +54,10 @@ use super::{
 };
 
 /// What [`IndexCache::edit_target_node_info`] reports for an arc node: the target
-/// layer's identifier, the node's spec-to-scene mapping, and the value identity
-/// of the layer stack it composes in, so an edit target resolves the same
-/// (possibly contextual) stack wherever it is installed.
-type EditTargetNodeInfo = (String, MapFunction, StackIdentity);
+/// layer, the node's spec-to-scene mapping, and the value identity of the layer
+/// stack it composes in, so an edit target resolves the same (possibly
+/// contextual) stack wherever it is installed.
+type EditTargetNodeInfo = (LayerId, MapFunction, StackIdentity);
 
 /// Lazily-built composition graph.
 ///
@@ -3307,7 +3307,7 @@ impl IndexCache {
         let victims = self
             .store
             .dependencies()
-            .indices_for_mute_toggle(&change.stacks, &change.changed);
+            .indices_for_mute_toggle(&change.stacks, &change.keys);
         self.drop_index_victims(victims)
     }
 
@@ -3598,11 +3598,7 @@ impl IndexCache {
                 // `${VAR}`-resolved members reach a relocate plan unchanged. The
                 // value form resolves on any equal-input stage, where a graph-local
                 // handle would name an unrelated instance.
-                (
-                    graph.identifier(node.layer_id()).to_string(),
-                    mapping,
-                    graph.stack_identity(node.layer_stack_id()),
-                )
+                (node.layer_id(), mapping, graph.stack_identity(node.layer_stack_id()))
             })
         }))
     }

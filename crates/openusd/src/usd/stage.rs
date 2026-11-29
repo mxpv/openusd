@@ -288,11 +288,11 @@ pub enum LoadPolicy {
 /// arc's source layer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EditTarget {
-    /// Canonical identifier of the layer this target writes to. Stored as a
-    /// string (not a [`pcp::LayerId`]) so the constructor needs no graph and the
-    /// target stays valid across layer remove/re-add; it is resolved to the
-    /// graph handle at author time.
-    layer_identifier: String,
+    /// The layer this target writes to. Named by strings (not a
+    /// [`pcp::LayerId`]) so the constructor needs no graph and the target
+    /// stays valid across layer remove/re-add; it is resolved to the graph
+    /// handle at author time.
+    layer: TargetLayer,
     /// Maps the layer (spec) namespace to the stage (scene) namespace — the
     /// same orientation as [`pcp::Node`](crate::pcp::Node)'s `map_to_root`.
     /// Authoring queries it in reverse via
@@ -358,7 +358,7 @@ impl EditTarget {
     /// identity path mapping (scene path == spec path).
     pub fn for_layer(layer_identifier: impl Into<String>) -> Self {
         Self {
-            layer_identifier: layer_identifier.into(),
+            layer: TargetLayer::named(layer_identifier.into()),
             mapping: pcp::MapFunction::identity(),
             layer_stack: None,
             authoring_stack: None,
@@ -379,16 +379,30 @@ impl EditTarget {
         let var_sel_path = sdf::try_into_path(var_sel_path)?;
         let stripped = var_sel_path.strip_variant_selections();
         Ok(Self {
-            layer_identifier: layer_identifier.into(),
+            layer: TargetLayer::named(layer_identifier.into()),
             mapping: pcp::MapFunction::from_pair_identity(var_sel_path, stripped),
             layer_stack: None,
             authoring_stack: None,
         })
     }
 
+    /// [`for_local_direct_variant`](Self::for_local_direct_variant) on the
+    /// layer `local` writes to, which it names as `local` does.
+    pub(super) fn variant_of(local: &EditTarget, var_sel_path: sdf::Path) -> Result<Self, sdf::PathParseError> {
+        Ok(Self {
+            layer: local.layer.clone(),
+            ..Self::for_local_direct_variant(String::new(), var_sel_path)?
+        })
+    }
+
     /// The identifier of the layer this target writes to.
     pub fn layer_identifier(&self) -> &str {
-        &self.layer_identifier
+        &self.layer.identifier
+    }
+
+    /// The layer this target writes to, as it names it.
+    pub(super) fn target_layer(&self) -> &TargetLayer {
+        &self.layer
     }
 
     /// The namespace mapping this target translates through — layer (spec)
@@ -503,7 +517,7 @@ impl EditTarget {
     /// Whether this target names no layer, so it can author nothing (C++
     /// `UsdEditTarget::IsNull`). The default target of a stage with no layers.
     pub fn is_null(&self) -> bool {
-        self.layer_identifier.is_empty()
+        self.layer.identifier.is_empty()
     }
 
     /// Whether this target names a layer and carries a mapping that maps
@@ -538,14 +552,14 @@ impl EditTarget {
         }
         if matches!((&self.layer_stack, &weaker.layer_stack), (Some(a), Some(b)) if a != b) {
             return EditTarget {
-                layer_identifier: String::new(),
+                layer: TargetLayer::named(String::new()),
                 mapping: pcp::MapFunction::null(),
                 layer_stack: None,
                 authoring_stack: None,
             };
         }
         EditTarget {
-            layer_identifier: self.layer_identifier.clone(),
+            layer: self.layer.clone(),
             mapping: weaker.mapping.compose(&self.mapping),
             layer_stack: self.layer_stack.clone().or_else(|| weaker.layer_stack.clone()),
             // A refinement (a variant) over an arc inherits the arc's authoring
@@ -588,7 +602,7 @@ impl Drop for EditContext<'_> {
         // notifies on both enter and restore).
         {
             let mut saved = self.stage.saved_edit_targets.borrow_mut();
-            if let Some(at) = saved.iter().rposition(|layer| layer == self.saved.layer_identifier()) {
+            if let Some(at) = saved.iter().rposition(|layer| layer == &self.saved.layer) {
                 saved.remove(at);
             }
         }
@@ -957,9 +971,9 @@ pub struct StageInner {
     interpolation: Cell<InterpolationType>,
     /// Where authored opinions land. Defaults to the root layer.
     edit_target: RefCell<EditTarget>,
-    /// The layer identifiers of the targets the open [`EditContext`]s will
-    /// restore, outermost first, which a layer reclamation keeps.
-    saved_edit_targets: RefCell<Vec<String>>,
+    /// The layers of the targets the open [`EditContext`]s will restore,
+    /// outermost first, which a layer reclamation keeps.
+    saved_edit_targets: RefCell<Vec<TargetLayer>>,
     /// This stage's root layer stack identity (root + session + resolver
     /// identity). Computed once at open and stable for the stage's life — the
     /// root and session layers and the resolver never change after
@@ -1204,10 +1218,10 @@ impl composition::CompositionHooks for Stage {
         }
     }
 
-    fn edit_target_identifiers(&self) -> Vec<String> {
-        let mut identifiers = self.saved_edit_targets.borrow().clone();
-        identifiers.push(self.edit_target.borrow().layer_identifier().to_owned());
-        identifiers
+    fn edit_target_layers(&self) -> Vec<TargetLayer> {
+        let mut layers = self.saved_edit_targets.borrow().clone();
+        layers.push(self.edit_target.borrow().layer.clone());
+        layers
     }
 
     fn held_layers(&self) -> HashSet<pcp::LayerId> {
@@ -1638,18 +1652,18 @@ impl Stage {
         self.edit_target.borrow().map_to_spec_target_path(scene_path)
     }
 
-    /// The current edit target's layer identifier and the spec path
-    /// `scene_path` maps to on it, read under a short borrow of the target
-    /// (which owns a heap `MapFunction`) so no layer borrow overlaps it.
-    /// `OutsideEditTarget` when the mapping does not reach `scene_path`.
-    fn target_spec_path(&self, scene_path: &sdf::Path) -> Result<(String, sdf::Path), StageAuthoringError> {
+    /// The current edit target's layer and the spec path `scene_path` maps
+    /// to on it, read under a short borrow of the target (which owns a heap
+    /// `MapFunction`) so no layer borrow overlaps it. `OutsideEditTarget`
+    /// when the mapping does not reach `scene_path`.
+    fn target_spec_path(&self, scene_path: &sdf::Path) -> Result<(TargetLayer, sdf::Path), StageAuthoringError> {
         let target = self.edit_target.borrow();
         let spec_path = target
             .map_to_spec_path(scene_path)
             .ok_or_else(|| StageAuthoringError::OutsideEditTarget {
                 path: scene_path.clone(),
             })?;
-        Ok((target.layer_identifier.clone(), spec_path))
+        Ok((target.layer.clone(), spec_path))
     }
 
     /// Refuses an edit that instancing makes meaningless
@@ -1658,10 +1672,10 @@ impl Stage {
     /// target on a local layer that maps the prim to itself is checked; one
     /// that maps it elsewhere — a reference arc's layer, say — is trusted
     /// to have been set up to author the site it names, as C++ trusts it.
-    /// `identifier` names the target's layer.
-    fn validate_edit_prim(&self, scene_path: &sdf::Path, identifier: &str) -> Result<(), StageAuthoringError> {
+    /// `layer` is the target's layer.
+    fn validate_edit_prim(&self, scene_path: &sdf::Path, layer: &TargetLayer) -> Result<(), StageAuthoringError> {
         let maps_to_self = maps_prim_to_self(&self.edit_target.borrow().mapping, scene_path);
-        self.validate_edit_prim_as(scene_path, identifier, maps_to_self)
+        self.validate_edit_prim_as(scene_path, layer, maps_to_self)
     }
 
     /// [`validate_edit_prim`](Self::validate_edit_prim) for a target that
@@ -1669,11 +1683,11 @@ impl Stage {
     fn validate_edit_prim_as(
         &self,
         scene_path: &sdf::Path,
-        identifier: &str,
+        layer: &TargetLayer,
         maps_to_self: bool,
     ) -> Result<(), StageAuthoringError> {
         let prim = scene_path.prim_path();
-        if !maps_to_self || !self.is_local_layer(identifier) {
+        if !maps_to_self || !self.is_local_layer(layer) {
             return Ok(());
         }
         // The prototype namespace is reserved, so its spelling alone convicts
@@ -1711,24 +1725,25 @@ impl Stage {
     /// plan checks before deciding the operation; the transaction checks
     /// again.
     pub(super) fn validate_target_prim(&self, scene_path: &sdf::Path) -> Result<(), StageAuthoringError> {
-        let (identifier, _) = self.target_spec_path(scene_path)?;
-        self.validate_edit_prim(scene_path, &identifier)
+        let (layer, _) = self.target_spec_path(scene_path)?;
+        self.validate_edit_prim(scene_path, &layer)
     }
 
-    /// Whether the layer `identifier` names is in the stage's root layer stack
-    /// (C++ `UsdStage::HasLocalLayer`).
-    fn is_local_layer(&self, identifier: &str) -> bool {
-        self.local_layer(identifier).is_some()
-    }
-
-    /// The canonical identifier of the layer `identifier` names and its
-    /// composed offset in the stage's root layer stack, the strongest where
-    /// the stack holds it twice. `None` when the stack does not hold it.
-    fn local_layer(&self, identifier: &str) -> Option<(String, sdf::LayerOffset)> {
+    /// Whether `layer` is in the stage's root layer stack (C++
+    /// `UsdStage::HasLocalLayer`).
+    fn is_local_layer(&self, layer: &TargetLayer) -> bool {
         let layers = self.layers();
-        let id = layers.id_of(identifier)?;
+        layer.id_in(&layers).is_some_and(|id| layers.in_root_stack(id))
+    }
+
+    /// The layer `layer` names and its composed offset in the stage's root
+    /// layer stack, the strongest where the stack holds it twice. `None`
+    /// when the stack does not hold it.
+    fn local_layer(&self, layer: &TargetLayer) -> Option<(sdf::LayerHandle, sdf::LayerOffset)> {
+        let layers = self.layers();
+        let id = layer.id_in(&layers)?;
         let &(_, offset) = layers.root_layer_stack().iter().find(|&&(member, _)| member == id)?;
-        Some((layers.identifier(id).to_string(), offset))
+        Some((layers.handle(id).clone(), offset))
     }
 
     /// Read the current edit target's layer at the spec path `scene_path`
@@ -1750,12 +1765,8 @@ impl Stage {
     /// on it: the site an authoring plan records the opinions it queues at.
     pub(super) fn target_site(&self, scene_path: &sdf::Path) -> Result<(pcp::LayerId, sdf::Path), StageAuthoringError> {
         self.settle()?;
-        let (identifier, spec_path) = self.target_spec_path(scene_path)?;
-        let id = self
-            .layers()
-            .id_of(&identifier)
-            .ok_or(StageAuthoringError::LayerNotFound { layer: identifier })?;
-        Ok((id, spec_path))
+        let (layer, spec_path) = self.target_spec_path(scene_path)?;
+        Ok((layer.find(&self.layers())?, spec_path))
     }
 
     /// The kind of spec the current edit target's layer holds at the mapped
@@ -1791,9 +1802,12 @@ impl Stage {
 
     /// An [`EditTarget`] tagged with this stage's identity, so it is rejected by
     /// another stage's [`set_edit_target`](Self::set_edit_target).
-    fn bound_target(&self, layer_identifier: String, mapping: pcp::MapFunction) -> EditTarget {
+    fn bound_target(&self, layer: &sdf::LayerHandle, mapping: pcp::MapFunction) -> EditTarget {
         EditTarget {
-            layer_identifier,
+            layer: TargetLayer {
+                identifier: layer.identifier().to_owned(),
+                location: Some(layer.location().to_owned()),
+            },
             mapping,
             layer_stack: Some(self.layer_stack_id().clone()),
             authoring_stack: None,
@@ -1803,14 +1817,14 @@ impl Stage {
     /// Edit target for the stage's root layer, with an identity mapping. The
     /// target installed by default when a stage is opened.
     pub fn edit_target_root(&self) -> EditTarget {
-        self.bound_target(self.root_layer.identifier().to_string(), pcp::MapFunction::identity())
+        self.bound_target(&self.root_layer, pcp::MapFunction::identity())
     }
 
     /// Edit target for the stage's strongest session layer, or `None` when the
     /// stage has no session layer.
     pub fn edit_target_session(&self) -> Option<EditTarget> {
-        let identifier = self.session_layer.as_ref()?.identifier().to_string();
-        Some(self.bound_target(identifier, pcp::MapFunction::identity()))
+        let session = self.session_layer.as_ref()?;
+        Some(self.bound_target(session, pcp::MapFunction::identity()))
     }
 
     /// Edit target for `identifier`, a layer of the stage's root layer stack,
@@ -1821,8 +1835,14 @@ impl Stage {
     /// the root layer stack. A layer the stack holds twice takes its strongest
     /// offset.
     pub fn edit_target_for_local_layer(&self, identifier: &str) -> Option<EditTarget> {
-        let (identifier, offset) = self.local_layer(identifier)?;
-        Some(self.bound_target(identifier, pcp::MapFunction::identity().with_time_offset(offset)))
+        self.edit_target_for_local(&TargetLayer::named(identifier.to_owned()))
+    }
+
+    /// [`edit_target_for_local_layer`](Self::edit_target_for_local_layer)
+    /// for the layer `layer` names.
+    pub(super) fn edit_target_for_local(&self, layer: &TargetLayer) -> Option<EditTarget> {
+        let (layer, offset) = self.local_layer(layer)?;
+        Some(self.bound_target(&layer, pcp::MapFunction::identity().with_time_offset(offset)))
     }
 
     /// Edit target that authors into the source layer of the strongest `arc`
@@ -1853,12 +1873,15 @@ impl Stage {
     ) -> Result<EditTarget, StageAuthoringError> {
         // Composes the prim (loading any reference/payload target on demand) so
         // the arc lookup reads the current, fully-resolved composition.
-        let info = self.with_cache(|graph, cache| cache.edit_target_node_info(graph, prim_path, |a| arc.matches(a)))?;
-        let (layer_identifier, mapping, stack_info) = info.ok_or_else(|| StageAuthoringError::NoArcNode {
+        let info = self.with_cache(|graph, cache| {
+            let info = cache.edit_target_node_info(graph, prim_path, |a| arc.matches(a))?;
+            Ok(info.map(|(id, mapping, stack)| (graph.handle(id).clone(), mapping, stack)))
+        })?;
+        let (layer, mapping, stack_info) = info.ok_or_else(|| StageAuthoringError::NoArcNode {
             path: prim_path.clone(),
             arc,
         })?;
-        let mut target = self.bound_target(layer_identifier, mapping);
+        let mut target = self.bound_target(&layer, mapping);
         // Record the node's own layer stack so the namespace editor authors into
         // it exactly, rather than inferring it from layer membership.
         target.authoring_stack = Some(Box::new(stack_info));
@@ -1881,7 +1904,7 @@ impl Stage {
         {
             return Err(StageAuthoringError::EditTargetWrongStage);
         }
-        if self.layers().id_of(target.layer_identifier()).is_none() {
+        if target.target_layer().id_in(&self.layers()).is_none() {
             return Err(StageAuthoringError::LayerNotFound {
                 layer: target.layer_identifier().to_string(),
             });
@@ -1921,9 +1944,7 @@ impl Stage {
         // The saved target is kept from a reclaim before the switch notifies a
         // sink, which may unload. The guard is made first, so a failed switch
         // drops it: it unpins and restores the target the switch left alone.
-        self.saved_edit_targets
-            .borrow_mut()
-            .push(saved.layer_identifier().to_owned());
+        self.saved_edit_targets.borrow_mut().push(saved.layer.clone());
         let context = EditContext { stage: self, saved };
         self.set_edit_target(target)?;
         Ok(context)
@@ -2172,8 +2193,8 @@ impl Stage {
     /// opinion beneath an instance or at a prototype path is what removal is
     /// for.
     fn remove_spec(&self, path: &sdf::Path) -> Result<bool, StageAuthoringError> {
-        let (identifier, spec_path) = self.target_spec_path(path)?;
-        self.edit_target_layer(identifier, spec_path, |layer, layer_path| {
+        let (layer, spec_path) = self.target_spec_path(path)?;
+        self.edit_target_layer(layer, spec_path, |layer, layer_path| {
             layer.remove_spec(&layer_path)?;
             Ok(())
         })
@@ -2336,14 +2357,11 @@ impl Stage {
 
     /// The id of the layer the current edit target writes to, or
     /// [`StageAuthoringError::LayerNotFound`] when that layer is no longer in
-    /// the stage. Resolves the edit-target identifier to its graph id, the
+    /// the stage. Resolves the edit target's layer to its graph id, the
     /// shared step of the stage-metadata and diff-replay authoring paths.
     pub(super) fn edit_target_layer_id(&self) -> Result<pcp::LayerId, StageAuthoringError> {
-        let identifier = self.edit_target.borrow().layer_identifier.clone();
-        self.composition
-            .authoring_graph()
-            .id_of(&identifier)
-            .ok_or(StageAuthoringError::LayerNotFound { layer: identifier })
+        let layer = self.edit_target.borrow().layer.clone();
+        layer.find(&self.composition.authoring_graph())
     }
 
     /// Authors `startTimeCode` on the current edit target's layer, which must
@@ -2464,9 +2482,9 @@ impl Stage {
     where
         F: FnOnce(&mut sdf::LayerEdit<'_>, sdf::Path) -> Result<(), StageAuthoringError>,
     {
-        let (identifier, spec_path) = self.target_spec_path(scene_path)?;
-        self.validate_edit_prim(scene_path, &identifier)?;
-        self.edit_target_layer(identifier, spec_path, f)
+        let (layer, spec_path) = self.target_spec_path(scene_path)?;
+        self.validate_edit_prim(scene_path, &layer)?;
+        self.edit_target_layer(layer, spec_path, f)
     }
 
     /// The edit target's layer and the spec path `scene_path` maps to on
@@ -2476,13 +2494,13 @@ impl Stage {
     /// stage between two of them does not move the later ones
     /// ([`with_pinned_layer`](Self::with_pinned_layer)).
     pub(super) fn pin_target(&self, scene_path: &sdf::Path) -> Result<Pin, StageAuthoringError> {
-        let (identifier, spec_path) = self.target_spec_path(scene_path)?;
+        let (layer, spec_path) = self.target_spec_path(scene_path)?;
         let target = self.edit_target.borrow();
         let maps_to_self = maps_prim_to_self(&target.mapping, scene_path);
         let mapping = target.mapping.clone();
         Ok(Pin {
             scene_path: scene_path.clone(),
-            identifier,
+            layer,
             spec_path,
             maps_to_self,
             mapping,
@@ -2516,7 +2534,7 @@ impl Stage {
     {
         let mapping = Some(&pin.mapping).filter(|_| composition::CompositionHooks::wants_notice(self));
         let mut whole = false;
-        let removed = self.edit_layer_mapped(&pin.identifier, mapping, Some(group), (), |layer, ()| {
+        let removed = self.edit_layer_mapped(&pin.layer, mapping, Some(group), (), |layer, ()| {
             whole = undo(layer)?;
             Ok(())
         });
@@ -2535,9 +2553,9 @@ impl Stage {
     where
         F: FnOnce(&mut sdf::LayerEdit<'_>, sdf::Path) -> Result<(), StageAuthoringError>,
     {
-        self.validate_edit_prim_as(&pin.scene_path, &pin.identifier, pin.maps_to_self)?;
+        self.validate_edit_prim_as(&pin.scene_path, &pin.layer, pin.maps_to_self)?;
         self.edit_layer_mapped(
-            &pin.identifier,
+            &pin.layer,
             Some(&pin.mapping).filter(|_| composition::CompositionHooks::wants_notice(self)),
             Some(group),
             pin.spec_path.clone(),
@@ -2564,7 +2582,7 @@ impl Stage {
         if scene_paths.is_empty() {
             return Ok(false);
         }
-        let identifier = self.edit_target.borrow().layer_identifier.clone();
+        let layer = self.edit_target.borrow().layer.clone();
         let mut spec_paths = Vec::with_capacity(scene_paths.len());
         // Properties of one prim are validated once between them: the check is
         // a composed query up the prim's ancestors, and a batch is usually
@@ -2573,20 +2591,20 @@ impl Stage {
         for scene_path in scene_paths {
             let prim = scene_path.prim_path();
             if validated.as_ref() != Some(&prim) {
-                self.validate_edit_prim(scene_path, &identifier)?;
+                self.validate_edit_prim(scene_path, &layer)?;
                 validated = Some(prim);
             }
             spec_paths.push(self.target_spec_path(scene_path)?.1);
         }
-        self.edit_target_layer(identifier, spec_paths, f)
+        self.edit_target_layer(layer, spec_paths, f)
     }
 
-    /// Borrow the layer `identifier` names, hand it and `authored` — whatever
+    /// Borrow the edit target's `layer`, hand it and `authored` — whatever
     /// the closure needs to say where it writes — to `f`,
     /// then drive cache invalidation from the closure's change list: the
     /// transaction behind [`with_target_layer_at`](Self::with_target_layer_at),
     /// once the target mapping and the instancing validation are done.
-    fn edit_target_layer<P, F>(&self, identifier: String, authored: P, f: F) -> Result<bool, StageAuthoringError>
+    fn edit_target_layer<P, F>(&self, layer: TargetLayer, authored: P, f: F) -> Result<bool, StageAuthoringError>
     where
         F: FnOnce(&mut sdf::LayerEdit<'_>, P) -> Result<(), StageAuthoringError>,
     {
@@ -2598,7 +2616,7 @@ impl Stage {
         // allocation-free.
         let notify = composition::CompositionHooks::wants_notice(self);
         let mapping = notify.then(|| self.edit_target.borrow().mapping.clone());
-        self.edit_layer_mapped(&identifier, mapping.as_ref(), None, authored, f)
+        self.edit_layer_mapped(&layer, mapping.as_ref(), None, authored, f)
     }
 
     /// [`edit_target_layer`](Self::edit_target_layer) under `mapping`, the
@@ -2607,7 +2625,7 @@ impl Stage {
     /// when one is given ([`grouped`](Self::grouped)).
     fn edit_layer_mapped<P, F>(
         &self,
-        identifier: &str,
+        layer: &TargetLayer,
         mapping: Option<&pcp::MapFunction>,
         group: Option<u64>,
         authored: P,
@@ -2618,11 +2636,7 @@ impl Stage {
     {
         let edited = {
             let layers = self.composition.authoring_graph();
-            let layer_id = layers
-                .id_of(identifier)
-                .ok_or_else(|| StageAuthoringError::LayerNotFound {
-                    layer: identifier.to_owned(),
-                })?;
+            let layer_id = layer.find(&layers)?;
             self.commit_layer(&layers, layer_id, mapping, group, |layer| f(layer, authored))
         };
         let edited = edited.map(|committed| self.composition.deliver(committed, self));
@@ -3074,7 +3088,8 @@ impl Stage {
     /// [`root_layer`](Self::root_layer)).
     ///
     /// The root and session layers, fixed for the stage's lifetime, are found
-    /// by their identifier or real path without reading the layer graph. Any
+    /// by their real path, or by their identifier where the registry holds
+    /// them under it for the stage, without reading the layer graph. Any
     /// other lookup, another spelling of those two included, first applies
     /// the edits queued for composition. It fails with
     /// [`pcp::QueryError::Poisoned`] on a poisoned stage, and with
@@ -3085,10 +3100,17 @@ impl Stage {
     /// resolver, a file format) composition runs while the stage is
     /// part-composed.
     pub fn layer(&self, identifier: &str) -> Result<Option<sdf::LayerHandle>, pcp::QueryError> {
-        let mut fixed = iter::once(&self.root_layer).chain(&self.session_layer);
-        if let Some(layer) =
-            fixed.find(|layer| layer.identifier() == identifier || layer.resolved_path() == Some(identifier))
-        {
+        // A root or session layer answers to its identifier where the stage
+        // finds it by it. No other layer takes an anonymous one's; the store
+        // tells for one read from a file, and the graph where the store
+        // cannot.
+        let named = |layer: &&sdf::LayerHandle| {
+            layer.resolved_path() == Some(identifier)
+                || layer.identifier() == identifier
+                    && (layer.resolved_path().is_none()
+                        || matches!(layer.found_by(identifier, ar::ResolverContext::empty()), Ok(Some(true))))
+        };
+        if let Some(layer) = iter::once(&self.root_layer).chain(&self.session_layer).find(named) {
             return Ok(Some(layer.clone()));
         }
         self.settle()?;
@@ -3862,11 +3884,11 @@ impl Stage {
         time: Option<f64>,
     ) -> Result<Option<super::SpecSite>> {
         self.settle()?;
-        let (identifier, spec_path) = self.target_spec_path(attr_path)?;
+        let (layer, spec_path) = self.target_spec_path(attr_path)?;
         let outside = || StageAuthoringError::OutsideEditTarget {
             path: attr_path.clone(),
         };
-        let layer = self.layers().id_of(&identifier).ok_or_else(outside)?;
+        let layer = layer.id_in(&self.layers()).ok_or_else(outside)?;
         let standing = self.masked_opinions(attr_path, |g, c| {
             c.opinion_standing(g, attr_path, layer, &spec_path, time)
         })?;
@@ -4882,14 +4904,54 @@ impl Drop for CloseGroup {
 pub(super) struct Pin {
     /// The scene path authored at.
     scene_path: sdf::Path,
-    /// The identifier of the target's layer.
-    identifier: String,
+    /// The target's layer.
+    layer: TargetLayer,
     /// The spec path the scene path maps to on that layer.
     spec_path: sdf::Path,
     /// Whether the target maps the prim authored on to itself.
     maps_to_self: bool,
     /// The target's mapping, which the notices translate by.
     mapping: pcp::MapFunction,
+}
+
+/// The layer an [`EditTarget`] writes to, as the target names it: what an
+/// authoring call resolves to a graph layer.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct TargetLayer {
+    /// The layer's canonical identifier.
+    identifier: String,
+    /// The location of the layer a stage built the target for
+    /// ([`pcp::GraphState::location`]). The target resolves by it where it
+    /// is set, and writes to that layer where two share the identifier.
+    /// `None` for a target named by identifier ([`EditTarget::for_layer`]).
+    location: Option<String>,
+}
+
+impl TargetLayer {
+    /// The layer `identifier` names, with no location.
+    fn named(identifier: String) -> Self {
+        Self {
+            identifier,
+            location: None,
+        }
+    }
+
+    /// The layer of `graph` this names: the one at its location where a
+    /// stage built the target, else the one its identifier names.
+    pub(super) fn id_in(&self, graph: &pcp::GraphState) -> Option<pcp::LayerId> {
+        match &self.location {
+            Some(location) => graph.id_at(location),
+            None => graph.id_of(&self.identifier),
+        }
+    }
+
+    /// [`id_in`](Self::id_in), or [`StageAuthoringError::LayerNotFound`]
+    /// when the layer has left the stage.
+    fn find(&self, graph: &pcp::GraphState) -> Result<pcp::LayerId, StageAuthoringError> {
+        self.id_in(graph).ok_or_else(|| StageAuthoringError::LayerNotFound {
+            layer: self.identifier.clone(),
+        })
+    }
 }
 
 /// Restores a stage's load rules on drop — the RAII half of
@@ -5402,14 +5464,18 @@ impl StageBuilder {
         let root_layer = layers[session_layer_count].handle.clone();
         let session_layer = (session_layer_count > 0).then(|| layers[0].handle.clone());
         let layer_stack_id = pcp::LayerStackIdentifier {
-            root_layer: root_layer.identifier().to_string(),
-            session_layer: session_layer.as_ref().map(|l| l.identifier().to_string()),
+            root_layer: root_layer.location().to_owned(),
+            session_layer: session_layer.as_ref().map(|layer| layer.location().to_owned()),
             resolver: self.registry.resolver().identity(),
         };
         // The root layer is the strongest authoring target by default.
         let edit_target = EditTarget {
+            layer: TargetLayer {
+                identifier: root_layer.identifier().to_owned(),
+                location: Some(layer_stack_id.root_layer.clone()),
+            },
             layer_stack: Some(layer_stack_id.clone()),
-            ..EditTarget::for_layer(layer_stack_id.root_layer.clone())
+            ..EditTarget::for_layer(String::new())
         };
         // The graph keeps its own regenerable diagnostics (sublayer cycles,
         // invalid relocates); the cache holds only the one-shot collection errors.
@@ -13382,6 +13448,216 @@ def \"B\" (references = @lib.usda@</P>) {}
         assert!(!stage.is_indexed(&sdf::path("/P")?));
         assert!(!stage.is_indexed(&sdf::path("/P/C")?));
         assert_eq!(stage.layer_count(), layers - 1, "its payload layer left with the edit");
+        Ok(())
+    }
+
+    /// Two copies of `lib/a.usda`: a stage's registry holds the one a search
+    /// context finds in `high/`, and a root under the empty context, whose
+    /// resolver searches `low/`, names `lib/a.usda` and that `high/` file by
+    /// its absolute path. Each copy defines `/P.x`, `low` as 1 and `high` as
+    /// 2, with `/Low` or `/High` beside it.
+    struct Copies {
+        /// The directory holding both copies and the root.
+        _dir: tempfile::TempDir,
+        /// The registry the stage opens on.
+        registry: sdf::LayerRegistry,
+        /// The `high/` copy, held as the search context opened it.
+        high: sdf::LayerHandle,
+        /// The root layer.
+        root: String,
+    }
+
+    impl Copies {
+        /// The copies under a root `root` writes, given the absolute path of
+        /// the `high/` copy.
+        fn new(root: impl FnOnce(&str) -> String) -> Result<Self> {
+            let dir = tempfile::tempdir()?;
+            for (shelf, name, x) in [("low", "Low", 1), ("high", "High", 2)] {
+                let lib = dir.path().join(shelf).join("lib");
+                fs::create_dir_all(&lib)?;
+                fs::write(
+                    lib.join("a.usda"),
+                    format!("#usda 1.0\n\ndef \"P\"\n{{\n    double x = {x}\n}}\n\ndef \"{name}\"\n{{\n}}\n"),
+                )?;
+            }
+            let resolver = ar::DefaultResolver::with_search_paths([dir.path().join("low")]);
+            let registry = sdf::LayerRegistry::new(Box::new(resolver));
+            let context = ar::ResolverContext::new().with(ar::DefaultResolverContext::new([dir.path().join("high")]));
+            let high = registry.find_or_open("lib/a.usda", &context)?.expect("resolves");
+            let high_path = dir.path().join("high/lib/a.usda").to_string_lossy().replace('\\', "/");
+            let path = dir.path().join("root.usda");
+            fs::write(&path, root(&high_path))?;
+            Ok(Self {
+                _dir: dir,
+                registry,
+                high,
+                root: path.to_string_lossy().into_owned(),
+            })
+        }
+
+        /// A root sublayering `first` and then `second`.
+        fn sublayers(first: &str, second: &str) -> String {
+            format!("#usda 1.0\n(\n    subLayers = [\n        @{first}@,\n        @{second}@\n    ]\n)\n")
+        }
+
+        /// A root sublayering the bare path and then the `high/` copy.
+        fn bare_first(high: &str) -> String {
+            Self::sublayers("lib/a.usda", high)
+        }
+
+        /// The real path of the `high/` copy, which names it on a stage.
+        fn high_path(&self) -> &str {
+            self.high.resolved_path().expect("read from a file")
+        }
+
+        /// A stage on the registry over the root.
+        fn stage(&self) -> Result<Stage> {
+            Stage::builder().registry(self.registry.clone()).open(&self.root)
+        }
+
+        /// `/P.x` as the copy `stage` holds at `name` authors it.
+        fn x(stage: &Stage, name: &str) -> Result<f64> {
+            let layer = stage.layer(name)?.expect("the stage holds the copy");
+            let layer = layer.borrow();
+            let spec = layer.attribute("/P.x")?.expect("the copy authors x");
+            Ok(spec
+                .default()
+                .expect("x has a default")
+                .try_as_double()
+                .expect("x is a double"))
+        }
+
+        /// How many of `stage`'s layers take the shared identifier.
+        fn shared(stage: &Stage) -> usize {
+            stage
+                .layer_identifiers()
+                .iter()
+                .filter(|id| *id == "lib/a.usda")
+                .count()
+        }
+    }
+
+    /// A stage composing two layers that share an identifier keeps both
+    /// layers' opinions, the one held under another context included.
+    #[test]
+    fn copies_both_compose() -> Result<()> {
+        for (root, x) in [
+            (Copies::bare_first as fn(&str) -> String, 1.0),
+            (|high: &str| Copies::sublayers(high, "lib/a.usda"), 2.0),
+        ] {
+            let copies = Copies::new(root)?;
+            let stage = copies.stage()?;
+            assert!(stage.prim("/Low")?.is_valid()?, "the bare-path copy composes");
+            assert!(stage.prim("/High")?.is_valid()?, "the absolute-path copy composes");
+            let shared = Copies::shared(&stage);
+            assert_eq!(shared, 2, "two layers: {:?}", stage.layer_identifiers());
+            assert_eq!(
+                stage.attribute("/P.x")?.get::<f64>()?,
+                Some(x),
+                "the first sublayer is stronger"
+            );
+            let high = stage
+                .layer(copies.high_path())?
+                .expect("the absolute path names the high copy");
+            assert!(high == copies.high, "the stage holds the registry's high copy");
+            assert_eq!(
+                Copies::x(&stage, "lib/a.usda")?,
+                1.0,
+                "the identifier names the bare-path copy"
+            );
+        }
+        Ok(())
+    }
+
+    /// An edit target the stage builds for the absolute-path copy writes to
+    /// it, not to the copy its identifier names on the stage.
+    #[test]
+    fn copies_edit_lands() -> Result<()> {
+        let copies = Copies::new(Copies::bare_first)?;
+        let stage = copies.stage()?;
+        let target = stage
+            .edit_target_for_local_layer(copies.high_path())
+            .expect("the high copy is local");
+        {
+            let _context = stage.edit_context(target)?;
+            stage.attribute("/P.x")?.set(5.0)?;
+        }
+        assert_eq!(Copies::x(&stage, copies.high_path())?, 5.0);
+        assert_eq!(Copies::x(&stage, "lib/a.usda")?, 1.0, "the bare-path copy is untouched");
+        Ok(())
+    }
+
+    /// An edit of the absolute-path copy undoes on that copy.
+    #[test]
+    fn copies_edit_undoes() -> Result<()> {
+        let copies = Copies::new(Copies::bare_first)?;
+        let stage = usd::UndoStage::from(copies.stage()?);
+        let target = stage
+            .edit_target_for_local_layer(copies.high_path())
+            .expect("the high copy is local");
+        stage.set_edit_target(target)?;
+        stage.attribute("/P.x")?.set(5.0)?;
+        assert_eq!(Copies::x(&stage, copies.high_path())?, 5.0);
+        assert!(stage.undo()?);
+        assert_eq!(Copies::x(&stage, copies.high_path())?, 2.0, "the edit is undone");
+        assert_eq!(Copies::x(&stage, "lib/a.usda")?, 1.0, "the bare-path copy is untouched");
+        Ok(())
+    }
+
+    /// An edit target for a reference to the absolute-path copy writes to
+    /// that copy.
+    #[test]
+    fn copies_arc_target() -> Result<()> {
+        let copies = Copies::new(|high| {
+            format!(
+                "#usda 1.0\n\ndef \"A\" (\n    references = @lib/a.usda@</P>\n)\n{{\n}}\n\n\
+                 def \"B\" (\n    references = @{high}@</P>\n)\n{{\n}}\n"
+            )
+        })?;
+        let stage = copies.stage()?;
+        assert_eq!(stage.attribute("/A.x")?.get::<f64>()?, Some(1.0));
+        assert_eq!(stage.attribute("/B.x")?.get::<f64>()?, Some(2.0));
+        let target = stage.edit_target_for_node(&sdf::path("/B")?, EditTargetArc::Reference)?;
+        assert_eq!(target.layer_identifier(), "lib/a.usda");
+        {
+            let _context = stage.edit_context(target)?;
+            stage.attribute("/B.x")?.set(5.0)?;
+        }
+        assert_eq!(stage.attribute("/B.x")?.get::<f64>()?, Some(5.0));
+        assert_eq!(
+            stage.attribute("/A.x")?.get::<f64>()?,
+            Some(1.0),
+            "the bare-path copy is untouched"
+        );
+        Ok(())
+    }
+
+    /// Muting the absolute-path copy leaves the bare-path copy composing, and
+    /// the spelling `muted_layers` reports unmutes it.
+    #[test]
+    fn copies_mute_one() -> Result<()> {
+        let copies = Copies::new(Copies::bare_first)?;
+        let stage = copies.stage()?;
+        stage.mute_layer(copies.high_path().to_owned());
+        assert!(!stage.prim("/High")?.is_valid()?, "the muted copy contributes nothing");
+        assert!(stage.prim("/Low")?.is_valid()?, "the other copy still composes");
+        let shared = Copies::shared(&stage);
+        assert_eq!(
+            shared,
+            1,
+            "the muted copy left the graph: {:?}",
+            stage.layer_identifiers()
+        );
+        let muted = stage.muted_layers();
+        assert_eq!(muted.len(), 1, "{muted:?}");
+        assert!(
+            !stage.is_layer_muted("lib/a.usda"),
+            "the identifier names the unmuted copy"
+        );
+        stage.unmute_layer(&muted[0]);
+        assert!(stage.muted_layers().is_empty());
+        assert!(stage.prim("/High")?.is_valid()?, "the unmuted copy composes again");
+        assert!(stage.prim("/Low")?.is_valid()?);
         Ok(())
     }
 }

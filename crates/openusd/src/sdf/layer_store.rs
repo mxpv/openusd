@@ -414,6 +414,24 @@ impl LayerHandle {
         self.token.anchor.as_ref().map(ar::ResolvedPath::as_str)
     }
 
+    /// Where the layer was read from, or the identifier of an anonymous
+    /// layer: what tells it apart from every other layer the store holds,
+    /// two sharing an identifier under two resolver contexts included.
+    pub(crate) fn location(&self) -> &str {
+        self.resolved_path().unwrap_or(self.identifier())
+    }
+
+    /// Which layer the store finds by `identifier` under `context`
+    /// ([`LayerStore::find`]): `Some(true)` for this one, `Some(false)` for
+    /// another, `None` for none. Fails with [`LayerError::Busy`] inside an
+    /// edit of the store.
+    pub(crate) fn found_by(&self, identifier: &str, context: &ar::ResolverContext) -> Result<Option<bool>, LayerError> {
+        let slots = self.store.slots.try_borrow().map_err(|_| LayerError::Busy)?;
+        // A held handle keeps its slot filled with its layer.
+        let found = slots.find(&self.store.bound.borrow(), identifier, context, None);
+        Ok(found.map(|index| index == self.token.key.index))
+    }
+
     /// Whether the layer is anonymous (see [`Layer::is_anonymous`]). Reads
     /// the identifier only, so it never fails.
     pub fn is_anonymous(&self) -> bool {

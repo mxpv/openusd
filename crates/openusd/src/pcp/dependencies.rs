@@ -497,16 +497,16 @@ impl Dependencies {
             .collect()
     }
 
-    /// Prim indices to invalidate when the layer with canonical identifier
-    /// `canonical` toggles muted state (from
-    /// [`MuteChange`](super::MuteChange)): the indices composing against one
-    /// of `stacks`, which held one of its affected layers before or after the
-    /// toggle (a still-loaded target reached before it), plus those that only
-    /// *skipped* the target and recorded it in `by_muted_canonical` (muted
-    /// before loading, or after its stack emptied). Deduplicated in one pass
-    /// over both streams.
-    pub(super) fn indices_for_mute_toggle(&self, stacks: &BTreeSet<LayerStackId>, canonical: &str) -> Vec<Path> {
-        let by_canonical = self.by_muted_canonical.get(canonical).into_iter().flatten();
+    /// Prim indices to invalidate when the entry muted under `keys` toggles
+    /// muted state (from [`MuteChange`](super::MuteChange)): the indices
+    /// composing against one of `stacks`, which held one of its affected
+    /// layers before or after the toggle (a still-loaded target reached
+    /// before it), plus those that only *skipped* the target and recorded
+    /// it in `by_muted_canonical` under one of `keys` (muted before loading,
+    /// or after its stack emptied). Deduplicated in one pass over both
+    /// streams.
+    pub(super) fn indices_for_mute_toggle(&self, stacks: &BTreeSet<LayerStackId>, keys: &[String]) -> Vec<Path> {
+        let by_canonical = keys.iter().filter_map(|key| self.by_muted_canonical.get(key)).flatten();
         Self::dedup_paths(self.stack_users(stacks).chain(by_canonical))
     }
 
@@ -630,8 +630,8 @@ impl Registration {
         // no live site for: one muted before loading (never interned — its canonical
         // identifier is in `NonSiteDeps::muted_unloaded`), or one muted after
         // loading (its stack emptied, so it grafted no node — the interned target
-        // root, whose identifier is that same canonical). Register both by
-        // canonical identifier so unmuting the target fans back here, without
+        // root, muted under its location). Register both under the key their
+        // mute is kept under so unmuting the target fans back here, without
         // counting it as reached.
         let muted = index
             .muted_unloaded_targets()
@@ -641,7 +641,7 @@ impl Registration {
                 index
                     .muted_external_targets()
                     .iter()
-                    .map(|&t| graph.identifier(t).to_string()),
+                    .map(|&t| graph.location(t).to_string()),
             )
             .collect();
         // Collected through a set because one target reached by both a

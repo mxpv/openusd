@@ -44,6 +44,7 @@ use std::thread;
 use crate::{Result, ar, pcp, sdf, tf};
 
 use super::sink::{Covering, Payload, Provenance, ReplayId, ResyncPaths};
+use super::stage::TargetLayer;
 
 /// One transaction outcome awaiting reconciliation, in commit order.
 pub(super) enum Pending {
@@ -167,10 +168,9 @@ pub(super) trait CompositionHooks {
         let _ = layers;
     }
 
-    /// The identifiers of the stage's edit target layer and of the layers
-    /// its open edit contexts will restore as the target, which a layer
-    /// reclamation keeps.
-    fn edit_target_identifiers(&self) -> Vec<String> {
+    /// The layers of the stage's edit target and of the targets its open
+    /// edit contexts will restore, which a layer reclamation keeps.
+    fn edit_target_layers(&self) -> Vec<TargetLayer> {
         Vec::new()
     }
 
@@ -2019,8 +2019,8 @@ impl StageComposition {
         // layers it names, kept as steps come and go, would not.
         let pins = LazyCell::new(|| -> HashSet<pcp::LayerId> {
             let graph = self.layers.borrow();
-            let targets = hooks.edit_target_identifiers();
-            let mut pins: HashSet<pcp::LayerId> = targets.iter().filter_map(|target| graph.id_of(target)).collect();
+            let targets = hooks.edit_target_layers();
+            let mut pins: HashSet<pcp::LayerId> = targets.iter().filter_map(|layer| layer.id_in(&graph)).collect();
             pins.extend(hooks.held_layers());
             pins
         });
@@ -2057,7 +2057,7 @@ impl StageComposition {
                 // A layer composition left that a clip still reads stays, for the
                 // clip alone.
                 let departed = graph.remove_layers(&reclaimable);
-                cache.forget_layers(unused, &departed.identifiers);
+                cache.forget_layers(unused, &departed.spellings);
                 departed
             })
         });
@@ -2521,7 +2521,7 @@ impl StageComposition {
                     if let Some(failure) = graph.load_failure(&identifier) {
                         if reported.insert((identifier.clone(), demand.stack, demand.parent)) {
                             let error = failure.sublayer_error(&demand.evaluated, &parent_identifier);
-                            graph.record_sublayer_error(demand.stack, error);
+                            graph.record_sublayer_failure(&demand, error);
                         }
                         continue;
                     }
@@ -2558,7 +2558,7 @@ impl StageComposition {
                     let mut graph = self.layers.borrow_mut();
                     reported.insert((identifier.clone(), demand.stack, demand.parent));
                     let error = load_failure.sublayer_error(&demand.evaluated, &parent_identifier);
-                    graph.record_sublayer_error(demand.stack, error);
+                    graph.record_sublayer_failure(&demand, error);
                     graph.mark_load_failed(&identifier, load_failure);
                 }
             }
