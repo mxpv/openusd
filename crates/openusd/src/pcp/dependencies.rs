@@ -206,6 +206,7 @@ impl Dependencies {
                 .insert(prim_index_path.clone());
         }
 
+        // Filed even when empty: `retract` finds a registered prim by it.
         self.by_prim.insert(prim_index_path.clone(), sites);
         // The common arc-free, expression-free index registers under no stack
         // (its only stack is the implicit root), so skip an empty entry.
@@ -264,8 +265,12 @@ impl Dependencies {
 
     /// Retracts every registration of `prim_index_path` except its entries in
     /// the per-site dependent lists, and returns the sites whose lists name
-    /// it.
+    /// it, or `None` for a prim with no registration.
     fn retract(&mut self, prim_index_path: &Path) -> Option<Vec<(LayerStackId, Path)>> {
+        // Every registered prim has a `by_prim` entry, empty or not
+        // ([`file`](Self::file)), so a prim without one has nothing else to
+        // retract: a first registration returns here.
+        let sites = self.by_prim.remove(prim_index_path)?;
         // Drop the prim's layer-agnostic self-registration so an eviction or
         // rebuild leaves no stale `by_path` entry.
         self.by_path.remove(prim_index_path);
@@ -297,7 +302,7 @@ impl Dependencies {
                 }
             }
         }
-        self.by_prim.remove(prim_index_path)
+        Some(sites)
     }
 
     /// Keeps the dependents of `(stack, site)` that `keep` accepts, dropping
@@ -1005,6 +1010,34 @@ mod tests {
         deps.remove(&here);
         assert!(dependents(&deps, &g, l0, &there).is_empty());
         assert!(!deps.has_path_ancestor(&here), "the self-registration goes too");
+    }
+
+    /// A prim whose index registers no site but reads a `defaultPrim` is
+    /// retracted whole when it registers again and when it is removed.
+    #[test]
+    fn siteless_replace_remove() {
+        let g = graph(2);
+        let (l0, l1) = (g.all_ids()[0], g.all_ids()[1]);
+        let mut deps = Dependencies::default();
+        let foo = p("/Foo");
+        let mut index = make_index(&g, &foo, vec![(ArcType::Root, l0, foo.clone())]);
+        index.record_default_prim(l1);
+        add(&mut deps, &foo, &index, &g, ExprVarDeps::default());
+        assert_eq!(deps.by_prim.get(&foo), Some(&Vec::new()), "an empty site list is filed");
+        assert_eq!(deps.prims_using_default_prim(l1), vec![foo.clone()]);
+
+        let plain = make_index(&g, &foo, vec![(ArcType::Root, l0, foo.clone())]);
+        add(&mut deps, &foo, &plain, &g, ExprVarDeps::default());
+        assert!(
+            deps.prims_using_default_prim(l1).is_empty(),
+            "the replacement retracts it"
+        );
+        assert!(deps.has_path_ancestor(&foo));
+
+        deps.remove(&foo);
+        assert!(!deps.has_path_ancestor(&foo), "the self-registration goes");
+        assert!(deps.by_prim.is_empty() && deps.root_users.is_empty());
+        assert!(deps.by_default_prim.is_empty() && deps.by_prim_default_prim.is_empty());
     }
 
     #[test]
