@@ -15,7 +15,7 @@ use crate::hd::locator::Locator;
 use crate::hd::tokens;
 
 /// `HdXformSchema`: a prim's local transform.
-pub struct XformSchema(ContainerHandle);
+pub struct XformSchema(pub(crate) ContainerHandle);
 
 impl XformSchema {
     /// The `xform` schema of a prim's container.
@@ -161,7 +161,7 @@ impl PrimvarsSchema {
 }
 
 /// `HdPrimvarSchema`: one primvar.
-pub struct PrimvarSchema(ContainerHandle);
+pub struct PrimvarSchema(pub(crate) ContainerHandle);
 
 impl PrimvarSchema {
     /// Whether the primvar holds its values and the indices into them
@@ -262,7 +262,7 @@ impl Sampled for Flattened {
 }
 
 /// `HdVisibilitySchema`.
-pub struct VisibilitySchema(ContainerHandle);
+pub struct VisibilitySchema(pub(crate) ContainerHandle);
 
 impl VisibilitySchema {
     /// The `visibility` schema of a prim's container.
@@ -278,7 +278,7 @@ impl VisibilitySchema {
 }
 
 /// `HdPurposeSchema`.
-pub struct PurposeSchema(ContainerHandle);
+pub struct PurposeSchema(pub(crate) ContainerHandle);
 
 impl PurposeSchema {
     /// The `purpose` schema of a prim's container.

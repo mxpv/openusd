@@ -105,6 +105,9 @@ pub trait SceneIndex {
     /// Registers `observer`, held weakly: it stops receiving notices once
     /// dropped. It receives only the notices sent after it registers.
     fn add_observer(&self, observer: Weak<dyn Observer>);
+    /// Unregisters `observer` (C++ `RemoveObserver`): it receives no notice
+    /// sent after.
+    fn remove_observer(&self, observer: &Weak<dyn Observer>);
 }
 
 /// A shared scene index handle.
@@ -124,6 +127,11 @@ impl Observers {
         if !list.iter().any(|o| Weak::ptr_eq(o, &observer)) {
             list.push(observer);
         }
+    }
+
+    /// Drops `observer` from the list.
+    pub fn remove(&self, observer: &Weak<dyn Observer>) {
+        self.0.borrow_mut().retain(|o| !Weak::ptr_eq(o, observer));
     }
 
     fn live(&self) -> Vec<Rc<dyn Observer>> {
@@ -325,6 +333,10 @@ impl SceneIndex for RetainedSceneIndex {
     fn add_observer(&self, observer: Weak<dyn Observer>) {
         self.observers.add(observer);
     }
+
+    fn remove_observer(&self, observer: &Weak<dyn Observer>) {
+        self.observers.remove(observer);
+    }
 }
 
 /// Passes renames to `observer` as removals of the old paths, then
@@ -338,15 +350,32 @@ pub fn renamed_as_removed_and_added(observer: &dyn Observer, sender: &dyn SceneI
         removed.push(Removed {
             path: entry.old.clone(),
         });
-        let mut queue = vec![entry.new.clone()];
-        while let Some(path) = queue.pop() {
-            let ty = sender.prim(&path).ty;
-            queue.extend(sender.children(&path).into_iter().rev());
-            added.push(Added { path, ty });
-        }
+        added_subtree(
+            entry.new.clone(),
+            |p| sender.children(p),
+            |p| sender.prim(p).ty,
+            &mut added,
+        );
     }
     observer.removed(sender, &removed);
     observer.added(sender, &added);
+}
+
+/// Appends an addition for `root` and for every prim below it, depth-first
+/// in child order: `children` lists a prim's children, and `ty` gives each
+/// prim's type.
+pub(crate) fn added_subtree(
+    root: sdf::Path,
+    children: impl Fn(&sdf::Path) -> Vec<sdf::Path>,
+    ty: impl Fn(&sdf::Path) -> tf::Token,
+    out: &mut Vec<Added>,
+) {
+    let mut stack = vec![root];
+    while let Some(path) = stack.pop() {
+        stack.extend(children(&path).into_iter().rev());
+        let ty = ty(&path);
+        out.push(Added { path, ty });
+    }
 }
 
 #[cfg(test)]

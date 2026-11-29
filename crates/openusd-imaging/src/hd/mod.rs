@@ -20,7 +20,10 @@ pub use data_source::{
     Container, ContainerHandle, DataSource, Overlay, Sampled, SampledHandle, Vector, VectorHandle, locate,
 };
 pub use dependency_forwarding::DependencyForwardingSceneIndex;
-pub use flattening::{FlattenedDataSourceProvider, FlatteningSceneIndex, flattened_data_source_providers};
+pub use flattening::{
+    FlattenedDataSourceContext, FlattenedDataSourceProvider, FlattenedDataSourceProviderHandle, FlatteningSceneIndex,
+    flattened_data_source_providers,
+};
 pub use locator::{Locator, LocatorSet};
 pub use merging::MergingSceneIndex;
 pub use scene_index::{

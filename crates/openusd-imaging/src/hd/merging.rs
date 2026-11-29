@@ -5,9 +5,12 @@
 //! Earlier inputs are stronger: a prim takes the first non-empty type, and
 //! its data overlays the inputs' containers, stronger first. The strict
 //! ancestors of every root exist, with empty data where no input holds them.
-//! With a single input, the merge is that input, whatever the path (as
-//! Hydra's). Children are the union of the inputs' children and of the
-//! prims implied by deeper roots, in no specified order.
+//! With a single input, a prim is that input's, whatever the path (as
+//! Hydra's `GetPrim`); children stay those under the roots, as Hydra's
+//! `GetChildPrimPaths` has no such shortcut. A lone input's prims outside
+//! its root are found by path only. Children are the union of the
+//! inputs' children and of the prims implied by deeper roots, in no
+//! specified order.
 //!
 //! Adding an input notifies added its root and every descendant the input
 //! lists, defined or not, each with its merged type (not the strict
@@ -20,81 +23,55 @@
 //! holds is followed by its subtree added again, and renames are forwarded
 //! as removals and additions. Nothing is computed for notices while no one
 //! observes the index. With many inputs, a prim is answered from the inputs
-//! at its ancestors (Hydra's path table), not by scanning them all.
+//! at its ancestors (Hydra's path table).
+//!
+//! As in Hydra, no notice marks the change of answer when the inputs grow
+//! from one to two or shrink back: the prims of a lone input outside its
+//! root appear and vanish silently. Removing an input down to one can
+//! notify removed an ancestor of the remaining root that the lone input
+//! does not define.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
+use std::ptr;
 use std::rc::{Rc, Weak};
 
-use openusd::sdf;
-use openusd::tf::Token;
+use openusd::{sdf, tf};
 
 use crate::hd::data_source::retained::RetainedContainer;
 use crate::hd::data_source::{ContainerHandle, Overlay};
 use crate::hd::scene_index::{
-    Added, Dirtied, Observer, Observers, Prim, Removed, Renamed, SceneIndex, SceneIndexHandle,
+    Added, Dirtied, Observer, Observers, Prim, Removed, Renamed, SceneIndex, SceneIndexHandle, added_subtree,
     renamed_as_removed_and_added,
 };
 
-struct Input {
-    index: SceneIndexHandle,
-    root: sdf::Path,
-    /// The input's strength: lower is stronger.
-    strength: Cell<u64>,
-}
-
-type Inputs = Vec<Rc<Input>>;
-
-/// The inputs indexed by path, as `HdMergingSceneIndex`'s path table, so
-/// that a prim is answered from the inputs at its ancestors rather than by
-/// scanning every input. Each list is in strength order.
-#[derive(Default)]
-struct PathTable {
-    /// Inputs by root.
-    at_root: sdf::PathMap<Inputs>,
-    /// Inputs by each strict ancestor of their root.
-    under: sdf::PathMap<Inputs>,
-}
-
-fn insert_sorted(list: &mut Inputs, input: &Rc<Input>) {
-    let at = list.partition_point(|i| i.strength.get() < input.strength.get());
-    list.insert(at, input.clone());
-}
-
-impl PathTable {
-    fn insert(&mut self, input: &Rc<Input>) {
-        insert_sorted(self.at_root.entry(input.root.clone()).or_default(), input);
-        for ancestor in input.root.strict_ancestors() {
-            insert_sorted(self.under.entry(ancestor).or_default(), input);
-        }
-    }
-
-    fn remove(&mut self, input: &Rc<Input>) {
-        let drop_from = |map: &mut sdf::PathMap<Inputs>, key: sdf::Path| {
-            if let Some(list) = map.get_mut(&key) {
-                list.retain(|i| !Rc::ptr_eq(i, input));
-                if list.is_empty() {
-                    map.remove(&key);
-                }
-            }
-        };
-        drop_from(&mut self.at_root, input.root.clone());
-        for ancestor in input.root.strict_ancestors() {
-            drop_from(&mut self.under, ancestor);
-        }
-    }
-}
-
 /// Several scene indices merged over one namespace.
 pub struct MergingSceneIndex {
-    inputs: RefCell<Inputs>,
+    /// The inputs, strongest first.
+    inputs: RefCell<Vec<Rc<Input>>>,
     table: RefCell<PathTable>,
-    next_strength: Cell<u64>,
+    /// The data of a root, or of an ancestor of one, no input holds.
+    empty: ContainerHandle,
     me: Weak<MergingSceneIndex>,
     observers: Observers,
 }
 
-fn same(a: &dyn SceneIndex, b: &SceneIndexHandle) -> bool {
-    std::ptr::addr_eq(a as *const dyn SceneIndex, Rc::as_ptr(b))
+/// One input scene index and the root it answers under (`_InputEntry`).
+struct Input {
+    /// The input.
+    index: SceneIndexHandle,
+    /// The path at and under which it answers (`sceneRoot`).
+    root: sdf::Path,
+}
+
+/// The inputs indexed by path, as `HdMergingSceneIndex`'s path table, so
+/// that a prim is answered from the inputs at its ancestors. Each list holds
+/// positions in the inputs, in order.
+#[derive(Default)]
+struct PathTable {
+    /// Inputs by root.
+    at_root: sdf::PathMap<Vec<usize>>,
+    /// Inputs by each strict ancestor of their root.
+    under: sdf::PathMap<Vec<usize>>,
 }
 
 /// Below this many inputs a prim scans them all, as `HdMergingSceneIndex`
@@ -107,7 +84,7 @@ impl MergingSceneIndex {
         Rc::new_cyclic(|me| Self {
             inputs: RefCell::new(Vec::new()),
             table: RefCell::new(PathTable::default()),
-            next_strength: Cell::new(0),
+            empty: RetainedContainer::default().into_handle(),
             me: me.clone(),
             observers: Observers::default(),
         })
@@ -121,85 +98,97 @@ impl MergingSceneIndex {
 
     /// Inserts `index` at `root` at `position` in strength order (0 is the
     /// strongest), and notifies added `root` and every descendant `index`
-    /// lists, defined or not, with their merged types.
+    /// lists, defined or not, with their merged types. A `root` that is
+    /// neither the absolute root nor a prim path is ignored, as C++ refuses
+    /// it with a coding error.
     pub fn insert_input_scene(&self, position: usize, index: SceneIndexHandle, root: sdf::Path) {
+        if !root.is_abs_root() && !root.is_prim() {
+            return;
+        }
         let observer: Weak<dyn Observer> = self.me.clone();
         index.add_observer(observer);
         {
             let mut inputs = self.inputs.borrow_mut();
             let position = position.min(inputs.len());
-            let input = Rc::new(Input {
-                index: index.clone(),
-                root: root.clone(),
-                strength: Cell::new(0),
-            });
-            inputs.insert(position, input);
-            if position + 1 == inputs.len() {
-                input_strength(&inputs[position], &self.next_strength);
-                self.table.borrow_mut().insert(&inputs[position]);
-            } else {
-                // Renumber every input, and rebuild the table.
-                let mut table = PathTable::default();
-                self.next_strength.set(0);
-                for input in inputs.iter() {
-                    input_strength(input, &self.next_strength);
-                    table.insert(input);
-                }
-                *self.table.borrow_mut() = table;
-            }
+            inputs.insert(
+                position,
+                Rc::new(Input {
+                    index: index.clone(),
+                    root: root.clone(),
+                }),
+            );
         }
+        self.rebuild_table();
         if self.observers.is_empty() {
             return;
         }
         // `_FillAddedChildEntriesRecursively`: the input's own listing, each
         // prim typed as the merge answers it.
+        // TODO(rayon): C++ walks each child's subtree as its own task on a
+        // `WorkDispatcher`; the subtrees are independent reads.
         let mut added = Vec::new();
-        let mut stack = vec![root];
-        while let Some(path) = stack.pop() {
-            stack.extend(index.children(&path).into_iter().rev());
-            let ty = self.prim(&path).ty;
-            added.push(Added { path, ty });
-        }
+        added_subtree(root, |p| index.children(p), |p| self.prim(p).ty, &mut added);
         self.observers.send_added(self, &added);
     }
 
-    /// Removes `index`. Its prims are walked from its root: one the merge
-    /// still holds is notified added (and its children in `index` walked),
-    /// one it does not removed.
+    /// Removes every entry of `index`, at whichever roots it was added, and
+    /// stops observing it. The prims of each are walked from its root: one
+    /// the merge still holds is notified added (and its children in `index`
+    /// walked), one it does not removed.
     pub fn remove_input_scene(&self, index: &SceneIndexHandle) {
-        let removed = {
-            let mut inputs = self.inputs.borrow_mut();
-            let Some(at) = inputs.iter().position(|i| Rc::ptr_eq(&i.index, index)) else {
-                return;
-            };
-            inputs.remove(at)
-        };
-        self.table.borrow_mut().remove(&removed);
+        let (removed, kept): (Vec<Rc<Input>>, Vec<Rc<Input>>) = self
+            .inputs
+            .take()
+            .into_iter()
+            .partition(|i| Rc::ptr_eq(&i.index, index));
+        self.inputs.replace(kept);
+        if removed.is_empty() {
+            return;
+        }
+        let observer: Weak<dyn Observer> = self.me.clone();
+        index.remove_observer(&observer);
+        self.rebuild_table();
         if self.observers.is_empty() {
             return;
         }
         let mut visited = sdf::PathSet::default();
         let mut gone: Vec<Removed> = Vec::new();
-        let mut kept: Vec<Added> = Vec::new();
-        let mut queue = vec![removed.root.clone()];
-        while let Some(path) = queue.pop() {
-            let prim = self.prim(&path);
-            if prim.is_defined() {
-                if visited.insert(path.clone()) {
-                    kept.push(Added {
-                        path: path.clone(),
-                        ty: prim.ty,
-                    });
+        let mut held: Vec<Added> = Vec::new();
+        // Every removed entry holds the same index: a path visited from one
+        // root has the same children from another.
+        for input in &removed {
+            let mut queue = vec![input.root.clone()];
+            while let Some(path) = queue.pop() {
+                if !visited.insert(path.clone()) {
+                    continue;
                 }
-                queue.extend(removed.index.children(&path));
-            } else if visited.insert(path.clone()) {
-                gone.push(Removed { path });
+                let prim = self.prim(&path);
+                if prim.is_defined() {
+                    queue.extend(input.index.children(&path));
+                    held.push(Added { path, ty: prim.ty });
+                } else {
+                    gone.push(Removed { path });
+                }
             }
         }
         self.observers.send_removed(self, &gone);
-        self.observers.send_added(self, &kept);
+        self.observers.send_added(self, &held);
     }
 
+    /// `_RebuildInputsPathTable`: the table built anew from the inputs.
+    fn rebuild_table(&self) {
+        let mut table = PathTable::default();
+        for (at, input) in self.inputs.borrow().iter().enumerate() {
+            table.at_root.entry(input.root.clone()).or_default().push(at);
+            for ancestor in input.root.strict_ancestors() {
+                table.under.entry(ancestor).or_default().push(at);
+            }
+        }
+        self.table.replace(table);
+    }
+
+    /// Whether `path` is an input's root or a strict ancestor of one: a prim
+    /// that exists whatever the inputs hold.
     fn is_root_or_ancestor(&self, path: &sdf::Path) -> bool {
         let table = self.table.borrow();
         table.at_root.contains_key(path) || table.under.contains_key(path)
@@ -207,38 +196,24 @@ impl MergingSceneIndex {
 
     /// The inputs whose root is `path` or one of its ancestors, strongest
     /// first.
-    fn inputs_at(&self, path: &sdf::Path) -> Inputs {
+    ///
+    /// TODO(perf): collected so that no borrow is held while the inputs are
+    /// read; a hot `prim()` pays the allocation.
+    fn inputs_at(&self, path: &sdf::Path) -> Vec<Rc<Input>> {
         let inputs = self.inputs.borrow();
         if inputs.len() < SCAN_BELOW {
             return inputs.iter().filter(|i| path.has_prefix(&i.root)).cloned().collect();
         }
-        drop(inputs);
         let table = self.table.borrow();
-        let mut found: Inputs = Vec::new();
-        for ancestor in path.ancestors() {
-            if let Some(list) = table.at_root.get(&ancestor) {
-                found.extend(list.iter().cloned());
-            }
-        }
-        found.sort_by_key(|i| i.strength.get());
-        found
+        let mut found: Vec<usize> = path
+            .ancestors()
+            .filter_map(|ancestor| table.at_root.get(&ancestor))
+            .flatten()
+            .copied()
+            .collect();
+        found.sort_unstable();
+        found.into_iter().map(|at| inputs[at].clone()).collect()
     }
-
-    /// Whether `sender` is one of the inputs (Hydra stops observing a
-    /// removed input; an observer here cannot be unregistered, so a removed
-    /// input's notices are dropped instead).
-    fn is_input(&self, sender: &dyn SceneIndex) -> bool {
-        self.inputs.borrow().iter().any(|i| same(sender, &i.index))
-    }
-
-    fn input_count(&self) -> usize {
-        self.inputs.borrow().len()
-    }
-}
-
-fn input_strength(input: &Input, next: &Cell<u64>) {
-    input.strength.set(next.get());
-    next.set(next.get() + 1);
 }
 
 impl SceneIndex for MergingSceneIndex {
@@ -256,7 +231,7 @@ impl SceneIndex for MergingSceneIndex {
                 _ => {}
             }
         }
-        let mut ty = Token::default();
+        let mut ty = tf::Token::default();
         let mut data: Vec<ContainerHandle> = Vec::new();
         for input in self.inputs_at(path) {
             let prim = input.index.prim(path);
@@ -265,12 +240,10 @@ impl SceneIndex for MergingSceneIndex {
             }
             data.extend(prim.data);
         }
-        let data: Option<ContainerHandle> = match data.len() {
-            0 => self
-                .is_root_or_ancestor(path)
-                .then(|| RetainedContainer::default().into_handle()),
-            1 => data.pop(),
-            _ => Some(Overlay::handle(data)),
+        let data = if data.is_empty() {
+            self.is_root_or_ancestor(path).then(|| self.empty.clone())
+        } else {
+            Some(Overlay::handle(data))
         };
         Prim { ty, data }
     }
@@ -280,13 +253,6 @@ impl SceneIndex for MergingSceneIndex {
     /// them in a hash set and gives no order; they are listed here in input
     /// order, each once, which is not part of the contract.
     fn children(&self, path: &sdf::Path) -> Vec<sdf::Path> {
-        let mut children: Vec<sdf::Path> = Vec::new();
-        let mut seen = sdf::PathSet::default();
-        let mut push = |child: sdf::Path, children: &mut Vec<sdf::Path>| {
-            if seen.insert(child.clone()) {
-                children.push(child);
-            }
-        };
         let inputs = self.inputs_at(path);
         if let [only] = inputs.as_slice()
             && !self.table.borrow().under.contains_key(path)
@@ -294,15 +260,23 @@ impl SceneIndex for MergingSceneIndex {
             // One input and no deeper root: its children as they are.
             return only.index.children(path);
         }
+        let mut children: Vec<sdf::Path> = Vec::new();
+        let mut seen = sdf::PathSet::default();
         for input in inputs {
             for child in input.index.children(path) {
-                push(child, &mut children);
+                if seen.insert(child.clone()) {
+                    children.push(child);
+                }
             }
         }
-        let deeper: Inputs = self.table.borrow().under.get(path).cloned().unwrap_or_default();
-        for input in deeper {
-            if let Some(child) = input.root.ancestors().find(|a| a.parent().as_ref() == Some(path)) {
-                push(child, &mut children);
+        let all = self.inputs.borrow();
+        if let Some(deeper) = self.table.borrow().under.get(path) {
+            for &at in deeper {
+                if let Some(child) = all[at].root.ancestors().find(|a| a.parent().as_ref() == Some(path))
+                    && seen.insert(child.clone())
+                {
+                    children.push(child);
+                }
             }
         }
         children
@@ -311,6 +285,10 @@ impl SceneIndex for MergingSceneIndex {
     fn add_observer(&self, observer: Weak<dyn Observer>) {
         self.observers.add(observer);
     }
+
+    fn remove_observer(&self, observer: &Weak<dyn Observer>) {
+        self.observers.remove(observer);
+    }
 }
 
 impl Observer for MergingSceneIndex {
@@ -318,10 +296,10 @@ impl Observer for MergingSceneIndex {
     /// among the inputs whose root covers it (the empty type where none
     /// does).
     fn added(&self, sender: &dyn SceneIndex, entries: &[Added]) {
-        if self.observers.is_empty() || !self.is_input(sender) {
+        if self.observers.is_empty() {
             return;
         }
-        if self.input_count() < 2 {
+        if self.inputs.borrow().len() < 2 {
             self.observers.send_added(self, entries);
             return;
         }
@@ -351,54 +329,56 @@ impl Observer for MergingSceneIndex {
 
     /// Forwarded; a removed prim the merge still holds is then added again
     /// with every descendant it lists.
-    fn removed(&self, sender: &dyn SceneIndex, entries: &[Removed]) {
-        if self.observers.is_empty() || !self.is_input(sender) {
+    fn removed(&self, _: &dyn SceneIndex, entries: &[Removed]) {
+        if self.observers.is_empty() {
             return;
         }
-        if self.input_count() < 2 {
+        if self.inputs.borrow().len() < 2 {
             self.observers.send_removed(self, entries);
             return;
         }
         let mut added = Vec::new();
         for entry in entries {
-            let prim = self.prim(&entry.path);
-            if !prim.is_defined() {
-                continue;
-            }
-            added.push(Added {
-                path: entry.path.clone(),
-                ty: prim.ty,
-            });
-            let mut stack: Vec<sdf::Path> = self.children(&entry.path).into_iter().rev().collect();
-            while let Some(path) = stack.pop() {
-                stack.extend(self.children(&path).into_iter().rev());
-                let ty = self.prim(&path).ty;
-                added.push(Added { path, ty });
+            if self.prim(&entry.path).is_defined() {
+                added_subtree(
+                    entry.path.clone(),
+                    |p| self.children(p),
+                    |p| self.prim(p).ty,
+                    &mut added,
+                );
             }
         }
         self.observers.send_removed(self, entries);
         self.observers.send_added(self, &added);
     }
 
-    fn dirtied(&self, sender: &dyn SceneIndex, entries: &[Dirtied]) {
-        if self.observers.is_empty() || !self.is_input(sender) {
+    fn dirtied(&self, _: &dyn SceneIndex, entries: &[Dirtied]) {
+        if self.observers.is_empty() {
             return;
         }
         self.observers.send_dirtied(self, entries);
     }
 
+    /// As removals and additions, unless no one observes the index, so that
+    /// no subtree of the sender is walked for nothing.
     fn renamed(&self, sender: &dyn SceneIndex, entries: &[Renamed]) {
+        if self.observers.is_empty() {
+            return;
+        }
         renamed_as_removed_and_added(self, sender, entries);
     }
 }
 
+/// Whether `a` is the scene index `b` holds.
+fn same(a: &dyn SceneIndex, b: &SceneIndexHandle) -> bool {
+    ptr::addr_eq(a as *const dyn SceneIndex, Rc::as_ptr(b))
+}
+
 #[cfg(test)]
 mod tests {
-    fn p(s: &str) -> openusd::sdf::Path {
-        openusd::sdf::path(s).unwrap()
-    }
-
     use std::rc::{Rc, Weak};
+
+    use openusd::{sdf, tf, vt};
 
     use super::MergingSceneIndex;
     use crate::hd::data_source::locate;
@@ -408,8 +388,10 @@ mod tests {
     use crate::hd::scene_index::{
         Added, Dirtied, Observer, Observers, Prim, Removed, Renamed, RetainedSceneIndex, SceneIndex, SceneIndexHandle,
     };
-    use openusd::tf::Token;
-    use openusd::vt::Value;
+
+    fn p(s: &str) -> sdf::Path {
+        sdf::path(s).unwrap()
+    }
 
     fn prim(ty: &str, entries: &[(&str, i32)]) -> Prim {
         Prim::new(
@@ -418,7 +400,7 @@ mod tests {
         )
     }
 
-    fn read(index: &dyn SceneIndex, path: &str, name: &str) -> Option<Value> {
+    fn read(index: &dyn SceneIndex, path: &str, name: &str) -> Option<vt::Value> {
         locate(&index.prim(&p(path)).data?, &Locator::parse(name)).and_then(|d| d.value())
     }
 
@@ -448,11 +430,17 @@ mod tests {
         merged.add_input_scene(scene.clone(), sdf_root());
         assert_eq!(
             read(merged.as_ref(), "/world/elem", "shared"),
-            Some(Value::Int(2)),
+            Some(vt::Value::Int(2)),
             "the element input is stronger"
         );
-        assert_eq!(read(merged.as_ref(), "/world/elem", "fromScene"), Some(Value::Int(1)));
-        assert_eq!(read(merged.as_ref(), "/world/elem", "fromChunk"), Some(Value::Int(2)));
+        assert_eq!(
+            read(merged.as_ref(), "/world/elem", "fromScene"),
+            Some(vt::Value::Int(1))
+        );
+        assert_eq!(
+            read(merged.as_ref(), "/world/elem", "fromChunk"),
+            Some(vt::Value::Int(2))
+        );
         assert_eq!(
             read(merged.as_ref(), "/world", "ignored"),
             None,
@@ -478,16 +466,16 @@ mod tests {
             [
                 Notice::Added(Added {
                     path: p("/world/elem"),
-                    ty: Token::default()
+                    ty: tf::Token::default()
                 }),
                 Notice::Added(Added {
                     path: p("/world/elem/geo"),
-                    ty: Token::from("mesh")
+                    ty: tf::Token::from("mesh")
                 }),
             ],
             "the root and what the input lists under it, not its ancestors"
         );
-        assert_eq!(read(merged.as_ref(), "/world/elem", "shared"), Some(Value::Int(2)));
+        assert_eq!(read(merged.as_ref(), "/world/elem", "shared"), Some(vt::Value::Int(2)));
 
         merged.remove_input_scene(&element_handle);
         assert_eq!(
@@ -498,14 +486,14 @@ mod tests {
                 }),
                 Notice::Added(Added {
                     path: p("/world/elem"),
-                    ty: Token::default()
+                    ty: tf::Token::default()
                 }),
             ]
         );
         assert!(!merged.prim(&p("/world/elem/geo")).is_defined());
         assert_eq!(
             read(merged.as_ref(), "/world/elem", "shared"),
-            Some(Value::Int(1)),
+            Some(vt::Value::Int(1)),
             "back to the scene input"
         );
 
@@ -525,7 +513,7 @@ mod tests {
             recorder.take(),
             [Notice::Added(Added {
                 path: p("/w/x"),
-                ty: Token::default()
+                ty: tf::Token::default()
             })]
         );
     }
@@ -548,7 +536,7 @@ mod tests {
                 }),
                 Notice::Added(Added {
                     path: p("/b/y"),
-                    ty: Token::from("mesh")
+                    ty: tf::Token::from("mesh")
                 }),
             ],
             "forwarded unfiltered, as HdMergingSceneIndex does"
@@ -574,15 +562,15 @@ mod tests {
             [
                 Notice::Added(Added {
                     path: p("/a/x"),
-                    ty: Token::from("mesh")
+                    ty: tf::Token::from("mesh")
                 }),
                 Notice::Added(Added {
                     path: p("/a/x"),
-                    ty: Token::from("mesh")
+                    ty: tf::Token::from("mesh")
                 }),
                 Notice::Added(Added {
                     path: p("/b"),
-                    ty: Token::default()
+                    ty: tf::Token::default()
                 }),
             ]
         );
@@ -604,14 +592,14 @@ mod tests {
         assert!(
             notices.contains(&Notice::Added(Added {
                 path: p("/world/elem"),
-                ty: Token::default()
+                ty: tf::Token::default()
             })),
             "{notices:?}"
         );
         assert!(
             notices.contains(&Notice::Added(Added {
                 path: p("/world/elem/geo"),
-                ty: Token::from("mesh")
+                ty: tf::Token::from("mesh")
             })),
             "{notices:?}"
         );
@@ -632,7 +620,7 @@ mod tests {
             recorder.take(),
             [Notice::Added(Added {
                 path: p("/a/b/c"),
-                ty: Token::from("mesh")
+                ty: tf::Token::from("mesh")
             })],
             "the ancestors are not notified, as HdMergingSceneIndex's are not"
         );
@@ -655,8 +643,8 @@ mod tests {
         assert_eq!(merged.children(&p("/a")), [p("/a/b")]);
     }
 
-    fn sdf_root() -> openusd::sdf::Path {
-        openusd::sdf::Path::abs_root()
+    fn sdf_root() -> sdf::Path {
+        sdf::Path::abs_root()
     }
 
     /// A retained index that can also announce renames, which
@@ -690,16 +678,20 @@ mod tests {
     }
 
     impl SceneIndex for Renaming {
-        fn prim(&self, path: &openusd::sdf::Path) -> Prim {
+        fn prim(&self, path: &sdf::Path) -> Prim {
             self.inner.prim(path)
         }
 
-        fn children(&self, path: &openusd::sdf::Path) -> Vec<openusd::sdf::Path> {
+        fn children(&self, path: &sdf::Path) -> Vec<sdf::Path> {
             self.inner.children(path)
         }
 
         fn add_observer(&self, observer: Weak<dyn Observer>) {
             self.observers.add(observer);
+        }
+
+        fn remove_observer(&self, observer: &Weak<dyn Observer>) {
+            self.observers.remove(observer);
         }
     }
 
@@ -718,7 +710,7 @@ mod tests {
             [
                 Notice::Added(Added {
                     path: p("/b/geo"),
-                    ty: Token::from("mesh")
+                    ty: tf::Token::from("mesh")
                 }),
                 Notice::Dirtied(Dirtied {
                     path: p("/b/geo"),
@@ -727,6 +719,45 @@ mod tests {
             ],
             "once each, under the second root"
         );
+    }
+
+    #[test]
+    fn remove_every_root() {
+        let inner = RetainedSceneIndex::new();
+        inner.add_prims([(p("/a"), prim("", &[])), (p("/b"), prim("", &[]))]);
+        let other = RetainedSceneIndex::new();
+        other.add_prims([(p("/c"), prim("", &[]))]);
+        let merged = MergingSceneIndex::new();
+        merged.add_input_scene(inner.clone(), p("/a"));
+        merged.add_input_scene(inner.clone(), p("/b"));
+        merged.add_input_scene(other.clone(), p("/c"));
+        let recorder = RecordingObserver::on(merged.as_ref());
+        let handle: SceneIndexHandle = inner.clone();
+        merged.remove_input_scene(&handle);
+        let mut notices = recorder.take();
+        notices.sort_by_key(|n| format!("{n:?}"));
+        assert_eq!(
+            notices,
+            [
+                Notice::Removed(Removed { path: p("/a") }),
+                Notice::Removed(Removed { path: p("/b") }),
+            ],
+            "both of its roots, as HdMergingSceneIndex removes every entry"
+        );
+        assert!(!merged.prim(&p("/b")).is_defined());
+        inner.dirty_prims([(p("/b"), Locator::parse("x").into())]);
+        assert!(recorder.take().is_empty());
+    }
+
+    #[test]
+    fn property_root_ignored() {
+        let input = RetainedSceneIndex::new();
+        input.add_prims([(p("/a"), prim("", &[]))]);
+        let other = RetainedSceneIndex::new();
+        let merged = MergingSceneIndex::new();
+        merged.add_input_scene(input.clone(), p("/a"));
+        merged.add_input_scene(other.clone(), p("/a.b"));
+        assert!(merged.children(&p("/a")).is_empty());
     }
 
     #[test]
@@ -740,7 +771,7 @@ mod tests {
         let added = |path: &str, ty: &str| {
             Notice::Added(Added {
                 path: p(path),
-                ty: Token::from(ty),
+                ty: tf::Token::from(ty),
             })
         };
         assert_eq!(
@@ -797,11 +828,11 @@ mod tests {
                 .any(|n| matches!(n, Notice::Added(a) if a.path == sdf_root()))
         };
         assert!(root_added(&recorder.take()));
-        assert_eq!(read(merged.as_ref(), "/", "startTimeCode"), Some(Value::Int(1001)));
+        assert_eq!(read(merged.as_ref(), "/", "startTimeCode"), Some(vt::Value::Int(1001)));
         let handle: SceneIndexHandle = strong;
         merged.remove_input_scene(&handle);
         assert!(root_added(&recorder.take()), "the root's data changed back");
-        assert_eq!(read(merged.as_ref(), "/", "startTimeCode"), Some(Value::Int(1)));
+        assert_eq!(read(merged.as_ref(), "/", "startTimeCode"), Some(vt::Value::Int(1)));
     }
 
     #[test]
@@ -842,8 +873,8 @@ mod tests {
         let top = RetainedSceneIndex::new();
         top.add_prims([(p("/r3/deep"), prim("", &[("n", 100)]))]);
         merged.insert_input_scene(0, top.clone(), sdf_root());
-        assert_eq!(read(merged.as_ref(), "/r3/deep", "n"), Some(Value::Int(100)));
-        assert_eq!(read(merged.as_ref(), "/r5/deep", "n"), Some(Value::Int(5)));
+        assert_eq!(read(merged.as_ref(), "/r3/deep", "n"), Some(vt::Value::Int(100)));
+        assert_eq!(read(merged.as_ref(), "/r5/deep", "n"), Some(vt::Value::Int(5)));
         assert_eq!(merged.prim(&p("/r5/deep/geo")).ty, "mesh");
         assert!(merged.prim(&p("/r5")).is_defined(), "an ancestor of a root");
         assert!(!merged.prim(&p("/elsewhere")).is_defined());
@@ -872,7 +903,7 @@ mod tests {
                 Notice::Removed(Removed { path: p("/a/x") }),
                 Notice::Added(Added {
                     path: p("/a/w"),
-                    ty: Token::from("mesh")
+                    ty: tf::Token::from("mesh")
                 }),
             ]
         );

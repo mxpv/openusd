@@ -162,3 +162,10 @@ pub mod render {
     pub const APERTURE_SIZE: &str = "apertureSize";
     pub const DATA_WINDOW_NDC: &str = "dataWindowNDC";
 }
+
+/// `HdDataSourceLocatorSentinelTokens`: locator elements that stand for
+/// something other than a data source name.
+pub mod sentinel {
+    /// Asks a filter to read a prim's container again, whatever it holds.
+    pub const CONTAINER: &str = "__containerDataSource";
+}
