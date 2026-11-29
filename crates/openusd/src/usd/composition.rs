@@ -36,6 +36,7 @@
 use std::cell::{Cell, LazyCell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::mem;
+use std::ops::ControlFlow;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::thread;
@@ -2263,7 +2264,13 @@ impl StageComposition {
     /// newly marked failed — so the caller recomposes once more; a demanded path
     /// already loaded or already known unreadable is skipped. The cached
     /// prims the loads drop or restale join `found`.
-    fn load_demanded(&self, pending: &[pcp::Demand], hooks: &dyn CompositionHooks, found: &mut Vec<sdf::Path>) -> bool {
+    fn load_demanded(
+        &self,
+        pending: &[pcp::Demand],
+        hooks: &dyn CompositionHooks,
+        found: &mut Vec<sdf::Path>,
+        mut large: Option<&mut sdf::LargeReads<'_, '_>>,
+    ) -> bool {
         if pending.is_empty() {
             return false;
         }
@@ -2273,50 +2280,35 @@ impl StageComposition {
         let _scope = ar::CacheScope::begin();
         // The targets this pass opens are read together, ahead of the loop
         // that opens each in turn. The read-ahead forgets what no load took
-        // when the pass ends, or when a resolver or a decoder panics during
-        // the read. A large text layer among them decodes on while the pass
-        // opens the others, and its demand is left for a later pass, so the
-        // prims that do not wait on it compose meanwhile. Which layers are
-        // left depends on what the pass demands and on their sizes, never on
-        // how far a decode has got.
-        let ahead = {
+        // when the pass ends, or when a resolver panics during the read. A
+        // large layer among them decodes on in the query's scope (`large`),
+        // and its demand is left for a later pass, so the prims that do not
+        // wait on it compose meanwhile. Which layers are left depends on what
+        // the pass demands and on their sizes.
+        let _ahead = {
             let graph = self.layers.borrow();
             let mut ahead = sdf::ReadAhead::new(graph.layer_registry().clone());
-            let opened: HashSet<&str> = pending
+            let mut unique = HashSet::new();
+            let opened: Vec<&str> = pending
                 .iter()
                 .map(|demand| demand.asset_path.as_str())
-                .filter(|path| graph.blocking_failure(path).is_none() && graph.composing_id(path).is_none())
+                .filter(|path| {
+                    graph.blocking_failure(path).is_none() && graph.composing_id(path).is_none() && unique.insert(*path)
+                })
                 .collect();
-            ahead.read(opened.iter().copied(), &|id| graph.presence(id));
-            let mut left: HashSet<String> = opened
-                .iter()
-                .filter(|path| ahead.is_deferred(path))
-                .map(|path| (*path).to_owned())
-                .collect();
-            // A pass with nothing else to open takes them.
-            if left.len() == opened.len() {
-                left.clear();
-            }
-            ahead.defer(left.clone());
-            (ahead, left)
+            ahead.read(opened.iter().copied(), &|id| graph.presence(id), large.as_deref_mut());
+            ahead
         };
-        let (_ahead, left) = &ahead;
-        let progress = self.open_demanded(pending, left, hooks, found);
-        // The layers left decoding were the pass's to open if the others
-        // came to nothing.
-        if !progress && !left.is_empty() {
-            return self.open_demanded(pending, &HashSet::new(), hooks, found);
-        }
-        progress
+        self.open_demanded(pending, large.as_deref(), hooks, found)
     }
 
-    /// Opens the targets `pending` demands, but those `left` names, and mints
-    /// the layer stacks the demands resolve against. Returns whether it made
-    /// progress.
+    /// Opens the targets `pending` demands, but those left decoding in
+    /// `large`, and mints the layer stacks the demands resolve against.
+    /// Returns whether it made progress.
     fn open_demanded(
         &self,
         pending: &[pcp::Demand],
-        left: &HashSet<String>,
+        large: Option<&sdf::LargeReads<'_, '_>>,
         hooks: &dyn CompositionHooks,
         found: &mut Vec<sdf::Path>,
     ) -> bool {
@@ -2334,7 +2326,7 @@ impl StageComposition {
         let mut opened_this_pass = vec![false; pending.len()];
         for (demand, opened_flag) in pending.iter().zip(&mut opened_this_pass) {
             let asset_path = demand.asset_path.as_str();
-            if left.contains(asset_path) {
+            if large.is_some_and(|large| large.is_deferred(asset_path)) {
                 continue;
             }
             // Whether the target needs opening, and `reload` whether it is a re-open
@@ -2659,11 +2651,6 @@ impl StageComposition {
         // reallocates once warmed up.
         let mut pending: Vec<pcp::Demand> = Vec::new();
         let mut clips: Vec<String> = Vec::new();
-        // A cache scope from the first pass that demands a layer to the end
-        // of the query. The loads and the passes that follow them share one
-        // open of each package. A query that demands nothing, the usual one,
-        // begins no scope.
-        let mut scope = None;
         // A load's edit is reconciled before the next pass, so the first
         // pass is the one settledness is checked for.
         if settled == Settled::Required {
@@ -2672,56 +2659,95 @@ impl StageComposition {
         // No layer is freed, and so no sink of one runs, until the passes
         // and the loads between them are over.
         let _hold = self.store.hold();
+        let mut result = self.query_pass(&mut pass, &mut pending, &mut clips);
+        if pending.is_empty() && clips.is_empty() {
+            return result.map_err(Interrupted::Failed);
+        }
+        // The large layers the loads leave decoding, past the scope each
+        // decodes in.
+        let large = sdf::LargeLayers::default();
+        // A cache from the first pass that demands a layer to the end of the
+        // query. The loads and the passes that follow them share one open of
+        // each package. A query that demands nothing, the usual one, begins
+        // no cache.
+        let cache = ar::CacheScope::begin().handle();
         loop {
-            let result = self.query_pass(&mut pass, &mut pending, &mut clips);
-            // The pass left a reference/payload arc uncomposed, or a clip unread,
-            // pending these layers; open them and recompose. Each loader reports
-            // false once a pass neither loads a layer nor newly marks one failed,
-            // so the loop ends after an unopenable layer is marked failed and the
-            // following pass recomposes without it.
-            if pending.is_empty() && clips.is_empty() {
-                return result.map_err(Interrupted::Failed);
-            }
-            // Opening a layer adds it to the store, which a composition read or
-            // an edit of any layer of the stage's registry holds. The demands
-            // go back to the cache, for the next query to load; a clip read
-            // names its layer again.
-            if let Err(busy) = self.store.ensure_writable() {
-                self.cache.borrow_mut().swap_pending_loads(&mut pending);
-                return Err(Interrupted::Failed(busy.into()));
-            }
-            scope.get_or_insert_with(ar::CacheScope::begin);
-            // What the loads invalidate is the work of the owners whose
-            // settlement demanded them.
-            let loaded = self.owning_loads(&pending, hooks, found);
-            if settled == Settled::Taken && !self.pending_is_empty() {
-                return Err(Interrupted::NewWork);
-            }
-            let clipped = self.load_clips(&clips, hooks, found);
-            if !self.pending_is_empty() {
-                match settled {
-                    Settled::Taken => return Err(Interrupted::NewWork),
-                    Settled::Required => {
-                        // Reconciled without a delivery, which the next drain
-                        // makes, and with the demands the cache's, so a sweep
-                        // keeps the stacks this read's loads minted. A store a
-                        // composition read or an edit holds keeps the edits
-                        // queued, and the read fails as `settle` would.
-                        let mut cache = self.cache.borrow_mut();
-                        cache.swap_pending_loads(&mut pending);
-                        drop(cache);
-                        let reconciled = self.reconcile(false, hooks);
+            // The loads and passes run in a scope of the thread pool the
+            // large layers decode in (`rayon::in_place_scope`). The scope
+            // closes, finishing their decodes, once the loads have nothing
+            // else to open, and the loads of the next take them. Without the
+            // `rayon` feature nothing decodes in it.
+            let passes = |mut reads: sdf::LargeReads<'_, '_>| {
+                // The query's cache, entered for the round: it is left before
+                // the pool's scope waits for its decodes, which runs other
+                // work of the pool on this thread.
+                let _cache = ar::CacheScope::begin_shared(&cache);
+                let mut result = result;
+                loop {
+                    // The pass left a reference/payload arc uncomposed, or a
+                    // clip unread, pending these layers; open them and
+                    // recompose. Each loader reports false once a pass neither
+                    // loads a layer nor newly marks one failed, so the loop
+                    // ends after an unopenable layer is marked failed and the
+                    // following pass recomposes without it.
+                    //
+                    // Opening a layer adds it to the store, which a
+                    // composition read or an edit of any layer of the stage's
+                    // registry holds. The demands go back to the cache, for
+                    // the next query to load; a clip read names its layer
+                    // again.
+                    if let Err(busy) = self.store.ensure_writable() {
                         self.cache.borrow_mut().swap_pending_loads(&mut pending);
-                        if let Err(blocked) = reconciled {
-                            return Err(Interrupted::Failed(blocked));
+                        return ControlFlow::Break(Err(Interrupted::Failed(busy.into())));
+                    }
+                    // What the loads invalidate is the work of the owners
+                    // whose settlement demanded them.
+                    let loaded = self.owning_loads(&pending, hooks, found, Some(&mut reads));
+                    if settled == Settled::Taken && !self.pending_is_empty() {
+                        return ControlFlow::Break(Err(Interrupted::NewWork));
+                    }
+                    let clipped = self.load_clips(&clips, hooks, found);
+                    if !self.pending_is_empty() {
+                        match settled {
+                            Settled::Taken => return ControlFlow::Break(Err(Interrupted::NewWork)),
+                            Settled::Required => {
+                                // Reconciled without a delivery, which the
+                                // next drain makes, and with the demands the
+                                // cache's, so a sweep keeps the stacks this
+                                // read's loads minted. A store a composition
+                                // read or an edit holds keeps the edits
+                                // queued, and the read fails as `settle`
+                                // would.
+                                self.cache.borrow_mut().swap_pending_loads(&mut pending);
+                                let reconciled = self.reconcile(false, hooks);
+                                self.cache.borrow_mut().swap_pending_loads(&mut pending);
+                                if let Err(blocked) = reconciled {
+                                    return ControlFlow::Break(Err(Interrupted::Failed(blocked)));
+                                }
+                            }
                         }
+                    } else if !(loaded || clipped) {
+                        if reads.is_waiting() {
+                            return ControlFlow::Continue(result);
+                        }
+                        return ControlFlow::Break(result.map_err(Interrupted::Failed));
+                    }
+                    pending.clear();
+                    clips.clear();
+                    result = self.query_pass(&mut pass, &mut pending, &mut clips);
+                    if pending.is_empty() && clips.is_empty() {
+                        return ControlFlow::Break(result.map_err(Interrupted::Failed));
                     }
                 }
-            } else if !(loaded || clipped) {
-                return result.map_err(Interrupted::Failed);
+            };
+            #[cfg(feature = "rayon")]
+            let flow = rayon::in_place_scope(|scope| passes(sdf::LargeReads::new(scope, &large)));
+            #[cfg(not(feature = "rayon"))]
+            let flow = passes(sdf::LargeReads::new(&large));
+            match flow {
+                ControlFlow::Break(done) => return done,
+                ControlFlow::Continue(last) => result = last,
             }
-            pending.clear();
-            clips.clear();
         }
     }
 
@@ -2730,10 +2756,17 @@ impl StageComposition {
     /// settlement demanded its target ([`pcp::Demand::owner`]): the one, or,
     /// for a target several demanded, a follow-up behind every notice,
     /// whose consequences are joint. A target no owner demanded loads for
-    /// the owner current. Returns whether a load made progress.
-    fn owning_loads(&self, pending: &[pcp::Demand], hooks: &dyn CompositionHooks, found: &mut Vec<sdf::Path>) -> bool {
+    /// the owner current. Returns whether a load made progress. `large` is
+    /// the query's scope of large decodes.
+    fn owning_loads(
+        &self,
+        pending: &[pcp::Demand],
+        hooks: &dyn CompositionHooks,
+        found: &mut Vec<sdf::Path>,
+        mut large: Option<&mut sdf::LargeReads<'_, '_>>,
+    ) -> bool {
         if pending.iter().all(|demand| demand.owner.is_none()) {
-            return self.load_demanded(pending, hooks, found);
+            return self.load_demanded(pending, hooks, found, large);
         }
         // Every owner that demanded each target, then the demands of the
         // targets the same owners demanded, loaded together.
@@ -2770,7 +2803,7 @@ impl StageComposition {
                 }
             };
             let previous = owner.map(|owner| self.cache.borrow_mut().set_owner(Some(owner)));
-            loaded |= self.load_demanded(demands, hooks, found);
+            loaded |= self.load_demanded(demands, hooks, found, large.as_deref_mut());
             if let Some(previous) = previous {
                 self.cache.borrow_mut().set_owner(previous);
             }
@@ -2911,7 +2944,7 @@ impl StageComposition {
                         Err(demand) => demand,
                     };
                     let layer = demand.asset_path.clone();
-                    if !self.load_demanded(&[demand], hooks, &mut found) {
+                    if !self.load_demanded(&[demand], hooks, &mut found, None) {
                         return Err(layer);
                     }
                 }
