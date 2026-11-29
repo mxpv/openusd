@@ -43,6 +43,13 @@ pub mod geom_xform_vectors {
     pub const ROTATION_ORDER: &str = "rotationOrder";
 }
 
+/// The `UsdGeomTokens` names UsdImaging reads that openusd-schemas does not
+/// export.
+pub mod usd_geom {
+    /// A draw mode or card visibility its prim takes from its parent.
+    pub const INHERITED: &str = "inherited";
+}
+
 /// `UsdVolImagingTokens`: the field asset prim types.
 pub mod usd_vol {
     pub const OPENVDB_ASSET: &str = "openvdbAsset";
@@ -99,4 +106,41 @@ pub mod render {
     pub const USD_RENDER_PRODUCT: &str = "__usdRenderProduct";
     pub const USD_RENDER_SETTINGS: &str = "__usdRenderSettings";
     pub const USD_RENDER_VAR: &str = "__usdRenderVar";
+    pub const PRODUCT_NAME: &str = "productName";
+    pub const PRODUCT_TYPE: &str = "productType";
+}
+
+/// The prim names native instancing propagation gives its instancers and
+/// prototypes (`UsdImaging_NiPrototypeSceneIndexTokens`,
+/// `UsdImaging_NiPrototypePropagatingSceneIndex`).
+pub mod instancing {
+    pub const NI_INSTANCER: &str = "UsdNiInstancer";
+    pub const NI_PROPAGATED_PROTOTYPES: &str = "UsdNiPropagatedPrototypes";
+    pub const NI_PROTOTYPE: &str = "UsdNiPrototype";
+}
+
+/// The draw modes, card geometry and stand-in prim names of
+/// `UsdImagingDrawModeSceneIndex` (`UsdGeomTokens`, `UsdImagingDrawModeStandin`).
+pub mod draw_mode {
+    pub const BOUNDS: &str = "bounds";
+    pub const BOUNDS_CURVES: &str = "boundsCurves";
+    pub const BOX: &str = "box";
+    pub const CARDS: &str = "cards";
+    pub const CARDS_MESH: &str = "cardsMesh";
+    pub const CARDS_UV: &str = "cardsUv";
+    pub const CARD_SURFACE: &str = "cardSurface";
+    pub const CARD_TEXTURE: &str = "cardTexture";
+    pub const CARD_UV_COORDS: &str = "cardUvCoords";
+    pub const CROSS: &str = "cross";
+    pub const DISPLAY_ROUGHNESS: &str = "displayRoughness";
+    pub const FROM_TEXTURE: &str = "fromTexture";
+    pub const ORIGIN: &str = "origin";
+    pub const ORIGIN_CURVES: &str = "originCurves";
+    pub const SIMPLE: &str = "simple";
+}
+
+/// The `UsdGeomTokens` primvar names a draw mode stand-in fills.
+pub mod primvars {
+    pub const DISPLAY_COLOR: &str = "displayColor";
+    pub const DISPLAY_OPACITY: &str = "displayOpacity";
 }

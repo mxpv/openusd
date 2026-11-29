@@ -128,3 +128,80 @@ fn widths_edit_dirties() {
         d.locators
     );
 }
+
+#[test]
+fn points_in_instances() {
+    let (_dir, stage) = stage(
+        r#"#usda 1.0
+def Xform "asset"
+{
+    def Points "spray"
+    {
+        point3f[] points = [(0, 0, 0)]
+    }
+}
+def Xform "a" (
+    instanceable = true
+    references = </asset>
+)
+{
+}
+def Xform "b" (
+    instanceable = true
+    references = </asset>
+)
+{
+}
+def PointInstancer "scatter"
+{
+    rel prototypes = [</scatter/protos/dust>]
+    int[] protoIndices = [0, 0]
+    point3f[] positions = [(0, 0, 0), (1, 0, 0)]
+    def Scope "protos"
+    {
+        def Points "dust"
+        {
+            point3f[] points = [(0, 0, 0)]
+        }
+    }
+}
+"#,
+    );
+    let stage_index = StageSceneIndex::new();
+    stage_index.set_stage(stage);
+    let chain = openusd_imaging::usd_imaging::chain::standard(stage_index);
+    let mut points = Vec::new();
+    let mut stack = vec![p("/")];
+    while let Some(path) = stack.pop() {
+        if chain.prim(&path).ty == "points" {
+            points.push(path.clone());
+        }
+        stack.extend(chain.children(&path));
+    }
+    assert_eq!(points.len(), 3, "{points:?}");
+    assert!(
+        points
+            .iter()
+            .any(|q| q.as_str().starts_with("/scatter/protos/dust/ForInstancer")),
+        "{points:?}"
+    );
+    assert!(points.contains(&p("/asset/spray")), "{points:?}");
+    assert!(
+        points
+            .iter()
+            .any(|q| q.as_str().starts_with("/UsdNiPropagatedPrototypes/")
+                && q.as_str()
+                    .ends_with("/__Prototype_1/UsdNiInstancer/UsdNiPrototype/spray")),
+        "{points:?}"
+    );
+    for path in &points {
+        if path.as_str().starts_with("/asset") {
+            continue;
+        }
+        let instancer = read(chain.as_ref(), path.as_str(), "instancedBy/paths");
+        assert!(
+            matches!(instancer, Some(Value::PathVec(ref v)) if !v.is_empty()),
+            "{path}: {instancer:?}"
+        );
+    }
+}
