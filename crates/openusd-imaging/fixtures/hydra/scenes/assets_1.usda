@@ -1,0 +1,9 @@
+#usda 1.0
+def Xform "world"
+{
+    def Material "look" (
+        references = @./assets/look.usda@</look>
+    )
+    {
+    }
+}

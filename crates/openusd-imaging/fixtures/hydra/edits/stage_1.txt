@@ -1,0 +1,11 @@
+set /other.xformOp:translate double3 (1, 2, 3)
+set /other.xformOp:translate double3 (1, 2, 3)
+set /other.visibility token "invisible"
+set /other.visibility token "invisible"
+set /other.purpose token "proxy"
+set /other.purpose token "proxy"
+set /other.primvars:displayColor color3f[] [(1, 0, 0)]
+set /other.primvars:displayColor color3f[] [(1, 0, 0)]
+define /other/parity_new Mesh
+remove /other
+time 2

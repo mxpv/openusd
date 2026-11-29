@@ -1,0 +1,13 @@
+#usda 1.0
+def Xform "asset"
+{
+    def Mesh "geo"
+    {
+    }
+}
+def Xform "inst" (
+    instanceable = true
+    references = </asset>
+)
+{
+}

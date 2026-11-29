@@ -1,0 +1,78 @@
+#usda 1.0
+def Xform "inherit" (
+    prepend apiSchemas = ["MaterialBindingAPI"]
+)
+{
+    rel material:binding = </Looks/red>
+    def Mesh "geo"
+    {
+    }
+}
+def Xform "strong" (
+    prepend apiSchemas = ["MaterialBindingAPI"]
+)
+{
+    rel material:binding = </Looks/red> (
+        bindMaterialAs = "strongerThanDescendants"
+    )
+    def Mesh "geo" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </Looks/blue>
+    }
+}
+def Xform "deep" (
+    prepend apiSchemas = ["MaterialBindingAPI"]
+)
+{
+    rel material:binding = </Looks/red>
+    def Mesh "geo" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </Looks/blue>
+    }
+}
+def Xform "coll" (
+    prepend apiSchemas = ["MaterialBindingAPI", "CollectionAPI:metal"]
+)
+{
+    rel collection:metal:includes = </coll/geo>
+    rel material:binding = </Looks/red>
+    rel material:binding:collection:chrome = [</coll.collection:metal>, </Looks/chrome>]
+    def Mesh "geo"
+    {
+    }
+    def Mesh "other"
+    {
+    }
+}
+def Xform "edge" (
+    prepend apiSchemas = ["MaterialBindingAPI", "CollectionAPI:all"]
+)
+{
+    rel collection:all:includes = </edge>
+    rel material:binding = </Looks/red> (
+        bindMaterialAs = "strongerThanDescendants"
+    )
+    rel material:binding:collection:chrome = [</edge.collection:all>, </Looks/chrome>]
+    def Mesh "geo" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </Looks/blue>
+    }
+}
+def Scope "Looks"
+{
+    def Material "red"
+    {
+    }
+    def Material "blue"
+    {
+    }
+    def Material "chrome"
+    {
+    }
+}

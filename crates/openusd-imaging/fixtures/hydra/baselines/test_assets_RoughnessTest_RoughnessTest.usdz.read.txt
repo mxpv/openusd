@@ -1,0 +1,99 @@
+section static
+prim / 
+  #7:7a2d08782cfef9c9
+prim /Roughness 
+  #13:58331daf36bf5642
+prim /Roughness/Const 
+  #8:bbb43534b54e9c89
+prim /Roughness/Const/Const000 
+  #13:ef8607de9eaadce7
+prim /Roughness/Const/Const000/Mesh_001 mesh
+  #35:261b3c6ca99027cc
+prim /Roughness/Const/Const033 
+  #13:b54eafee034ea7eb
+prim /Roughness/Const/Const033/Mesh_003 mesh
+  #35:e9e4f474fc16f601
+prim /Roughness/Const/Const066 
+  #13:d937b2cbe0402b5f
+prim /Roughness/Const/Const066/Mesh_005 mesh
+  #35:50f2acf646680e08
+prim /Roughness/Materials 
+  #8:094184dd4ab0831e
+prim /Roughness/Materials/Const000 material
+  #78:990a767240f4137e
+prim /Roughness/Materials/Const033 material
+  #78:286807b3741629ec
+prim /Roughness/Materials/Const066 material
+  #78:813298b42a8d9306
+prim /Roughness/Materials/Tex000 material
+  #90:0a6efaeec9115bb6
+prim /Roughness/Materials/Tex033 material
+  #90:41f17bacadcce06c
+prim /Roughness/Materials/Tex066 material
+  #90:2f3330eeb9df3cf2
+prim /Roughness/Tex 
+  #8:71f3492a3453bfc7
+prim /Roughness/Tex/Tex000 
+  #13:14200cfd0e0396a7
+prim /Roughness/Tex/Tex000/Mesh mesh
+  #35:3b0c1d593811ed5c
+prim /Roughness/Tex/Tex033 
+  #13:e1cd735c996dc901
+prim /Roughness/Tex/Tex033/Mesh_002 mesh
+  #35:212f197860e631a8
+prim /Roughness/Tex/Tex066 
+  #13:3f85605b37d5e0d9
+prim /Roughness/Tex/Tex066/Mesh_004 mesh
+  #35:b61ede2622a2dd10
+edit 0 set /Roughness.xformOp:translate double3 (1, 2, 3)
+dirtied /Roughness xform
+dirtied /Roughness/Const xform
+dirtied /Roughness/Const/Const000 xform
+dirtied /Roughness/Const/Const000/Mesh_001 xform
+dirtied /Roughness/Const/Const033 xform
+dirtied /Roughness/Const/Const033/Mesh_003 xform
+dirtied /Roughness/Const/Const066 xform
+dirtied /Roughness/Const/Const066/Mesh_005 xform
+dirtied /Roughness/Materials xform
+dirtied /Roughness/Materials/Const000 xform
+dirtied /Roughness/Materials/Const033 xform
+dirtied /Roughness/Materials/Const066 xform
+dirtied /Roughness/Materials/Tex000 xform
+dirtied /Roughness/Materials/Tex033 xform
+dirtied /Roughness/Materials/Tex066 xform
+dirtied /Roughness/Tex xform
+dirtied /Roughness/Tex/Tex000 xform
+dirtied /Roughness/Tex/Tex000/Mesh xform
+dirtied /Roughness/Tex/Tex033 xform
+dirtied /Roughness/Tex/Tex033/Mesh_002 xform
+dirtied /Roughness/Tex/Tex066 xform
+dirtied /Roughness/Tex/Tex066/Mesh_004 xform
+edit 1 set /Roughness.xformOp:translate double3 (1, 2, 3)
+edit 2 set /Roughness/Tex/Tex000/Mesh.visibility token "invisible"
+dirtied /Roughness/Tex/Tex000/Mesh visibility
+edit 3 set /Roughness/Tex/Tex000/Mesh.visibility token "invisible"
+edit 4 set /Roughness/Tex/Tex000/Mesh.purpose token "proxy"
+dirtied /Roughness/Tex/Tex000/Mesh purpose
+edit 5 set /Roughness/Tex/Tex000/Mesh.purpose token "proxy"
+edit 6 set /Roughness/Tex/Tex000/Mesh.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /Roughness/Tex/Tex000/Mesh primvars
+dirtied /Roughness/Tex/Tex000/Mesh primvars/displayColor
+edit 7 set /Roughness/Tex/Tex000/Mesh.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 set /Roughness/Materials/Tex000/Principled_BSDF.inputs:clearcoat float 0.5
+dirtied /Roughness/Materials/Tex000 material//nodes/Principled_BSDF material//terminals/surface material/__all/nodes/Principled_BSDF
+edit 9 targets /Roughness/Tex/Tex000/Mesh.material:binding /Roughness/Materials/Tex033
+dirtied /Roughness/Tex/Tex000/Mesh materialBindings
+edit 10 define /Roughness/parity_new Mesh
+added /Roughness/parity_new mesh
+edit 11 remove /Roughness/Const/Const066/Mesh_005
+removed /Roughness/Const/Const066/Mesh_005
+edit 12 time 2
+section final
+prim /Roughness/Materials/Tex000 material
+  #90:991cee7674b06dfa
+prim /Roughness/Tex/Tex000/Mesh mesh
+  #40:f98603df607595f2
+prim /Roughness/parity_new mesh
+  #22:8528f7165e5ce32b
+gone /Roughness/Const/Const066/Mesh_005
+end

@@ -1,0 +1,11 @@
+set /set.xformOp:translate double3 (1, 2, 3)
+set /set.xformOp:translate double3 (1, 2, 3)
+set /set/chair/geo.visibility token "invisible"
+set /set/chair/geo.visibility token "invisible"
+set /set/chair/geo.purpose token "proxy"
+set /set/chair/geo.purpose token "proxy"
+set /set/chair/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+set /set/chair/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+define /set/parity_new Mesh
+remove /set/chair/geo
+time 2

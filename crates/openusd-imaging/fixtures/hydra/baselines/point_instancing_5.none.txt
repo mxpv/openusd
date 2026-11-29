@@ -1,0 +1,59 @@
+section static
+proto /__Prototype[/world/coral/Prototypes/staghorn] /world/coral/Prototypes/staghorn
+prim / 
+prim /staghorn 
+prim /staghorn/geo mesh
+prim /world 
+prim /world/coral instancer
+prim /world/coral/Prototypes 
+prim /world/coral/Prototypes/staghorn 
+prim /world/coral/Prototypes/staghorn/geo 
+prim /world/coral/Prototypes/staghorn/geo/ForInstancer9b6a0f1ced50293a 
+prim /world/rocks instancer
+prim /world/rocks/Prototypes 
+prim /world/rocks/Prototypes/hidden 
+prim /world/rocks/Prototypes/hidden/ForInstancera911279021ff5cc5 mesh
+prim /world/rocks/Prototypes/rock 
+prim /world/rocks/Prototypes/rock/ForInstancera911279021ff5cc5 mesh
+edit 0 set /staghorn.xformOp:translate double3 (1, 2, 3)
+dirtied /staghorn xform
+dirtied /world/coral/Prototypes/staghorn xform
+proto /__Prototype[/world/coral/Prototypes/staghorn] /world/coral/Prototypes/staghorn
+edit 1 set /staghorn.xformOp:translate double3 (1, 2, 3)
+proto /__Prototype[/world/coral/Prototypes/staghorn] /world/coral/Prototypes/staghorn
+edit 2 set /staghorn/geo.visibility token "invisible"
+dirtied /staghorn/geo visibility
+proto /__Prototype[/world/coral/Prototypes/staghorn] /world/coral/Prototypes/staghorn
+edit 3 set /staghorn/geo.visibility token "invisible"
+proto /__Prototype[/world/coral/Prototypes/staghorn] /world/coral/Prototypes/staghorn
+edit 4 set /staghorn/geo.purpose token "proxy"
+dirtied /staghorn/geo purpose
+proto /__Prototype[/world/coral/Prototypes/staghorn] /world/coral/Prototypes/staghorn
+edit 5 set /staghorn/geo.purpose token "proxy"
+proto /__Prototype[/world/coral/Prototypes/staghorn] /world/coral/Prototypes/staghorn
+edit 6 set /staghorn/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /staghorn/geo primvars
+dirtied /staghorn/geo primvars/displayColor
+proto /__Prototype[/world/coral/Prototypes/staghorn] /world/coral/Prototypes/staghorn
+edit 7 set /staghorn/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+proto /__Prototype[/world/coral/Prototypes/staghorn] /world/coral/Prototypes/staghorn
+edit 8 set /world/coral.positions point3f[] [(1.0, 0.0, 0.0), (2.0, 0.0, 0.0), (4.0, 0.0, 0.0)]
+dirtied /world/coral primvars/hydra:instanceTranslations
+proto /__Prototype[/world/coral/Prototypes/staghorn] /world/coral/Prototypes/staghorn
+edit 9 define /staghorn/parity_new Mesh
+added /staghorn/parity_new mesh
+proto /__Prototype[/world/coral/Prototypes/staghorn] /world/coral/Prototypes/staghorn
+edit 10 instanceable /world/coral/Prototypes/staghorn false
+added /world/coral/Prototypes/staghorn 
+added /world/coral/Prototypes/staghorn/geo 
+added /world/coral/Prototypes/staghorn/geo/ForInstancer9b6a0f1ced50293a mesh
+added /world/coral/Prototypes/staghorn/parity_new 
+removed /__Prototype[/world/coral/Prototypes/staghorn]/geo
+removed /__Prototype[/world/coral/Prototypes/staghorn]/parity_new
+edit 11 remove /world/rocks/Prototypes/hidden
+added /world/rocks/Prototypes/hidden 
+added /world/rocks/Prototypes/hidden/ForInstancera911279021ff5cc5 
+removed /world/rocks/Prototypes/hidden
+removed /world/rocks/Prototypes/hidden/ForInstancera911279021ff5cc5
+edit 12 time 2
+end

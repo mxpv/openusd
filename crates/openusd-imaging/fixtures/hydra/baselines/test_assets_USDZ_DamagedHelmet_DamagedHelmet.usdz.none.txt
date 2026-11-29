@@ -1,0 +1,29 @@
+section static
+prim / 
+prim /DamagedHelmet 
+prim /DamagedHelmet/Geom 
+prim /DamagedHelmet/Geom/node_damagedHelmet__6514 mesh
+prim /DamagedHelmet/Materials 
+prim /DamagedHelmet/Materials/Material_MR material
+edit 0 set /DamagedHelmet.xformOp:translate double3 (1, 2, 3)
+dirtied /DamagedHelmet xform
+edit 1 set /DamagedHelmet.xformOp:translate double3 (1, 2, 3)
+edit 2 set /DamagedHelmet/Geom/node_damagedHelmet__6514.visibility token "invisible"
+dirtied /DamagedHelmet/Geom/node_damagedHelmet__6514 visibility
+edit 3 set /DamagedHelmet/Geom/node_damagedHelmet__6514.visibility token "invisible"
+edit 4 set /DamagedHelmet/Geom/node_damagedHelmet__6514.purpose token "proxy"
+dirtied /DamagedHelmet/Geom/node_damagedHelmet__6514 purpose
+edit 5 set /DamagedHelmet/Geom/node_damagedHelmet__6514.purpose token "proxy"
+edit 6 set /DamagedHelmet/Geom/node_damagedHelmet__6514.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /DamagedHelmet/Geom/node_damagedHelmet__6514 primvars
+dirtied /DamagedHelmet/Geom/node_damagedHelmet__6514 primvars/displayColor
+edit 7 set /DamagedHelmet/Geom/node_damagedHelmet__6514.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 set /DamagedHelmet/Materials/Material_MR/surfaceShader.inputs:diffuseColor color3f (0.5, 0.25, 0.125)
+dirtied /DamagedHelmet/Materials/Material_MR material//nodes/surfaceShader material//terminals/surface material/__all/nodes/surfaceShader
+edit 9 set /DamagedHelmet/Materials/Material_MR/surfaceShader.inputs:diffuseColor color3f (0.5, 0.25, 0.125)
+edit 10 define /DamagedHelmet/parity_new Mesh
+added /DamagedHelmet/parity_new mesh
+edit 11 remove /DamagedHelmet/Geom/node_damagedHelmet__6514
+removed /DamagedHelmet/Geom/node_damagedHelmet__6514
+edit 12 time 2
+end

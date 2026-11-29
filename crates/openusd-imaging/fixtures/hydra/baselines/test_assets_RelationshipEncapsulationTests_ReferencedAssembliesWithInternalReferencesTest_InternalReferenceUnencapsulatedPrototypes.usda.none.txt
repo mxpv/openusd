@@ -1,0 +1,54 @@
+section static
+prim / 
+prim /Environment 
+prim /Environment/Lights 
+prim /Environment/Lights/SphereLight sphereLight
+prim /Environment/Lights/SphereLight_01 sphereLight
+prim /Environment/Lights/SphereLight_02 sphereLight
+prim /Environment/Looks 
+prim /Environment/Looks/Floor material
+prim /Environment/Plane mesh
+prim /World 
+prim /World/Looks 
+prim /World/Looks/metal material
+prim /World/bolt_01 
+prim /World/bolt_01/bolt mesh
+prim /World/bolt_02 
+prim /World/bolt_02/bolt mesh
+prim /World/bolt_03 
+prim /World/bolt_03/bolt mesh
+prim /World/washer_01 
+prim /World/washer_01/washer mesh
+prim /World/washer_02 
+prim /World/washer_02/washer mesh
+prim /World/washer_03 
+prim /World/washer_03/washer mesh
+edit 0 set /Environment/Plane.xformOp:translate double3 (1, 2, 3)
+dirtied /Environment/Plane xform
+edit 1 set /Environment/Plane.visibility token "invisible"
+dirtied /Environment/Plane visibility
+edit 2 set /Environment/Plane.visibility token "invisible"
+edit 3 set /Environment/Plane.purpose token "proxy"
+dirtied /Environment/Plane purpose
+edit 4 set /Environment/Plane.purpose token "proxy"
+edit 5 set /Environment/Plane.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /Environment/Plane primvars
+dirtied /Environment/Plane primvars/displayColor
+edit 6 set /Environment/Plane.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 7 set /Environment/Looks/Floor/Shader.inputs:clearcoat float 0.5
+dirtied /Environment/Looks/Floor material//nodes/Shader material//terminals/displacement material//terminals/surface material/__all/nodes/Shader
+edit 8 targets /Environment/Plane.material:binding /World/Looks/metal
+dirtied /Environment/Plane materialBindings
+edit 9 set /Environment/Lights/SphereLight.inputs:intensity float 2.5
+dirtied /Environment/Lights/SphereLight light material
+edit 10 targets /Environment/Lights/SphereLight.collection:lightLink:includes /Environment/Plane
+dirtied /Environment/Lights/SphereLight collections/lightLink
+edit 11 set /Environment/Lights/SphereLight.collection:lightLink:includeRoot bool false
+dirtied /Environment/Lights/SphereLight collections/lightLink
+dirtied /Environment/Lights/SphereLight light/lightLink
+dirtied /Environment/Plane categories
+edit 12 set /Environment/Lights/SphereLight.collection:lightLink:includeRoot bool false
+edit 13 define /Environment/parity_new Mesh
+added /Environment/parity_new mesh
+edit 14 time 2
+end

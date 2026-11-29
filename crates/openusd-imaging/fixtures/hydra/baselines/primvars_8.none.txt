@@ -1,0 +1,5 @@
+section static
+prim / 
+prim /clip 
+edit 0 time 2
+end

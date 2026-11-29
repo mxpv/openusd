@@ -1,0 +1,83 @@
+section static
+prim / 
+  __usdUpAxis/upAxis = Y
+  sceneGlobals/endTimeCode = 0
+  sceneGlobals/startTimeCode = 0
+  sceneGlobals/timeCodesPerSecond = 24
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /smoke volume
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Volume
+  __usdUpAxis/upAxis = Y
+  primOrigin/scenePath = /smoke
+  visibility/visibility = 1
+  volumeFieldBinding/density = /smoke/density
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /smoke/density openvdbAsset
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = OpenVDBAsset
+  __usdUpAxis/upAxis = Y
+  primOrigin/scenePath = /smoke/density
+  visibility/visibility = 1
+  volumeField/fieldClass = fogVolume
+  volumeField/fieldDataType = 
+  volumeField/fieldIndex = 0
+  volumeField/fieldName = 
+  volumeField/filePath = @@
+  volumeField/vectorDataRoleHint = None
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /smoke/heat openvdbAsset
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = OpenVDBAsset
+  __usdUpAxis/upAxis = Y
+  primOrigin/scenePath = /smoke/heat
+  visibility/visibility = 1
+  volumeField/fieldClass = 
+  volumeField/fieldDataType = 
+  volumeField/fieldIndex = 0
+  volumeField/fieldName = 
+  volumeField/filePath = @@
+  volumeField/vectorDataRoleHint = None
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+edit 0 set /smoke.xformOp:translate double3 (1, 2, 3)
+dirtied /smoke xform
+dirtied /smoke/density xform
+dirtied /smoke/heat xform
+edit 1 set /smoke.xformOp:translate double3 (1, 2, 3)
+edit 2 set /smoke.visibility token "invisible"
+dirtied /smoke visibility
+dirtied /smoke/density visibility
+dirtied /smoke/heat visibility
+edit 3 set /smoke.visibility token "invisible"
+edit 4 set /smoke.purpose token "proxy"
+dirtied /smoke purpose
+dirtied /smoke/density purpose
+dirtied /smoke/heat purpose
+edit 5 set /smoke.purpose token "proxy"
+edit 6 set /smoke.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /smoke primvars
+dirtied /smoke primvars/displayColor
+dirtied /smoke/density primvars
+dirtied /smoke/heat primvars
+edit 7 set /smoke.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 define /smoke/parity_new Mesh
+added /smoke/parity_new mesh
+edit 9 remove /smoke
+removed /smoke
+removed /smoke/density
+removed /smoke/heat
+removed /smoke/parity_new
+edit 10 time 2
+section final
+gone /smoke
+gone /smoke/density
+gone /smoke/heat
+end

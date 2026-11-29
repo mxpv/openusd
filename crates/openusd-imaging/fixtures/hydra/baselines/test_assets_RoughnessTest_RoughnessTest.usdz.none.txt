@@ -1,0 +1,47 @@
+section static
+prim / 
+prim /Roughness 
+prim /Roughness/Const 
+prim /Roughness/Const/Const000 
+prim /Roughness/Const/Const000/Mesh_001 mesh
+prim /Roughness/Const/Const033 
+prim /Roughness/Const/Const033/Mesh_003 mesh
+prim /Roughness/Const/Const066 
+prim /Roughness/Const/Const066/Mesh_005 mesh
+prim /Roughness/Materials 
+prim /Roughness/Materials/Const000 material
+prim /Roughness/Materials/Const033 material
+prim /Roughness/Materials/Const066 material
+prim /Roughness/Materials/Tex000 material
+prim /Roughness/Materials/Tex033 material
+prim /Roughness/Materials/Tex066 material
+prim /Roughness/Tex 
+prim /Roughness/Tex/Tex000 
+prim /Roughness/Tex/Tex000/Mesh mesh
+prim /Roughness/Tex/Tex033 
+prim /Roughness/Tex/Tex033/Mesh_002 mesh
+prim /Roughness/Tex/Tex066 
+prim /Roughness/Tex/Tex066/Mesh_004 mesh
+edit 0 set /Roughness.xformOp:translate double3 (1, 2, 3)
+dirtied /Roughness xform
+edit 1 set /Roughness.xformOp:translate double3 (1, 2, 3)
+edit 2 set /Roughness/Tex/Tex000/Mesh.visibility token "invisible"
+dirtied /Roughness/Tex/Tex000/Mesh visibility
+edit 3 set /Roughness/Tex/Tex000/Mesh.visibility token "invisible"
+edit 4 set /Roughness/Tex/Tex000/Mesh.purpose token "proxy"
+dirtied /Roughness/Tex/Tex000/Mesh purpose
+edit 5 set /Roughness/Tex/Tex000/Mesh.purpose token "proxy"
+edit 6 set /Roughness/Tex/Tex000/Mesh.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /Roughness/Tex/Tex000/Mesh primvars
+dirtied /Roughness/Tex/Tex000/Mesh primvars/displayColor
+edit 7 set /Roughness/Tex/Tex000/Mesh.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 set /Roughness/Materials/Tex000/Principled_BSDF.inputs:clearcoat float 0.5
+dirtied /Roughness/Materials/Tex000 material//nodes/Principled_BSDF material//terminals/surface material/__all/nodes/Principled_BSDF
+edit 9 targets /Roughness/Tex/Tex000/Mesh.material:binding /Roughness/Materials/Tex033
+dirtied /Roughness/Tex/Tex000/Mesh materialBindings
+edit 10 define /Roughness/parity_new Mesh
+added /Roughness/parity_new mesh
+edit 11 remove /Roughness/Const/Const066/Mesh_005
+removed /Roughness/Const/Const066/Mesh_005
+edit 12 time 2
+end

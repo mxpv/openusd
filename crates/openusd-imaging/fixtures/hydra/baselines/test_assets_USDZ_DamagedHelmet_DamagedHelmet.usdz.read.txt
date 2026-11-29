@@ -1,0 +1,43 @@
+section static
+prim / 
+  #7:494981f1cfd1a22e
+prim /DamagedHelmet 
+  #11:94c2b52be2933358
+prim /DamagedHelmet/Geom 
+  #10:50ffbfbfa3e50d94
+prim /DamagedHelmet/Geom/node_damagedHelmet__6514 mesh
+  #42:84adffda25891961
+prim /DamagedHelmet/Materials 
+  #10:175c0b724f3172fc
+prim /DamagedHelmet/Materials/Material_MR material
+  #164:a4d0528f9fdfb8ce
+edit 0 set /DamagedHelmet.xformOp:translate double3 (1, 2, 3)
+dirtied /DamagedHelmet xform
+dirtied /DamagedHelmet/Geom xform
+dirtied /DamagedHelmet/Geom/node_damagedHelmet__6514 xform
+dirtied /DamagedHelmet/Materials xform
+dirtied /DamagedHelmet/Materials/Material_MR xform
+edit 1 set /DamagedHelmet.xformOp:translate double3 (1, 2, 3)
+edit 2 set /DamagedHelmet/Geom/node_damagedHelmet__6514.visibility token "invisible"
+dirtied /DamagedHelmet/Geom/node_damagedHelmet__6514 visibility
+edit 3 set /DamagedHelmet/Geom/node_damagedHelmet__6514.visibility token "invisible"
+edit 4 set /DamagedHelmet/Geom/node_damagedHelmet__6514.purpose token "proxy"
+dirtied /DamagedHelmet/Geom/node_damagedHelmet__6514 purpose
+edit 5 set /DamagedHelmet/Geom/node_damagedHelmet__6514.purpose token "proxy"
+edit 6 set /DamagedHelmet/Geom/node_damagedHelmet__6514.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /DamagedHelmet/Geom/node_damagedHelmet__6514 primvars
+dirtied /DamagedHelmet/Geom/node_damagedHelmet__6514 primvars/displayColor
+edit 7 set /DamagedHelmet/Geom/node_damagedHelmet__6514.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 set /DamagedHelmet/Materials/Material_MR/surfaceShader.inputs:diffuseColor color3f (0.5, 0.25, 0.125)
+dirtied /DamagedHelmet/Materials/Material_MR material//nodes/surfaceShader material//terminals/surface material/__all/nodes/surfaceShader
+edit 9 set /DamagedHelmet/Materials/Material_MR/surfaceShader.inputs:diffuseColor color3f (0.5, 0.25, 0.125)
+edit 10 define /DamagedHelmet/parity_new Mesh
+added /DamagedHelmet/parity_new mesh
+edit 11 remove /DamagedHelmet/Geom/node_damagedHelmet__6514
+removed /DamagedHelmet/Geom/node_damagedHelmet__6514
+edit 12 time 2
+section final
+prim /DamagedHelmet/parity_new mesh
+  #24:ee0b6e20044d2f1b
+gone /DamagedHelmet/Geom/node_damagedHelmet__6514
+end

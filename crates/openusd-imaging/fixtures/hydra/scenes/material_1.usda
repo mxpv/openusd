@@ -1,0 +1,21 @@
+#usda 1.0
+def Material "m"
+{
+    token outputs:surface.connect = </m/sum.outputs:out>
+    def Shader "sum"
+    {
+        uniform token info:id = "ND_add_float"
+        float inputs:in.connect = [</m/a.outputs:out>, </m/b.outputs:out>]
+        token outputs:out
+    }
+    def Shader "a"
+    {
+        uniform token info:id = "ND_constant_float"
+        float outputs:out
+    }
+    def Shader "b"
+    {
+        uniform token info:id = "ND_constant_float"
+        float outputs:out
+    }
+}

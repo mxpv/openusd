@@ -1,0 +1,23 @@
+#usda 1.0
+def Xform "world" (
+    prepend apiSchemas = ["MaterialBindingAPI", "CollectionAPI:models"]
+)
+{
+    pathExpression collection:models:membershipExpression = "/world//{isModel}"
+    rel material:binding = </Looks/red>
+    rel material:binding:collection:chrome = [</world.collection:models>, </Looks/chrome>]
+    def Xform "asset" (
+        kind = "component"
+    )
+    {
+    }
+}
+def Scope "Looks"
+{
+    def Material "red"
+    {
+    }
+    def Material "chrome"
+    {
+    }
+}

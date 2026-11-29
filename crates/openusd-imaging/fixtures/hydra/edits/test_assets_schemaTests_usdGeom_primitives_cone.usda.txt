@@ -1,0 +1,11 @@
+set /Cone.xformOp:translate double3 (1, 2, 3)
+set /Cone.xformOp:translate double3 (1, 2, 3)
+set /Cone.visibility token "invisible"
+set /Cone.visibility token "invisible"
+set /Cone.purpose token "proxy"
+set /Cone.purpose token "proxy"
+set /Cone.primvars:displayColor color3f[] [(1, 0, 0)]
+set /Cone.primvars:displayColor color3f[] [(1, 0, 0)]
+define /Cone/parity_new Mesh
+remove /Cone
+time 2

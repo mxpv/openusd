@@ -1,0 +1,93 @@
+section static
+prim / 
+  __usdUpAxis/upAxis = Y
+  sceneGlobals/endTimeCode = 0
+  sceneGlobals/startTimeCode = 0
+  sceneGlobals/timeCodesPerSecond = 24
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /mtlx material
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Material
+  __usdUpAxis/upAxis = Y
+  material/__all/interface/parameterOrder = []
+  material/__all/interface/parameters/roughness/displayGroup = 
+  material/__all/interface/parameters/roughness/displayName = 
+  material/__all/interface/parameters/roughness/mappings/[0]/inputName = specular_roughness
+  material/__all/interface/parameters/roughness/mappings/[0]/nodePath = graph/ss
+  material/__all/nodes/graph/ss/nodeIdentifier = ND_standard_surface_surfaceshader
+  material/__all/nodes/graph/ss/parameters/base/typeName = float
+  material/__all/nodes/graph/ss/parameters/base/value = 0.8
+  material/__all/nodes/graph/ss/parameters/specular_roughness/typeName = float
+  material/__all/nodes/graph/ss/parameters/specular_roughness/value = 0.2
+  material/__all/terminals/mtlx:surface/upstreamNodeOutputName = surface
+  material/__all/terminals/mtlx:surface/upstreamNodePath = graph
+  material/mtlx/interface/parameterOrder = []
+  material/mtlx/interface/parameters/roughness/displayGroup = 
+  material/mtlx/interface/parameters/roughness/displayName = 
+  material/mtlx/interface/parameters/roughness/mappings/[0]/inputName = specular_roughness
+  material/mtlx/interface/parameters/roughness/mappings/[0]/nodePath = graph/ss
+  material/mtlx/nodes/graph/ss/nodeIdentifier = ND_standard_surface_surfaceshader
+  material/mtlx/nodes/graph/ss/parameters/base/typeName = float
+  material/mtlx/nodes/graph/ss/parameters/base/value = 0.8
+  material/mtlx/nodes/graph/ss/parameters/specular_roughness/typeName = float
+  material/mtlx/nodes/graph/ss/parameters/specular_roughness/value = 0.2
+  material/mtlx/terminals/surface/upstreamNodeOutputName = surface
+  material/mtlx/terminals/surface/upstreamNodePath = graph/ss
+  primOrigin/scenePath = /mtlx
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /preview material
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Material
+  __usdUpAxis/upAxis = Y
+  material//interface/parameterOrder = []
+  material//nodes/reader/nodeIdentifier = UsdPrimvarReader_float2
+  material//nodes/reader/parameters/varname/typeName = string
+  material//nodes/reader/parameters/varname/value = st
+  material//nodes/surface/inputConnections/diffuseColor/[0]/upstreamNodeOutputName = rgb
+  material//nodes/surface/inputConnections/diffuseColor/[0]/upstreamNodePath = tex
+  material//nodes/surface/nodeIdentifier = UsdPreviewSurface
+  material//nodes/surface/parameters/roughness/typeName = float
+  material//nodes/surface/parameters/roughness/value = 0.4
+  material//nodes/tex/inputConnections/st/[0]/upstreamNodeOutputName = result
+  material//nodes/tex/inputConnections/st/[0]/upstreamNodePath = reader
+  material//nodes/tex/nodeIdentifier = UsdUVTexture
+  material//nodes/tex/parameters/file/colorSpace = sRGB
+  material//nodes/tex/parameters/file/typeName = asset
+  material//nodes/tex/parameters/file/value = @wood.png@
+  material//terminals/surface/upstreamNodeOutputName = surface
+  material//terminals/surface/upstreamNodePath = surface
+  material/__all/interface/parameterOrder = []
+  material/__all/nodes/reader/nodeIdentifier = UsdPrimvarReader_float2
+  material/__all/nodes/reader/parameters/varname/typeName = string
+  material/__all/nodes/reader/parameters/varname/value = st
+  material/__all/nodes/surface/inputConnections/diffuseColor/[0]/upstreamNodeOutputName = rgb
+  material/__all/nodes/surface/inputConnections/diffuseColor/[0]/upstreamNodePath = tex
+  material/__all/nodes/surface/nodeIdentifier = UsdPreviewSurface
+  material/__all/nodes/surface/parameters/roughness/typeName = float
+  material/__all/nodes/surface/parameters/roughness/value = 0.4
+  material/__all/nodes/tex/inputConnections/st/[0]/upstreamNodeOutputName = result
+  material/__all/nodes/tex/inputConnections/st/[0]/upstreamNodePath = reader
+  material/__all/nodes/tex/nodeIdentifier = UsdUVTexture
+  material/__all/nodes/tex/parameters/file/colorSpace = sRGB
+  material/__all/nodes/tex/parameters/file/typeName = asset
+  material/__all/nodes/tex/parameters/file/value = @wood.png@
+  material/__all/terminals/surface/upstreamNodeOutputName = surface
+  material/__all/terminals/surface/upstreamNodePath = surface
+  primOrigin/scenePath = /preview
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+edit 0 set /preview/surface.inputs:diffuseColor color3f (0.5, 0.25, 0.125)
+dirtied /preview material//nodes/surface material//terminals/surface material/__all/nodes/surface
+edit 1 set /preview/surface.inputs:diffuseColor color3f (0.5, 0.25, 0.125)
+edit 2 define /preview/parity_new Mesh
+added /preview/parity_new mesh
+edit 3 time 2
+section final
+end

@@ -1,0 +1,61 @@
+section static
+prim / 
+  #7:494981f1cfd1a22e
+prim /World 
+  #8:0e4c301b4b54db5b
+prim /World/color3dArray mesh
+  #32:8a9d988438b6b194
+prim /World/color3f mesh
+  #32:f0ce1c8498ae35f3
+prim /World/color3fArray mesh
+  #32:141039f7a476d560
+prim /World/doubleArray mesh
+  #32:6406cbe25771796b
+prim /World/empty mesh
+  #29:b4cdbe601826402a
+prim /World/float3 mesh
+  #32:81201646f1d97a32
+prim /World/float3Array mesh
+  #32:8a47b40de49c451f
+prim /World/floatdArray mesh
+  #32:066116c04106754e
+prim /World/int mesh
+  #32:e3fa5bf43b633a1e
+prim /World/intArray mesh
+  #32:e9a92f264fed00fd
+prim /World/normal3dArray mesh
+  #32:e255720ccf3bb138
+prim /World/normal3f mesh
+  #32:5b15c871c7eb5715
+prim /World/normal3fArray mesh
+  #32:e528803d7e44e4e4
+prim /World/point3dArray mesh
+  #32:6961954055823799
+prim /World/point3f mesh
+  #32:2be227644b415678
+prim /World/point3fArray mesh
+  #32:c7c79312890f5a07
+edit 0 set /World/point3fArray.xformOp:translate double3 (1, 2, 3)
+dirtied /World/point3fArray xform
+edit 1 set /World/point3fArray.visibility token "invisible"
+dirtied /World/point3fArray visibility
+edit 2 set /World/point3fArray.visibility token "invisible"
+edit 3 set /World/point3fArray.purpose token "proxy"
+dirtied /World/point3fArray purpose
+edit 4 set /World/point3fArray.purpose token "proxy"
+edit 5 set /World/point3fArray.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /World/point3fArray primvars
+dirtied /World/point3fArray primvars/displayColor
+edit 6 set /World/point3fArray.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 7 define /World/parity_new Mesh
+added /World/parity_new mesh
+edit 8 remove /World/doubleArray
+removed /World/doubleArray
+edit 9 time 2
+section final
+prim /World/parity_new mesh
+  #22:01428cc4317d382f
+prim /World/point3fArray mesh
+  #37:31f4ef6bda61c771
+gone /World/doubleArray
+end

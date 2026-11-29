@@ -1,0 +1,49 @@
+section static
+prim / 
+prim /NormalsTextureBiasAndScale 
+prim /NormalsTextureBiasAndScale/Camera camera
+prim /NormalsTextureBiasAndScale/Geom 
+prim /NormalsTextureBiasAndScale/Geom/RNormals mesh
+prim /NormalsTextureBiasAndScale/Geom/RNormalsReversedX0BiasZ mesh
+prim /NormalsTextureBiasAndScale/Geom/RNormalsReversedY mesh
+prim /NormalsTextureBiasAndScale/Lights 
+prim /NormalsTextureBiasAndScale/Lights/AngledLight distantLight
+prim /NormalsTextureBiasAndScale/Lights/LightFromAbove distantLight
+prim /NormalsTextureBiasAndScale/Lights/LightFromLeft distantLight
+prim /NormalsTextureBiasAndScale/Lights/LightFromRight distantLight
+prim /NormalsTextureBiasAndScale/Looks 
+prim /NormalsTextureBiasAndScale/Looks/RNormals material
+prim /NormalsTextureBiasAndScale/Looks/RNormalsReversedX0BiasZ material
+prim /NormalsTextureBiasAndScale/Looks/RNormalsReversedY material
+edit 0 set /NormalsTextureBiasAndScale/Camera.xformOp:translate double3 (1, 2, 3)
+dirtied /NormalsTextureBiasAndScale/Camera xform
+edit 1 set /NormalsTextureBiasAndScale/Geom/RNormals.visibility token "invisible"
+dirtied /NormalsTextureBiasAndScale/Geom/RNormals visibility
+edit 2 set /NormalsTextureBiasAndScale/Geom/RNormals.visibility token "invisible"
+edit 3 set /NormalsTextureBiasAndScale/Geom/RNormals.purpose token "proxy"
+dirtied /NormalsTextureBiasAndScale/Geom/RNormals purpose
+edit 4 set /NormalsTextureBiasAndScale/Geom/RNormals.purpose token "proxy"
+edit 5 set /NormalsTextureBiasAndScale/Geom/RNormals.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /NormalsTextureBiasAndScale/Geom/RNormals primvars
+dirtied /NormalsTextureBiasAndScale/Geom/RNormals primvars/displayColor
+edit 6 set /NormalsTextureBiasAndScale/Geom/RNormals.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 7 set /NormalsTextureBiasAndScale/Looks/RNormals/PreviewSurface.inputs:diffuseColor color3f (0.5, 0.25, 0.125)
+dirtied /NormalsTextureBiasAndScale/Looks/RNormals material//nodes/PreviewSurface material//terminals/surface material/__all/nodes/PreviewSurface
+edit 8 targets /NormalsTextureBiasAndScale/Geom/RNormals.material:binding /NormalsTextureBiasAndScale/Looks/RNormalsReversedX0BiasZ
+dirtied /NormalsTextureBiasAndScale/Geom/RNormals materialBindings
+edit 9 set /NormalsTextureBiasAndScale/Lights/AngledLight.inputs:intensity float 2.5
+dirtied /NormalsTextureBiasAndScale/Lights/AngledLight light material
+edit 10 set /NormalsTextureBiasAndScale/Lights/AngledLight.inputs:intensity float 2.5
+edit 11 targets /NormalsTextureBiasAndScale/Lights/AngledLight.collection:lightLink:includes /NormalsTextureBiasAndScale/Geom/RNormals
+dirtied /NormalsTextureBiasAndScale/Lights/AngledLight collections/lightLink
+edit 12 set /NormalsTextureBiasAndScale/Lights/AngledLight.collection:lightLink:includeRoot bool false
+dirtied /NormalsTextureBiasAndScale/Geom/RNormals categories
+dirtied /NormalsTextureBiasAndScale/Lights/AngledLight collections/lightLink
+dirtied /NormalsTextureBiasAndScale/Lights/AngledLight light/lightLink
+edit 13 set /NormalsTextureBiasAndScale/Lights/AngledLight.collection:lightLink:includeRoot bool false
+edit 14 define /NormalsTextureBiasAndScale/parity_new Mesh
+added /NormalsTextureBiasAndScale/parity_new mesh
+edit 15 remove /NormalsTextureBiasAndScale/Geom/RNormalsReversedY
+removed /NormalsTextureBiasAndScale/Geom/RNormalsReversedY
+edit 16 time 2
+end

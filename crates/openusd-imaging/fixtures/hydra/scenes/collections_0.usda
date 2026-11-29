@@ -1,0 +1,21 @@
+#usda 1.0
+def Xform "world"
+{
+    def SphereLight "key" (
+        prepend apiSchemas = ["CollectionAPI:lightLink", "CollectionAPI:shadowLink"]
+    )
+    {
+        rel collection:lightLink:includes = </world/a>
+        rel collection:lightLink:excludes = </world/a/b>
+        bool collection:shadowLink:includeRoot = 1
+    }
+    def Xform "a"
+    {
+        def Xform "b"
+        {
+        }
+        def Xform "c"
+        {
+        }
+    }
+}

@@ -1,0 +1,10 @@
+section static
+prim / 
+  #7:494981f1cfd1a22e
+prim /World 
+  #8:1e50085d1c73e8f0
+prim /World/Sphere 
+  #10:5dc52ee80928341b
+edit 0 time 2
+section final
+end

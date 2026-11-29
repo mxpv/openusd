@@ -1,0 +1,53 @@
+section static
+prim / 
+  #7:7a2d08782cfef9c9
+prim /World 
+  #9:d5f9f8b37f2cd08c
+prim /World/bolt_01 
+  #14:b9f42e4cd8930760
+prim /World/bolt_01/bolt mesh
+  #40:0b6ce13c467bbdb1
+prim /World/bolt_02 
+  #14:bf341ce10c44c687
+prim /World/bolt_02/bolt mesh
+  #40:c231ec352a152d65
+prim /World/bolt_03 
+  #14:fedaddcbbb338b64
+prim /World/bolt_03/bolt mesh
+  #40:8697c4b3153ef55d
+prim /World/washer_01 
+  #14:71d362fde06df4d7
+prim /World/washer_01/washer mesh
+  #35:e2e9ca9ea4811855
+prim /World/washer_02 
+  #14:ab1cfb6a1708c2d0
+prim /World/washer_02/washer mesh
+  #35:45d9af88439320d1
+prim /World/washer_03 
+  #14:22e31d0a0b434643
+prim /World/washer_03/washer mesh
+  #35:6e2c52a3e8966ace
+edit 0 set /World/bolt_01.xformOp:translate double3 (1, 2, 3)
+dirtied /World/bolt_01 xform
+dirtied /World/bolt_01/bolt xform
+edit 1 set /World/bolt_01/bolt.visibility token "invisible"
+dirtied /World/bolt_01/bolt visibility
+edit 2 set /World/bolt_01/bolt.visibility token "invisible"
+edit 3 set /World/bolt_01/bolt.purpose token "proxy"
+dirtied /World/bolt_01/bolt purpose
+edit 4 set /World/bolt_01/bolt.purpose token "proxy"
+edit 5 set /World/bolt_01/bolt.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /World/bolt_01/bolt primvars
+dirtied /World/bolt_01/bolt primvars/displayColor
+edit 6 set /World/bolt_01/bolt.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 7 define /World/parity_new Mesh
+added /World/parity_new mesh
+edit 8 time 2
+section final
+prim /World/bolt_01 
+  #14:760d86ce94859698
+prim /World/bolt_01/bolt mesh
+  #45:5831ecd37c96d65d
+prim /World/parity_new mesh
+  #22:3dacf4d67b8fa27e
+end

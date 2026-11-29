@@ -1,0 +1,17 @@
+set /world.xformOp:translate double3 (1, 2, 3)
+set /world.xformOp:translate double3 (1, 2, 3)
+set /world/a.visibility token "invisible"
+set /world/a.visibility token "invisible"
+set /world/a.purpose token "proxy"
+set /world/a.purpose token "proxy"
+set /world/a.primvars:displayColor color3f[] [(1, 0, 0)]
+set /world/a.primvars:displayColor color3f[] [(1, 0, 0)]
+set /world/blocker/ramp.inputs:offset float 0.5
+set /world/key.inputs:intensity float 2.5
+set /world/key.inputs:intensity float 2.5
+targets /world/key.collection:lightLink:includes /world/a
+set /world/key.collection:lightLink:includeRoot bool false
+set /world/key.collection:lightLink:includeRoot bool false
+define /world/parity_new Mesh
+remove /world/a
+time 2

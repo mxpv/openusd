@@ -1,0 +1,219 @@
+section static
+prim / 
+  __usdUpAxis/upAxis = Y
+  sceneGlobals/endTimeCode = 0
+  sceneGlobals/startTimeCode = 0
+  sceneGlobals/timeCodesPerSecond = 24
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Xform
+  __usdUpAxis/upAxis = Y
+  primOrigin/scenePath = /world
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/a mesh
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Mesh
+  __usdUpAxis/upAxis = Y
+  categories/Category{/world/blocker:lightFilterLink,/world/key:lightLink} = 1
+  mesh/doubleSided = 0
+  mesh/subdivisionScheme = catmullClark
+  mesh/subdivisionTags/cornerIndices = []
+  mesh/subdivisionTags/cornerSharpnesses = []
+  mesh/subdivisionTags/creaseIndices = []
+  mesh/subdivisionTags/creaseLengths = []
+  mesh/subdivisionTags/creaseSharpnesses = []
+  mesh/subdivisionTags/faceVaryingLinearInterpolation = cornersPlus1
+  mesh/subdivisionTags/interpolateBoundary = edgeAndCorner
+  mesh/subdivisionTags/triangleSubdivisionRule = catmullClark
+  mesh/topology/faceVertexCounts = []
+  mesh/topology/faceVertexIndices = []
+  mesh/topology/holeIndices = []
+  mesh/topology/orientation = rightHanded
+  primOrigin/scenePath = /world/a
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/blocker lightFilter
+  __usdPrimInfo/apiSchemas = [CollectionAPI:filterLink]
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = LightFilter
+  __usdUpAxis/upAxis = Y
+  collections/filterLink/membershipExpression = - //*.* /world/a//
+  light/lightFilterLink = Category{/world/blocker:lightFilterLink,/world/key:lightLink}
+  material//interface/parameterOrder = []
+  material//interface/parameters/density/displayGroup = 
+  material//interface/parameters/density/displayName = 
+  material//nodes//world/blocker/nodeIdentifier = Blocker
+  material//nodes//world/blocker/parameters/density/typeName = float
+  material//nodes//world/blocker/parameters/density/value = 0.5
+  material//nodes//world/blocker/renderContextNodeIdentifiers/ri = PxrBlockerLightFilter
+  material//terminals/lightFilter/upstreamNodeOutputName = lightFilter
+  material//terminals/lightFilter/upstreamNodePath = /world/blocker
+  material/__all/interface/parameterOrder = []
+  material/__all/interface/parameters/density/displayGroup = 
+  material/__all/interface/parameters/density/displayName = 
+  material/__all/nodes//world/blocker/nodeIdentifier = Blocker
+  material/__all/nodes//world/blocker/parameters/density/typeName = float
+  material/__all/nodes//world/blocker/parameters/density/value = 0.5
+  material/__all/nodes//world/blocker/renderContextNodeIdentifiers/ri = PxrBlockerLightFilter
+  material/__all/terminals/lightFilter/upstreamNodeOutputName = lightFilter
+  material/__all/terminals/lightFilter/upstreamNodePath = /world/blocker
+  material/ri/interface/parameterOrder = []
+  material/ri/interface/parameters/density/displayGroup = 
+  material/ri/interface/parameters/density/displayName = 
+  material/ri/nodes//world/blocker/nodeIdentifier = PxrBlockerLightFilter
+  material/ri/nodes//world/blocker/parameters/density/typeName = float
+  material/ri/nodes//world/blocker/parameters/density/value = 0.5
+  material/ri/nodes//world/blocker/renderContextNodeIdentifiers/ri = PxrBlockerLightFilter
+  material/ri/terminals/lightFilter/upstreamNodeOutputName = lightFilter
+  material/ri/terminals/lightFilter/upstreamNodePath = /world/blocker
+  primOrigin/scenePath = /world/blocker
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/key sphereLight
+  __usdPrimInfo/apiSchemas = [LightAPI, CollectionAPI:lightLink, CollectionAPI:shadowLink]
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = SphereLight
+  __usdUpAxis/upAxis = Y
+  collections/lightLink/membershipExpression = ~//*.*
+  collections/shadowLink/membershipExpression = ~//*.*
+  light/filters = [/world/blocker]
+  light/isLight = 1
+  light/lightLink = 
+  light/materialSyncMode = noMaterialResponse
+  light/shadowLink = 
+  material//interface/parameterOrder = []
+  material//nodes//world/key/nodeIdentifier = SphereLight
+  material//terminals/light/upstreamNodeOutputName = light
+  material//terminals/light/upstreamNodePath = /world/key
+  material/__all/interface/parameterOrder = []
+  material/__all/nodes//world/key/nodeIdentifier = SphereLight
+  material/__all/terminals/light/upstreamNodeOutputName = light
+  material/__all/terminals/light/upstreamNodePath = /world/key
+  primOrigin/scenePath = /world/key
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/plugin lightFilter
+  __usdPrimInfo/apiSchemas = [NodeDefAPI, CollectionAPI:filterLink]
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = PluginLightFilter
+  __usdUpAxis/upAxis = Y
+  collections/filterLink/membershipExpression = ~//*.*
+  light/lightFilterLink = 
+  material//interface/parameterOrder = []
+  material//nodes//world/plugin/nodeIdentifier = 
+  material//terminals/lightFilter/upstreamNodeOutputName = lightFilter
+  material//terminals/lightFilter/upstreamNodePath = /world/plugin
+  material/__all/interface/parameterOrder = []
+  material/__all/nodes//world/plugin/nodeIdentifier = 
+  material/__all/terminals/lightFilter/upstreamNodeOutputName = lightFilter
+  material/__all/terminals/lightFilter/upstreamNodePath = /world/plugin
+  primOrigin/scenePath = /world/plugin
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+edit 0 set /world.xformOp:translate double3 (1, 2, 3)
+dirtied /world xform
+dirtied /world/a xform
+dirtied /world/blocker xform
+dirtied /world/key xform
+dirtied /world/plugin xform
+edit 1 set /world.xformOp:translate double3 (1, 2, 3)
+edit 2 set /world/a.visibility token "invisible"
+dirtied /world/a visibility
+edit 3 set /world/a.visibility token "invisible"
+edit 4 set /world/a.purpose token "proxy"
+dirtied /world/a purpose
+edit 5 set /world/a.purpose token "proxy"
+edit 6 set /world/a.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /world/a primvars
+dirtied /world/a primvars/displayColor
+edit 7 set /world/a.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 set /world/blocker/ramp.inputs:offset float 0.5
+dirtied /world/blocker material
+edit 9 set /world/key.inputs:intensity float 2.5
+dirtied /world/key light material
+edit 10 set /world/key.inputs:intensity float 2.5
+edit 11 targets /world/key.collection:lightLink:includes /world/a
+dirtied /world/key collections/lightLink
+edit 12 set /world/key.collection:lightLink:includeRoot bool false
+dirtied /world/a categories
+dirtied /world/key collections/lightLink
+dirtied /world/key light/lightLink
+edit 13 set /world/key.collection:lightLink:includeRoot bool false
+edit 14 define /world/parity_new Mesh
+added /world/parity_new mesh
+edit 15 remove /world/a
+removed /world/a
+edit 16 time 2
+section final
+prim /world/key sphereLight
+  __usdPrimInfo/apiSchemas = [LightAPI, CollectionAPI:lightLink, CollectionAPI:shadowLink]
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = SphereLight
+  __usdUpAxis/upAxis = Y
+  collections/lightLink/membershipExpression = - //*.* /world/a//
+  collections/shadowLink/membershipExpression = ~//*.*
+  light/filters = [/world/blocker]
+  light/isLight = 1
+  light/lightLink = Category{/world/blocker:lightFilterLink,/world/key:lightLink}
+  light/materialSyncMode = noMaterialResponse
+  light/shadowLink = 
+  material//interface/parameterOrder = []
+  material//interface/parameters/intensity/displayGroup = Basic
+  material//interface/parameters/intensity/displayName = Intensity
+  material//nodes//world/key/nodeIdentifier = SphereLight
+  material//nodes//world/key/parameters/intensity/typeName = float
+  material//nodes//world/key/parameters/intensity/value = 2.5
+  material//terminals/light/upstreamNodeOutputName = light
+  material//terminals/light/upstreamNodePath = /world/key
+  material/__all/interface/parameterOrder = []
+  material/__all/interface/parameters/intensity/displayGroup = Basic
+  material/__all/interface/parameters/intensity/displayName = Intensity
+  material/__all/nodes//world/key/nodeIdentifier = SphereLight
+  material/__all/nodes//world/key/parameters/intensity/typeName = float
+  material/__all/nodes//world/key/parameters/intensity/value = 2.5
+  material/__all/terminals/light/upstreamNodeOutputName = light
+  material/__all/terminals/light/upstreamNodePath = /world/key
+  primOrigin/scenePath = /world/key
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/parity_new mesh
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Mesh
+  __usdUpAxis/upAxis = Y
+  mesh/doubleSided = 0
+  mesh/subdivisionScheme = catmullClark
+  mesh/subdivisionTags/cornerIndices = []
+  mesh/subdivisionTags/cornerSharpnesses = []
+  mesh/subdivisionTags/creaseIndices = []
+  mesh/subdivisionTags/creaseLengths = []
+  mesh/subdivisionTags/creaseSharpnesses = []
+  mesh/subdivisionTags/faceVaryingLinearInterpolation = cornersPlus1
+  mesh/subdivisionTags/interpolateBoundary = edgeAndCorner
+  mesh/subdivisionTags/triangleSubdivisionRule = catmullClark
+  mesh/topology/faceVertexCounts = []
+  mesh/topology/faceVertexIndices = []
+  mesh/topology/holeIndices = []
+  mesh/topology/orientation = rightHanded
+  primOrigin/scenePath = /world/parity_new
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+gone /world/a
+end

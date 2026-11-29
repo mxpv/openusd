@@ -1,0 +1,33 @@
+#usda 1.0
+def Xform "asset"
+{
+    def Points "spray"
+    {
+        point3f[] points = [(0, 0, 0)]
+    }
+}
+def Xform "a" (
+    instanceable = true
+    references = </asset>
+)
+{
+}
+def Xform "b" (
+    instanceable = true
+    references = </asset>
+)
+{
+}
+def PointInstancer "scatter"
+{
+    rel prototypes = [</scatter/protos/dust>]
+    int[] protoIndices = [0, 0]
+    point3f[] positions = [(0, 0, 0), (1, 0, 0)]
+    def Scope "protos"
+    {
+        def Points "dust"
+        {
+            point3f[] points = [(0, 0, 0)]
+        }
+    }
+}

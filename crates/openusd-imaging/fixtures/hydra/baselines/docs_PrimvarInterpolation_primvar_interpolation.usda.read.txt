@@ -1,0 +1,41 @@
+section static
+prim / 
+  #7:494981f1cfd1a22e
+prim /World 
+  #8:0e4c301b4b54db5b
+prim /World/constant mesh
+  #35:ae0aea8651b9036e
+prim /World/faceVarying mesh
+  #35:13f3630ca470fd9d
+prim /World/uniform mesh
+  #35:f731445e9ad1498e
+prim /World/varying mesh
+  #35:f0f7b5d0d00d1c92
+prim /World/varying_edgeOnly mesh
+  #35:74d301b848135a60
+prim /World/vertex mesh
+  #35:a0d15f0e796b99e2
+prim /World/vertex_edgeOnly mesh
+  #35:f443429e10fcf9d8
+edit 0 set /World/constant.xformOp:translate double3 (1, 2, 3)
+dirtied /World/constant xform
+edit 1 set /World/constant.visibility token "invisible"
+dirtied /World/constant visibility
+edit 2 set /World/constant.visibility token "invisible"
+edit 3 set /World/constant.purpose token "proxy"
+dirtied /World/constant purpose
+edit 4 set /World/constant.purpose token "proxy"
+edit 5 set /World/constant.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /World/constant primvars/displayColor
+edit 6 define /World/parity_new Mesh
+added /World/parity_new mesh
+edit 7 remove /World/faceVarying
+removed /World/faceVarying
+edit 8 time 2
+section final
+prim /World/constant mesh
+  #37:3ab764bab1b2d929
+prim /World/parity_new mesh
+  #22:01428cc4317d382f
+gone /World/faceVarying
+end

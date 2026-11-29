@@ -1,0 +1,19 @@
+#usda 1.0
+def Xform "world"
+{
+    def Mesh "geo"
+    {
+        int primvars:myRenderer:rayMask = 6
+        int primvars:myRenderer:other = 1
+    }
+    def Mesh "cam"
+    {
+        int primvars:myRenderer:rayMask = 2
+    }
+    def Mesh "off" (
+        active = false
+    )
+    {
+        int primvars:myRenderer:rayMask = 2
+    }
+}

@@ -1,0 +1,13 @@
+set /StageRoot.xformOp:translate double3 (1, 2, 3)
+set /StageRoot.xformOp:translate double3 (1, 2, 3)
+set /StageRoot/GameObject_19/Shadows_20/Shadow1_23/Geometry.visibility token "invisible"
+set /StageRoot/GameObject_19/Shadows_20/Shadow1_23/Geometry.visibility token "invisible"
+set /StageRoot/GameObject_19/Shadows_20/Shadow1_23/Geometry.purpose token "proxy"
+set /StageRoot/GameObject_19/Shadows_20/Shadow1_23/Geometry.purpose token "proxy"
+set /StageRoot/GameObject_19/Shadows_20/Shadow1_23/Geometry.primvars:displayColor color3f[] [(1, 0, 0)]
+set /StageRoot/GameObject_19/Shadows_20/Shadow1_23/Geometry.primvars:displayColor color3f[] [(1, 0, 0)]
+set /Materials/Material_5/PreviewSurface.inputs:diffuseColor color3f (0.5, 0.25, 0.125)
+set /Materials/Material_5/PreviewSurface.inputs:diffuseColor color3f (0.5, 0.25, 0.125)
+targets /StageRoot/GameObject_19/Shadows_20/Shadow1_23.material:binding /Materials/Material_6
+define /StageRoot/parity_new Mesh
+time 2

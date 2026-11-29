@@ -1,0 +1,85 @@
+#usda 1.0
+(
+    startTimeCode = 1
+    endTimeCode = 10
+    renderSettingsPrimPath = "/Render/settings"
+)
+def Xform "world" (
+    prepend apiSchemas = ["MaterialBindingAPI"]
+)
+{
+    double3 xformOp:translate = (0, 10, 0)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+    rel material:binding = </Looks/red>
+
+    def Xform "hidden"
+    {
+        token visibility = "invisible"
+        def Mesh "inner"
+        {
+            int[] faceVertexCounts = [3]
+            int[] faceVertexIndices = [0, 1, 2]
+            point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        }
+    }
+    def Mesh "geo"
+    {
+        double3 xformOp:translate = (1, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+    }
+    def BasisCurves "hair"
+    {
+        uniform token type = "cubic"
+        uniform token basis = "bspline"
+        int[] curveVertexCounts = [4]
+        point3f[] points = [(0, 0, 0), (0, 1, 0), (0, 2, 0), (0, 3, 0)]
+    }
+    def Sphere "ball"
+    {
+        double radius = 2
+    }
+    def SphereLight "key"
+    {
+        float inputs:intensity = 5
+    }
+    def Camera "cam"
+    {
+        float focalLength = 35
+    }
+    def Volume "smoke"
+    {
+        rel field:density = </world/smoke/density>
+        def OpenVDBAsset "density"
+        {
+            asset filePath = @smoke.vdb@
+        }
+    }
+}
+def Scope "Looks"
+{
+    def Material "red"
+    {
+    }
+    def Material "blue"
+    {
+    }
+}
+def Scope "Render"
+{
+    def RenderSettings "settings"
+    {
+        rel camera = </world/cam>
+        rel products = </Render/beauty>
+    }
+    def RenderProduct "beauty"
+    {
+        rel orderedVars = </Render/color>
+    }
+    def RenderVar "color"
+    {
+        string sourceName = "Ci"
+    }
+}

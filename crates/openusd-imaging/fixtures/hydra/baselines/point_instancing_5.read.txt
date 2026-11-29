@@ -1,0 +1,454 @@
+section static
+proto /__Prototype[/world/coral/Prototypes/staghorn] /world/coral/Prototypes/staghorn
+prim / 
+  __usdUpAxis/upAxis = Y
+  sceneGlobals/endTimeCode = 0
+  sceneGlobals/startTimeCode = 0
+  sceneGlobals/timeCodesPerSecond = 24
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /staghorn 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Xform
+  __usdUpAxis/upAxis = Y
+  primOrigin/scenePath = /staghorn
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /staghorn/geo mesh
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Mesh
+  __usdUpAxis/upAxis = Y
+  mesh/doubleSided = 0
+  mesh/subdivisionScheme = catmullClark
+  mesh/subdivisionTags/cornerIndices = []
+  mesh/subdivisionTags/cornerSharpnesses = []
+  mesh/subdivisionTags/creaseIndices = []
+  mesh/subdivisionTags/creaseLengths = []
+  mesh/subdivisionTags/creaseSharpnesses = []
+  mesh/subdivisionTags/faceVaryingLinearInterpolation = cornersPlus1
+  mesh/subdivisionTags/interpolateBoundary = edgeAndCorner
+  mesh/subdivisionTags/triangleSubdivisionRule = catmullClark
+  mesh/topology/faceVertexCounts = [3]
+  mesh/topology/faceVertexIndices = [0, 1, 2]
+  mesh/topology/holeIndices = []
+  mesh/topology/orientation = rightHanded
+  primOrigin/scenePath = /staghorn/geo
+  primvars/points/interpolation = vertex
+  primvars/points/primvarValue = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+  primvars/points/role = point
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Xform
+  __usdUpAxis/upAxis = Y
+  primOrigin/scenePath = /world
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/coral instancer
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = PointInstancer
+  __usdUpAxis/upAxis = Y
+  instancerTopology/instanceIndices/[0] = [0, 1, 2]
+  instancerTopology/mask = []
+  instancerTopology/prototypes = [/world/coral/Prototypes/staghorn/geo/ForInstancer9b6a0f1ced50293a]
+  primOrigin/scenePath = /world/coral
+  primvars/hydra:instanceTranslations/interpolation = instance
+  primvars/hydra:instanceTranslations/primvarValue = [(0, 0, 0), (2, 0, 0), (4, 0, 0)]
+  primvars/hydra:instanceTranslations/role = point
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/coral/Prototypes 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Scope
+  __usdUpAxis/upAxis = Y
+  geomModel/applyDrawMode = 0
+  primOrigin/scenePath = /world/coral/Prototypes
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/coral/Prototypes/staghorn 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Xform
+  __usdUpAxis/upAxis = Y
+  geomModel/applyDrawMode = 0
+  primOrigin/scenePath = /world/coral/Prototypes/staghorn
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/coral/Prototypes/staghorn/geo 
+  __usdPrimInfo/piPropagatedPrototypes/ForInstancer9b6a0f1ced50293a = /world/coral/Prototypes/staghorn/geo/ForInstancer9b6a0f1ced50293a
+  __usdUpAxis/upAxis = Y
+  geomModel/applyDrawMode = 0
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/coral/Prototypes/staghorn/geo/ForInstancer9b6a0f1ced50293a 
+  __usdUpAxis/upAxis = Y
+  geomModel/applyDrawMode = 0
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/rocks instancer
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = PointInstancer
+  __usdUpAxis/upAxis = Y
+  instancerTopology/instanceIndices/[0] = [0]
+  instancerTopology/instanceIndices/[1] = [1]
+  instancerTopology/mask = []
+  instancerTopology/prototypes = [/world/rocks/Prototypes/rock/ForInstancera911279021ff5cc5, /world/rocks/Prototypes/hidden/ForInstancera911279021ff5cc5]
+  primOrigin/scenePath = /world/rocks
+  primvars/hydra:instanceTranslations/interpolation = instance
+  primvars/hydra:instanceTranslations/primvarValue = [(0, 0, 0), (2, 0, 0)]
+  primvars/hydra:instanceTranslations/role = point
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/rocks/Prototypes 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Scope
+  __usdUpAxis/upAxis = Y
+  geomModel/applyDrawMode = 0
+  primOrigin/scenePath = /world/rocks/Prototypes
+  visibility/visibility = 0
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/rocks/Prototypes/hidden 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/piPropagatedPrototypes/ForInstancera911279021ff5cc5 = /world/rocks/Prototypes/hidden/ForInstancera911279021ff5cc5
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Mesh
+  __usdUpAxis/upAxis = Y
+  geomModel/applyDrawMode = 0
+  mesh/doubleSided = 0
+  mesh/subdivisionScheme = catmullClark
+  mesh/subdivisionTags/cornerIndices = []
+  mesh/subdivisionTags/cornerSharpnesses = []
+  mesh/subdivisionTags/creaseIndices = []
+  mesh/subdivisionTags/creaseLengths = []
+  mesh/subdivisionTags/creaseSharpnesses = []
+  mesh/subdivisionTags/faceVaryingLinearInterpolation = cornersPlus1
+  mesh/subdivisionTags/interpolateBoundary = edgeAndCorner
+  mesh/subdivisionTags/triangleSubdivisionRule = catmullClark
+  mesh/topology/faceVertexCounts = []
+  mesh/topology/faceVertexIndices = []
+  mesh/topology/holeIndices = []
+  mesh/topology/orientation = rightHanded
+  primOrigin/scenePath = /world/rocks/Prototypes/hidden
+  visibility/visibility = 0
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/rocks/Prototypes/hidden/ForInstancera911279021ff5cc5 mesh
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Mesh
+  __usdUpAxis/upAxis = Y
+  geomModel/applyDrawMode = 0
+  instancedBy/paths = [/world/rocks]
+  instancedBy/prototypeRoots = [/world/rocks/Prototypes/hidden/ForInstancera911279021ff5cc5]
+  mesh/doubleSided = 0
+  mesh/subdivisionScheme = catmullClark
+  mesh/subdivisionTags/cornerIndices = []
+  mesh/subdivisionTags/cornerSharpnesses = []
+  mesh/subdivisionTags/creaseIndices = []
+  mesh/subdivisionTags/creaseLengths = []
+  mesh/subdivisionTags/creaseSharpnesses = []
+  mesh/subdivisionTags/faceVaryingLinearInterpolation = cornersPlus1
+  mesh/subdivisionTags/interpolateBoundary = edgeAndCorner
+  mesh/subdivisionTags/triangleSubdivisionRule = catmullClark
+  mesh/topology/faceVertexCounts = []
+  mesh/topology/faceVertexIndices = []
+  mesh/topology/holeIndices = []
+  mesh/topology/orientation = rightHanded
+  primOrigin/scenePath = /world/rocks/Prototypes/hidden
+  visibility/visibility = 0
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/rocks/Prototypes/rock 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/piPropagatedPrototypes/ForInstancera911279021ff5cc5 = /world/rocks/Prototypes/rock/ForInstancera911279021ff5cc5
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Mesh
+  __usdUpAxis/upAxis = Y
+  geomModel/applyDrawMode = 0
+  mesh/doubleSided = 0
+  mesh/subdivisionScheme = catmullClark
+  mesh/subdivisionTags/cornerIndices = []
+  mesh/subdivisionTags/cornerSharpnesses = []
+  mesh/subdivisionTags/creaseIndices = []
+  mesh/subdivisionTags/creaseLengths = []
+  mesh/subdivisionTags/creaseSharpnesses = []
+  mesh/subdivisionTags/faceVaryingLinearInterpolation = cornersPlus1
+  mesh/subdivisionTags/interpolateBoundary = edgeAndCorner
+  mesh/subdivisionTags/triangleSubdivisionRule = catmullClark
+  mesh/topology/faceVertexCounts = []
+  mesh/topology/faceVertexIndices = []
+  mesh/topology/holeIndices = []
+  mesh/topology/orientation = rightHanded
+  primOrigin/scenePath = /world/rocks/Prototypes/rock
+  visibility/visibility = 0
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/rocks/Prototypes/rock/ForInstancera911279021ff5cc5 mesh
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Mesh
+  __usdUpAxis/upAxis = Y
+  geomModel/applyDrawMode = 0
+  instancedBy/paths = [/world/rocks]
+  instancedBy/prototypeRoots = [/world/rocks/Prototypes/rock/ForInstancera911279021ff5cc5]
+  mesh/doubleSided = 0
+  mesh/subdivisionScheme = catmullClark
+  mesh/subdivisionTags/cornerIndices = []
+  mesh/subdivisionTags/cornerSharpnesses = []
+  mesh/subdivisionTags/creaseIndices = []
+  mesh/subdivisionTags/creaseLengths = []
+  mesh/subdivisionTags/creaseSharpnesses = []
+  mesh/subdivisionTags/faceVaryingLinearInterpolation = cornersPlus1
+  mesh/subdivisionTags/interpolateBoundary = edgeAndCorner
+  mesh/subdivisionTags/triangleSubdivisionRule = catmullClark
+  mesh/topology/faceVertexCounts = []
+  mesh/topology/faceVertexIndices = []
+  mesh/topology/holeIndices = []
+  mesh/topology/orientation = rightHanded
+  primOrigin/scenePath = /world/rocks/Prototypes/rock
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+edit 0 set /staghorn.xformOp:translate double3 (1, 2, 3)
+dirtied /staghorn xform
+dirtied /staghorn/geo xform
+dirtied /world/coral/Prototypes/staghorn xform
+dirtied /world/coral/Prototypes/staghorn/geo xform
+dirtied /world/coral/Prototypes/staghorn/geo/ForInstancer9b6a0f1ced50293a xform
+proto /__Prototype[/world/coral/Prototypes/staghorn] /world/coral/Prototypes/staghorn
+edit 1 set /staghorn.xformOp:translate double3 (1, 2, 3)
+proto /__Prototype[/world/coral/Prototypes/staghorn] /world/coral/Prototypes/staghorn
+edit 2 set /staghorn/geo.visibility token "invisible"
+dirtied /staghorn/geo visibility
+proto /__Prototype[/world/coral/Prototypes/staghorn] /world/coral/Prototypes/staghorn
+edit 3 set /staghorn/geo.visibility token "invisible"
+proto /__Prototype[/world/coral/Prototypes/staghorn] /world/coral/Prototypes/staghorn
+edit 4 set /staghorn/geo.purpose token "proxy"
+dirtied /staghorn/geo purpose
+proto /__Prototype[/world/coral/Prototypes/staghorn] /world/coral/Prototypes/staghorn
+edit 5 set /staghorn/geo.purpose token "proxy"
+proto /__Prototype[/world/coral/Prototypes/staghorn] /world/coral/Prototypes/staghorn
+edit 6 set /staghorn/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /staghorn/geo primvars
+dirtied /staghorn/geo primvars/displayColor
+proto /__Prototype[/world/coral/Prototypes/staghorn] /world/coral/Prototypes/staghorn
+edit 7 set /staghorn/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+proto /__Prototype[/world/coral/Prototypes/staghorn] /world/coral/Prototypes/staghorn
+edit 8 set /world/coral.positions point3f[] [(1.0, 0.0, 0.0), (2.0, 0.0, 0.0), (4.0, 0.0, 0.0)]
+dirtied /world/coral primvars/hydra:instanceTranslations
+dirtied /world/coral/Prototypes primvars
+dirtied /world/coral/Prototypes/staghorn primvars
+dirtied /world/coral/Prototypes/staghorn/geo primvars
+dirtied /world/coral/Prototypes/staghorn/geo/ForInstancer9b6a0f1ced50293a primvars
+proto /__Prototype[/world/coral/Prototypes/staghorn] /world/coral/Prototypes/staghorn
+edit 9 define /staghorn/parity_new Mesh
+added /staghorn/parity_new mesh
+proto /__Prototype[/world/coral/Prototypes/staghorn] /world/coral/Prototypes/staghorn
+edit 10 instanceable /world/coral/Prototypes/staghorn false
+added /world/coral/Prototypes/staghorn 
+added /world/coral/Prototypes/staghorn/geo 
+added /world/coral/Prototypes/staghorn/geo/ForInstancer9b6a0f1ced50293a mesh
+added /world/coral/Prototypes/staghorn/parity_new 
+dirtied /world/coral/Prototypes/staghorn/geo/ForInstancer9b6a0f1ced50293a __usdUpAxis coordSysBinding geomModel materialBindings model primvars purpose skelBinding visibility xform
+removed /__Prototype[/world/coral/Prototypes/staghorn]/geo
+removed /__Prototype[/world/coral/Prototypes/staghorn]/parity_new
+edit 11 remove /world/rocks/Prototypes/hidden
+added /world/rocks/Prototypes/hidden 
+added /world/rocks/Prototypes/hidden/ForInstancera911279021ff5cc5 
+removed /world/rocks/Prototypes/hidden
+removed /world/rocks/Prototypes/hidden/ForInstancera911279021ff5cc5
+edit 12 time 2
+section final
+prim /staghorn/geo mesh
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Mesh
+  __usdUpAxis/upAxis = Y
+  mesh/doubleSided = 0
+  mesh/subdivisionScheme = catmullClark
+  mesh/subdivisionTags/cornerIndices = []
+  mesh/subdivisionTags/cornerSharpnesses = []
+  mesh/subdivisionTags/creaseIndices = []
+  mesh/subdivisionTags/creaseLengths = []
+  mesh/subdivisionTags/creaseSharpnesses = []
+  mesh/subdivisionTags/faceVaryingLinearInterpolation = cornersPlus1
+  mesh/subdivisionTags/interpolateBoundary = edgeAndCorner
+  mesh/subdivisionTags/triangleSubdivisionRule = catmullClark
+  mesh/topology/faceVertexCounts = [3]
+  mesh/topology/faceVertexIndices = [0, 1, 2]
+  mesh/topology/holeIndices = []
+  mesh/topology/orientation = rightHanded
+  primOrigin/scenePath = /staghorn/geo
+  primvars/displayColor/interpolation = constant
+  primvars/displayColor/primvarValue = [(1, 0, 0)]
+  primvars/displayColor/role = color
+  primvars/points/interpolation = vertex
+  primvars/points/primvarValue = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+  primvars/points/role = point
+  purpose/inheritable = 1
+  purpose/purpose = proxy
+  visibility/visibility = 0
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /staghorn/parity_new mesh
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Mesh
+  __usdUpAxis/upAxis = Y
+  mesh/doubleSided = 0
+  mesh/subdivisionScheme = catmullClark
+  mesh/subdivisionTags/cornerIndices = []
+  mesh/subdivisionTags/cornerSharpnesses = []
+  mesh/subdivisionTags/creaseIndices = []
+  mesh/subdivisionTags/creaseLengths = []
+  mesh/subdivisionTags/creaseSharpnesses = []
+  mesh/subdivisionTags/faceVaryingLinearInterpolation = cornersPlus1
+  mesh/subdivisionTags/interpolateBoundary = edgeAndCorner
+  mesh/subdivisionTags/triangleSubdivisionRule = catmullClark
+  mesh/topology/faceVertexCounts = []
+  mesh/topology/faceVertexIndices = []
+  mesh/topology/holeIndices = []
+  mesh/topology/orientation = rightHanded
+  primOrigin/scenePath = /staghorn/parity_new
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/coral instancer
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = PointInstancer
+  __usdUpAxis/upAxis = Y
+  instancerTopology/instanceIndices/[0] = [0, 1, 2]
+  instancerTopology/mask = []
+  instancerTopology/prototypes = [/world/coral/Prototypes/staghorn/geo/ForInstancer9b6a0f1ced50293a]
+  primOrigin/scenePath = /world/coral
+  primvars/hydra:instanceTranslations/interpolation = instance
+  primvars/hydra:instanceTranslations/primvarValue = [(1, 0, 0), (2, 0, 0), (4, 0, 0)]
+  primvars/hydra:instanceTranslations/role = point
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/coral/Prototypes/staghorn/geo 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/piPropagatedPrototypes/ForInstancer9b6a0f1ced50293a = /world/coral/Prototypes/staghorn/geo/ForInstancer9b6a0f1ced50293a
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Mesh
+  __usdUpAxis/upAxis = Y
+  geomModel/applyDrawMode = 0
+  mesh/doubleSided = 0
+  mesh/subdivisionScheme = catmullClark
+  mesh/subdivisionTags/cornerIndices = []
+  mesh/subdivisionTags/cornerSharpnesses = []
+  mesh/subdivisionTags/creaseIndices = []
+  mesh/subdivisionTags/creaseLengths = []
+  mesh/subdivisionTags/creaseSharpnesses = []
+  mesh/subdivisionTags/faceVaryingLinearInterpolation = cornersPlus1
+  mesh/subdivisionTags/interpolateBoundary = edgeAndCorner
+  mesh/subdivisionTags/triangleSubdivisionRule = catmullClark
+  mesh/topology/faceVertexCounts = [3]
+  mesh/topology/faceVertexIndices = [0, 1, 2]
+  mesh/topology/holeIndices = []
+  mesh/topology/orientation = rightHanded
+  primOrigin/scenePath = /world/coral/Prototypes/staghorn/geo
+  primvars/displayColor/interpolation = constant
+  primvars/displayColor/primvarValue = [(1, 0, 0)]
+  primvars/displayColor/role = color
+  primvars/points/interpolation = vertex
+  primvars/points/primvarValue = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+  primvars/points/role = point
+  purpose/inheritable = 1
+  purpose/purpose = proxy
+  visibility/visibility = 0
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/coral/Prototypes/staghorn/geo/ForInstancer9b6a0f1ced50293a mesh
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Mesh
+  __usdUpAxis/upAxis = Y
+  geomModel/applyDrawMode = 0
+  instancedBy/paths = [/world/coral]
+  instancedBy/prototypeRoots = [/world/coral/Prototypes/staghorn/geo/ForInstancer9b6a0f1ced50293a]
+  mesh/doubleSided = 0
+  mesh/subdivisionScheme = catmullClark
+  mesh/subdivisionTags/cornerIndices = []
+  mesh/subdivisionTags/cornerSharpnesses = []
+  mesh/subdivisionTags/creaseIndices = []
+  mesh/subdivisionTags/creaseLengths = []
+  mesh/subdivisionTags/creaseSharpnesses = []
+  mesh/subdivisionTags/faceVaryingLinearInterpolation = cornersPlus1
+  mesh/subdivisionTags/interpolateBoundary = edgeAndCorner
+  mesh/subdivisionTags/triangleSubdivisionRule = catmullClark
+  mesh/topology/faceVertexCounts = [3]
+  mesh/topology/faceVertexIndices = [0, 1, 2]
+  mesh/topology/holeIndices = []
+  mesh/topology/orientation = rightHanded
+  primOrigin/scenePath = /world/coral/Prototypes/staghorn/geo
+  primvars/displayColor/interpolation = constant
+  primvars/displayColor/primvarValue = [(1, 0, 0)]
+  primvars/displayColor/role = color
+  primvars/points/interpolation = vertex
+  primvars/points/primvarValue = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+  primvars/points/role = point
+  purpose/inheritable = 1
+  purpose/purpose = proxy
+  visibility/visibility = 0
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/coral/Prototypes/staghorn/parity_new 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Mesh
+  __usdUpAxis/upAxis = Y
+  geomModel/applyDrawMode = 0
+  mesh/doubleSided = 0
+  mesh/subdivisionScheme = catmullClark
+  mesh/subdivisionTags/cornerIndices = []
+  mesh/subdivisionTags/cornerSharpnesses = []
+  mesh/subdivisionTags/creaseIndices = []
+  mesh/subdivisionTags/creaseLengths = []
+  mesh/subdivisionTags/creaseSharpnesses = []
+  mesh/subdivisionTags/faceVaryingLinearInterpolation = cornersPlus1
+  mesh/subdivisionTags/interpolateBoundary = edgeAndCorner
+  mesh/subdivisionTags/triangleSubdivisionRule = catmullClark
+  mesh/topology/faceVertexCounts = []
+  mesh/topology/faceVertexIndices = []
+  mesh/topology/holeIndices = []
+  mesh/topology/orientation = rightHanded
+  primOrigin/scenePath = /world/coral/Prototypes/staghorn/parity_new
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/rocks/Prototypes/hidden 
+  __usdPrimInfo/piPropagatedPrototypes/ForInstancera911279021ff5cc5 = /world/rocks/Prototypes/hidden/ForInstancera911279021ff5cc5
+  __usdUpAxis/upAxis = Y
+  geomModel/applyDrawMode = 0
+  visibility/visibility = 0
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/rocks/Prototypes/hidden/ForInstancera911279021ff5cc5 
+  __usdUpAxis/upAxis = Y
+  geomModel/applyDrawMode = 0
+  visibility/visibility = 0
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+end

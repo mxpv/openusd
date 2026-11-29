@@ -1,0 +1,10 @@
+set /particles.xformOp:translate double3 (1, 2, 3)
+set /particles.xformOp:translate double3 (1, 2, 3)
+set /particles.visibility token "invisible"
+set /particles.visibility token "invisible"
+set /particles.purpose token "proxy"
+set /particles.purpose token "proxy"
+set /particles.primvars:displayColor color3f[] [(1, 0, 0)]
+define /particles/parity_new Mesh
+remove /bare
+time 2

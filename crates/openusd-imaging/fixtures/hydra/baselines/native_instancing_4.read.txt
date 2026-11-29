@@ -1,0 +1,220 @@
+section static
+proto /__Prototype[/asset/i1] /asset/i0
+prim / 
+  __usdUpAxis/upAxis = Y
+  sceneGlobals/endTimeCode = 0
+  sceneGlobals/startTimeCode = 0
+  sceneGlobals/timeCodesPerSecond = 24
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /UsdNiPropagatedPrototypes 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]} 
+  __usdUpAxis/upAxis = Y
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1] 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer instancer
+  instancerTopology/instanceIndices/[0] = [0, 1]
+  instancerTopology/instanceLocations = [/asset/i0, /asset/i1]
+  instancerTopology/mask = [1, 1]
+  instancerTopology/prototypes = [/UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer/UsdNiPrototype]
+  primvars/hydra:instanceTransforms/interpolation = instance
+  primvars/hydra:instanceTransforms/primvarValue = [( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) ), ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )]
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer/UsdNiPrototype 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/isNiPrototype = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = 
+  __usdUpAxis/upAxis = Y
+  instancedBy/paths = [/UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer]
+  instancedBy/prototypeRoots = [/UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer/UsdNiPrototype]
+  primOrigin/scenePath = .
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer/UsdNiPrototype/geo mesh
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Mesh
+  __usdUpAxis/upAxis = Y
+  instancedBy/paths = [/UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer]
+  instancedBy/prototypeRoots = [/UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer/UsdNiPrototype]
+  mesh/doubleSided = 0
+  mesh/subdivisionScheme = catmullClark
+  mesh/subdivisionTags/cornerIndices = []
+  mesh/subdivisionTags/cornerSharpnesses = []
+  mesh/subdivisionTags/creaseIndices = []
+  mesh/subdivisionTags/creaseLengths = []
+  mesh/subdivisionTags/creaseSharpnesses = []
+  mesh/subdivisionTags/faceVaryingLinearInterpolation = cornersPlus1
+  mesh/subdivisionTags/interpolateBoundary = edgeAndCorner
+  mesh/subdivisionTags/triangleSubdivisionRule = catmullClark
+  mesh/topology/faceVertexCounts = []
+  mesh/topology/faceVertexIndices = []
+  mesh/topology/holeIndices = []
+  mesh/topology/orientation = rightHanded
+  primOrigin/scenePath = geo
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /asset 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Xform
+  __usdUpAxis/upAxis = Y
+  primOrigin/scenePath = /asset
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /asset/i0 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/niPrototypePath = /__Prototype[/asset/i1]
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Xform
+  __usdUpAxis/upAxis = Y
+  instance/instanceIndex = 0
+  instance/instancer = /UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer
+  instance/prototypeIndex = 0
+  primOrigin/scenePath = /asset/i0
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /asset/i1 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/niPrototypePath = /__Prototype[/asset/i1]
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Xform
+  __usdUpAxis/upAxis = Y
+  instance/instanceIndex = 1
+  instance/instancer = /UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer
+  instance/prototypeIndex = 0
+  primOrigin/scenePath = /asset/i1
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /rock 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Xform
+  __usdUpAxis/upAxis = Y
+  primOrigin/scenePath = /rock
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /rock/geo mesh
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Mesh
+  __usdUpAxis/upAxis = Y
+  mesh/doubleSided = 0
+  mesh/subdivisionScheme = catmullClark
+  mesh/subdivisionTags/cornerIndices = []
+  mesh/subdivisionTags/cornerSharpnesses = []
+  mesh/subdivisionTags/creaseIndices = []
+  mesh/subdivisionTags/creaseLengths = []
+  mesh/subdivisionTags/creaseSharpnesses = []
+  mesh/subdivisionTags/faceVaryingLinearInterpolation = cornersPlus1
+  mesh/subdivisionTags/interpolateBoundary = edgeAndCorner
+  mesh/subdivisionTags/triangleSubdivisionRule = catmullClark
+  mesh/topology/faceVertexCounts = []
+  mesh/topology/faceVertexIndices = []
+  mesh/topology/holeIndices = []
+  mesh/topology/orientation = rightHanded
+  primOrigin/scenePath = /rock/geo
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+edit 0 set /asset.xformOp:translate double3 (1, 2, 3)
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer primvars/hydra:instanceTransforms/primvarValue
+dirtied /asset xform
+dirtied /asset/i0 xform
+dirtied /asset/i1 xform
+proto /__Prototype[/asset/i1] /asset/i0
+edit 1 set /asset.xformOp:translate double3 (1, 2, 3)
+proto /__Prototype[/asset/i1] /asset/i0
+edit 2 set /rock/geo.visibility token "invisible"
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer/UsdNiPrototype/geo visibility
+dirtied /rock/geo visibility
+proto /__Prototype[/asset/i1] /asset/i0
+edit 3 set /rock/geo.visibility token "invisible"
+proto /__Prototype[/asset/i1] /asset/i0
+edit 4 set /rock/geo.purpose token "proxy"
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer/UsdNiPrototype/geo purpose
+dirtied /rock/geo purpose
+proto /__Prototype[/asset/i1] /asset/i0
+edit 5 set /rock/geo.purpose token "proxy"
+proto /__Prototype[/asset/i1] /asset/i0
+edit 6 set /rock/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer/UsdNiPrototype/geo primvars
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer/UsdNiPrototype/geo primvars/displayColor
+dirtied /rock/geo primvars
+dirtied /rock/geo primvars/displayColor
+proto /__Prototype[/asset/i1] /asset/i0
+edit 7 set /rock/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+proto /__Prototype[/asset/i1] /asset/i0
+edit 8 define /asset/parity_new Mesh
+added /asset/parity_new mesh
+proto /__Prototype[/asset/i1] /asset/i0
+edit 9 instanceable /asset/i0 false
+added /UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer/UsdNiPrototype 
+added /UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer/UsdNiPrototype/geo mesh
+added /asset/i0 
+added /asset/i0/geo mesh
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer instanceCategories
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer instancerTopology/instanceIndices primvars
+dirtied /asset/i1 instance
+removed /asset/i0
+proto /__Prototype[/asset/i1] /asset/i1
+edit 10 remove /rock/geo
+removed /UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer/UsdNiPrototype/geo
+removed /asset/i0/geo
+removed /rock/geo
+proto /__Prototype[/asset/i1] /asset/i1
+edit 11 time 2
+proto /__Prototype[/asset/i1] /asset/i1
+section final
+proto /__Prototype[/asset/i1] /asset/i1
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer instancer
+  instancerTopology/instanceIndices/[0] = [0]
+  instancerTopology/instanceLocations = [/asset/i1]
+  instancerTopology/mask = [1]
+  instancerTopology/prototypes = [/UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer/UsdNiPrototype]
+  primvars/hydra:instanceTransforms/interpolation = instance
+  primvars/hydra:instanceTransforms/primvarValue = [( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )]
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /asset/i0 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Xform
+  __usdUpAxis/upAxis = Y
+  primOrigin/scenePath = /asset/i0
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /asset/parity_new mesh
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Mesh
+  __usdUpAxis/upAxis = Y
+  mesh/doubleSided = 0
+  mesh/subdivisionScheme = catmullClark
+  mesh/subdivisionTags/cornerIndices = []
+  mesh/subdivisionTags/cornerSharpnesses = []
+  mesh/subdivisionTags/creaseIndices = []
+  mesh/subdivisionTags/creaseLengths = []
+  mesh/subdivisionTags/creaseSharpnesses = []
+  mesh/subdivisionTags/faceVaryingLinearInterpolation = cornersPlus1
+  mesh/subdivisionTags/interpolateBoundary = edgeAndCorner
+  mesh/subdivisionTags/triangleSubdivisionRule = catmullClark
+  mesh/topology/faceVertexCounts = []
+  mesh/topology/faceVertexIndices = []
+  mesh/topology/holeIndices = []
+  mesh/topology/orientation = rightHanded
+  primOrigin/scenePath = /asset/parity_new
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+gone /UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer/UsdNiPrototype/geo
+gone /rock/geo
+end

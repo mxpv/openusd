@@ -1,0 +1,67 @@
+section static
+proto /__Prototype[/world/b] /world/a
+prim / 
+prim /UsdNiPropagatedPrototypes 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/world/b]} 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/world/b]}/__Prototype[/world/b] 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/world/b]}/__Prototype[/world/b]/UsdNiInstancer instancer
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/world/b]}/__Prototype[/world/b]/UsdNiInstancer/UsdNiPrototype 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/world/b]}/__Prototype[/world/b]/UsdNiInstancer/UsdNiPrototype/geo mesh
+prim /asset 
+prim /asset/geo mesh
+prim /world 
+prim /world/a 
+prim /world/b 
+edit 0 set /asset.xformOp:translate double3 (1, 2, 3)
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/world/b]}/__Prototype[/world/b]/UsdNiInstancer primvars/hydra:instanceTransforms/primvarValue
+dirtied /asset xform
+dirtied /world/a xform
+dirtied /world/b xform
+proto /__Prototype[/world/b] /world/a
+edit 1 set /asset.xformOp:translate double3 (1, 2, 3)
+proto /__Prototype[/world/b] /world/a
+edit 2 set /asset/geo.visibility token "invisible"
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/world/b]}/__Prototype[/world/b]/UsdNiInstancer/UsdNiPrototype/geo visibility
+dirtied /asset/geo visibility
+proto /__Prototype[/world/b] /world/a
+edit 3 set /asset/geo.visibility token "invisible"
+proto /__Prototype[/world/b] /world/a
+edit 4 set /asset/geo.purpose token "proxy"
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/world/b]}/__Prototype[/world/b]/UsdNiInstancer/UsdNiPrototype/geo purpose
+dirtied /asset/geo purpose
+proto /__Prototype[/world/b] /world/a
+edit 5 set /asset/geo.purpose token "proxy"
+proto /__Prototype[/world/b] /world/a
+edit 6 set /asset/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/world/b]}/__Prototype[/world/b]/UsdNiInstancer/UsdNiPrototype/geo primvars
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/world/b]}/__Prototype[/world/b]/UsdNiInstancer/UsdNiPrototype/geo primvars/displayColor
+dirtied /asset/geo primvars
+dirtied /asset/geo primvars/displayColor
+proto /__Prototype[/world/b] /world/a
+edit 7 set /asset/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+proto /__Prototype[/world/b] /world/a
+edit 8 define /asset/parity_new Mesh
+added /UsdNiPropagatedPrototypes/Group{__Prototype[/world/b]}/__Prototype[/world/b]/UsdNiInstancer/UsdNiPrototype/parity_new mesh
+added /asset/parity_new mesh
+proto /__Prototype[/world/b] /world/a
+edit 9 instanceable /world/a false
+added /UsdNiPropagatedPrototypes/Group{__Prototype[/world/b]}/__Prototype[/world/b]/UsdNiInstancer/UsdNiPrototype 
+added /UsdNiPropagatedPrototypes/Group{__Prototype[/world/b]}/__Prototype[/world/b]/UsdNiInstancer/UsdNiPrototype/geo mesh
+added /UsdNiPropagatedPrototypes/Group{__Prototype[/world/b]}/__Prototype[/world/b]/UsdNiInstancer/UsdNiPrototype/parity_new mesh
+added /world/a 
+added /world/a/geo mesh
+added /world/a/parity_new mesh
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/world/b]}/__Prototype[/world/b]/UsdNiInstancer instanceCategories
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/world/b]}/__Prototype[/world/b]/UsdNiInstancer instancerTopology/instanceIndices primvars
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/world/b]}/__Prototype[/world/b]/UsdNiInstancer/UsdNiPrototype/geo __usdUpAxis coordSysBinding geomModel materialBindings model primvars purpose skelBinding visibility xform
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/world/b]}/__Prototype[/world/b]/UsdNiInstancer/UsdNiPrototype/parity_new __usdUpAxis coordSysBinding geomModel materialBindings model primvars purpose skelBinding visibility xform
+removed /world/a
+proto /__Prototype[/world/b] /world/b
+edit 10 remove /asset/geo
+removed /UsdNiPropagatedPrototypes/Group{__Prototype[/world/b]}/__Prototype[/world/b]/UsdNiInstancer/UsdNiPrototype/geo
+removed /asset/geo
+removed /world/a/geo
+proto /__Prototype[/world/b] /world/b
+edit 11 time 2
+proto /__Prototype[/world/b] /world/b
+end

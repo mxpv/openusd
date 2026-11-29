@@ -1,0 +1,9 @@
+set /World/point3fArray.xformOp:translate double3 (1, 2, 3)
+set /World/point3fArray.visibility token "invisible"
+set /World/point3fArray.visibility token "invisible"
+set /World/point3fArray.purpose token "proxy"
+set /World/point3fArray.purpose token "proxy"
+set /World/point3fArray.primvars:displayColor color3f[] [(1, 0, 0)]
+define /World/parity_new Mesh
+remove /World/doubleArray
+time 2

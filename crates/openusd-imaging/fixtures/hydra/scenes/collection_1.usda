@@ -1,0 +1,10 @@
+#usda 1.0
+def Xform "world" (
+    prepend apiSchemas = ["CollectionAPI:expr"]
+)
+{
+    pathExpression collection:expr:membershipExpression = "/world/a//"
+    def Xform "a"
+    {
+    }
+}

@@ -1,0 +1,5 @@
+set /lights.xformOp:translate double3 (1, 2, 3)
+set /lights.xformOp:translate double3 (1, 2, 3)
+set /lights/sphere.inputs:intensity float 2.5
+define /lights/parity_new Mesh
+time 2

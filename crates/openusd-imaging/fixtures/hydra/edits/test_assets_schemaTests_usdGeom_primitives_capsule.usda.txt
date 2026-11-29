@@ -1,0 +1,11 @@
+set /Capsule.xformOp:translate double3 (1, 2, 3)
+set /Capsule.xformOp:translate double3 (1, 2, 3)
+set /Capsule.visibility token "invisible"
+set /Capsule.visibility token "invisible"
+set /Capsule.purpose token "proxy"
+set /Capsule.purpose token "proxy"
+set /Capsule.primvars:displayColor color3f[] [(1, 0, 0)]
+set /Capsule.primvars:displayColor color3f[] [(1, 0, 0)]
+define /Capsule/parity_new Mesh
+remove /Capsule
+time 2

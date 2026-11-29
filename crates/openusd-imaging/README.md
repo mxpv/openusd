@@ -64,6 +64,11 @@ filters and chain (`usd_imaging`) are here. See
 | `UsdImagingRenderSettingsFlatteningSceneIndex` | `usd_imaging::render_settings_flattening::RenderSettingsFlatteningSceneIndex` | |
 | `UsdImagingCreateSceneIndices` | `usd_imaging::chain::{standard, standard_with}` | The scene indices UsdImaging stacks over a stage scene index, in its order |
 
+`tests/hydra_parity.rs` compares the standard chain with C++ UsdImaging
+and Hydra over this crate's test scenes and `usd-wg-assets`, before and
+after a script of edits; [`fixtures/hydra`](fixtures/hydra) has the
+baselines and the differences that remain are listed in the test.
+
 A scene index and its data sources stay on the thread that owns the index.
 The values they hand out are openusd values, which can cross threads.
 

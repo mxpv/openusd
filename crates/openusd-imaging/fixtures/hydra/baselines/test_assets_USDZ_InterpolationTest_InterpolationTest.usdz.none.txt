@@ -1,0 +1,49 @@
+section static
+prim / 
+prim /InterpolationTest 
+prim /InterpolationTest/Geom 
+prim /InterpolationTest/Geom/Camera 
+prim /InterpolationTest/Geom/Cube mesh
+prim /InterpolationTest/Geom/Cube_001 mesh
+prim /InterpolationTest/Geom/Cube_002 mesh
+prim /InterpolationTest/Geom/Cube_003 mesh
+prim /InterpolationTest/Geom/Cube_004 mesh
+prim /InterpolationTest/Geom/Cube_005 mesh
+prim /InterpolationTest/Geom/Cube_006 mesh
+prim /InterpolationTest/Geom/Cube_008 mesh
+prim /InterpolationTest/Geom/Cube_009 mesh
+prim /InterpolationTest/Geom/Light 
+prim /InterpolationTest/Geom/Plane mesh
+prim /InterpolationTest/Materials 
+prim /InterpolationTest/Materials/Material material
+prim /InterpolationTest/Materials/Material_001 material
+prim /InterpolationTest/Materials/Material_002 material
+prim /InterpolationTest/Materials/Material_003 material
+prim /InterpolationTest/Materials/Material_004 material
+prim /InterpolationTest/Materials/Material_005 material
+prim /InterpolationTest/Materials/Material_006 material
+prim /InterpolationTest/Materials/Material_007 material
+prim /InterpolationTest/Materials/Material_008 material
+prim /InterpolationTest/Materials/Material_009 material
+edit 0 set /InterpolationTest/Geom/Light.xformOp:translate double3 (1, 2, 3)
+dirtied /InterpolationTest/Geom/Light xform
+edit 1 set /InterpolationTest/Geom/Cube.visibility token "invisible"
+dirtied /InterpolationTest/Geom/Cube visibility
+edit 2 set /InterpolationTest/Geom/Cube.visibility token "invisible"
+edit 3 set /InterpolationTest/Geom/Cube.purpose token "proxy"
+dirtied /InterpolationTest/Geom/Cube purpose
+edit 4 set /InterpolationTest/Geom/Cube.purpose token "proxy"
+edit 5 set /InterpolationTest/Geom/Cube.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /InterpolationTest/Geom/Cube primvars
+dirtied /InterpolationTest/Geom/Cube primvars/displayColor
+edit 6 set /InterpolationTest/Geom/Cube.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 7 set /InterpolationTest/Materials/Material/surfaceShader.inputs:diffuseColor color3f (0.5, 0.25, 0.125)
+dirtied /InterpolationTest/Materials/Material material//nodes/surfaceShader material//terminals/surface material/__all/nodes/surfaceShader
+edit 8 targets /InterpolationTest/Geom/Cube.material:binding /InterpolationTest/Materials/Material_001
+dirtied /InterpolationTest/Geom/Cube materialBindings
+edit 9 define /InterpolationTest/parity_new Mesh
+added /InterpolationTest/parity_new mesh
+edit 10 remove /InterpolationTest/Geom/Plane
+removed /InterpolationTest/Geom/Plane
+edit 11 time 2
+end

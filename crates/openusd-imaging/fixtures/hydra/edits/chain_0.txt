@@ -1,0 +1,15 @@
+set /world.xformOp:translate double3 (1, 2, 3)
+set /world/hidden/inner.visibility token "invisible"
+set /world/hidden/inner.visibility token "invisible"
+set /world/hidden/inner.purpose token "proxy"
+set /world/hidden/inner.purpose token "proxy"
+set /world/hidden/inner.primvars:displayColor color3f[] [(1, 0, 0)]
+set /world/hidden/inner.primvars:displayColor color3f[] [(1, 0, 0)]
+targets /world.material:binding /Looks/blue
+set /world/key.inputs:intensity float 2.5
+targets /world/key.collection:lightLink:includes /world/hidden/inner
+set /world/key.collection:lightLink:includeRoot bool false
+set /world/key.collection:lightLink:includeRoot bool false
+define /world/parity_new Mesh
+remove /world/smoke
+time 2

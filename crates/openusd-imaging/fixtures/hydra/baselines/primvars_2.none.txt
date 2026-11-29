@@ -1,0 +1,12 @@
+section static
+prim / 
+prim /pi instancer
+edit 0 set /pi.xformOp:translate double3 (1, 2, 3)
+dirtied /pi xform
+edit 1 set /pi.xformOp:translate double3 (1, 2, 3)
+edit 2 set /pi.positions point3f[] [(1.0, 0.0, 0.0)]
+dirtied /pi primvars/hydra:instanceTranslations
+edit 3 define /pi/parity_new Mesh
+added /pi/parity_new 
+edit 4 time 2
+end

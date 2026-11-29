@@ -1,0 +1,11 @@
+set /smoke.xformOp:translate double3 (1, 2, 3)
+set /smoke.xformOp:translate double3 (1, 2, 3)
+set /smoke.visibility token "invisible"
+set /smoke.visibility token "invisible"
+set /smoke.purpose token "proxy"
+set /smoke.purpose token "proxy"
+set /smoke.primvars:displayColor color3f[] [(1, 0, 0)]
+set /smoke.primvars:displayColor color3f[] [(1, 0, 0)]
+define /smoke/parity_new Mesh
+remove /smoke
+time 2

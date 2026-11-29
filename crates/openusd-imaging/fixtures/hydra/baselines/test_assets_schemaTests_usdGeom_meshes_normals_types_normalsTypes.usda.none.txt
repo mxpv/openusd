@@ -1,0 +1,36 @@
+section static
+prim / 
+prim /World 
+prim /World/color3dArray mesh
+prim /World/color3f mesh
+prim /World/color3fArray mesh
+prim /World/double mesh
+prim /World/double3Array mesh
+prim /World/doubleArray mesh
+prim /World/empty mesh
+prim /World/float3 mesh
+prim /World/float3Array mesh
+prim /World/int mesh
+prim /World/intArray mesh
+prim /World/normal3dArray mesh
+prim /World/normal3f mesh
+prim /World/normal3fArray mesh
+prim /World/point3dArray mesh
+prim /World/point3f mesh
+prim /World/point3fArray mesh
+edit 0 set /World/point3fArray.xformOp:translate double3 (1, 2, 3)
+dirtied /World/point3fArray xform
+edit 1 set /World/point3fArray.visibility token "invisible"
+dirtied /World/point3fArray visibility
+edit 2 set /World/point3fArray.visibility token "invisible"
+edit 3 set /World/point3fArray.purpose token "proxy"
+dirtied /World/point3fArray purpose
+edit 4 set /World/point3fArray.purpose token "proxy"
+edit 5 set /World/point3fArray.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /World/point3fArray primvars/displayColor
+edit 6 define /World/parity_new Mesh
+added /World/parity_new mesh
+edit 7 remove /World/doubleArray
+removed /World/doubleArray
+edit 8 time 2
+end

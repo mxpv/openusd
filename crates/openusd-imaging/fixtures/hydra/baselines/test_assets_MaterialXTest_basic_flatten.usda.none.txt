@@ -1,0 +1,30 @@
+section static
+prim / 
+prim /MaterialX 
+prim /MaterialX/Materials 
+prim /MaterialX/Materials/USD_Plastic material
+prim /MaterialX/Shaders 
+prim /MaterialX/Shaders/ND_UsdPreviewSurface_surfaceshader 
+prim /sphere sphere
+edit 0 set /sphere.xformOp:translate double3 (1, 2, 3)
+dirtied /sphere xform
+edit 1 set /sphere.xformOp:translate double3 (1, 2, 3)
+edit 2 set /sphere.visibility token "invisible"
+dirtied /sphere visibility
+edit 3 set /sphere.visibility token "invisible"
+edit 4 set /sphere.purpose token "proxy"
+dirtied /sphere purpose
+edit 5 set /sphere.purpose token "proxy"
+edit 6 set /sphere.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /sphere primvars
+dirtied /sphere primvars/displayColor
+edit 7 set /sphere.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 set /MaterialX/Materials/USD_Plastic/ND_UsdPreviewSurface_surfaceshader.inputs:clearcoat float 0.5
+dirtied /MaterialX/Materials/USD_Plastic material/__all/nodes/ND_UsdPreviewSurface_surfaceshader material/mtlx/nodes/ND_UsdPreviewSurface_surfaceshader material/mtlx/terminals/surface
+edit 9 set /MaterialX/Materials/USD_Plastic/ND_UsdPreviewSurface_surfaceshader.inputs:clearcoat float 0.5
+edit 10 define /MaterialX/parity_new Mesh
+added /MaterialX/parity_new mesh
+edit 11 remove /sphere
+removed /sphere
+edit 12 time 2
+end

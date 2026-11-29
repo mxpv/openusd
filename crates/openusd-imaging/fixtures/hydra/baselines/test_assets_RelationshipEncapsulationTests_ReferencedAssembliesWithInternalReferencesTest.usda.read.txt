@@ -1,0 +1,119 @@
+section static
+prim / 
+  #7:9da05f3088b7fd56
+prim /Environment 
+  #8:c84bb0ab60eac6a5
+prim /Environment/Lights 
+  #14:eb13b0f5adc1e06f
+prim /Environment/Lights/SphereLight sphereLight
+  #87:17942fcfd1bbe6c0
+prim /Environment/Lights/SphereLight_01 sphereLight
+  #79:fa847eaba6623a8f
+prim /Environment/Lights/SphereLight_02 sphereLight
+  #87:a623fdc9e40adbbe
+prim /Environment/Looks 
+  #8:2983caf633e3fe20
+prim /Environment/Looks/Floor material
+  #82:644c9cfc9c6f0703
+prim /Environment/Plane mesh
+  #42:5f0f60a7ac30e965
+prim /World 
+  #8:9a82fab91d0d9114
+prim /World/Encapsulated 
+  #14:7a3ae6e343355ff1
+prim /World/Encapsulated/Looks 
+  #8:f15e02a87a120816
+prim /World/Encapsulated/Looks/metal material
+  #82:45c722df406bb922
+prim /World/Encapsulated/bolt_01 
+  #14:13967dc85ffc93e3
+prim /World/Encapsulated/bolt_01/bolt mesh
+  #44:4b3b690a0c0e4ac3
+prim /World/Encapsulated/bolt_02 
+  #14:f98ad3cd6d43016a
+prim /World/Encapsulated/bolt_02/bolt mesh
+  #44:c7d1ef05088b3e69
+prim /World/Encapsulated/bolt_03 
+  #14:b88cc99c5a97a347
+prim /World/Encapsulated/bolt_03/bolt mesh
+  #44:bacf212cfdc43d9f
+prim /World/Encapsulated/washer_01 
+  #14:c20e4383a5afe44a
+prim /World/Encapsulated/washer_01/washer mesh
+  #39:5221645451e61293
+prim /World/Encapsulated/washer_02 
+  #14:abb6e33104554ab5
+prim /World/Encapsulated/washer_02/washer mesh
+  #39:7d30d3d7f733e353
+prim /World/Encapsulated/washer_03 
+  #14:0748d96324ae3e62
+prim /World/Encapsulated/washer_03/washer mesh
+  #39:a708f7a446010026
+prim /World/Unencapsulated 
+  #14:031eef34100b50f2
+prim /World/Unencapsulated/Looks 
+  #8:74eda0d4233648b5
+prim /World/Unencapsulated/Looks/metal material
+  #82:4680ff3aab59f961
+prim /World/Unencapsulated/bolt_01 
+  #14:bb561229d2b1a619
+prim /World/Unencapsulated/bolt_01/bolt mesh
+  #44:766ff22ea87b1ac1
+prim /World/Unencapsulated/bolt_02 
+  #14:54ffa8ad78a3de99
+prim /World/Unencapsulated/bolt_02/bolt mesh
+  #44:61d8a192dcea52a2
+prim /World/Unencapsulated/bolt_03 
+  #14:d1af6eb4f0def026
+prim /World/Unencapsulated/bolt_03/bolt mesh
+  #44:16bb5024c4f31f2a
+prim /World/Unencapsulated/washer_01 
+  #14:4a632e31635b2b50
+prim /World/Unencapsulated/washer_01/washer mesh
+  #39:0ac175927b839339
+prim /World/Unencapsulated/washer_02 
+  #14:70a1f153717020e4
+prim /World/Unencapsulated/washer_02/washer mesh
+  #39:dc356552cc754222
+prim /World/Unencapsulated/washer_03 
+  #14:b29ca8d2c732f969
+prim /World/Unencapsulated/washer_03/washer mesh
+  #39:14102c249b6b5ca5
+edit 0 set /Environment/Plane.xformOp:translate double3 (1, 2, 3)
+dirtied /Environment/Plane xform
+edit 1 set /Environment/Plane.visibility token "invisible"
+dirtied /Environment/Plane visibility
+edit 2 set /Environment/Plane.visibility token "invisible"
+edit 3 set /Environment/Plane.purpose token "proxy"
+dirtied /Environment/Plane purpose
+edit 4 set /Environment/Plane.purpose token "proxy"
+edit 5 set /Environment/Plane.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /Environment/Plane primvars
+dirtied /Environment/Plane primvars/displayColor
+edit 6 set /Environment/Plane.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 7 set /Environment/Looks/Floor/Shader.inputs:clearcoat float 0.5
+dirtied /Environment/Looks/Floor material//nodes/Shader material//terminals/displacement material//terminals/surface material/__all/nodes/Shader
+edit 8 targets /Environment/Plane.material:binding /World/Unencapsulated/Looks/metal
+dirtied /Environment/Plane materialBindings
+edit 9 set /Environment/Lights/SphereLight.inputs:intensity float 2.5
+dirtied /Environment/Lights/SphereLight light material
+edit 10 targets /Environment/Lights/SphereLight.collection:lightLink:includes /Environment/Plane
+dirtied /Environment/Lights/SphereLight collections/lightLink
+edit 11 set /Environment/Lights/SphereLight.collection:lightLink:includeRoot bool false
+dirtied /Environment/Lights/SphereLight collections/lightLink
+dirtied /Environment/Lights/SphereLight light/lightLink
+dirtied /Environment/Plane categories
+edit 12 set /Environment/Lights/SphereLight.collection:lightLink:includeRoot bool false
+edit 13 define /Environment/parity_new Mesh
+added /Environment/parity_new mesh
+edit 14 time 2
+section final
+prim /Environment/Lights/SphereLight sphereLight
+  #87:5e6a7100c6c3f770
+prim /Environment/Looks/Floor material
+  #82:dc396e3ad2dd86e3
+prim /Environment/Plane mesh
+  #48:09310880d962a4d4
+prim /Environment/parity_new mesh
+  #22:1695312a36c0c86d
+end

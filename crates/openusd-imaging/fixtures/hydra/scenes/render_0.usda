@@ -1,0 +1,8 @@
+#usda 1.0
+def RenderPass "pass" (
+    prepend apiSchemas = ["CollectionAPI:prune"]
+)
+{
+    rel collection:prune:includes = </world/hidden>
+    rel collection:matte:includes = </world/matte>
+}

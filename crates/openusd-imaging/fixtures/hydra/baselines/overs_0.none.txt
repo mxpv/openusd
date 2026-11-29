@@ -1,0 +1,46 @@
+section static
+proto /__Prototype[/Prototypes/tree] /Prototypes/tree
+prim / 
+prim /Prototypes 
+prim /Prototypes/pebble 
+prim /Prototypes/pebble/ForInstancerad10eba5b2d19a4d mesh
+prim /Prototypes/stone material
+prim /Prototypes/tree 
+prim /asset 
+prim /asset/geo mesh
+prim /world 
+prim /world/scatter instancer
+edit 0 set /asset.xformOp:translate double3 (1, 2, 3)
+dirtied /Prototypes/tree xform
+dirtied /asset xform
+proto /__Prototype[/Prototypes/tree] /Prototypes/tree
+edit 1 set /asset.xformOp:translate double3 (1, 2, 3)
+proto /__Prototype[/Prototypes/tree] /Prototypes/tree
+edit 2 set /asset/geo.visibility token "invisible"
+dirtied /asset/geo visibility
+proto /__Prototype[/Prototypes/tree] /Prototypes/tree
+edit 3 set /asset/geo.visibility token "invisible"
+proto /__Prototype[/Prototypes/tree] /Prototypes/tree
+edit 4 set /asset/geo.purpose token "proxy"
+dirtied /asset/geo purpose
+proto /__Prototype[/Prototypes/tree] /Prototypes/tree
+edit 5 set /asset/geo.purpose token "proxy"
+proto /__Prototype[/Prototypes/tree] /Prototypes/tree
+edit 6 set /asset/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /asset/geo primvars
+dirtied /asset/geo primvars/displayColor
+proto /__Prototype[/Prototypes/tree] /Prototypes/tree
+edit 7 set /asset/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+proto /__Prototype[/Prototypes/tree] /Prototypes/tree
+edit 8 set /world/scatter.positions point3f[] [(1.0, 0.0, 0.0), (1.0, 0.0, 0.0)]
+dirtied /world/scatter primvars/hydra:instanceTranslations
+proto /__Prototype[/Prototypes/tree] /Prototypes/tree
+edit 9 define /asset/parity_new Mesh
+added /asset/parity_new mesh
+proto /__Prototype[/Prototypes/tree] /Prototypes/tree
+edit 10 remove /asset/geo
+removed /asset/geo
+proto /__Prototype[/Prototypes/tree] /Prototypes/tree
+edit 11 time 2
+proto /__Prototype[/Prototypes/tree] /Prototypes/tree
+end

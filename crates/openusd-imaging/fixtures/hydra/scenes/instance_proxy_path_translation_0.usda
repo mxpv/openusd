@@ -1,0 +1,40 @@
+#usda 1.0
+def Xform "asset"
+{
+    def Scope "Looks"
+    {
+        def Material "red"
+        {
+        }
+    }
+    def Mesh "geo"
+    {
+    }
+}
+def Scope "Looks"
+{
+    def Material "blue"
+    {
+    }
+}
+def Xform "world"
+{
+    def Xform "inst" (
+        instanceable = true
+        references = </asset>
+    )
+    {
+    }
+    def Mesh "mesh" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </world/inst/Looks/red>
+    }
+    def Mesh "plain" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </Looks/blue>
+    }
+}

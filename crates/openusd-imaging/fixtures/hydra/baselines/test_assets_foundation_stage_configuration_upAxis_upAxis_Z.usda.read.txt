@@ -1,0 +1,31 @@
+section static
+prim / 
+  #7:7a2d08782cfef9c9
+prim /World 
+  #8:9a82fab91d0d9114
+prim /World/X cube
+  #17:b00d85e2009b65b6
+prim /World/Y cube
+  #17:57ff190b54caca65
+prim /World/Z cube
+  #17:86515f2222b880f0
+edit 0 set /World/X.xformOp:translate double3 (1, 2, 3)
+dirtied /World/X xform
+edit 1 set /World/X.visibility token "invisible"
+dirtied /World/X visibility
+edit 2 set /World/X.visibility token "invisible"
+edit 3 set /World/X.purpose token "proxy"
+dirtied /World/X purpose
+edit 4 set /World/X.purpose token "proxy"
+edit 5 set /World/X.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /World/X primvars
+dirtied /World/X primvars/displayColor
+edit 6 define /World/parity_new Mesh
+added /World/parity_new mesh
+edit 7 time 2
+section final
+prim /World/X cube
+  #19:3e65472674db6e13
+prim /World/parity_new mesh
+  #22:3dacf4d67b8fa27e
+end

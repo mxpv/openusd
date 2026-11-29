@@ -1,0 +1,26 @@
+#usda 1.0
+def Xform "set" (
+    kind = "assembly"
+)
+{
+    def Xform "chair" (
+        kind = "component"
+        assetInfo = {
+            asset identifier = @chair.usd@
+            string name = "chair"
+        }
+        prepend apiSchemas = ["GeomModelAPI"]
+    )
+    {
+        uniform token model:drawMode = "cards"
+        float3[] extentsHint = [(0, 0, 0), (1, 1, 1), (-1, 0, 0), (0, 1, 1)]
+        def Mesh "geo"
+        {
+        }
+    }
+    def Xform "lamp" (
+        prepend apiSchemas = ["GeomModelAPI"]
+    )
+    {
+    }
+}

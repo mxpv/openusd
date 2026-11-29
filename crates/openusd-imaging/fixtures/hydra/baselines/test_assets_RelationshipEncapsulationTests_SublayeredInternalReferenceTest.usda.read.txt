@@ -1,0 +1,90 @@
+section static
+prim / 
+  #7:9da05f3088b7fd56
+prim /Environment 
+  #8:c84bb0ab60eac6a5
+prim /Environment/Lights 
+  #14:eb13b0f5adc1e06f
+prim /Environment/Lights/SphereLight sphereLight
+  #87:17942fcfd1bbe6c0
+prim /Environment/Lights/SphereLight_01 sphereLight
+  #79:fa847eaba6623a8f
+prim /Environment/Lights/SphereLight_02 sphereLight
+  #87:a623fdc9e40adbbe
+prim /Environment/Looks 
+  #8:2983caf633e3fe20
+prim /Environment/Looks/Floor material
+  #82:644c9cfc9c6f0703
+prim /Environment/Plane mesh
+  #42:5f0f60a7ac30e965
+prim /World 
+  #9:d5f9f8b37f2cd08c
+prim /World/Looks 
+  #8:b29db9c2888116e5
+prim /World/Looks/metal material
+  #82:dd3aad37ad18b7d7
+prim /World/bolt_01 
+  #14:b9f42e4cd8930760
+prim /World/bolt_01/bolt mesh
+  #44:da45b3d3118f70ea
+prim /World/bolt_02 
+  #14:bf341ce10c44c687
+prim /World/bolt_02/bolt mesh
+  #44:2f9685bbfa9b39a6
+prim /World/bolt_03 
+  #14:fedaddcbbb338b64
+prim /World/bolt_03/bolt mesh
+  #44:f8f1c3fd1ac29798
+prim /World/washer_01 
+  #14:71d362fde06df4d7
+prim /World/washer_01/washer mesh
+  #39:b5f4870c0ec99f66
+prim /World/washer_02 
+  #14:ab1cfb6a1708c2d0
+prim /World/washer_02/washer mesh
+  #39:e3a5c9ce95be347a
+prim /World/washer_03 
+  #14:22e31d0a0b434643
+prim /World/washer_03/washer mesh
+  #39:a0a842835cd90835
+edit 0 set /World/bolt_01.xformOp:translate double3 (1, 2, 3)
+dirtied /World/bolt_01 xform
+dirtied /World/bolt_01/bolt xform
+edit 1 set /World/bolt_01/bolt.visibility token "invisible"
+dirtied /World/bolt_01/bolt visibility
+edit 2 set /World/bolt_01/bolt.visibility token "invisible"
+edit 3 set /World/bolt_01/bolt.purpose token "proxy"
+dirtied /World/bolt_01/bolt purpose
+edit 4 set /World/bolt_01/bolt.purpose token "proxy"
+edit 5 set /World/bolt_01/bolt.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /World/bolt_01/bolt primvars
+dirtied /World/bolt_01/bolt primvars/displayColor
+edit 6 set /World/bolt_01/bolt.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 7 set /World/Looks/metal/Shader.inputs:clearcoat float 0.5
+dirtied /World/Looks/metal material//nodes/Shader material//terminals/displacement material//terminals/surface material/__all/nodes/Shader
+edit 8 targets /World/bolt_01/bolt.material:binding /Environment/Looks/Floor
+dirtied /World/bolt_01/bolt materialBindings
+edit 9 set /Environment/Lights/SphereLight.inputs:intensity float 2.5
+dirtied /Environment/Lights/SphereLight light material
+edit 10 targets /Environment/Lights/SphereLight.collection:lightLink:includes /World/bolt_01/bolt
+dirtied /Environment/Lights/SphereLight collections/lightLink
+edit 11 set /Environment/Lights/SphereLight.collection:lightLink:includeRoot bool false
+dirtied /Environment/Lights/SphereLight collections/lightLink
+dirtied /Environment/Lights/SphereLight light/lightLink
+dirtied /World/bolt_01/bolt categories
+edit 12 set /Environment/Lights/SphereLight.collection:lightLink:includeRoot bool false
+edit 13 define /World/parity_new Mesh
+added /World/parity_new mesh
+edit 14 time 2
+section final
+prim /Environment/Lights/SphereLight sphereLight
+  #87:936ffb963bea3272
+prim /World/Looks/metal material
+  #82:857b070c32212233
+prim /World/bolt_01 
+  #14:760d86ce94859698
+prim /World/bolt_01/bolt mesh
+  #50:7503cfdef9606125
+prim /World/parity_new mesh
+  #22:3dacf4d67b8fa27e
+end

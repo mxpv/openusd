@@ -1,0 +1,40 @@
+#usda 1.0
+def Xform "world" (
+    prepend apiSchemas = ["CollectionAPI:prims", "CollectionAPI:explicit", "CollectionAPI:props", "CollectionAPI:root", "CollectionAPI:nested"]
+)
+{
+    rel collection:prims:includes = </world/a>
+    rel collection:prims:excludes = </world/a/b>
+
+    uniform token collection:explicit:expansionRule = "explicitOnly"
+    rel collection:explicit:includes = [</world/a>, </world/c>]
+
+    uniform token collection:props:expansionRule = "expandPrimsAndProperties"
+    rel collection:props:includes = </world/a>
+    rel collection:props:excludes = </world/a/b.size>
+
+    bool collection:root:includeRoot = 1
+    rel collection:root:excludes = </world/c>
+
+    rel collection:nested:includes = [</world/a>, </world/a/b/d>]
+    rel collection:nested:excludes = </world/a/b>
+
+    def Xform "a"
+    {
+        double size = 1
+        def Xform "b"
+        {
+            double size = 2
+            def Xform "d"
+            {
+            }
+        }
+        def Xform "e"
+        {
+        }
+    }
+    def Xform "c"
+    {
+        double size = 3
+    }
+}

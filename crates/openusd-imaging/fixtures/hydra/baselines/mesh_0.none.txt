@@ -1,0 +1,24 @@
+section static
+prim / 
+prim /creased mesh
+prim /holed mesh
+prim /quad mesh
+edit 0 set /quad.xformOp:translate double3 (1, 2, 3)
+dirtied /quad xform
+edit 1 set /quad.xformOp:translate double3 (1, 2, 3)
+edit 2 set /quad.visibility token "invisible"
+dirtied /quad visibility
+edit 3 set /quad.visibility token "invisible"
+edit 4 set /quad.purpose token "proxy"
+dirtied /quad purpose
+edit 5 set /quad.purpose token "proxy"
+edit 6 set /quad.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /quad primvars
+dirtied /quad primvars/displayColor
+edit 7 set /quad.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 define /quad/parity_new Mesh
+added /quad/parity_new mesh
+edit 9 remove /creased
+removed /creased
+edit 10 time 2
+end

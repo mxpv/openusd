@@ -1,0 +1,13 @@
+set /AnimatedCube.xformOp:translate double3 (1, 2, 3)
+set /AnimatedCube.xformOp:translate double3 (1, 2, 3)
+set /AnimatedCube/Geom/AnimatedCube.visibility token "invisible"
+set /AnimatedCube/Geom/AnimatedCube.visibility token "invisible"
+set /AnimatedCube/Geom/AnimatedCube.purpose token "proxy"
+set /AnimatedCube/Geom/AnimatedCube.purpose token "proxy"
+set /AnimatedCube/Geom/AnimatedCube.primvars:displayColor color3f[] [(1, 0, 0)]
+set /AnimatedCube/Geom/AnimatedCube.primvars:displayColor color3f[] [(1, 0, 0)]
+set /AnimatedCube/Materials/AnimatedCube/surfaceShader.inputs:diffuseColor color3f (0.5, 0.25, 0.125)
+set /AnimatedCube/Materials/AnimatedCube/surfaceShader.inputs:diffuseColor color3f (0.5, 0.25, 0.125)
+define /AnimatedCube/parity_new Mesh
+remove /AnimatedCube/Geom/AnimatedCube
+time 2

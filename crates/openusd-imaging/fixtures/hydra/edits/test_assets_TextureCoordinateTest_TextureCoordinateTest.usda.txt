@@ -1,0 +1,12 @@
+set /Asset.xformOp:translate double3 (1, 2, 3)
+set /Asset.xformOp:translate double3 (1, 2, 3)
+set /Asset/Scenes/Scene/BackPlane/BackPlaneMesh/submesh.visibility token "invisible"
+set /Asset/Scenes/Scene/BackPlane/BackPlaneMesh/submesh.visibility token "invisible"
+set /Asset/Scenes/Scene/BackPlane/BackPlaneMesh/submesh.purpose token "proxy"
+set /Asset/Scenes/Scene/BackPlane/BackPlaneMesh/submesh.purpose token "proxy"
+set /Asset/Scenes/Scene/BackPlane/BackPlaneMesh/submesh.primvars:displayColor color3f[] [(1, 0, 0)]
+set /Asset/Materials/UsdPreviewSurface/Materials/BackPlaneMat/UsdPreviewSurface.inputs:metallic float 0.5
+targets /Asset/Scenes/Scene/BackPlane/BackPlaneMesh/submesh.material:binding /Asset/Materials/UsdPreviewSurface/Materials/BottomLeftMat
+define /Asset/parity_new Mesh
+remove /Asset/Scenes/Scene/TopLeftObj/TopLeftMesh/submesh
+time 2

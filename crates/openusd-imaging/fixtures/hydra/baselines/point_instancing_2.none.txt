@@ -1,0 +1,47 @@
+section static
+prim / 
+prim /world 
+prim /world/outer instancer
+prim /world/outer/protos 
+prim /world/outer/protos/tree 
+prim /world/outer/protos/tree/ForInstancer5dde482a8a2c82ad 
+prim /world/outer/protos/tree/ForInstancer5dde482a8a2c82ad/leaves instancer
+prim /world/outer/protos/tree/ForInstancer5dde482a8a2c82ad/leaves/protos 
+prim /world/outer/protos/tree/ForInstancer5dde482a8a2c82ad/leaves/protos/leaf 
+prim /world/outer/protos/tree/leaves 
+prim /world/outer/protos/tree/leaves/protos 
+prim /world/outer/protos/tree/leaves/protos/leaf 
+prim /world/outer/protos/tree/leaves/protos/leaf/ForInstancer1993e33b7f58b080 mesh
+edit 0 set /world.xformOp:translate double3 (1, 2, 3)
+dirtied /world xform
+edit 1 set /world.xformOp:translate double3 (1, 2, 3)
+edit 2 set /world/outer/protos/tree/leaves/protos/leaf.visibility token "invisible"
+dirtied /world/outer/protos/tree/ForInstancer5dde482a8a2c82ad/leaves/protos/leaf visibility
+dirtied /world/outer/protos/tree/leaves/protos/leaf visibility
+dirtied /world/outer/protos/tree/leaves/protos/leaf/ForInstancer1993e33b7f58b080 visibility
+edit 3 set /world/outer/protos/tree/leaves/protos/leaf.visibility token "invisible"
+edit 4 set /world/outer/protos/tree/leaves/protos/leaf.purpose token "proxy"
+dirtied /world/outer/protos/tree/ForInstancer5dde482a8a2c82ad/leaves/protos/leaf purpose
+dirtied /world/outer/protos/tree/leaves/protos/leaf purpose
+dirtied /world/outer/protos/tree/leaves/protos/leaf/ForInstancer1993e33b7f58b080 purpose
+edit 5 set /world/outer/protos/tree/leaves/protos/leaf.purpose token "proxy"
+edit 6 set /world/outer/protos/tree/leaves/protos/leaf.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /world/outer/protos/tree/ForInstancer5dde482a8a2c82ad/leaves/protos/leaf primvars
+dirtied /world/outer/protos/tree/ForInstancer5dde482a8a2c82ad/leaves/protos/leaf primvars/displayColor
+dirtied /world/outer/protos/tree/leaves/protos/leaf primvars
+dirtied /world/outer/protos/tree/leaves/protos/leaf primvars/displayColor
+dirtied /world/outer/protos/tree/leaves/protos/leaf/ForInstancer1993e33b7f58b080 primvars
+dirtied /world/outer/protos/tree/leaves/protos/leaf/ForInstancer1993e33b7f58b080 primvars/displayColor
+edit 7 set /world/outer/protos/tree/leaves/protos/leaf.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 set /world/outer.positions point3f[] [(1.0, 0.0, 0.0), (10.0, 0.0, 0.0)]
+dirtied /world/outer primvars/hydra:instanceTranslations
+edit 9 define /world/parity_new Mesh
+added /world/parity_new mesh
+edit 10 remove /world/outer/protos/tree/leaves/protos/leaf
+added /world/outer/protos/tree/leaves/protos/leaf 
+added /world/outer/protos/tree/leaves/protos/leaf/ForInstancer1993e33b7f58b080 
+removed /world/outer/protos/tree/ForInstancer5dde482a8a2c82ad/leaves/protos/leaf
+removed /world/outer/protos/tree/leaves/protos/leaf
+removed /world/outer/protos/tree/leaves/protos/leaf/ForInstancer1993e33b7f58b080
+edit 11 time 2
+end

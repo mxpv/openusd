@@ -1,0 +1,12 @@
+set /world.xformOp:translate double3 (1, 2, 3)
+set /world.xformOp:translate double3 (1, 2, 3)
+set /rock/geo.visibility token "invisible"
+set /rock/geo.visibility token "invisible"
+set /rock/geo.purpose token "proxy"
+set /rock/geo.purpose token "proxy"
+set /rock/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+set /rock/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+define /world/parity_new Mesh
+instanceable /world/i0 false
+remove /rock/geo
+time 2

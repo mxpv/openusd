@@ -1,0 +1,126 @@
+section static
+proto /__Prototype[/world/a] /world/a
+prim / 
+prim /Looks 
+prim /Looks/red material
+prim /Render 
+prim /Render/beauty renderProduct
+prim /Render/settings renderSettings
+prim /UsdNiPropagatedPrototypes 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]} 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a] 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a]/UsdNiInstancer instancer
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a]/UsdNiInstancer/UsdNiPrototype 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a]/UsdNiInstancer/UsdNiPrototype/geo mesh
+prim /asset 
+prim /asset/geo mesh
+prim /world 
+prim /world/a 
+prim /world/key sphereLight
+prim /world/scatter instancer
+prim /world/scatter/protos 
+prim /world/scatter/protos/rock 
+prim /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d 
+prim /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/UsdNiPropagatedPrototypes 
+prim /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]} 
+prim /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a] 
+prim /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a]/UsdNiInstancer instancer
+prim /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a]/UsdNiInstancer/UsdNiPrototype 
+prim /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a]/UsdNiInstancer/UsdNiPrototype/geo mesh
+prim /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/inst 
+prim /world/scatter/protos/rock/inst 
+edit 0 set /asset.xformOp:translate double3 (1, 2, 3)
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a]/UsdNiInstancer primvars/hydra:instanceTransforms/primvarValue
+dirtied /asset xform
+dirtied /world/a xform
+dirtied /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a]/UsdNiInstancer primvars/hydra:instanceTransforms/primvarValue
+dirtied /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/inst xform
+dirtied /world/scatter/protos/rock/inst xform
+proto /__Prototype[/world/a] /world/a
+edit 1 set /asset.xformOp:translate double3 (1, 2, 3)
+proto /__Prototype[/world/a] /world/a
+edit 2 set /asset/geo.visibility token "invisible"
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a]/UsdNiInstancer/UsdNiPrototype/geo visibility
+dirtied /asset/geo visibility
+dirtied /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a]/UsdNiInstancer/UsdNiPrototype/geo visibility
+proto /__Prototype[/world/a] /world/a
+edit 3 set /asset/geo.visibility token "invisible"
+proto /__Prototype[/world/a] /world/a
+edit 4 set /asset/geo.purpose token "proxy"
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a]/UsdNiInstancer/UsdNiPrototype/geo purpose
+dirtied /asset/geo purpose
+dirtied /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a]/UsdNiInstancer/UsdNiPrototype/geo purpose
+proto /__Prototype[/world/a] /world/a
+edit 5 set /asset/geo.purpose token "proxy"
+proto /__Prototype[/world/a] /world/a
+edit 6 set /asset/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a]/UsdNiInstancer/UsdNiPrototype/geo primvars
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a]/UsdNiInstancer/UsdNiPrototype/geo primvars/displayColor
+dirtied /asset/geo primvars
+dirtied /asset/geo primvars/displayColor
+dirtied /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a]/UsdNiInstancer/UsdNiPrototype/geo primvars
+dirtied /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a]/UsdNiInstancer/UsdNiPrototype/geo primvars/displayColor
+proto /__Prototype[/world/a] /world/a
+edit 7 set /asset/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+proto /__Prototype[/world/a] /world/a
+edit 8 set /world/key.inputs:intensity float 2.5
+dirtied /world/key light material
+proto /__Prototype[/world/a] /world/a
+edit 9 set /world/key.inputs:intensity float 2.5
+proto /__Prototype[/world/a] /world/a
+edit 10 targets /world/key.collection:lightLink:includes /asset/geo
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a]/UsdNiInstancer instanceCategories
+dirtied /asset/geo categories
+dirtied /world/a categories
+dirtied /world/key collections/lightLink
+dirtied /world/key light/lightLink
+proto /__Prototype[/world/a] /world/a
+edit 11 set /world/key.collection:lightLink:includeRoot bool false
+proto /__Prototype[/world/a] /world/a
+edit 12 set /world/scatter.positions point3f[] [(1.0, 0.0, 0.0), (1.0, 0.0, 0.0)]
+added /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]} 
+added /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a] 
+added /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a]/UsdNiInstancer instancer
+added /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a]/UsdNiInstancer/UsdNiPrototype 
+added /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a]/UsdNiInstancer/UsdNiPrototype/geo mesh
+added /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/inst 
+dirtied /world/scatter primvars/hydra:instanceTranslations
+dirtied /world/scatter/protos primvars
+dirtied /world/scatter/protos/rock primvars
+dirtied /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d primvars
+dirtied /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a]/UsdNiInstancer instanceCategories
+dirtied /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/inst primvars
+removed /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a]/UsdNiInstancer/UsdNiPrototype
+proto /__Prototype[/world/a] /world/a
+edit 13 define /asset/parity_new Mesh
+added /UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a]/UsdNiInstancer/UsdNiPrototype/parity_new mesh
+added /asset/parity_new mesh
+added /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a]/UsdNiInstancer/UsdNiPrototype/parity_new mesh
+proto /__Prototype[/world/a] /world/a
+edit 14 instanceable /world/scatter/protos/rock/inst false
+added /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]} 
+added /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a] 
+added /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a]/UsdNiInstancer 
+added /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a]/UsdNiInstancer/UsdNiPrototype 
+added /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a]/UsdNiInstancer/UsdNiPrototype/geo mesh
+added /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a]/UsdNiInstancer/UsdNiPrototype/parity_new mesh
+added /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/inst 
+added /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/inst/geo mesh
+added /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/inst/parity_new mesh
+added /world/scatter/protos/rock/inst 
+added /world/scatter/protos/rock/inst/geo 
+added /world/scatter/protos/rock/inst/parity_new 
+removed /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}
+removed /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a]
+removed /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a]/UsdNiInstancer
+removed /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/inst
+proto /__Prototype[/world/a] /world/a
+edit 15 remove /asset/geo
+removed /UsdNiPropagatedPrototypes/Group{__Prototype[/world/a]}/__Prototype[/world/a]/UsdNiInstancer/UsdNiPrototype/geo
+removed /asset/geo
+removed /world/scatter/protos/rock/ForInstancerad10eba5b2d19a4d/inst/geo
+removed /world/scatter/protos/rock/inst/geo
+proto /__Prototype[/world/a] /world/a
+edit 16 time 2
+proto /__Prototype[/world/a] /world/a
+end

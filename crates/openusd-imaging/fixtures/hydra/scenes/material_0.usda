@@ -1,0 +1,46 @@
+#usda 1.0
+def Material "preview"
+{
+    token outputs:surface.connect = </preview/surface.outputs:surface>
+
+    def Shader "surface"
+    {
+        uniform token info:id = "UsdPreviewSurface"
+        color3f inputs:diffuseColor.connect = </preview/tex.outputs:rgb>
+        float inputs:roughness = 0.4
+        token outputs:surface
+    }
+    def Shader "tex"
+    {
+        uniform token info:id = "UsdUVTexture"
+        asset inputs:file = @wood.png@ (
+            colorSpace = "sRGB"
+        )
+        float2 inputs:st.connect = </preview/reader.outputs:result>
+        float3 outputs:rgb
+    }
+    def Shader "reader"
+    {
+        uniform token info:id = "UsdPrimvarReader_float2"
+        string inputs:varname = "st"
+        float2 outputs:result
+    }
+}
+def Material "mtlx"
+{
+    token outputs:mtlx:surface.connect = </mtlx/graph.outputs:surface>
+    float inputs:roughness = 0.2
+
+    def NodeGraph "graph"
+    {
+        token outputs:surface.connect = </mtlx/graph/ss.outputs:out>
+
+        def Shader "ss"
+        {
+            uniform token info:id = "ND_standard_surface_surfaceshader"
+            float inputs:specular_roughness.connect = </mtlx.inputs:roughness>
+            float inputs:base = 0.8
+            token outputs:out
+        }
+    }
+}

@@ -1,0 +1,10 @@
+section static
+prim / 
+prim /m material
+edit 0 set /m/s.inputs:roughness float 0.5
+dirtied /m material//nodes/s material//terminals/surface material/__all/nodes/s
+edit 1 set /m/s.inputs:roughness float 0.5
+edit 2 define /m/parity_new Mesh
+added /m/parity_new mesh
+edit 3 time 2
+end

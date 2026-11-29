@@ -1,0 +1,16 @@
+section static
+prim / 
+prim /Looks 
+prim /Looks/red material
+prim /world 
+prim /world/a 
+prim /world/b 
+prim /world/c 
+prim /world/house 
+prim /world/red 
+edit 0 set /world.xformOp:translate double3 (1, 2, 3)
+dirtied /world xform
+edit 1 define /world/parity_new Mesh
+added /world/parity_new mesh
+edit 2 time 2
+end

@@ -1,0 +1,22 @@
+section static
+prim / 
+prim /World 
+prim /World/CubeIsGuide cube
+prim /World/CubeIsOther cube
+prim /World/CubeIsProxy cube
+prim /World/CubeIsRender cube
+edit 0 set /World/CubeIsGuide.xformOp:translate double3 (1, 2, 3)
+dirtied /World/CubeIsGuide xform
+edit 1 set /World/CubeIsGuide.visibility token "invisible"
+dirtied /World/CubeIsGuide visibility
+edit 2 set /World/CubeIsGuide.visibility token "invisible"
+edit 3 set /World/CubeIsGuide.purpose token "proxy"
+dirtied /World/CubeIsGuide purpose
+edit 4 set /World/CubeIsGuide.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /World/CubeIsGuide primvars/displayColor
+edit 5 define /World/parity_new Mesh
+added /World/parity_new mesh
+edit 6 remove /World/CubeIsOther
+removed /World/CubeIsOther
+edit 7 time 2
+end

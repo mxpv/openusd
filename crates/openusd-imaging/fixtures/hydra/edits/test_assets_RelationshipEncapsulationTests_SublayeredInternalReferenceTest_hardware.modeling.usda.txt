@@ -1,0 +1,9 @@
+set /World/bolt_01.xformOp:translate double3 (1, 2, 3)
+set /World/bolt_01/bolt.visibility token "invisible"
+set /World/bolt_01/bolt.visibility token "invisible"
+set /World/bolt_01/bolt.purpose token "proxy"
+set /World/bolt_01/bolt.purpose token "proxy"
+set /World/bolt_01/bolt.primvars:displayColor color3f[] [(1, 0, 0)]
+set /World/bolt_01/bolt.primvars:displayColor color3f[] [(1, 0, 0)]
+define /World/parity_new Mesh
+time 2

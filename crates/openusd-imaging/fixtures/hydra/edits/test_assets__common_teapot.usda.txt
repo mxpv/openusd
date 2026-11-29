@@ -1,0 +1,11 @@
+set /teapot_Mesh.xformOp:translate double3 (1, 2, 3)
+set /teapot_Mesh.xformOp:translate double3 (1, 2, 3)
+set /teapot_Mesh/teapot_MeshShape.visibility token "invisible"
+set /teapot_Mesh/teapot_MeshShape.visibility token "invisible"
+set /teapot_Mesh/teapot_MeshShape.purpose token "proxy"
+set /teapot_Mesh/teapot_MeshShape.purpose token "proxy"
+set /teapot_Mesh/teapot_MeshShape.primvars:displayColor color3f[] [(1, 0, 0)]
+set /teapot_Mesh/teapot_MeshShape.primvars:displayColor color3f[] [(1, 0, 0)]
+define /teapot_Mesh/parity_new Mesh
+remove /teapot_Mesh/teapot_MeshShape
+time 2

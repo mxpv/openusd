@@ -1,0 +1,24 @@
+#usda 1.0
+def Material "look"
+{
+    token outputs:surface.connect = </look/surface.outputs:surface>
+    def Shader "surface"
+    {
+        uniform token info:id = "UsdPreviewSurface"
+        color3f inputs:diffuseColor.connect = </look/tex.outputs:rgb>
+        color3f inputs:emissiveColor.connect = </look/udim.outputs:rgb>
+        token outputs:surface
+    }
+    def Shader "tex"
+    {
+        uniform token info:id = "UsdUVTexture"
+        asset inputs:file = @tex/wood.png@
+        float3 outputs:rgb
+    }
+    def Shader "udim"
+    {
+        uniform token info:id = "UsdUVTexture"
+        asset inputs:file = @tex/skin.<UDIM>.exr@
+        float3 outputs:rgb
+    }
+}

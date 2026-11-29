@@ -1,0 +1,11 @@
+set /Geometry/Geometry.xformOp:translate double3 (1, 2, 3)
+set /Geometry/Geometry.xformOp:translate double3 (1, 2, 3)
+set /Geometry/Geometry.visibility token "invisible"
+set /Geometry/Geometry.visibility token "invisible"
+set /Geometry/Geometry.purpose token "proxy"
+set /Geometry/Geometry.purpose token "proxy"
+set /Geometry/Geometry.primvars:displayColor color3f[] [(1, 0, 0)]
+set /Geometry/Geometry.primvars:displayColor color3f[] [(1, 0, 0)]
+define /Geometry/parity_new Mesh
+remove /Geometry/Geometry
+time 2

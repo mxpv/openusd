@@ -1,0 +1,23 @@
+section static
+prim / 
+prim /World 
+prim /World/animatedCube mesh
+prim /World/camera camera
+edit 0 set /World/animatedCube.xformOp:translate double3 (1, 2, 3)
+dirtied /World/animatedCube xform
+edit 1 set /World/animatedCube.visibility token "invisible"
+dirtied /World/animatedCube visibility
+edit 2 set /World/animatedCube.visibility token "invisible"
+edit 3 set /World/animatedCube.purpose token "proxy"
+dirtied /World/animatedCube purpose
+edit 4 set /World/animatedCube.purpose token "proxy"
+edit 5 set /World/animatedCube.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /World/animatedCube primvars
+dirtied /World/animatedCube primvars/displayColor
+edit 6 set /World/animatedCube.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 7 define /World/parity_new Mesh
+added /World/parity_new mesh
+edit 8 remove /World/animatedCube
+removed /World/animatedCube
+edit 9 time 2
+end

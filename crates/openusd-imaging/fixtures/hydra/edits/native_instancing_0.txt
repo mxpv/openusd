@@ -1,0 +1,10 @@
+set /building/w0.xformOp:translate double3 (1, 2, 3)
+set /building/walls.visibility token "invisible"
+set /building/walls.visibility token "invisible"
+set /building/walls.purpose token "proxy"
+set /building/walls.purpose token "proxy"
+set /building/walls.primvars:displayColor color3f[] [(1, 0, 0)]
+set /building/walls.primvars:displayColor color3f[] [(1, 0, 0)]
+define /building/parity_new Mesh
+remove /building/walls
+time 2

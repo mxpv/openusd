@@ -1,0 +1,23 @@
+section static
+prim / 
+prim /bare mesh
+edit 0 set /bare.xformOp:translate double3 (1, 2, 3)
+dirtied /bare xform
+edit 1 set /bare.xformOp:translate double3 (1, 2, 3)
+edit 2 set /bare.visibility token "invisible"
+dirtied /bare visibility
+edit 3 set /bare.visibility token "invisible"
+edit 4 set /bare.purpose token "proxy"
+dirtied /bare purpose
+edit 5 set /bare.purpose token "proxy"
+edit 6 set /bare.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /bare primvars
+dirtied /bare primvars/displayColor
+edit 7 set /bare.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 define /bare/parity_new Mesh
+added /bare/parity_new mesh
+edit 9 remove /bare
+removed /bare
+removed /bare/parity_new
+edit 10 time 2
+end

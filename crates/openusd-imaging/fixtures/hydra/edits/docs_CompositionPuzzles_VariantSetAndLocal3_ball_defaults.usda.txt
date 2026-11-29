@@ -1,0 +1,11 @@
+set /Ball.xformOp:translate double3 (1, 2, 3)
+set /Ball.xformOp:translate double3 (1, 2, 3)
+set /Ball.visibility token "invisible"
+set /Ball.visibility token "invisible"
+set /Ball.purpose token "proxy"
+set /Ball.purpose token "proxy"
+set /Ball.primvars:displayColor color3f[] [(1, 0, 0)]
+set /Ball.primvars:displayColor color3f[] [(1, 0, 0)]
+define /Ball/parity_new Mesh
+remove /Ball
+time 2

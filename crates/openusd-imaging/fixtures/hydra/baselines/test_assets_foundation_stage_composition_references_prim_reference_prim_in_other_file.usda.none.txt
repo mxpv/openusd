@@ -1,0 +1,25 @@
+section static
+prim / 
+prim /World 
+prim /World/Cube_invalid_file_reference 
+prim /World/Cube_invalid_reference 
+prim /World/Cube_with_reference cube
+edit 0 set /World/Cube_with_reference.xformOp:translate double3 (1, 2, 3)
+dirtied /World/Cube_with_reference xform
+edit 1 set /World/Cube_with_reference.xformOp:translate double3 (1, 2, 3)
+edit 2 set /World/Cube_with_reference.visibility token "invisible"
+dirtied /World/Cube_with_reference visibility
+edit 3 set /World/Cube_with_reference.visibility token "invisible"
+edit 4 set /World/Cube_with_reference.purpose token "proxy"
+dirtied /World/Cube_with_reference purpose
+edit 5 set /World/Cube_with_reference.purpose token "proxy"
+edit 6 set /World/Cube_with_reference.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /World/Cube_with_reference primvars
+dirtied /World/Cube_with_reference primvars/displayColor
+edit 7 set /World/Cube_with_reference.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 define /World/parity_new Mesh
+added /World/parity_new mesh
+edit 9 remove /World/Cube_with_reference
+removed /World/Cube_with_reference
+edit 10 time 2
+end

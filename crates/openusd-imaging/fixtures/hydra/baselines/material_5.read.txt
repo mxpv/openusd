@@ -1,0 +1,51 @@
+section static
+prim / 
+  __usdUpAxis/upAxis = Y
+  sceneGlobals/endTimeCode = 0
+  sceneGlobals/startTimeCode = 0
+  sceneGlobals/timeCodesPerSecond = 24
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /m material
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Material
+  __usdUpAxis/upAxis = Y
+  material//interface/parameterOrder = []
+  material//nodes/s/inputConnections/diffuseColor/[0]/upstreamNodeOutputName = rgb
+  material//nodes/s/inputConnections/diffuseColor/[0]/upstreamNodePath = t
+  material//nodes/s/nodeIdentifier = UsdPreviewSurface
+  material//nodes/t/inputConnections/b/[0]/upstreamNodeOutputName = surface
+  material//nodes/t/inputConnections/b/[0]/upstreamNodePath = s
+  material//nodes/t/nodeIdentifier = UsdUVTexture
+  material//nodes/t/parameters/x/typeName = float
+  material//nodes/t/parameters/x/value = 1
+  material//terminals/surface/upstreamNodeOutputName = surface
+  material//terminals/surface/upstreamNodePath = s
+  material/__all/interface/parameterOrder = []
+  material/__all/nodes/s/inputConnections/diffuseColor/[0]/upstreamNodeOutputName = rgb
+  material/__all/nodes/s/inputConnections/diffuseColor/[0]/upstreamNodePath = t
+  material/__all/nodes/s/nodeIdentifier = UsdPreviewSurface
+  material/__all/nodes/t/inputConnections/b/[0]/upstreamNodeOutputName = surface
+  material/__all/nodes/t/inputConnections/b/[0]/upstreamNodePath = s
+  material/__all/nodes/t/nodeIdentifier = UsdUVTexture
+  material/__all/nodes/t/parameters/x/typeName = float
+  material/__all/nodes/t/parameters/x/value = 1
+  material/__all/nodes/u/nodeIdentifier = UsdUVTexture
+  material/__all/nodes/u/parameters/x/typeName = float
+  material/__all/nodes/u/parameters/x/value = 1
+  material/__all/terminals/surface/upstreamNodeOutputName = surface
+  material/__all/terminals/surface/upstreamNodePath = s
+  primOrigin/scenePath = /m
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+edit 0 set /m/s.inputs:diffuseColor color3f (0.5, 0.25, 0.125)
+dirtied /m material//nodes/s material//terminals/surface material/__all/nodes/s
+edit 1 set /m/s.inputs:diffuseColor color3f (0.5, 0.25, 0.125)
+edit 2 define /m/parity_new Mesh
+added /m/parity_new mesh
+edit 3 time 2
+section final
+end

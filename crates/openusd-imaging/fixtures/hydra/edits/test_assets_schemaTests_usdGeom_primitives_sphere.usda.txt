@@ -1,0 +1,11 @@
+set /Sphere.xformOp:translate double3 (1, 2, 3)
+set /Sphere.xformOp:translate double3 (1, 2, 3)
+set /Sphere.visibility token "invisible"
+set /Sphere.visibility token "invisible"
+set /Sphere.purpose token "proxy"
+set /Sphere.purpose token "proxy"
+set /Sphere.primvars:displayColor color3f[] [(1, 0, 0)]
+set /Sphere.primvars:displayColor color3f[] [(1, 0, 0)]
+define /Sphere/parity_new Mesh
+remove /Sphere
+time 2

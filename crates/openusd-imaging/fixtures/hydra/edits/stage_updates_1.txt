@@ -1,0 +1,11 @@
+set /src.xformOp:translate double3 (1, 2, 3)
+set /src.xformOp:translate double3 (1, 2, 3)
+set /src/extra.visibility token "invisible"
+set /src/extra.visibility token "invisible"
+set /src/extra.purpose token "proxy"
+set /src/extra.purpose token "proxy"
+set /src/extra.primvars:displayColor color3f[] [(1, 0, 0)]
+set /src/extra.primvars:displayColor color3f[] [(1, 0, 0)]
+define /src/parity_new Mesh
+remove /world/asset/geo
+time 2

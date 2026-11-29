@@ -1,0 +1,11 @@
+set /patch.xformOp:translate double3 (1, 2, 3)
+set /patch.xformOp:translate double3 (1, 2, 3)
+set /patch.visibility token "invisible"
+set /patch.visibility token "invisible"
+set /patch.purpose token "proxy"
+set /patch.purpose token "proxy"
+set /patch.primvars:displayColor color3f[] [(1, 0, 0)]
+set /patch.primvars:displayColor color3f[] [(1, 0, 0)]
+define /patch/parity_new Mesh
+remove /patch
+time 2

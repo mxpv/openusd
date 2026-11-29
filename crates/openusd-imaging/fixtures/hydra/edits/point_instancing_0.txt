@@ -1,0 +1,11 @@
+set /world/scatter/protos/round.xformOp:translate double3 (1, 2, 3)
+set /world/scatter/protos/round/geo.visibility token "invisible"
+set /world/scatter/protos/round/geo.visibility token "invisible"
+set /world/scatter/protos/round/geo.purpose token "proxy"
+set /world/scatter/protos/round/geo.purpose token "proxy"
+set /world/scatter/protos/round/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+set /world/scatter/protos/round/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+set /world/scatter.positions point3f[] [(1.0, 0.0, 0.0), (1.0, 0.0, 0.0), (2.0, 0.0, 0.0)]
+define /world/parity_new Mesh
+remove /world/scatter/protos/unused
+time 2

@@ -1,0 +1,13 @@
+set /AlphaBlendModeTest.xformOp:translate double3 (1, 2, 3)
+set /AlphaBlendModeTest.xformOp:translate double3 (1, 2, 3)
+set /AlphaBlendModeTest/GreenArrows.visibility token "invisible"
+set /AlphaBlendModeTest/GreenArrows.visibility token "invisible"
+set /AlphaBlendModeTest/GreenArrows.purpose token "proxy"
+set /AlphaBlendModeTest/GreenArrows.purpose token "proxy"
+set /AlphaBlendModeTest/GreenArrows.primvars:displayColor color3f[] [(1, 0, 0)]
+set /AlphaBlendModeTest/GreenArrows.primvars:displayColor color3f[] [(1, 0, 0)]
+set /AlphaBlendModeTest/Materials/Mat_Opaque__165642/PreviewSurface.inputs:clearcoat float 0.5
+targets /AlphaBlendModeTest/GreenArrows.material:binding /AlphaBlendModeTest/Materials/Mat_Blend__165610
+define /AlphaBlendModeTest/parity_new Mesh
+remove /AlphaBlendModeTest/Bed
+time 2

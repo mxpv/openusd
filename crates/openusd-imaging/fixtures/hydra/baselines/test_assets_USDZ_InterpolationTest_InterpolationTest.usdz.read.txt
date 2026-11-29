@@ -1,0 +1,106 @@
+section static
+prim / 
+  #7:d99e058776d4218f
+prim /InterpolationTest 
+  #11:e2183d7f13fa6aa8
+prim /InterpolationTest/Geom 
+  #10:cef193d3f0454ac4
+prim /InterpolationTest/Geom/Camera 
+  #15:16d4136004ea43be
+prim /InterpolationTest/Geom/Cube mesh
+  #42:269288f755fe727f
+prim /InterpolationTest/Geom/Cube_001 mesh
+  #42:4a91f2e42094ee1b
+prim /InterpolationTest/Geom/Cube_002 mesh
+  #42:36ec3fd97b8ba71a
+prim /InterpolationTest/Geom/Cube_003 mesh
+  #42:bdb983efa6871670
+prim /InterpolationTest/Geom/Cube_004 mesh
+  #42:982441dfbcbbe65b
+prim /InterpolationTest/Geom/Cube_005 mesh
+  #42:b6d01fade02ccd94
+prim /InterpolationTest/Geom/Cube_006 mesh
+  #42:a0143d7c1cd2257a
+prim /InterpolationTest/Geom/Cube_008 mesh
+  #42:ae51918b039f7c5b
+prim /InterpolationTest/Geom/Cube_009 mesh
+  #42:dea9f6287d9808b4
+prim /InterpolationTest/Geom/Light 
+  #15:9aaa36732a90d88a
+prim /InterpolationTest/Geom/Plane mesh
+  #42:a67227a472df6383
+prim /InterpolationTest/Materials 
+  #10:03423b49d4416aec
+prim /InterpolationTest/Materials/Material material
+  #24:bc1018dc7b6ecafc
+prim /InterpolationTest/Materials/Material_001 material
+  #24:8816f4808e2cfe38
+prim /InterpolationTest/Materials/Material_002 material
+  #24:00046ad22fa34565
+prim /InterpolationTest/Materials/Material_003 material
+  #24:b87b28fbd56649fa
+prim /InterpolationTest/Materials/Material_004 material
+  #24:b8e00cf5dbe7001f
+prim /InterpolationTest/Materials/Material_005 material
+  #24:13b28a6a62f47cac
+prim /InterpolationTest/Materials/Material_006 material
+  #24:c06aa9641d662909
+prim /InterpolationTest/Materials/Material_007 material
+  #24:7feea7502631c82e
+prim /InterpolationTest/Materials/Material_008 material
+  #24:3d91fcd17194c943
+prim /InterpolationTest/Materials/Material_009 material
+  #48:f6bba5746ca344b2
+edit 0 set /InterpolationTest/Geom/Light.xformOp:translate double3 (1, 2, 3)
+dirtied /InterpolationTest/Geom/Light xform
+edit 1 set /InterpolationTest/Geom/Cube.visibility token "invisible"
+dirtied /InterpolationTest/Geom/Cube visibility
+edit 2 set /InterpolationTest/Geom/Cube.visibility token "invisible"
+edit 3 set /InterpolationTest/Geom/Cube.purpose token "proxy"
+dirtied /InterpolationTest/Geom/Cube purpose
+edit 4 set /InterpolationTest/Geom/Cube.purpose token "proxy"
+edit 5 set /InterpolationTest/Geom/Cube.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /InterpolationTest/Geom/Cube primvars
+dirtied /InterpolationTest/Geom/Cube primvars/displayColor
+edit 6 set /InterpolationTest/Geom/Cube.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 7 set /InterpolationTest/Materials/Material/surfaceShader.inputs:diffuseColor color3f (0.5, 0.25, 0.125)
+dirtied /InterpolationTest/Materials/Material material//nodes/surfaceShader material//terminals/surface material/__all/nodes/surfaceShader
+edit 8 targets /InterpolationTest/Geom/Cube.material:binding /InterpolationTest/Materials/Material_001
+dirtied /InterpolationTest/Geom/Cube materialBindings
+edit 9 define /InterpolationTest/parity_new Mesh
+added /InterpolationTest/parity_new mesh
+edit 10 remove /InterpolationTest/Geom/Plane
+removed /InterpolationTest/Geom/Plane
+edit 11 time 2
+dirtied /InterpolationTest/Geom/Cube xform
+dirtied /InterpolationTest/Geom/Cube_001 xform
+dirtied /InterpolationTest/Geom/Cube_002 xform
+dirtied /InterpolationTest/Geom/Cube_003 xform
+dirtied /InterpolationTest/Geom/Cube_004 xform
+dirtied /InterpolationTest/Geom/Cube_005 xform
+dirtied /InterpolationTest/Geom/Cube_006 xform
+dirtied /InterpolationTest/Geom/Cube_008 xform
+dirtied /InterpolationTest/Geom/Cube_009 xform
+section final
+prim /InterpolationTest/Geom/Cube mesh
+  #47:3ff84188dca2f20d
+prim /InterpolationTest/Geom/Cube_001 mesh
+  #42:ceb990453ce8fe66
+prim /InterpolationTest/Geom/Cube_002 mesh
+  #42:6e8bdb74f902441f
+prim /InterpolationTest/Geom/Cube_004 mesh
+  #42:a53a1a9880ca259b
+prim /InterpolationTest/Geom/Cube_005 mesh
+  #42:504e96b1edc11c7a
+prim /InterpolationTest/Geom/Cube_008 mesh
+  #42:39454c5326547e9e
+prim /InterpolationTest/Geom/Cube_009 mesh
+  #42:6998b95d95edb928
+prim /InterpolationTest/Geom/Light 
+  #15:0828f012b83c476a
+prim /InterpolationTest/Materials/Material material
+  #24:3b6f9a993e011d2e
+prim /InterpolationTest/parity_new mesh
+  #24:8867be18994151e3
+gone /InterpolationTest/Geom/Plane
+end

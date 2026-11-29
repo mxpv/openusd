@@ -9,6 +9,7 @@ rust-version.workspace = true
 repository.workspace = true
 license.workspace = true
 categories.workspace = true
+exclude = ["/fixtures"]
 
 [dependencies]
 openusd.workspace = true

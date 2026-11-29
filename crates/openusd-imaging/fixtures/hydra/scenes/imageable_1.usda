@@ -1,0 +1,10 @@
+#usda 1.0
+def Xform "group"
+{
+    def Mesh "geo"
+    {
+    }
+}
+def Shader "shader"
+{
+}

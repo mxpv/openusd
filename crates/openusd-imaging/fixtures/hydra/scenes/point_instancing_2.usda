@@ -1,0 +1,28 @@
+#usda 1.0
+def Xform "world"
+{
+    def PointInstancer "outer"
+    {
+        rel prototypes = [</world/outer/protos/tree>]
+        int[] protoIndices = [0, 0]
+        point3f[] positions = [(0, 0, 0), (10, 0, 0)]
+        def Scope "protos"
+        {
+            def Xform "tree"
+            {
+                def PointInstancer "leaves"
+                {
+                    rel prototypes = [</world/outer/protos/tree/leaves/protos/leaf>]
+                    int[] protoIndices = [0, 0, 0]
+                    point3f[] positions = [(0, 1, 0), (0, 2, 0), (0, 3, 0)]
+                    def Scope "protos"
+                    {
+                        def Mesh "leaf"
+                        {
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

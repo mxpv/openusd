@@ -1,0 +1,9 @@
+#usda 1.0
+def Xform "moved"
+{
+    double3 xformOp:translate = (1, 2, 3)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+}
+def Xform "still"
+{
+}

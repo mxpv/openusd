@@ -1,0 +1,4 @@
+set /m/sum.inputs:in float 0.5
+set /m/sum.inputs:in float 0.5
+define /m/parity_new Mesh
+time 2

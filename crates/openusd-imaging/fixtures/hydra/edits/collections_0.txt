@@ -1,0 +1,6 @@
+set /world.xformOp:translate double3 (1, 2, 3)
+set /world.xformOp:translate double3 (1, 2, 3)
+set /world/key.inputs:intensity float 2.5
+set /world/key.inputs:intensity float 2.5
+define /world/parity_new Mesh
+time 2

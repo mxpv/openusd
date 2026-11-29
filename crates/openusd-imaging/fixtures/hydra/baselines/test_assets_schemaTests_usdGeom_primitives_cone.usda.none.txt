@@ -1,0 +1,23 @@
+section static
+prim / 
+prim /Cone cone
+edit 0 set /Cone.xformOp:translate double3 (1, 2, 3)
+dirtied /Cone xform
+edit 1 set /Cone.xformOp:translate double3 (1, 2, 3)
+edit 2 set /Cone.visibility token "invisible"
+dirtied /Cone visibility
+edit 3 set /Cone.visibility token "invisible"
+edit 4 set /Cone.purpose token "proxy"
+dirtied /Cone purpose
+edit 5 set /Cone.purpose token "proxy"
+edit 6 set /Cone.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /Cone primvars
+dirtied /Cone primvars/displayColor
+edit 7 set /Cone.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 define /Cone/parity_new Mesh
+added /Cone/parity_new mesh
+edit 9 remove /Cone
+removed /Cone
+removed /Cone/parity_new
+edit 10 time 2
+end

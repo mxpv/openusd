@@ -1,0 +1,22 @@
+section static
+prim / 
+prim /World 
+prim /World/Plane_0 mesh
+prim /World/Plane_1 mesh
+edit 0 set /World/Plane_0.xformOp:translate double3 (1, 2, 3)
+dirtied /World/Plane_0 xform
+edit 1 set /World/Plane_0.xformOp:translate double3 (1, 2, 3)
+edit 2 set /World/Plane_0.visibility token "invisible"
+dirtied /World/Plane_0 visibility
+edit 3 set /World/Plane_0.visibility token "invisible"
+edit 4 set /World/Plane_0.purpose token "proxy"
+dirtied /World/Plane_0 purpose
+edit 5 set /World/Plane_0.purpose token "proxy"
+edit 6 set /World/Plane_0.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /World/Plane_0 primvars/displayColor
+edit 7 define /World/parity_new Mesh
+added /World/parity_new mesh
+edit 8 remove /World/Plane_1
+removed /World/Plane_1
+edit 9 time 2
+end

@@ -1,0 +1,38 @@
+section static
+prim / 
+prim /Looks 
+prim /Looks/blue material
+prim /Looks/chrome material
+prim /Looks/red material
+prim /coll 
+prim /coll/geo mesh
+prim /coll/other mesh
+prim /deep 
+prim /deep/geo mesh
+prim /edge 
+prim /edge/geo mesh
+prim /inherit 
+prim /inherit/geo mesh
+prim /strong 
+prim /strong/geo mesh
+edit 0 set /inherit.xformOp:translate double3 (1, 2, 3)
+dirtied /inherit xform
+edit 1 set /inherit.xformOp:translate double3 (1, 2, 3)
+edit 2 set /inherit/geo.visibility token "invisible"
+dirtied /inherit/geo visibility
+edit 3 set /inherit/geo.visibility token "invisible"
+edit 4 set /inherit/geo.purpose token "proxy"
+dirtied /inherit/geo purpose
+edit 5 set /inherit/geo.purpose token "proxy"
+edit 6 set /inherit/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /inherit/geo primvars
+dirtied /inherit/geo primvars/displayColor
+edit 7 set /inherit/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 targets /inherit.material:binding /Looks/blue
+dirtied /inherit materialBindings
+edit 9 define /inherit/parity_new Mesh
+added /inherit/parity_new mesh
+edit 10 remove /edge/geo
+removed /edge/geo
+edit 11 time 2
+end

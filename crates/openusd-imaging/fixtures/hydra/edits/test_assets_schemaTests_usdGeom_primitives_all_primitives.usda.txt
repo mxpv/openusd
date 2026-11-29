@@ -1,0 +1,10 @@
+set /World/Capsule.xformOp:translate double3 (1, 2, 3)
+set /World/Capsule.visibility token "invisible"
+set /World/Capsule.visibility token "invisible"
+set /World/Capsule.purpose token "proxy"
+set /World/Capsule.purpose token "proxy"
+set /World/Capsule.primvars:displayColor color3f[] [(1, 0, 0)]
+set /World/Capsule.primvars:displayColor color3f[] [(1, 0, 0)]
+define /World/parity_new Mesh
+remove /World/Sphere
+time 2

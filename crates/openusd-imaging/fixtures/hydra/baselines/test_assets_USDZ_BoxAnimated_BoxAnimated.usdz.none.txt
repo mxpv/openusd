@@ -1,0 +1,33 @@
+section static
+prim / 
+prim /BoxAnimated 
+prim /BoxAnimated/Geom 
+prim /BoxAnimated/Geom/node_0 
+prim /BoxAnimated/Geom/node_0/node_1 
+prim /BoxAnimated/Geom/node_0/node_1/node_2 mesh
+prim /BoxAnimated/Geom/node_3 mesh
+prim /BoxAnimated/Materials 
+prim /BoxAnimated/Materials/inner material
+prim /BoxAnimated/Materials/outer material
+edit 0 set /BoxAnimated/Geom/node_0.xformOp:translate double3 (1, 2, 3)
+dirtied /BoxAnimated/Geom/node_0 xform
+edit 1 set /BoxAnimated/Geom/node_3.visibility token "invisible"
+dirtied /BoxAnimated/Geom/node_3 visibility
+edit 2 set /BoxAnimated/Geom/node_3.visibility token "invisible"
+edit 3 set /BoxAnimated/Geom/node_3.purpose token "proxy"
+dirtied /BoxAnimated/Geom/node_3 purpose
+edit 4 set /BoxAnimated/Geom/node_3.purpose token "proxy"
+edit 5 set /BoxAnimated/Geom/node_3.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /BoxAnimated/Geom/node_3 primvars
+dirtied /BoxAnimated/Geom/node_3 primvars/displayColor
+edit 6 set /BoxAnimated/Geom/node_3.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 7 set /BoxAnimated/Materials/inner/surfaceShader.inputs:diffuseColor color3f (0.5, 0.25, 0.125)
+dirtied /BoxAnimated/Materials/inner material//nodes/surfaceShader material//terminals/surface material/__all/nodes/surfaceShader
+edit 8 targets /BoxAnimated/Geom/node_3.material:binding /BoxAnimated/Materials/inner
+dirtied /BoxAnimated/Geom/node_3 materialBindings
+edit 9 define /BoxAnimated/parity_new Mesh
+added /BoxAnimated/parity_new mesh
+edit 10 remove /BoxAnimated/Geom/node_0/node_1/node_2
+removed /BoxAnimated/Geom/node_0/node_1/node_2
+edit 11 time 2
+end

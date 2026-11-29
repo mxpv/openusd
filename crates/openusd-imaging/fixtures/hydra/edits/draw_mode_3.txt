@@ -1,0 +1,11 @@
+set /element.xformOp:translate double3 (1, 2, 3)
+set /element.xformOp:translate double3 (1, 2, 3)
+set /element/geo.visibility token "invisible"
+set /element/geo.visibility token "invisible"
+set /element/geo.purpose token "proxy"
+set /element/geo.purpose token "proxy"
+set /element/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+set /element/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+define /element/parity_new Mesh
+remove /element/geo
+time 2

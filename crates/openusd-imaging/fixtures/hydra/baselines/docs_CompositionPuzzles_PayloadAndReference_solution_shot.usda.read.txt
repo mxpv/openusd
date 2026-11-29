@@ -1,0 +1,30 @@
+section static
+prim / 
+  #7:494981f1cfd1a22e
+prim /World 
+  #8:6a1bb492c52756d1
+prim /World/Character sphere
+  #9:bd3bdc228160a6fe
+edit 0 set /World.xformOp:translate double3 (1, 2, 3)
+dirtied /World xform
+dirtied /World/Character xform
+edit 1 set /World.xformOp:translate double3 (1, 2, 3)
+edit 2 set /World/Character.visibility token "invisible"
+dirtied /World/Character visibility
+edit 3 set /World/Character.visibility token "invisible"
+edit 4 set /World/Character.purpose token "proxy"
+dirtied /World/Character purpose
+edit 5 set /World/Character.purpose token "proxy"
+edit 6 set /World/Character.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /World/Character primvars
+dirtied /World/Character primvars/displayColor
+edit 7 set /World/Character.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 define /World/parity_new Mesh
+added /World/parity_new mesh
+edit 9 time 2
+section final
+prim /World/Character sphere
+  #14:45378bf999cc8bd0
+prim /World/parity_new mesh
+  #22:01428cc4317d382f
+end

@@ -1,0 +1,31 @@
+section static
+prim / 
+  #7:494981f1cfd1a22e
+prim /Cube cube
+  #11:d914836a1ed2e23a
+prim /Sphere sphere
+  #16:8d295cc627388483
+edit 0 set /Sphere.xformOp:translate double3 (1, 2, 3)
+dirtied /Sphere xform
+edit 1 set /Cube.visibility token "invisible"
+dirtied /Cube visibility
+edit 2 set /Cube.visibility token "invisible"
+edit 3 set /Cube.purpose token "proxy"
+dirtied /Cube purpose
+edit 4 set /Cube.purpose token "proxy"
+edit 5 set /Cube.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /Cube primvars
+dirtied /Cube primvars/displayColor
+edit 6 set /Cube.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 7 define /Cube/parity_new Mesh
+added /Cube/parity_new mesh
+edit 8 remove /Sphere
+removed /Sphere
+edit 9 time 2
+section final
+prim /Cube cube
+  #16:ea36d715a5412582
+prim /Cube/parity_new mesh
+  #27:a590524d0ef64ab6
+gone /Sphere
+end

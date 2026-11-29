@@ -1,0 +1,21 @@
+section static
+prim / 
+prim /lights 
+prim /lights/bare light
+prim /lights/cylinder cylinderLight
+prim /lights/disk diskLight
+prim /lights/dome domeLight
+prim /lights/dome1 domeLight
+prim /lights/filter lightFilter
+prim /lights/rect rectLight
+prim /lights/sphere sphereLight
+prim /lights/sun distantLight
+edit 0 set /lights.xformOp:translate double3 (1, 2, 3)
+dirtied /lights xform
+edit 1 set /lights.xformOp:translate double3 (1, 2, 3)
+edit 2 set /lights/sphere.inputs:intensity float 2.5
+dirtied /lights/sphere light material
+edit 3 define /lights/parity_new Mesh
+added /lights/parity_new mesh
+edit 4 time 2
+end

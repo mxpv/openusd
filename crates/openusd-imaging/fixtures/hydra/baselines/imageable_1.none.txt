@@ -1,0 +1,24 @@
+section static
+prim / 
+prim /group 
+prim /group/geo mesh
+prim /shader 
+edit 0 set /group.xformOp:translate double3 (1, 2, 3)
+dirtied /group xform
+edit 1 set /group.xformOp:translate double3 (1, 2, 3)
+edit 2 set /group/geo.visibility token "invisible"
+dirtied /group/geo visibility
+edit 3 set /group/geo.visibility token "invisible"
+edit 4 set /group/geo.purpose token "proxy"
+dirtied /group/geo purpose
+edit 5 set /group/geo.purpose token "proxy"
+edit 6 set /group/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /group/geo primvars
+dirtied /group/geo primvars/displayColor
+edit 7 set /group/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 define /group/parity_new Mesh
+added /group/parity_new mesh
+edit 9 remove /group/geo
+removed /group/geo
+edit 10 time 2
+end

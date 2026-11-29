@@ -1,0 +1,12 @@
+section static
+prim / 
+prim /lib 
+prim /lib/tex 
+prim /m material
+edit 0 set /m/surface.inputs:diffuseColor color3f (0.5, 0.25, 0.125)
+dirtied /m material//nodes/surface material//terminals/surface material/__all/nodes/surface
+edit 1 set /m/surface.inputs:diffuseColor color3f (0.5, 0.25, 0.125)
+edit 2 define /m/parity_new Mesh
+added /m/parity_new mesh
+edit 3 time 2
+end

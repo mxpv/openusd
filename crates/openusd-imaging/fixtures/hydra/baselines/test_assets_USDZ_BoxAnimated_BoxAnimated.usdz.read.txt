@@ -1,0 +1,59 @@
+section static
+prim / 
+  #7:1f14fe16a87e75cb
+prim /BoxAnimated 
+  #11:d40931add9f61e62
+prim /BoxAnimated/Geom 
+  #10:ace778fd299fa4a6
+prim /BoxAnimated/Geom/node_0 
+  #15:8918b3c73d3f620a
+prim /BoxAnimated/Geom/node_0/node_1 
+  #10:dc27a4ba86ac7e1f
+prim /BoxAnimated/Geom/node_0/node_1/node_2 mesh
+  #39:a660118f9c6da75c
+prim /BoxAnimated/Geom/node_3 mesh
+  #34:484d2d0ac96c0fdf
+prim /BoxAnimated/Materials 
+  #10:bceb8df7a787de2a
+prim /BoxAnimated/Materials/inner material
+  #28:a299b7030b0f61c3
+prim /BoxAnimated/Materials/outer material
+  #28:c080cd43627b0330
+edit 0 set /BoxAnimated/Geom/node_0.xformOp:translate double3 (1, 2, 3)
+dirtied /BoxAnimated/Geom/node_0 xform
+dirtied /BoxAnimated/Geom/node_0/node_1 xform
+dirtied /BoxAnimated/Geom/node_0/node_1/node_2 xform
+edit 1 set /BoxAnimated/Geom/node_3.visibility token "invisible"
+dirtied /BoxAnimated/Geom/node_3 visibility
+edit 2 set /BoxAnimated/Geom/node_3.visibility token "invisible"
+edit 3 set /BoxAnimated/Geom/node_3.purpose token "proxy"
+dirtied /BoxAnimated/Geom/node_3 purpose
+edit 4 set /BoxAnimated/Geom/node_3.purpose token "proxy"
+edit 5 set /BoxAnimated/Geom/node_3.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /BoxAnimated/Geom/node_3 primvars
+dirtied /BoxAnimated/Geom/node_3 primvars/displayColor
+edit 6 set /BoxAnimated/Geom/node_3.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 7 set /BoxAnimated/Materials/inner/surfaceShader.inputs:diffuseColor color3f (0.5, 0.25, 0.125)
+dirtied /BoxAnimated/Materials/inner material//nodes/surfaceShader material//terminals/surface material/__all/nodes/surfaceShader
+edit 8 targets /BoxAnimated/Geom/node_3.material:binding /BoxAnimated/Materials/inner
+dirtied /BoxAnimated/Geom/node_3 materialBindings
+edit 9 define /BoxAnimated/parity_new Mesh
+added /BoxAnimated/parity_new mesh
+edit 10 remove /BoxAnimated/Geom/node_0/node_1/node_2
+removed /BoxAnimated/Geom/node_0/node_1/node_2
+edit 11 time 2
+dirtied /BoxAnimated/Geom/node_0 xform
+dirtied /BoxAnimated/Geom/node_0/node_1/node_2 xform
+section final
+prim /BoxAnimated/Geom/node_0 
+  #15:b341656d05acc8c6
+prim /BoxAnimated/Geom/node_0/node_1 
+  #10:5ccaa508cbcd9aa3
+prim /BoxAnimated/Geom/node_3 mesh
+  #39:af0ae4f630b664e3
+prim /BoxAnimated/Materials/inner material
+  #28:7a0b46ae24d62677
+prim /BoxAnimated/parity_new mesh
+  #24:e0332366f5f81bad
+gone /BoxAnimated/Geom/node_0/node_1/node_2
+end

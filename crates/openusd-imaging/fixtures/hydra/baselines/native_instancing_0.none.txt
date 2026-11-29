@@ -1,0 +1,24 @@
+section static
+prim / 
+prim /building 
+prim /building/w0 
+prim /building/w1 
+prim /building/walls mesh
+edit 0 set /building/w0.xformOp:translate double3 (1, 2, 3)
+dirtied /building/w0 xform
+edit 1 set /building/walls.visibility token "invisible"
+dirtied /building/walls visibility
+edit 2 set /building/walls.visibility token "invisible"
+edit 3 set /building/walls.purpose token "proxy"
+dirtied /building/walls purpose
+edit 4 set /building/walls.purpose token "proxy"
+edit 5 set /building/walls.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /building/walls primvars
+dirtied /building/walls primvars/displayColor
+edit 6 set /building/walls.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 7 define /building/parity_new Mesh
+added /building/parity_new mesh
+edit 8 remove /building/walls
+removed /building/walls
+edit 9 time 2
+end

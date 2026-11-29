@@ -1,0 +1,109 @@
+section static
+prim / 
+  #7:494981f1cfd1a22e
+prim /Asset 
+  #9:900e8a66d42ccb84
+prim /Asset/Materials 
+  #8:cb6479a1e010bf2e
+prim /Asset/Materials/UsdPreviewSurface 
+  #8:35c9560b0b38e1d4
+prim /Asset/Materials/UsdPreviewSurface/Materials 
+  #8:85c7420b9f17d195
+prim /Asset/Materials/UsdPreviewSurface/Materials/BackPlaneMat material
+  #32:f4132007461e0cce
+prim /Asset/Materials/UsdPreviewSurface/Materials/BottomLeftMat material
+  #66:f085717eb4b3c716
+prim /Asset/Materials/UsdPreviewSurface/Materials/BottomRightMat material
+  #66:9935aa8cda4271a5
+prim /Asset/Materials/UsdPreviewSurface/Materials/TopLeftMat material
+  #66:1ded0a9fe783666e
+prim /Asset/Materials/UsdPreviewSurface/Materials/TopRightMat material
+  #66:058389704cc9a793
+prim /Asset/Scenes 
+  #8:1491e679627ecd21
+prim /Asset/Scenes/Scene 
+  #8:ffda76c4cd1570d6
+prim /Asset/Scenes/Scene/BackPlane 
+  #8:a38f6c336a4dc41e
+prim /Asset/Scenes/Scene/BackPlane/BackPlaneMesh 
+  #8:96909f3538557de7
+prim /Asset/Scenes/Scene/BackPlane/BackPlaneMesh/submesh mesh
+  #37:cf1321ff51101362
+prim /Asset/Scenes/Scene/BottomLeftObj 
+  #8:229983743680283e
+prim /Asset/Scenes/Scene/BottomLeftObj/BottomLeftMesh 
+  #8:28d03da40bac96b6
+prim /Asset/Scenes/Scene/BottomLeftObj/BottomLeftMesh/submesh mesh
+  #40:5a28f882d2ae6987
+prim /Asset/Scenes/Scene/BottomRightObj 
+  #8:f5092ba368910ad9
+prim /Asset/Scenes/Scene/BottomRightObj/BottomRightMesh 
+  #8:6411f7bd9c686b00
+prim /Asset/Scenes/Scene/BottomRightObj/BottomRightMesh/submesh mesh
+  #40:87e88294ee8390f9
+prim /Asset/Scenes/Scene/TopLeftObj 
+  #8:8ae6b69ba43bf3b2
+prim /Asset/Scenes/Scene/TopLeftObj/TopLeftMesh 
+  #8:b8a496c0bd3cb786
+prim /Asset/Scenes/Scene/TopLeftObj/TopLeftMesh/submesh mesh
+  #40:dfb55792c4d8d3c6
+prim /Asset/Scenes/Scene/TopRightObj 
+  #8:9e4f54c3d325b9a5
+prim /Asset/Scenes/Scene/TopRightObj/TopRightMesh 
+  #8:78a915106c0bd1f6
+prim /Asset/Scenes/Scene/TopRightObj/TopRightMesh/submesh mesh
+  #40:ca47c3fb8cf12afb
+edit 0 set /Asset.xformOp:translate double3 (1, 2, 3)
+dirtied /Asset xform
+dirtied /Asset/Materials xform
+dirtied /Asset/Materials/UsdPreviewSurface xform
+dirtied /Asset/Materials/UsdPreviewSurface/Materials xform
+dirtied /Asset/Materials/UsdPreviewSurface/Materials/BackPlaneMat xform
+dirtied /Asset/Materials/UsdPreviewSurface/Materials/BottomLeftMat xform
+dirtied /Asset/Materials/UsdPreviewSurface/Materials/BottomRightMat xform
+dirtied /Asset/Materials/UsdPreviewSurface/Materials/TopLeftMat xform
+dirtied /Asset/Materials/UsdPreviewSurface/Materials/TopRightMat xform
+dirtied /Asset/Scenes xform
+dirtied /Asset/Scenes/Scene xform
+dirtied /Asset/Scenes/Scene/BackPlane xform
+dirtied /Asset/Scenes/Scene/BackPlane/BackPlaneMesh xform
+dirtied /Asset/Scenes/Scene/BackPlane/BackPlaneMesh/submesh xform
+dirtied /Asset/Scenes/Scene/BottomLeftObj xform
+dirtied /Asset/Scenes/Scene/BottomLeftObj/BottomLeftMesh xform
+dirtied /Asset/Scenes/Scene/BottomLeftObj/BottomLeftMesh/submesh xform
+dirtied /Asset/Scenes/Scene/BottomRightObj xform
+dirtied /Asset/Scenes/Scene/BottomRightObj/BottomRightMesh xform
+dirtied /Asset/Scenes/Scene/BottomRightObj/BottomRightMesh/submesh xform
+dirtied /Asset/Scenes/Scene/TopLeftObj xform
+dirtied /Asset/Scenes/Scene/TopLeftObj/TopLeftMesh xform
+dirtied /Asset/Scenes/Scene/TopLeftObj/TopLeftMesh/submesh xform
+dirtied /Asset/Scenes/Scene/TopRightObj xform
+dirtied /Asset/Scenes/Scene/TopRightObj/TopRightMesh xform
+dirtied /Asset/Scenes/Scene/TopRightObj/TopRightMesh/submesh xform
+edit 1 set /Asset.xformOp:translate double3 (1, 2, 3)
+edit 2 set /Asset/Scenes/Scene/BackPlane/BackPlaneMesh/submesh.visibility token "invisible"
+dirtied /Asset/Scenes/Scene/BackPlane/BackPlaneMesh/submesh visibility
+edit 3 set /Asset/Scenes/Scene/BackPlane/BackPlaneMesh/submesh.visibility token "invisible"
+edit 4 set /Asset/Scenes/Scene/BackPlane/BackPlaneMesh/submesh.purpose token "proxy"
+dirtied /Asset/Scenes/Scene/BackPlane/BackPlaneMesh/submesh purpose
+edit 5 set /Asset/Scenes/Scene/BackPlane/BackPlaneMesh/submesh.purpose token "proxy"
+edit 6 set /Asset/Scenes/Scene/BackPlane/BackPlaneMesh/submesh.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /Asset/Scenes/Scene/BackPlane/BackPlaneMesh/submesh primvars/displayColor
+edit 7 set /Asset/Materials/UsdPreviewSurface/Materials/BackPlaneMat/UsdPreviewSurface.inputs:metallic float 0.5
+dirtied /Asset/Materials/UsdPreviewSurface/Materials/BackPlaneMat material//nodes/UsdPreviewSurface material//terminals/surface material/__all/nodes/UsdPreviewSurface
+edit 8 targets /Asset/Scenes/Scene/BackPlane/BackPlaneMesh/submesh.material:binding /Asset/Materials/UsdPreviewSurface/Materials/BottomLeftMat
+dirtied /Asset/Scenes/Scene/BackPlane/BackPlaneMesh/submesh materialBindings
+edit 9 define /Asset/parity_new Mesh
+added /Asset/parity_new mesh
+edit 10 remove /Asset/Scenes/Scene/TopLeftObj/TopLeftMesh/submesh
+removed /Asset/Scenes/Scene/TopLeftObj/TopLeftMesh/submesh
+edit 11 time 2
+section final
+prim /Asset/Materials/UsdPreviewSurface/Materials/BackPlaneMat material
+  #32:d7f1ddeaa6ac4056
+prim /Asset/Scenes/Scene/BackPlane/BackPlaneMesh/submesh mesh
+  #39:c17bfe8567f16500
+prim /Asset/parity_new mesh
+  #22:b418f0beca355567
+gone /Asset/Scenes/Scene/TopLeftObj/TopLeftMesh/submesh
+end

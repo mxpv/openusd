@@ -1,0 +1,16 @@
+section static
+prim / 
+prim /loose 
+prim /world 
+prim /world/dome domeLight
+prim /world/moving 
+prim /world/still 
+edit 0 set /world/moving.xformOp:translate double3 (1, 2, 3)
+dirtied /world/moving xform
+edit 1 set /world/dome.inputs:intensity float 2.5
+dirtied /world/dome light material
+edit 2 set /world/dome.inputs:intensity float 2.5
+edit 3 define /world/parity_new Mesh
+added /world/parity_new mesh
+edit 4 time 2
+end

@@ -1,0 +1,12 @@
+set /inherit.xformOp:translate double3 (1, 2, 3)
+set /inherit.xformOp:translate double3 (1, 2, 3)
+set /inherit/geo.visibility token "invisible"
+set /inherit/geo.visibility token "invisible"
+set /inherit/geo.purpose token "proxy"
+set /inherit/geo.purpose token "proxy"
+set /inherit/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+set /inherit/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+targets /inherit.material:binding /Looks/blue
+define /inherit/parity_new Mesh
+remove /edge/geo
+time 2

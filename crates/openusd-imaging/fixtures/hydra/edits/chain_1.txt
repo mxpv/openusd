@@ -1,0 +1,17 @@
+set /asset.xformOp:translate double3 (1, 2, 3)
+set /asset.xformOp:translate double3 (1, 2, 3)
+set /asset/geo.visibility token "invisible"
+set /asset/geo.visibility token "invisible"
+set /asset/geo.purpose token "proxy"
+set /asset/geo.purpose token "proxy"
+set /asset/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+set /asset/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+set /world/key.inputs:intensity float 2.5
+set /world/key.inputs:intensity float 2.5
+targets /world/key.collection:lightLink:includes /asset/geo
+set /world/key.collection:lightLink:includeRoot bool false
+set /world/scatter.positions point3f[] [(1.0, 0.0, 0.0), (1.0, 0.0, 0.0)]
+define /asset/parity_new Mesh
+instanceable /world/scatter/protos/rock/inst false
+remove /asset/geo
+time 2

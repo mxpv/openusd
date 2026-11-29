@@ -1,0 +1,11 @@
+section static
+prim / 
+prim /ortho camera
+prim /persp camera
+edit 0 set /persp.xformOp:translate double3 (1, 2, 3)
+dirtied /persp xform
+edit 1 set /persp.xformOp:translate double3 (1, 2, 3)
+edit 2 define /persp/parity_new Mesh
+added /persp/parity_new mesh
+edit 3 time 2
+end

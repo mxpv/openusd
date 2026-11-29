@@ -1,0 +1,10 @@
+set /World/Space.xformOp:translate double3 (1, 2, 3)
+set /World/model.visibility token "invisible"
+set /World/model.visibility token "invisible"
+set /World/model.purpose token "proxy"
+set /World/model.purpose token "proxy"
+set /World/model.primvars:displayColor color3f[] [(1, 0, 0)]
+set /World/model.primvars:displayColor color3f[] [(1, 0, 0)]
+define /World/parity_new Mesh
+remove /World/legacy
+time 2

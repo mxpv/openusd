@@ -1,0 +1,23 @@
+section static
+prim / 
+prim /hair basisCurves
+prim /nurbs nurbsCurves
+edit 0 set /hair.xformOp:translate double3 (1, 2, 3)
+dirtied /hair xform
+edit 1 set /hair.xformOp:translate double3 (1, 2, 3)
+edit 2 set /hair.visibility token "invisible"
+dirtied /hair visibility
+edit 3 set /hair.visibility token "invisible"
+edit 4 set /hair.purpose token "proxy"
+dirtied /hair purpose
+edit 5 set /hair.purpose token "proxy"
+edit 6 set /hair.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /hair primvars
+dirtied /hair primvars/displayColor
+edit 7 set /hair.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 define /hair/parity_new Mesh
+added /hair/parity_new mesh
+edit 9 remove /nurbs
+removed /nurbs
+edit 10 time 2
+end

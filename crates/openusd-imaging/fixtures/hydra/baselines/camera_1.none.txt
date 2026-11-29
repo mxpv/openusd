@@ -1,0 +1,10 @@
+section static
+prim / 
+prim /cam camera
+edit 0 set /cam.xformOp:translate double3 (1, 2, 3)
+dirtied /cam xform
+edit 1 set /cam.xformOp:translate double3 (1, 2, 3)
+edit 2 define /cam/parity_new Mesh
+added /cam/parity_new mesh
+edit 3 time 2
+end

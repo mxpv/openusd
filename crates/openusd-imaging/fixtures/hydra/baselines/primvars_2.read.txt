@@ -1,0 +1,77 @@
+section static
+prim / 
+  __usdUpAxis/upAxis = Y
+  sceneGlobals/endTimeCode = 0
+  sceneGlobals/startTimeCode = 0
+  sceneGlobals/timeCodesPerSecond = 24
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /pi instancer
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = PointInstancer
+  __usdUpAxis/upAxis = Y
+  instancerTopology/mask = []
+  instancerTopology/prototypes = []
+  primOrigin/scenePath = /pi
+  primvars/hydra:instanceScales/interpolation = instance
+  primvars/hydra:instanceScales/primvarValue = []
+  primvars/hydra:instanceScales/role = 
+  primvars/hydra:instanceTranslations/interpolation = instance
+  primvars/hydra:instanceTranslations/primvarValue = [(0, 0, 0)]
+  primvars/hydra:instanceTranslations/role = point
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+edit 0 set /pi.xformOp:translate double3 (1, 2, 3)
+dirtied /pi xform
+edit 1 set /pi.xformOp:translate double3 (1, 2, 3)
+edit 2 set /pi.positions point3f[] [(1.0, 0.0, 0.0)]
+dirtied /pi primvars/hydra:instanceTranslations
+edit 3 define /pi/parity_new Mesh
+added /pi/parity_new 
+edit 4 time 2
+section final
+prim /pi instancer
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = PointInstancer
+  __usdUpAxis/upAxis = Y
+  instancerTopology/mask = []
+  instancerTopology/prototypes = []
+  primOrigin/scenePath = /pi
+  primvars/hydra:instanceScales/interpolation = instance
+  primvars/hydra:instanceScales/primvarValue = []
+  primvars/hydra:instanceScales/role = 
+  primvars/hydra:instanceTranslations/interpolation = instance
+  primvars/hydra:instanceTranslations/primvarValue = [(1, 0, 0)]
+  primvars/hydra:instanceTranslations/role = point
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /pi/parity_new 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Mesh
+  __usdUpAxis/upAxis = Y
+  geomModel/applyDrawMode = 0
+  mesh/doubleSided = 0
+  mesh/subdivisionScheme = catmullClark
+  mesh/subdivisionTags/cornerIndices = []
+  mesh/subdivisionTags/cornerSharpnesses = []
+  mesh/subdivisionTags/creaseIndices = []
+  mesh/subdivisionTags/creaseLengths = []
+  mesh/subdivisionTags/creaseSharpnesses = []
+  mesh/subdivisionTags/faceVaryingLinearInterpolation = cornersPlus1
+  mesh/subdivisionTags/interpolateBoundary = edgeAndCorner
+  mesh/subdivisionTags/triangleSubdivisionRule = catmullClark
+  mesh/topology/faceVertexCounts = []
+  mesh/topology/faceVertexIndices = []
+  mesh/topology/holeIndices = []
+  mesh/topology/orientation = rightHanded
+  primOrigin/scenePath = /pi/parity_new
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+end

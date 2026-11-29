@@ -1,0 +1,31 @@
+#usda 1.0
+def Xform "World" (
+    prepend apiSchemas = ["CoordSysAPI:worldSpace", "CoordSysAPI:unbound"]
+)
+{
+    rel coordSys:worldSpace:binding = </World/Space>
+
+    def Xform "Space"
+    {
+        double3 xformOp:translate = (1, 2, 3)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Xform "Other"
+    {
+    }
+    def Mesh "model" (
+        prepend apiSchemas = ["CoordSysAPI:worldSpace", "CoordSysAPI:modelSpace"]
+    )
+    {
+        rel coordSys:worldSpace:binding = </World/Other>
+        rel coordSys:modelSpace:binding = </World/model>
+
+        def Mesh "leaf"
+        {
+        }
+    }
+    def Mesh "legacy"
+    {
+        rel coordSys:legacySpace = </World/Space>
+    }
+}

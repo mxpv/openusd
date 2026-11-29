@@ -1,0 +1,20 @@
+#usda 1.0
+def Material "m"
+{
+    token outputs:surface.connect = </m/surface.outputs:surface>
+    def Shader "surface"
+    {
+        uniform token info:id = "UsdPreviewSurface"
+        color3f inputs:diffuseColor.connect = </lib/tex.outputs:rgb>
+        float inputs:roughness = 0.4
+        token outputs:surface
+    }
+}
+def Scope "lib"
+{
+    def Shader "tex"
+    {
+        uniform token info:id = "UsdUVTexture"
+        float3 outputs:rgb
+    }
+}

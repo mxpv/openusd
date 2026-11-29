@@ -1,0 +1,14 @@
+set /Teapot.xformOp:translate double3 (1, 2, 3)
+set /Teapot.xformOp:translate double3 (1, 2, 3)
+set /Teapot/teapot_MeshShape.visibility token "invisible"
+set /Teapot/teapot_MeshShape.visibility token "invisible"
+set /Teapot/teapot_MeshShape.purpose token "proxy"
+set /Teapot/teapot_MeshShape.purpose token "proxy"
+set /Teapot/teapot_MeshShape.primvars:displayColor color3f[] [(1, 0, 0)]
+set /Teapot/teapot_MeshShape.primvars:displayColor color3f[] [(1, 0, 0)]
+set /MaterialX/Materials/USD_Plastic/ND_UsdPreviewSurface_surfaceshader.inputs:clearcoat float 0.5
+set /MaterialX/Materials/USD_Plastic/ND_UsdPreviewSurface_surfaceshader.inputs:clearcoat float 0.5
+targets /Teapot/teapot_MeshShape.material:binding /MaterialX/Materials/USD_Plastic
+define /MaterialX/parity_new Mesh
+remove /Teapot/teapot_MeshShape
+time 2

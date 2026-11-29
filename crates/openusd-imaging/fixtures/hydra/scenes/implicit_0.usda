@@ -1,0 +1,45 @@
+#usda 1.0
+def Sphere "sphere"
+{
+    double radius = 2
+}
+def Cube "cube"
+{
+    double size = 3
+}
+def Cone "cone"
+{
+    double height = 4
+    double radius = 1
+    uniform token axis = "X"
+}
+def Cylinder "cylinder"
+{
+    double height = 5
+    double radius = 0.5
+}
+def Cylinder_1 "tapered"
+{
+    double radiusBottom = 2
+    double radiusTop = 1
+    double height = 4
+    uniform token axis = "X"
+}
+def Capsule "capsule"
+{
+    double height = 2
+    double radius = 0.25
+}
+def Capsule_1 "capsule1"
+{
+    double radiusBottom = 0.5
+    double radiusTop = 0.25
+    double height = 2
+}
+def Plane "plane"
+{
+    double width = 10
+    double length = 20
+    uniform token axis = "Y"
+    uniform bool doubleSided = true
+}

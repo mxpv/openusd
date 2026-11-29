@@ -1,0 +1,24 @@
+#usda 1.0
+def Camera "persp"
+{
+    float focalLength = 50
+    float horizontalAperture = 36
+    float verticalAperture = 24
+    float horizontalApertureOffset = 2
+    float2 clippingRange = (0.1, 1000)
+    float4[] clippingPlanes = [(0, 0, 1, 5)]
+    float fStop = 2.8
+    float focusDistance = 300
+    double shutter:open = -0.25
+    double shutter:close = 0.25
+    float exposure = 1
+    float exposure:time = 0.5
+    float exposure:iso = 200
+    float exposure:fStop = 2
+    float exposure:responsivity = 1
+}
+def Camera "ortho"
+{
+    token projection = "orthographic"
+    float horizontalAperture = 100
+}

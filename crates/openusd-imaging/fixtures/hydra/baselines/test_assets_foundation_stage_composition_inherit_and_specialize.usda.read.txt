@@ -1,0 +1,70 @@
+section static
+prim / 
+  #7:494981f1cfd1a22e
+prim /World 
+  #8:0e4c301b4b54db5b
+prim /World/cubeScene 
+  #8:ee37e275c5d580f9
+prim /World/cubeScene/inherits cube
+  #17:b6f7e7840d3367ac
+prim /World/cubeScene/source cube
+  #12:5b98c61ebc33d076
+prim /World/cubeScene/specializes cube
+  #17:77c01bf856712072
+prim /World/cubeSceneReferenced 
+  #13:41cd456365afb53d
+prim /World/cubeSceneReferenced/inherits cube
+  #17:63ddb8185aab51d6
+prim /World/cubeSceneReferenced/source cube
+  #12:d2066500c12f5fba
+prim /World/cubeSceneReferenced/specializes cube
+  #17:78187dae26aa12e4
+edit 0 set /World/cubeScene/specializes.xformOp:translate double3 (1, 2, 3)
+dirtied /World/cubeScene/specializes xform
+dirtied /World/cubeSceneReferenced/specializes xform
+edit 1 set /World/cubeScene/source.visibility token "invisible"
+dirtied /World/cubeScene/inherits visibility
+dirtied /World/cubeScene/source visibility
+dirtied /World/cubeScene/specializes visibility
+dirtied /World/cubeSceneReferenced/inherits visibility
+dirtied /World/cubeSceneReferenced/source visibility
+dirtied /World/cubeSceneReferenced/specializes visibility
+edit 2 set /World/cubeScene/source.visibility token "invisible"
+edit 3 set /World/cubeScene/source.purpose token "proxy"
+dirtied /World/cubeScene/inherits purpose
+dirtied /World/cubeScene/source purpose
+dirtied /World/cubeScene/specializes purpose
+dirtied /World/cubeSceneReferenced/inherits purpose
+dirtied /World/cubeSceneReferenced/source purpose
+dirtied /World/cubeSceneReferenced/specializes purpose
+edit 4 set /World/cubeScene/source.purpose token "proxy"
+edit 5 set /World/cubeScene/source.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /World/cubeScene/inherits primvars/displayColor
+dirtied /World/cubeScene/source primvars/displayColor
+dirtied /World/cubeScene/specializes primvars/displayColor
+dirtied /World/cubeSceneReferenced/inherits primvars/displayColor
+dirtied /World/cubeSceneReferenced/source primvars/displayColor
+dirtied /World/cubeSceneReferenced/specializes primvars/displayColor
+edit 6 define /World/parity_new Mesh
+added /World/parity_new mesh
+edit 7 remove /World/cubeSceneReferenced/source
+added /World/cubeSceneReferenced/inherits cube
+added /World/cubeSceneReferenced/source cube
+added /World/cubeSceneReferenced/specializes cube
+edit 8 time 2
+section final
+prim /World/cubeScene/inherits cube
+  #19:4583cf16137498ed
+prim /World/cubeScene/source cube
+  #14:926f4ba2239f381c
+prim /World/cubeScene/specializes cube
+  #19:0017ca20ba1f8f4f
+prim /World/cubeSceneReferenced/inherits cube
+  #19:c6cf677903ee36c9
+prim /World/cubeSceneReferenced/source cube
+  #14:19e178f29ebc0de8
+prim /World/cubeSceneReferenced/specializes cube
+  #19:762d039091c759b5
+prim /World/parity_new mesh
+  #22:01428cc4317d382f
+end

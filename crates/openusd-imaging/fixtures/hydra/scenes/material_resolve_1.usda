@@ -1,0 +1,27 @@
+#usda 1.0
+def Xform "world" (
+    prepend apiSchemas = ["MaterialBindingAPI", "CollectionAPI:meshes"]
+)
+{
+    pathExpression collection:meshes:membershipExpression = "/world//{hdType:mesh}"
+    rel material:binding = </Looks/red>
+    rel material:binding:collection:chrome = [</world.collection:meshes>, </Looks/chrome>]
+    def Mesh "geo"
+    {
+    }
+    def Camera "camera"
+    {
+    }
+    def Xform "group"
+    {
+    }
+}
+def Scope "Looks"
+{
+    def Material "red"
+    {
+    }
+    def Material "chrome"
+    {
+    }
+}

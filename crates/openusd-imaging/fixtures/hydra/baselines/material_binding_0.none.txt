@@ -1,0 +1,29 @@
+section static
+prim / 
+prim /Looks 
+prim /Looks/blue material
+prim /Looks/chrome material
+prim /Looks/red material
+prim /world 
+prim /world/geo mesh
+edit 0 set /world.xformOp:translate double3 (1, 2, 3)
+dirtied /world xform
+edit 1 set /world.xformOp:translate double3 (1, 2, 3)
+edit 2 set /world/geo.visibility token "invisible"
+dirtied /world/geo visibility
+edit 3 set /world/geo.visibility token "invisible"
+edit 4 set /world/geo.purpose token "proxy"
+dirtied /world/geo purpose
+edit 5 set /world/geo.purpose token "proxy"
+edit 6 set /world/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /world/geo primvars
+dirtied /world/geo primvars/displayColor
+edit 7 set /world/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 targets /world/geo.material:binding /Looks/blue
+dirtied /world/geo materialBindings
+edit 9 define /world/parity_new Mesh
+added /world/parity_new mesh
+edit 10 remove /world/geo
+removed /world/geo
+edit 11 time 2
+end

@@ -1,0 +1,45 @@
+#usda 1.0
+def Xform "staghorn"
+{
+    def Mesh "geo"
+    {
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+    }
+}
+def Xform "world"
+{
+    def PointInstancer "coral"
+    {
+        rel prototypes = [</world/coral/Prototypes/staghorn/geo>]
+        int[] protoIndices = [0, 0, 0]
+        point3f[] positions = [(0, 0, 0), (2, 0, 0), (4, 0, 0)]
+        def Scope "Prototypes"
+        {
+            def "staghorn" (
+                instanceable = true
+                prepend references = </staghorn>
+            )
+            {
+            }
+        }
+    }
+    def PointInstancer "rocks"
+    {
+        rel prototypes = [</world/rocks/Prototypes/rock>, </world/rocks/Prototypes/hidden>]
+        int[] protoIndices = [0, 1]
+        point3f[] positions = [(0, 0, 0), (2, 0, 0)]
+        def Scope "Prototypes"
+        {
+            token visibility = "invisible"
+            def Mesh "rock"
+            {
+            }
+            def Mesh "hidden"
+            {
+                token visibility = "invisible"
+            }
+        }
+    }
+}

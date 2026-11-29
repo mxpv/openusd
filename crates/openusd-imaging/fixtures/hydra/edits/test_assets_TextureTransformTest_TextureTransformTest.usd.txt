@@ -1,0 +1,13 @@
+set /TextureTransformTest.xformOp:translate double3 (1, 2, 3)
+set /TextureTransformTest.xformOp:translate double3 (1, 2, 3)
+set /TextureTransformTest/Offset_U.visibility token "invisible"
+set /TextureTransformTest/Offset_U.visibility token "invisible"
+set /TextureTransformTest/Offset_U.purpose token "proxy"
+set /TextureTransformTest/Offset_U.purpose token "proxy"
+set /TextureTransformTest/Offset_U.primvars:displayColor color3f[] [(1, 0, 0)]
+set /TextureTransformTest/Offset_U.primvars:displayColor color3f[] [(1, 0, 0)]
+set /TextureTransformTest/Materials/Offset_U_53148/PreviewSurface.inputs:clearcoat float 0.5
+targets /TextureTransformTest/Offset_U.material:binding /TextureTransformTest/Materials/Offset_V_53152
+define /TextureTransformTest/parity_new Mesh
+remove /TextureTransformTest/All___Correct
+time 2

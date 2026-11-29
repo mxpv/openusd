@@ -1,0 +1,12 @@
+set /world.xformOp:translate double3 (1, 2, 3)
+set /world.xformOp:translate double3 (1, 2, 3)
+set /world/outer/protos/tree/leaves/protos/leaf.visibility token "invisible"
+set /world/outer/protos/tree/leaves/protos/leaf.visibility token "invisible"
+set /world/outer/protos/tree/leaves/protos/leaf.purpose token "proxy"
+set /world/outer/protos/tree/leaves/protos/leaf.purpose token "proxy"
+set /world/outer/protos/tree/leaves/protos/leaf.primvars:displayColor color3f[] [(1, 0, 0)]
+set /world/outer/protos/tree/leaves/protos/leaf.primvars:displayColor color3f[] [(1, 0, 0)]
+set /world/outer.positions point3f[] [(1.0, 0.0, 0.0), (10.0, 0.0, 0.0)]
+define /world/parity_new Mesh
+remove /world/outer/protos/tree/leaves/protos/leaf
+time 2

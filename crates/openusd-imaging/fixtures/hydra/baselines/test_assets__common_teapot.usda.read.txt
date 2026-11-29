@@ -1,0 +1,31 @@
+section static
+prim / 
+  #7:494981f1cfd1a22e
+prim /teapot_Mesh 
+  #9:29ab6c845bd8470b
+prim /teapot_Mesh/teapot_MeshShape mesh
+  #33:515eef8860f2140d
+edit 0 set /teapot_Mesh.xformOp:translate double3 (1, 2, 3)
+dirtied /teapot_Mesh xform
+dirtied /teapot_Mesh/teapot_MeshShape xform
+edit 1 set /teapot_Mesh.xformOp:translate double3 (1, 2, 3)
+edit 2 set /teapot_Mesh/teapot_MeshShape.visibility token "invisible"
+dirtied /teapot_Mesh/teapot_MeshShape visibility
+edit 3 set /teapot_Mesh/teapot_MeshShape.visibility token "invisible"
+edit 4 set /teapot_Mesh/teapot_MeshShape.purpose token "proxy"
+dirtied /teapot_Mesh/teapot_MeshShape purpose
+edit 5 set /teapot_Mesh/teapot_MeshShape.purpose token "proxy"
+edit 6 set /teapot_Mesh/teapot_MeshShape.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /teapot_Mesh/teapot_MeshShape primvars
+dirtied /teapot_Mesh/teapot_MeshShape primvars/displayColor
+edit 7 set /teapot_Mesh/teapot_MeshShape.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 define /teapot_Mesh/parity_new Mesh
+added /teapot_Mesh/parity_new mesh
+edit 9 remove /teapot_Mesh/teapot_MeshShape
+removed /teapot_Mesh/teapot_MeshShape
+edit 10 time 2
+section final
+prim /teapot_Mesh/parity_new mesh
+  #22:9a6924a536a1f002
+gone /teapot_Mesh/teapot_MeshShape
+end

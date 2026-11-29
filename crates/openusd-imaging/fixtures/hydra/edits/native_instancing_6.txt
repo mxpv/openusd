@@ -1,0 +1,12 @@
+set /tree.xformOp:translate double3 (1, 2, 3)
+set /tree.xformOp:translate double3 (1, 2, 3)
+set /tree/geo.visibility token "invisible"
+set /tree/geo.visibility token "invisible"
+set /tree/geo.purpose token "proxy"
+set /tree/geo.purpose token "proxy"
+set /tree/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+set /tree/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+define /tree/parity_new Mesh
+instanceable /world/t0 false
+remove /tree/geo
+time 2

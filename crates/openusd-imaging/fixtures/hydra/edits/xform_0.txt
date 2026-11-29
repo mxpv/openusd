@@ -1,0 +1,3 @@
+set /trs.xformOp:translate double3 (1, 2, 3)
+define /trs/parity_new Mesh
+time 2

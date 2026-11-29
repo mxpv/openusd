@@ -1,0 +1,14 @@
+section static
+prim / 
+prim /Render 
+prim /Render/color renderVar
+prim /Render/product renderProduct
+prim /Render/settings renderSettings
+prim /graph 
+prim /mat material
+prim /pass renderPass
+prim /stray 
+edit 0 define /Render/parity_new Mesh
+added /Render/parity_new mesh
+edit 1 time 2
+end

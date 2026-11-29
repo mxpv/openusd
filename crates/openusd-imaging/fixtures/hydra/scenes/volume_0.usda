@@ -1,0 +1,27 @@
+#usda 1.0
+def Xform "world"
+{
+    def Volume "smoke"
+    {
+        rel field:density = </world/smoke/density>
+        rel field:temperature = </world/smoke/temperature>
+
+        def OpenVDBAsset "density"
+        {
+            asset filePath = @smoke.vdb@
+            token fieldName = "density"
+            int fieldIndex = 0
+            token fieldDataType = "float"
+        }
+        def Field3DAsset "temperature"
+        {
+            asset filePath = @smoke.f3d@
+            token fieldName = "temperature"
+        }
+    }
+    def Xform "procedural"
+    {
+        token myRenderer:volume:type = "noise"
+        float myRenderer:volume:noiseScale = 2
+    }
+}

@@ -1,0 +1,11 @@
+set /Cylinder.xformOp:translate double3 (1, 2, 3)
+set /Cylinder.xformOp:translate double3 (1, 2, 3)
+set /Cylinder.visibility token "invisible"
+set /Cylinder.visibility token "invisible"
+set /Cylinder.purpose token "proxy"
+set /Cylinder.purpose token "proxy"
+set /Cylinder.primvars:displayColor color3f[] [(1, 0, 0)]
+set /Cylinder.primvars:displayColor color3f[] [(1, 0, 0)]
+define /Cylinder/parity_new Mesh
+remove /Cylinder
+time 2

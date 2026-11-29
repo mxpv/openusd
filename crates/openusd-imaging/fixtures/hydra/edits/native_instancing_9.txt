@@ -1,0 +1,11 @@
+set /window.xformOp:translate double3 (1, 2, 3)
+set /window.xformOp:translate double3 (1, 2, 3)
+set /window/pane.visibility token "invisible"
+set /window/pane.visibility token "invisible"
+set /window/pane.purpose token "proxy"
+set /window/pane.purpose token "proxy"
+set /window/pane.primvars:displayColor color3f[] [(1, 0, 0)]
+set /window/pane.primvars:displayColor color3f[] [(1, 0, 0)]
+define /window/parity_new Mesh
+remove /window/pane
+time 2
