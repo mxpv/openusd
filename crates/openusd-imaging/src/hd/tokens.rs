@@ -6,6 +6,7 @@
 /// var schemas' own).
 pub mod prim_type {
     pub const MESH: &str = "mesh";
+    pub const TET_MESH: &str = "tetMesh";
     pub const BASIS_CURVES: &str = "basisCurves";
     pub const NURBS_CURVES: &str = "nurbsCurves";
     pub const NURBS_PATCH: &str = "nurbsPatch";
@@ -17,6 +18,7 @@ pub mod prim_type {
     pub const CAPSULE: &str = "capsule";
     pub const PLANE: &str = "plane";
     pub const GEOM_SUBSET: &str = "geomSubset";
+    pub const MODEL: &str = "model";
     pub const CAMERA: &str = "camera";
     pub const MATERIAL: &str = "material";
     pub const LIGHT: &str = "light";
@@ -26,6 +28,9 @@ pub mod prim_type {
     pub const CYLINDER_LIGHT: &str = "cylinderLight";
     pub const DISTANT_LIGHT: &str = "distantLight";
     pub const DOME_LIGHT: &str = "domeLight";
+    pub const MESH_LIGHT: &str = "meshLight";
+    pub const PLUGIN_LIGHT: &str = "pluginLight";
+    pub const SIMPLE_LIGHT: &str = "simpleLight";
     pub const LIGHT_FILTER: &str = "lightFilter";
     pub const INSTANCER: &str = "instancer";
     pub const VOLUME: &str = "volume";

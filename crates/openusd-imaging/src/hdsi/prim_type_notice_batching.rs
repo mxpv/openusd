@@ -22,12 +22,11 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::{Rc, Weak};
 
-use openusd::sdf;
-use openusd::tf::Token;
+use openusd::{sdf, tf};
 
 use crate::hd::locator::LocatorSet;
 use crate::hd::scene_index::{
-    Added, Dirtied, Observer, Observers, Prim, Removed, Renamed, SceneIndex, SceneIndexHandle,
+    Added, Dirtied, Observer, Observers, Prim, Removed, Renamed, SceneIndex, SceneIndexHandle, paths_under, prim_view,
     renamed_as_removed_and_added,
 };
 
@@ -36,21 +35,20 @@ use crate::hd::scene_index::{
 pub trait PrimTypePriority {
     /// The priority of `prim_type`: lower is sent first. It must be less
     /// than [`num_priorities`](Self::num_priorities).
-    fn priority(&self, prim_type: &Token) -> usize;
+    fn priority(&self, prim_type: &tf::Token) -> usize;
     /// One more than the highest priority ever given.
     fn num_priorities(&self) -> usize;
 }
 
 /// A held added or dirtied entry (`_PrimAddedOrDirtiedEntry`).
 enum Held {
-    Added(Token),
+    Added(tf::Token),
     Dirtied(LocatorSet),
 }
 
 /// A scene index batching its input's notices until flushed.
 pub struct PrimTypeNoticeBatchingSceneIndex {
     input: SceneIndexHandle,
-    me: Weak<PrimTypeNoticeBatchingSceneIndex>,
     priority: Option<Rc<dyn PrimTypePriority>>,
     num_priorities: usize,
     populated: Cell<bool>,
@@ -66,31 +64,26 @@ impl PrimTypeNoticeBatchingSceneIndex {
     /// holds now is held as added until the first flush.
     pub fn new(input: SceneIndexHandle, priority: Option<Rc<dyn PrimTypePriority>>) -> Rc<Self> {
         let num_priorities = priority.as_ref().map_or(1, |p| p.num_priorities().max(1));
-        let index = Rc::new_cyclic(|me| Self {
+        let held = prim_view(input.as_ref(), &sdf::Path::abs_root())
+            .map(|path| {
+                let ty = input.prim(&path).ty;
+                (path, Held::Added(ty))
+            })
+            .collect();
+        let index = Rc::new(Self {
             input: input.clone(),
-            me: me.clone(),
             priority,
             num_priorities,
             populated: Cell::new(false),
-            added_or_dirtied: RefCell::new(BTreeMap::new()),
+            added_or_dirtied: RefCell::new(held),
             removed: RefCell::new(BTreeSet::new()),
             observers: Observers::default(),
         });
-        let observer: Weak<dyn Observer> = index.me.clone();
-        input.add_observer(observer);
-        {
-            let mut held = index.added_or_dirtied.borrow_mut();
-            let mut stack = vec![sdf::Path::abs_root()];
-            while let Some(path) = stack.pop() {
-                let ty = input.prim(&path).ty;
-                stack.extend(input.children(&path).into_iter().rev());
-                held.insert(path, Held::Added(ty));
-            }
-        }
+        input.add_observer(Rc::downgrade(&(index.clone() as Rc<dyn Observer>)));
         index
     }
 
-    fn priority_of(&self, prim_type: &Token) -> usize {
+    fn priority_of(&self, prim_type: &tf::Token) -> usize {
         match &self.priority {
             None => 0,
             // Hydra reports a coding error and uses the last priority.
@@ -103,8 +96,8 @@ impl PrimTypeNoticeBatchingSceneIndex {
     /// from the first flush on.
     pub fn flush(&self) {
         self.populated.set(true);
-        let removed = std::mem::take(&mut *self.removed.borrow_mut());
-        let held = std::mem::take(&mut *self.added_or_dirtied.borrow_mut());
+        let removed = self.removed.take();
+        let held = self.added_or_dirtied.take();
         if self.observers.is_empty() {
             return;
         }
@@ -158,16 +151,6 @@ impl SceneIndex for PrimTypeNoticeBatchingSceneIndex {
     }
 }
 
-/// The paths at or under `root` among `from_root`, the paths from `root` on
-/// in path order: their text begins with `root`'s, so they come first.
-fn under<'a>(from_root: impl Iterator<Item = &'a sdf::Path>, root: &sdf::Path) -> Vec<sdf::Path> {
-    from_root
-        .take_while(|p| p.as_str().starts_with(root.as_str()))
-        .filter(|p| p.has_prefix(root))
-        .cloned()
-        .collect()
-}
-
 impl Observer for PrimTypeNoticeBatchingSceneIndex {
     fn added(&self, _: &dyn SceneIndex, entries: &[Added]) {
         let mut held = self.added_or_dirtied.borrow_mut();
@@ -180,13 +163,13 @@ impl Observer for PrimTypeNoticeBatchingSceneIndex {
         let mut held = self.added_or_dirtied.borrow_mut();
         let mut removed = self.removed.borrow_mut();
         for entry in entries {
-            for path in under(held.range(entry.path.clone()..).map(|(k, _)| k), &entry.path) {
+            for path in paths_under(held.range(entry.path.clone()..).map(|(k, _)| k), &entry.path) {
                 held.remove(&path);
             }
             if entry.path.ancestors().any(|a| removed.contains(&a)) {
                 continue;
             }
-            for path in under(removed.range(entry.path.clone()..), &entry.path) {
+            for path in paths_under(removed.range(entry.path.clone()..), &entry.path) {
                 removed.remove(&path);
             }
             removed.insert(entry.path.clone());
@@ -214,8 +197,8 @@ impl Observer for PrimTypeNoticeBatchingSceneIndex {
 
 #[cfg(test)]
 mod tests {
-    fn p(s: &str) -> openusd::sdf::Path {
-        openusd::sdf::path(s).unwrap()
+    fn p(s: &str) -> sdf::Path {
+        sdf::path(s).unwrap()
     }
 
     use std::rc::Rc;
@@ -225,7 +208,7 @@ mod tests {
     use crate::hd::locator::{Locator, LocatorSet};
     use crate::hd::scene_index::tests::{Notice, RecordingObserver};
     use crate::hd::scene_index::{Added, Dirtied, Prim, Removed, RetainedSceneIndex, SceneIndex};
-    use openusd::tf::Token;
+    use openusd::{sdf, tf};
 
     fn prim(ty: &str) -> Prim {
         Prim::new(ty, RetainedContainer::default().into_handle())
@@ -234,7 +217,7 @@ mod tests {
     fn added(path: &str, ty: &str) -> Notice {
         Notice::Added(Added {
             path: p(path),
-            ty: Token::from(ty),
+            ty: tf::Token::from(ty),
         })
     }
 
@@ -249,7 +232,7 @@ mod tests {
     struct MaterialsFirst;
 
     impl PrimTypePriority for MaterialsFirst {
-        fn priority(&self, prim_type: &Token) -> usize {
+        fn priority(&self, prim_type: &tf::Token) -> usize {
             usize::from(prim_type != "material")
         }
 

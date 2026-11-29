@@ -13,7 +13,8 @@
 //!   its index;
 //! - a field never set reads what the input's `sceneGlobals` gives there
 //!   (the stage's `timeCodesPerSecond`, its `activeRenderSettingsPrim` when
-//!   authored), or nothing (`currentFrame`);
+//!   authored), or nothing (`currentFrame`), as OpenUSD 26.08's Hydra gives
+//!   no data source for it;
 //! - the input root's other data, and its `startTimeCode` and
 //!   `endTimeCode` (which this filter never sets, as Hydra's), are kept.
 //!
@@ -58,10 +59,7 @@
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
-use openusd::sdf;
-
-use openusd::tf::Token;
-use openusd::vt::Value;
+use openusd::{sdf, tf, vt};
 
 use crate::hd::data_source::retained::{RetainedContainer, value};
 use crate::hd::data_source::{Container, ContainerHandle, DataSource, Overlay};
@@ -73,7 +71,7 @@ use crate::hd::scene_index::{
 use crate::hd::tokens::scene_globals as t;
 
 /// The fields a host has set; `None` until set.
-#[derive(Debug, Default, Clone, PartialEq)]
+#[derive(Default)]
 struct Fields {
     active_render_pass_prim: Option<sdf::Path>,
     active_render_settings_prim: Option<sdf::Path>,
@@ -93,60 +91,28 @@ const NAMES: [&str; 6] = [
     t::SCENE_STATE_ID,
 ];
 
-/// A path's value; the empty path, unlike an absent field, still hides the
-/// input's.
-fn path_value(path: &sdf::Path) -> DataSource {
-    value(Value::Path(path.clone()))
-}
-
-/// The root's `sceneGlobals`, read live from the index's fields
-/// (`_SceneGlobalsDataSource`).
-struct Globals(Rc<RefCell<Fields>>);
-
-impl Container for Globals {
-    fn names(&self) -> Vec<Token> {
-        NAMES.into_iter().map(Token::from).collect()
-    }
-
-    fn get(&self, name: &Token) -> Option<DataSource> {
-        let fields = self.0.borrow();
-        match name.as_str() {
-            t::ACTIVE_RENDER_PASS_PRIM => fields.active_render_pass_prim.as_ref().map(path_value),
-            t::ACTIVE_RENDER_SETTINGS_PRIM => fields.active_render_settings_prim.as_ref().map(path_value),
-            t::PRIMARY_CAMERA_PRIM => fields.primary_camera_prim.as_ref().map(path_value),
-            t::CURRENT_FRAME => fields.current_frame.map(value),
-            t::TIME_CODES_PER_SECOND => fields.time_codes_per_second.map(value),
-            t::SCENE_STATE_ID => fields.scene_state_id.map(value),
-            _ => None,
-        }
-    }
-}
-
-/// Whether two frames are equal as time codes: both NaN (the default time),
-/// or equal numbers (`_IsEqualTimeCode`).
-fn equal_time_codes(a: f64, b: f64) -> bool {
-    (a.is_nan() && b.is_nan()) || a == b
-}
-
 /// A scene index giving the absolute root the scene globals a host sets.
 pub struct SceneGlobalsSceneIndex {
     input: SceneIndexHandle,
     fields: Rc<RefCell<Fields>>,
-    me: Weak<SceneGlobalsSceneIndex>,
+    /// The root's `sceneGlobals` container, reading `fields` live.
+    root: ContainerHandle,
     observers: Observers,
 }
 
 impl SceneGlobalsSceneIndex {
     /// A scene globals index over `input`, every field unset.
     pub fn new(input: SceneIndexHandle) -> Rc<Self> {
-        let index = Rc::new_cyclic(|me| Self {
+        let fields: Rc<RefCell<Fields>> = Rc::default();
+        let globals: ContainerHandle = Rc::new(Globals(fields.clone()));
+        let root = RetainedContainer::new([(t::SCENE_GLOBALS, DataSource::Container(globals))]).into_handle();
+        let index = Rc::new(Self {
             input: input.clone(),
-            fields: Rc::default(),
-            me: me.clone(),
+            fields,
+            root,
             observers: Observers::default(),
         });
-        let observer: Weak<dyn Observer> = index.me.clone();
-        input.add_observer(observer);
+        input.add_observer(Rc::downgrade(&(index.clone() as Rc<dyn Observer>)));
         index
     }
 
@@ -161,13 +127,19 @@ impl SceneGlobalsSceneIndex {
         );
     }
 
-    /// Stores `new` in the field `select` names, unless it equals the value
+    /// Stores `new` in the field `select` names, unless `equal` to the value
     /// held, and notifies the change.
-    fn set<T: PartialEq>(&self, field: &str, select: impl Fn(&mut Fields) -> &mut Option<T>, new: T) {
+    fn set<T>(
+        &self,
+        field: &str,
+        select: impl Fn(&mut Fields) -> &mut Option<T>,
+        new: T,
+        equal: impl Fn(&T, &T) -> bool,
+    ) {
         {
             let mut fields = self.fields.borrow_mut();
             let slot = select(&mut fields);
-            if slot.as_ref() == Some(&new) {
+            if slot.as_ref().is_some_and(|held| equal(held, &new)) {
                 return;
             }
             *slot = Some(new);
@@ -178,36 +150,40 @@ impl SceneGlobalsSceneIndex {
     /// Sets `sceneGlobals/activeRenderPassPrim`
     /// (`SetActiveRenderPassPrimPath`). Nothing else is dirtied: a filter
     /// downstream resolves what the pass names.
-    pub fn set_active_render_pass_prim_path(&self, path: sdf::Path) {
-        self.set(t::ACTIVE_RENDER_PASS_PRIM, |f| &mut f.active_render_pass_prim, path);
+    pub fn set_active_render_pass(&self, path: sdf::Path) {
+        self.set(
+            t::ACTIVE_RENDER_PASS_PRIM,
+            |f| &mut f.active_render_pass_prim,
+            path,
+            PartialEq::eq,
+        );
     }
 
     /// Sets `sceneGlobals/activeRenderSettingsPrim`
     /// (`SetActiveRenderSettingsPrimPath`).
-    pub fn set_active_render_settings_prim_path(&self, path: sdf::Path) {
+    pub fn set_active_render_settings(&self, path: sdf::Path) {
         self.set(
             t::ACTIVE_RENDER_SETTINGS_PRIM,
             |f| &mut f.active_render_settings_prim,
             path,
+            PartialEq::eq,
         );
     }
 
     /// Sets `sceneGlobals/primaryCameraPrim` (`SetPrimaryCameraPrimPath`).
-    pub fn set_primary_camera_prim_path(&self, path: sdf::Path) {
-        self.set(t::PRIMARY_CAMERA_PRIM, |f| &mut f.primary_camera_prim, path);
+    pub fn set_primary_camera(&self, path: sdf::Path) {
+        self.set(
+            t::PRIMARY_CAMERA_PRIM,
+            |f| &mut f.primary_camera_prim,
+            path,
+            PartialEq::eq,
+        );
     }
 
     /// Sets `sceneGlobals/currentFrame` (`SetCurrentFrame`), compared as a
     /// time code: NaN (the default time) equals NaN.
     pub fn set_current_frame(&self, frame: f64) {
-        {
-            let mut fields = self.fields.borrow_mut();
-            if fields.current_frame.is_some_and(|held| equal_time_codes(held, frame)) {
-                return;
-            }
-            fields.current_frame = Some(frame);
-        }
-        self.dirty(t::CURRENT_FRAME);
+        self.set(t::CURRENT_FRAME, |f| &mut f.current_frame, frame, equal_time_codes);
     }
 
     /// Sets `sceneGlobals/timeCodesPerSecond` (`SetTimeCodesPerSecond`).
@@ -216,6 +192,7 @@ impl SceneGlobalsSceneIndex {
             t::TIME_CODES_PER_SECOND,
             |f| &mut f.time_codes_per_second,
             time_codes_per_second,
+            PartialEq::eq,
         );
     }
 
@@ -223,7 +200,7 @@ impl SceneGlobalsSceneIndex {
     /// host injects to learn when the scene state it names has been
     /// processed.
     pub fn set_scene_state_id(&self, id: i32) {
-        self.set(t::SCENE_STATE_ID, |f| &mut f.scene_state_id, id);
+        self.set(t::SCENE_STATE_ID, |f| &mut f.scene_state_id, id, PartialEq::eq);
     }
 }
 
@@ -231,8 +208,7 @@ impl SceneIndex for SceneGlobalsSceneIndex {
     fn prim(&self, path: &sdf::Path) -> Prim {
         let mut prim = self.input.prim(path);
         if path.is_abs_root() {
-            let globals: ContainerHandle = Rc::new(Globals(self.fields.clone()));
-            let ours = RetainedContainer::new([(t::SCENE_GLOBALS, DataSource::Container(globals))]).into_handle();
+            let ours = self.root.clone();
             prim.data = Some(match prim.data {
                 Some(input) => Rc::new(Overlay::new([ours, input])),
                 None => ours,
@@ -272,6 +248,41 @@ impl Observer for SceneGlobalsSceneIndex {
     }
 }
 
+/// The root's `sceneGlobals`, read live from the index's fields
+/// (`_SceneGlobalsDataSource`).
+struct Globals(Rc<RefCell<Fields>>);
+
+impl Container for Globals {
+    fn names(&self) -> Vec<tf::Token> {
+        NAMES.into_iter().map(tf::Token::new).collect()
+    }
+
+    fn get(&self, name: &tf::Token) -> Option<DataSource> {
+        let fields = self.0.borrow();
+        match name.as_str() {
+            t::ACTIVE_RENDER_PASS_PRIM => fields.active_render_pass_prim.as_ref().map(path_value),
+            t::ACTIVE_RENDER_SETTINGS_PRIM => fields.active_render_settings_prim.as_ref().map(path_value),
+            t::PRIMARY_CAMERA_PRIM => fields.primary_camera_prim.as_ref().map(path_value),
+            t::CURRENT_FRAME => fields.current_frame.map(value),
+            t::TIME_CODES_PER_SECOND => fields.time_codes_per_second.map(value),
+            t::SCENE_STATE_ID => fields.scene_state_id.map(value),
+            _ => None,
+        }
+    }
+}
+
+/// A path's value; the empty path, unlike an absent field, still hides the
+/// input's.
+fn path_value(path: &sdf::Path) -> DataSource {
+    value(vt::Value::Path(path.clone()))
+}
+
+/// Whether two frames are equal as time codes: both NaN (the default time),
+/// or equal numbers (`_IsEqualTimeCode`).
+fn equal_time_codes(a: &f64, b: &f64) -> bool {
+    (a.is_nan() && b.is_nan()) || a == b
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -296,10 +307,10 @@ mod tests {
                     (t::START_TIME_CODE, value(1001.0f64)),
                     (t::END_TIME_CODE, value(1050.0f64)),
                     (t::TIME_CODES_PER_SECOND, value(24.0f64)),
-                    (t::ACTIVE_RENDER_SETTINGS_PRIM, value(Value::Path(p("/Render/a")))),
+                    (t::ACTIVE_RENDER_SETTINGS_PRIM, value(vt::Value::Path(p("/Render/a")))),
                 ]),
             ),
-            ("__usdUpAxis", container([("upAxis", value(Token::from("Z")))])),
+            ("__usdUpAxis", container([("upAxis", value(tf::Token::from("Z")))])),
         ]);
         input.add_prims([
             (sdf::Path::abs_root(), Prim::new("", root.into_handle())),
@@ -312,7 +323,7 @@ mod tests {
         SceneGlobalsSceneIndex::new(authored())
     }
 
-    fn read(index: &dyn SceneIndex, locator: &str) -> Option<Value> {
+    fn read(index: &dyn SceneIndex, locator: &str) -> Option<vt::Value> {
         let root = index.prim(&sdf::Path::abs_root()).data?;
         locate(&root, &Locator::parse(locator)).and_then(|d| d.value())
     }
@@ -334,11 +345,11 @@ mod tests {
         // From the input, beneath.
         assert_eq!(
             read(globals.as_ref(), "sceneGlobals/timeCodesPerSecond"),
-            Some(Value::Double(24.0))
+            Some(vt::Value::Double(24.0))
         );
         assert_eq!(
             read(globals.as_ref(), "sceneGlobals/activeRenderSettingsPrim"),
-            Some(Value::Path(p("/Render/a")))
+            Some(vt::Value::Path(p("/Render/a")))
         );
         // Every field is named, set or not, with the input's own.
         let root = globals.prim(&sdf::Path::abs_root()).data.unwrap();
@@ -360,7 +371,7 @@ mod tests {
                 "startTimeCode",
                 "timeCodesPerSecond",
             ]
-            .map(Token::from)
+            .map(tf::Token::from)
         );
     }
 
@@ -370,19 +381,19 @@ mod tests {
         globals.set_current_frame(1001.0);
         assert_eq!(
             read(globals.as_ref(), "sceneGlobals/currentFrame"),
-            Some(Value::Double(1001.0))
+            Some(vt::Value::Double(1001.0))
         );
         assert_eq!(
             read(globals.as_ref(), "__usdUpAxis/upAxis"),
-            Some(Value::Token(Token::from("Z")))
+            Some(vt::Value::Token(tf::Token::from("Z")))
         );
         assert_eq!(
             read(globals.as_ref(), "sceneGlobals/startTimeCode"),
-            Some(Value::Double(1001.0))
+            Some(vt::Value::Double(1001.0))
         );
         assert_eq!(
             read(globals.as_ref(), "sceneGlobals/endTimeCode"),
-            Some(Value::Double(1050.0))
+            Some(vt::Value::Double(1050.0))
         );
         // Other prims and children pass through.
         assert_eq!(globals.children(&sdf::Path::abs_root()), [p("/world")]);
@@ -395,25 +406,25 @@ mod tests {
     #[test]
     fn set_field_hides_input() {
         let globals = over_authored();
-        globals.set_active_render_settings_prim_path(p("/Render/b"));
+        globals.set_active_render_settings(p("/Render/b"));
         globals.set_time_codes_per_second(48.0);
         assert_eq!(
             read(globals.as_ref(), "sceneGlobals/activeRenderSettingsPrim"),
-            Some(Value::Path(p("/Render/b")))
+            Some(vt::Value::Path(p("/Render/b")))
         );
         assert_eq!(
             read(globals.as_ref(), "sceneGlobals/timeCodesPerSecond"),
-            Some(Value::Double(48.0))
+            Some(vt::Value::Double(48.0))
         );
     }
 
     #[test]
     fn empty_path_hides_input() {
         let globals = over_authored();
-        globals.set_active_render_settings_prim_path(sdf::Path::default());
+        globals.set_active_render_settings(sdf::Path::default());
         assert_eq!(
             read(globals.as_ref(), "sceneGlobals/activeRenderSettingsPrim"),
-            Some(Value::Path(sdf::Path::default()))
+            Some(vt::Value::Path(sdf::Path::default()))
         );
     }
 
@@ -421,18 +432,21 @@ mod tests {
     fn reads_are_live() {
         let globals = over_authored();
         let root = globals.prim(&sdf::Path::abs_root()).data.unwrap();
-        globals.set_active_render_pass_prim_path(p("/Render/pass"));
-        globals.set_primary_camera_prim_path(p("/world/cam"));
+        globals.set_active_render_pass(p("/Render/pass"));
+        globals.set_primary_camera(p("/world/cam"));
         globals.set_current_frame(12.5);
         globals.set_scene_state_id(7);
         let at = |l: &str| locate(&root, &Locator::parse(l)).and_then(|d| d.value());
         assert_eq!(
             at("sceneGlobals/activeRenderPassPrim"),
-            Some(Value::Path(p("/Render/pass")))
+            Some(vt::Value::Path(p("/Render/pass")))
         );
-        assert_eq!(at("sceneGlobals/primaryCameraPrim"), Some(Value::Path(p("/world/cam"))));
-        assert_eq!(at("sceneGlobals/currentFrame"), Some(Value::Double(12.5)));
-        assert_eq!(at("sceneGlobals/sceneStateId"), Some(Value::Int(7)));
+        assert_eq!(
+            at("sceneGlobals/primaryCameraPrim"),
+            Some(vt::Value::Path(p("/world/cam")))
+        );
+        assert_eq!(at("sceneGlobals/currentFrame"), Some(vt::Value::Double(12.5)));
+        assert_eq!(at("sceneGlobals/sceneStateId"), Some(vt::Value::Int(7)));
     }
 
     #[test]
@@ -442,11 +456,11 @@ mod tests {
         let globals = SceneGlobalsSceneIndex::new(input);
         let root = globals.prim(&sdf::Path::abs_root());
         assert!(root.is_defined());
-        assert_eq!(root.data.unwrap().names(), [Token::from("sceneGlobals")]);
+        assert_eq!(root.data.unwrap().names(), [tf::Token::from("sceneGlobals")]);
         globals.set_current_frame(3.0);
         assert_eq!(
             read(globals.as_ref(), "sceneGlobals/currentFrame"),
-            Some(Value::Double(3.0))
+            Some(vt::Value::Double(3.0))
         );
     }
 
@@ -454,11 +468,11 @@ mod tests {
     fn setters_dirty_own_field() {
         let globals = over_authored();
         let recorder = RecordingObserver::on(globals.as_ref());
-        globals.set_active_render_pass_prim_path(p("/Render/pass"));
+        globals.set_active_render_pass(p("/Render/pass"));
         assert_eq!(recorder.take(), [dirtied_root("activeRenderPassPrim")]);
-        globals.set_active_render_settings_prim_path(p("/Render/b"));
+        globals.set_active_render_settings(p("/Render/b"));
         assert_eq!(recorder.take(), [dirtied_root("activeRenderSettingsPrim")]);
-        globals.set_primary_camera_prim_path(p("/cam"));
+        globals.set_primary_camera(p("/cam"));
         assert_eq!(recorder.take(), [dirtied_root("primaryCameraPrim")]);
         globals.set_current_frame(1.0);
         assert_eq!(recorder.take(), [dirtied_root("currentFrame")]);
@@ -474,7 +488,7 @@ mod tests {
         let recorder = RecordingObserver::on(globals.as_ref());
         // The input gives 24 and /Render/a; the first set still notifies.
         globals.set_time_codes_per_second(24.0);
-        globals.set_active_render_settings_prim_path(p("/Render/a"));
+        globals.set_active_render_settings(p("/Render/a"));
         assert_eq!(
             recorder.take(),
             [
@@ -483,9 +497,9 @@ mod tests {
             ]
         );
         globals.set_time_codes_per_second(24.0);
-        globals.set_active_render_settings_prim_path(p("/Render/a"));
-        globals.set_active_render_pass_prim_path(sdf::Path::default());
-        globals.set_active_render_pass_prim_path(sdf::Path::default());
+        globals.set_active_render_settings(p("/Render/a"));
+        globals.set_active_render_pass(sdf::Path::default());
+        globals.set_active_render_pass(sdf::Path::default());
         globals.set_scene_state_id(0);
         globals.set_scene_state_id(0);
         assert_eq!(
@@ -522,7 +536,7 @@ mod tests {
         );
         assert_eq!(
             read(globals.as_ref(), "sceneGlobals/currentFrame"),
-            Some(Value::Double(1002.0))
+            Some(vt::Value::Double(1002.0))
         );
     }
 
@@ -542,7 +556,7 @@ mod tests {
             [
                 Notice::Added(Added {
                     path: p("/a"),
-                    ty: Token::from("mesh"),
+                    ty: tf::Token::from("mesh"),
                 }),
                 Notice::Dirtied(Dirtied {
                     path: p("/a"),

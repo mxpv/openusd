@@ -29,6 +29,6 @@ pub use flattening::{
 pub use locator::{Locator, LocatorSet};
 pub use merging::MergingSceneIndex;
 pub use scene_index::{
-    Added, Dirtied, Observer, Observers, Prim, Removed, Renamed, RetainedSceneIndex, SceneIndex, SceneIndexHandle,
-    renamed_as_removed_and_added,
+    Added, Dirtied, Observer, Observers, Prim, PrimView, Removed, Renamed, RetainedSceneIndex, SceneIndex,
+    SceneIndexHandle, prim_view, renamed_as_removed_and_added,
 };
