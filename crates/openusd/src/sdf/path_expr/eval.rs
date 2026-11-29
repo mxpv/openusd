@@ -266,8 +266,6 @@ impl<D> PathExpressionEval<D> {
 /// each pattern's match by the newly added path element. An answer may be
 /// subtree-constant where the one-shot answer varies; the values agree
 /// everywhere.
-// TODO(rayon): C++ supports copying a searcher so a fork can search a
-// sibling subtree in parallel; derive `Clone` when a traversal needs it.
 pub struct IncrementalSearcher<'a, D, F: Fn(&Path) -> D> {
     eval: &'a PathExpressionEval<D>,
     states: Vec<PatternSearchState>,

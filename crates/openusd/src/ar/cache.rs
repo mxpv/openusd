@@ -81,10 +81,6 @@ pub struct CacheHandle(Arc<Mutex<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>>);
 impl CacheHandle {
     /// The cache of type `T` this scope keeps, made empty when first asked
     /// for.
-    ///
-    /// TODO(rayon): every lookup on every thread sharing the handle takes
-    /// this one lock before the cache's own. A lookup only reads once the
-    /// cache exists; a read lock would let them run together.
     pub fn cache<T: Any + Default + Send + Sync>(&self) -> Arc<T> {
         let mut caches = tf::lock(&self.0);
         let cache = caches

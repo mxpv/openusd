@@ -1778,11 +1778,6 @@ fn build_compressed_paths(
     // `_BuildDecompressedPathsImpl` does the same, dispatching each sibling
     // subtree to a `WorkDispatcher` task.
     //
-    // TODO(rayon): this decoder is performance-critical — it runs for every
-    // loaded layer and dominates open time on large scenes. The deferred
-    // sibling subtrees are independent and should be decoded in parallel, as
-    // the C++ WorkDispatcher does.
-    //
     // TODO(perf): the append_child / append_property / append_variant_segment
     // calls below validate each element token; if the PATHS decode shows in
     // large-scene profiles, add a pub(crate) unchecked single-element append

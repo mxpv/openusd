@@ -172,10 +172,6 @@ impl Spec {
 }
 
 /// High level interface to binary data.
-///
-/// TODO(rayon): the file's tables are read-only after open and every decode
-/// runs over `&self` of a `Send + Sync` value, so decodes of distinct fields
-/// can run in parallel.
 pub struct CrateData {
     file: CrateFile,
     data: sdf::PathMap<Spec>,

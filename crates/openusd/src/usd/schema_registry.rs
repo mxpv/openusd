@@ -1787,7 +1787,6 @@ impl SchemaRegistryBuilder {
     /// Per registered schema, itself and every registered schema its bases
     /// reach, for [`SchemaRegistry::is_a`] and auto-apply resolution.
     fn lineages(&self) -> Lineages {
-        // TODO(rayon): each schema's walk is independent of the others'.
         self.infos
             .keys()
             .map(|schema| {
@@ -1832,7 +1831,6 @@ impl SchemaRegistryBuilder {
             return AutoApplied::new();
         }
 
-        // TODO(rayon): each schema's list is independent of the others'.
         lineages
             .iter()
             .filter_map(|(schema, lineage)| {

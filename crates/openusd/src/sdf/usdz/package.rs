@@ -18,11 +18,6 @@ pub struct Package(Arc<Mutex<Archive>>);
 impl Package {
     /// Runs `read` on the package's archive. Holders take turns, since
     /// reading an entry moves the archive's position in its asset.
-    ///
-    /// TODO(rayon): a reader of one entry holds the package for the whole
-    /// read. Entries are independent ranges of the package: readers on
-    /// several threads could each take a range under the lock and read it
-    /// outside.
     pub fn with<T>(&self, read: impl FnOnce(&mut Archive) -> T) -> T {
         read(&mut tf::lock(&self.0))
     }
