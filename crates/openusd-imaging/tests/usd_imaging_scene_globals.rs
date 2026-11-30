@@ -5,7 +5,7 @@ mod common;
 use common::RecordingObserver;
 use common::{p, stage};
 use openusd::sdf;
-use openusd::tf::Token;
+use openusd::tf;
 use openusd::vt::Value;
 use openusd_imaging::hd::data_source::locate;
 use openusd_imaging::hd::locator::Locator;
@@ -49,7 +49,7 @@ fn authored_globals() {
     assert_eq!(globals(AUTHORED, "timeCodesPerSecond"), Some(Value::Double(24.0)));
     assert_eq!(globals(AUTHORED, "metersPerUnit"), None, "not a scene global");
     assert_eq!(globals(AUTHORED, "upAxis"), None, "at __usdUpAxis");
-    assert_eq!(up_axis(AUTHORED), Some(Value::Token(Token::from("Z"))));
+    assert_eq!(up_axis(AUTHORED), Some(Value::Token(tf::Token::from("Z"))));
     assert_eq!(
         globals(AUTHORED, "activeRenderSettingsPrim"),
         Some(Value::Path(p("/Render/final")))
@@ -60,7 +60,7 @@ fn authored_globals() {
 fn fallbacks() {
     let plain = "#usda 1.0\ndef Xform \"world\"\n{\n}\n";
     assert_eq!(globals(plain, "metersPerUnit"), None);
-    assert_eq!(up_axis(plain), Some(Value::Token(Token::from("Y"))));
+    assert_eq!(up_axis(plain), Some(Value::Token(tf::Token::from("Y"))));
     assert_eq!(globals(plain, "activeRenderSettingsPrim"), None);
     assert_eq!(globals(plain, "startTimeCode"), Some(Value::Double(0.0)));
 }
@@ -72,11 +72,11 @@ fn root_names() {
     index.set_stage(stage);
     let root = index.prim(&sdf::Path::abs_root()).data.unwrap();
     let names = root.names();
-    assert!(names.contains(&Token::from("sceneGlobals")));
-    assert!(names.contains(&Token::from("__usdUpAxis")));
+    assert!(names.contains(&tf::Token::from("sceneGlobals")));
+    assert!(names.contains(&tf::Token::from("__usdUpAxis")));
     assert_eq!(names.len(), 2, "{names:?}");
-    assert!(!names.contains(&Token::from("__usdStageMetadata")));
-    let globals = root.get(&Token::from("sceneGlobals")).unwrap();
+    assert!(!names.contains(&tf::Token::from("__usdStageMetadata")));
+    let globals = root.get(&tf::Token::from("sceneGlobals")).unwrap();
     let mut fields = globals.as_container().unwrap().names();
     fields.sort();
     assert_eq!(
@@ -87,7 +87,7 @@ fn root_names() {
             "startTimeCode",
             "timeCodesPerSecond"
         ]
-        .map(Token::from)
+        .map(tf::Token::from)
     );
 }
 
@@ -135,6 +135,6 @@ def Xform \"world\"
     let index = StageSceneIndex::new();
     index.set_stage(stage);
     let root = index.prim(&sdf::Path::abs_root()).data.unwrap();
-    assert!(!root.names().contains(&Token::from("__usdMetersPerUnit")));
+    assert!(!root.names().contains(&tf::Token::from("__usdMetersPerUnit")));
     assert_eq!(meters_per_unit(index.as_ref(), "/"), None);
 }

@@ -15,6 +15,8 @@ use openusd_imaging::hd::locator::{Locator, LocatorSet};
 use openusd_imaging::hd::scene_index::{Dirtied, SceneIndex};
 use openusd_imaging::hd::schema::MeshSchema;
 use openusd_imaging::usd_imaging::StageSceneIndex;
+use std::rc::Rc;
+use std::thread;
 
 const SCENE: &str = r#"#usda 1.0
 def Mesh "geo"
@@ -34,7 +36,7 @@ def Mesh "still"
 }
 "#;
 
-fn setup() -> (common::TempDir, std::rc::Rc<StageSceneIndex>) {
+fn setup() -> (common::TempDir, Rc<StageSceneIndex>) {
     let (dir, usd) = stage(SCENE);
     let index = StageSceneIndex::new();
     index.set_stage(usd);
@@ -64,7 +66,7 @@ fn values_cross_threads() {
         .unwrap()
         .value()
         .unwrap();
-    let count = std::thread::spawn(move || match points {
+    let count = thread::spawn(move || match points {
         Value::Vec3fVec(v) => v.len(),
         _ => 0,
     })

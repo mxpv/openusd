@@ -5,13 +5,15 @@ mod common;
 use common::{Notice, RecordingObserver};
 use common::{p, stage};
 use openusd::gf;
-use openusd::tf::Token;
+use openusd::tf;
 use openusd::vt::Value;
+use openusd_imaging::hd::data_source::ContainerHandle;
 use openusd_imaging::hd::data_source::locate;
 use openusd_imaging::hd::locator::Locator;
 use openusd_imaging::hd::scene_index::SceneIndex;
 use openusd_imaging::hd::schema::{ExtentSchema, PurposeSchema, VisibilitySchema};
 use openusd_imaging::usd_imaging::StageSceneIndex;
+use std::rc::Rc;
 
 const SCENE: &str = r#"#usda 1.0
 def Xform "world"
@@ -39,14 +41,14 @@ def Xform "world"
 }
 "#;
 
-fn setup() -> (common::TempDir, std::rc::Rc<StageSceneIndex>) {
+fn setup() -> (common::TempDir, Rc<StageSceneIndex>) {
     let (dir, stage) = stage(SCENE);
     let index = StageSceneIndex::new();
     index.set_stage(stage);
     (dir, index)
 }
 
-fn data(index: &StageSceneIndex, path: &str) -> openusd_imaging::hd::data_source::ContainerHandle {
+fn data(index: &StageSceneIndex, path: &str) -> ContainerHandle {
     index.prim(&p(path)).data.unwrap()
 }
 
@@ -71,12 +73,12 @@ fn visibility() {
 fn purpose() {
     let (_dir, index) = setup();
     let proxy = PurposeSchema::get(&data(&index, "/world/proxy")).unwrap();
-    assert_eq!(proxy.purpose(), Some(Token::from("proxy")));
+    assert_eq!(proxy.purpose(), Some(tf::Token::from("proxy")));
     assert_eq!(proxy.inheritable(), Some(true));
     let default = PurposeSchema::get(&data(&index, "/world/default")).unwrap();
     assert_eq!(
         default.purpose(),
-        Some(Token::from("geometry")),
+        Some(tf::Token::from("geometry")),
         "default maps to geometry"
     );
     assert!(
@@ -109,12 +111,12 @@ fn edits_dirty_their_schema() {
     stage
         .attribute("/world/shown.visibility")
         .unwrap()
-        .set(Token::from("invisible"))
+        .set(tf::Token::from("invisible"))
         .unwrap();
     stage
         .attribute("/world/proxy.purpose")
         .unwrap()
-        .set(Token::from("render"))
+        .set(tf::Token::from("render"))
         .unwrap();
     index.apply_pending_updates();
     let notices = recorder.take();
@@ -143,20 +145,23 @@ def Shader "shader"
 }
 "#,
     );
-    let index = openusd_imaging::usd_imaging::StageSceneIndex::new();
+    let index = StageSceneIndex::new();
     index.set_stage(usd);
     let names = |path: &str| index.prim(&common::p(path)).data.unwrap().names();
     let group = names("/group");
-    assert!(group.contains(&Token::from("visibility")), "every Imageable: {group:?}");
-    assert!(!group.contains(&Token::from("extent")), "not Boundable");
-    assert!(!group.contains(&Token::from("purpose")), "default purpose");
+    assert!(
+        group.contains(&tf::Token::from("visibility")),
+        "every Imageable: {group:?}"
+    );
+    assert!(!group.contains(&tf::Token::from("extent")), "not Boundable");
+    assert!(!group.contains(&tf::Token::from("purpose")), "default purpose");
     let geo = names("/group/geo");
-    assert!(geo.contains(&Token::from("extent")), "every Boundable: {geo:?}");
+    assert!(geo.contains(&tf::Token::from("extent")), "every Boundable: {geo:?}");
     let data = index.prim(&common::p("/group/geo")).data.unwrap();
     assert!(locate(&data, &Locator::parse("extent")).is_none(), "unauthored");
     assert!(locate(&data, &Locator::parse("visibility")).is_none(), "unauthored");
     let shader = names("/shader");
-    assert!(!shader.contains(&Token::from("visibility")), "not Imageable");
+    assert!(!shader.contains(&tf::Token::from("visibility")), "not Imageable");
 }
 
 #[test]
@@ -177,7 +182,7 @@ def Xform "model" (
     let index = StageSceneIndex::new();
     index.set_stage(usd);
     let data = index.prim(&p("/model")).data.unwrap();
-    assert!(data.names().contains(&Token::from("extentsHint")));
+    assert!(data.names().contains(&tf::Token::from("extentsHint")));
     let hint = locate(&data, &Locator::parse("extentsHint")).unwrap();
     let names: Vec<String> = hint
         .as_container()

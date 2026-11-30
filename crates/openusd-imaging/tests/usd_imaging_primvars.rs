@@ -2,14 +2,16 @@
 
 mod common;
 
+use openusd_imaging::hd::data_source::locate;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
+use std::rc::Rc;
 
 use common::{Notice, RecordingObserver};
 use common::{p, stage};
 use openusd::gf;
-use openusd::tf::Token;
+use openusd::tf;
 use openusd::usd::TimeCode;
 use openusd::vt::Value;
 use openusd_imaging::hd::locator::{Locator, LocatorSet};
@@ -67,7 +69,7 @@ def Xform "world" (
 }
 "#;
 
-fn setup() -> (common::TempDir, std::rc::Rc<StageSceneIndex>) {
+fn setup() -> (common::TempDir, Rc<StageSceneIndex>) {
     let (dir, stage) = stage(SCENE);
     let index = StageSceneIndex::new();
     index.set_stage(stage);
@@ -85,8 +87,8 @@ fn indexed_uvs() {
     let st = primvars(&index, "/world/geo").primvar("st").unwrap();
     assert!(st.indexed_primvar_value().is_some());
     assert_eq!(st.indices(), Some(vec![0, 1, 2, 1]));
-    assert_eq!(st.interpolation(), Some(Token::from("faceVarying")));
-    assert_eq!(st.role(), Some(Token::from("textureCoordinate")));
+    assert_eq!(st.interpolation(), Some(tf::Token::from("faceVarying")));
+    assert_eq!(st.role(), Some(tf::Token::from("textureCoordinate")));
     let v = |x, y| gf::Vec2f { x, y };
     assert_eq!(
         st.primvar_value().and_then(|v| v.value(0.0)),
@@ -103,8 +105,8 @@ fn indexed_uvs() {
 fn points() {
     let (_dir, index) = setup();
     let points = primvars(&index, "/world/geo").primvar("points").unwrap();
-    assert_eq!(points.interpolation(), Some(Token::from("vertex")));
-    assert_eq!(points.role(), Some(Token::from("point")));
+    assert_eq!(points.interpolation(), Some(tf::Token::from("vertex")));
+    assert_eq!(points.role(), Some(tf::Token::from("point")));
     assert_eq!(points.element_size(), None, "only when it is not 1");
     assert!(matches!(points.primvar_value().unwrap().value(0.0), Some(Value::Vec3fVec(v)) if v.len() == 4));
 }
@@ -331,7 +333,7 @@ fn element_size_and_precedence() {
     let normals = schema.primvar("normals").unwrap();
     assert_eq!(
         normals.interpolation(),
-        Some(Token::from("constant")),
+        Some(tf::Token::from("constant")),
         "primvars:normals wins"
     );
 }
@@ -342,13 +344,13 @@ fn curves_widths_color_space() {
     let hair = primvars(&index, "/world/hair");
     assert_eq!(
         hair.primvar("widths").unwrap().interpolation(),
-        Some(Token::from("vertex"))
+        Some(tf::Token::from("vertex"))
     );
     let color = primvars(&index, "/world/geo").primvar("displayColor").unwrap();
-    assert_eq!(color.role(), Some(Token::from("color")));
+    assert_eq!(color.role(), Some(tf::Token::from("color")));
     assert_eq!(
         color.color_space(),
-        Some(Token::from("lin_ap1_scene")),
+        Some(tf::Token::from("lin_ap1_scene")),
         "from /world's ColorSpaceAPI"
     );
 }
@@ -385,7 +387,7 @@ fn metadata_edit_dirties() {
         .unwrap()
         .attribute("/world/geo.primvars:displayColor")
         .unwrap()
-        .set_metadata("interpolation", Token::from("uniform"))
+        .set_metadata("interpolation", tf::Token::from("uniform"))
         .unwrap();
     index.apply_pending_updates();
     let notices = recorder.take();
@@ -447,17 +449,17 @@ def BasisCurves "hair"
         "primvars:points is never read"
     );
     let data = index.prim(&p("/geo")).data.unwrap();
-    let weight = openusd_imaging::hd::data_source::locate(&data, &Locator::parse("primvars/weight"))
+    let weight = locate(&data, &Locator::parse("primvars/weight"))
         .unwrap()
         .as_container()
         .unwrap()
         .clone();
-    assert!(weight.names().contains(&Token::from("role")), "always named");
-    assert!(weight.get(&Token::from("role")).is_none(), "no role");
+    assert!(weight.names().contains(&tf::Token::from("role")), "always named");
+    assert!(weight.get(&tf::Token::from("role")).is_none(), "no role");
     let hair = primvars(&index, "/hair");
     assert_eq!(
         hair.primvar("widths").unwrap().role(),
-        Some(Token::default()),
+        Some(tf::Token::default()),
         "a custom primvar gives an empty role"
     );
 }
@@ -519,7 +521,7 @@ def PointInstancer "pi"
     let index = StageSceneIndex::new();
     index.set_stage(stage);
     let data = index.prim(&p("/pi")).data.unwrap();
-    let primvars = openusd_imaging::hd::data_source::locate(&data, &Locator::parse("primvars")).unwrap();
+    let primvars = locate(&data, &Locator::parse("primvars")).unwrap();
     let primvars = primvars.as_container().unwrap();
     let mut names: Vec<String> = primvars.names().iter().map(ToString::to_string).collect();
     names.sort();
@@ -534,22 +536,19 @@ def PointInstancer "pi"
             "velocities",
         ]
     );
-    let has = |name: &str| primvars.get(&Token::from(name)).is_some();
+    let has = |name: &str| primvars.get(&tf::Token::from(name)).is_some();
     assert!(has("hydra:instanceTranslations"));
     assert!(has("hydra:instanceScales"), "an authored empty array");
     assert!(!has("velocities"));
     assert!(!has("hydra:instanceRotations"));
-    let role = |name: &str| {
-        openusd_imaging::hd::data_source::locate(&data, &Locator::parse(&format!("primvars/{name}/role")))
-            .and_then(|d| d.value())
-    };
+    let role = |name: &str| locate(&data, &Locator::parse(&format!("primvars/{name}/role"))).and_then(|d| d.value());
     assert_eq!(
         role("hydra:instanceTranslations"),
-        Some(Value::Token(Token::from("point")))
+        Some(Value::Token(tf::Token::from("point")))
     );
     assert_eq!(
         role("hydra:instanceScales"),
-        Some(Value::Token(Token::default())),
+        Some(Value::Token(tf::Token::default())),
         "a custom primvar's role is built empty"
     );
 }
@@ -578,11 +577,9 @@ def PointInstancer "pi"
     let index = StageSceneIndex::new();
     index.set_stage(stage);
     let data = index.prim(&p("/pi")).data.unwrap();
-    let interpolation = |name: &str| {
-        openusd_imaging::hd::data_source::locate(&data, &Locator::parse(&format!("primvars/{name}/interpolation")))
-            .and_then(|d| d.value())
-    };
-    let token = |t: &str| Some(Value::Token(Token::from(t)));
+    let interpolation =
+        |name: &str| locate(&data, &Locator::parse(&format!("primvars/{name}/interpolation"))).and_then(|d| d.value());
+    let token = |t: &str| Some(Value::Token(tf::Token::from(t)));
     assert_eq!(interpolation("id"), token("instance"));
     assert_eq!(interpolation("group"), token("constant"));
     assert_eq!(interpolation("tag"), token("constant"));
@@ -604,8 +601,7 @@ def Points "dots"
     index.set_stage(stage);
     let data = index.prim(&p("/dots")).data.unwrap();
     assert_eq!(
-        openusd_imaging::hd::data_source::locate(&data, &Locator::parse("primvars/widths/primvarValue"))
-            .and_then(|d| d.value()),
+        locate(&data, &Locator::parse("primvars/widths/primvarValue")).and_then(|d| d.value()),
         Some(Value::FloatVec(vec![0.5, 0.25]))
     );
     let recorder = RecordingObserver::on(index.as_ref());
@@ -663,7 +659,7 @@ def Xform "world" (
     let index = StageSceneIndex::new();
     index.set_stage(usd);
     let color_space = |path: &str| primvars(&index, path).primvar("displayColor").unwrap().color_space();
-    assert_eq!(color_space("/world/geo"), Some(Token::from("studio")));
+    assert_eq!(color_space("/world/geo"), Some(tf::Token::from("studio")));
     assert_eq!(color_space("/world/odd"), None);
 }
 

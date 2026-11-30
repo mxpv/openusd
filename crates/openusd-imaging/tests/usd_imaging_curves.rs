@@ -3,6 +3,7 @@
 mod common;
 
 use common::{p, stage};
+use openusd::tf;
 use openusd::vt::Value;
 use openusd_imaging::hd::data_source::locate;
 use openusd_imaging::hd::locator::Locator;
@@ -110,7 +111,7 @@ fn curves_edit_dirties_topology() {
     stage
         .attribute("/hair.wrap")
         .unwrap()
-        .set(openusd::tf::Token::from("periodic"))
+        .set(tf::Token::from("periodic"))
         .unwrap();
     index.apply_pending_updates();
     let notices = recorder.take();

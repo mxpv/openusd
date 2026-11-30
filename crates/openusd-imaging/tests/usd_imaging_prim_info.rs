@@ -6,7 +6,7 @@
 mod common;
 
 use common::{p, stage};
-use openusd::tf::Token;
+use openusd::tf;
 use openusd::vt::Value;
 use openusd_imaging::hd::data_source::locate;
 use openusd_imaging::hd::locator::Locator;
@@ -51,7 +51,7 @@ fn info(index: &StageSceneIndex, path: &str, field: &str) -> Option<Value> {
 }
 
 fn token(s: &str) -> Option<Value> {
-    Some(Value::Token(Token::from(s)))
+    Some(Value::Token(tf::Token::from(s)))
 }
 
 #[test]
@@ -71,9 +71,9 @@ fn prim_info_names() {
     let Some(Value::TokenVec(schemas)) = info(&index, "/world/dome", "apiSchemas") else {
         panic!()
     };
-    assert!(schemas.contains(&Token::from("ShapingAPI")), "{schemas:?}");
+    assert!(schemas.contains(&tf::Token::from("ShapingAPI")), "{schemas:?}");
     assert!(
-        !schemas.contains(&Token::from("NoSuchRendererAPI")),
+        !schemas.contains(&tf::Token::from("NoSuchRendererAPI")),
         "a schema the registry does not know is left out, as UsdPrim::GetAppliedSchemas: {schemas:?}"
     );
     assert_eq!(info(&index, "/world/still", "kind"), None, "kind only when authored");
@@ -82,7 +82,7 @@ fn prim_info_names() {
             .prim(&p(path))
             .data
             .unwrap()
-            .get(&Token::from("__usdPrimInfo"))
+            .get(&tf::Token::from("__usdPrimInfo"))
             .unwrap()
             .as_container()
             .unwrap()
@@ -98,13 +98,13 @@ fn prim_info_names() {
             "kind",
             "variantSelections"
         ]
-        .map(Token::from),
+        .map(tf::Token::from),
         "named when there are none, as UsdImagingDataSourceUsdPrimInfo::GetNames"
     );
     for field in ["apiSchemas", "kind", "variantSelections"] {
         assert_eq!(info(&index, "/world/still", field), None, "{field} answers nothing");
     }
-    assert!(names("/world").contains(&Token::from("kind")));
+    assert!(names("/world").contains(&tf::Token::from("kind")));
 }
 
 const VARIANTS: &str = r#"#usda 1.0
@@ -159,7 +159,7 @@ fn instance_names_prototype() {
         .prim(&p("/instance"))
         .data
         .unwrap()
-        .get(&Token::from("__usdPrimInfo"))
+        .get(&tf::Token::from("__usdPrimInfo"))
         .unwrap()
         .as_container()
         .unwrap()
@@ -194,7 +194,7 @@ fn kind_edit_resyncs() {
         .unwrap()
         .prim("/world")
         .unwrap()
-        .set_metadata("kind", Token::from("assembly"))
+        .set_metadata("kind", tf::Token::from("assembly"))
         .unwrap();
     index.apply_pending_updates();
     // C++ `UsdStage` reports a `kind` edit among the resynced paths, so

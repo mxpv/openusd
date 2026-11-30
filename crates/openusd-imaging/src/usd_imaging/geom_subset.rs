@@ -3,7 +3,7 @@
 //! every prim has (material bindings among them). The consumer gathers a
 //! mesh's subsets from its children; a subset edit does not dirty the mesh.
 
-use openusd::tf::Token;
+use openusd::tf;
 use openusd::vt::Value;
 
 use crate::hd::data_source::DataSource;
@@ -22,26 +22,26 @@ pub struct GeomSubsetAdapter;
 /// `edge` and `tetrahedron` give the empty token, as UsdImaging's.
 fn hydra_type(value: Value) -> Option<Value> {
     let Value::Token(element) = value else {
-        return Some(Value::Token(Token::default()));
+        return Some(Value::Token(tf::Token::default()));
     };
     let ty = match element.as_str() {
         "face" => t::TYPE_FACE_SET,
         "point" => t::TYPE_POINT_SET,
         _ => "",
     };
-    Some(Value::Token(Token::from(ty)))
+    Some(Value::Token(tf::Token::new(ty)))
 }
 
 impl Adapter for GeomSubsetAdapter {
-    fn prim_type(&self, _ctx: &PrimContext) -> Token {
-        Token::from(prim_type::GEOM_SUBSET)
+    fn prim_type(&self, _ctx: &PrimContext) -> tf::Token {
+        tf::Token::new(prim_type::GEOM_SUBSET)
     }
 
-    fn names(&self, _ctx: &PrimContext) -> Vec<Token> {
-        vec![Token::from(t::GEOM_SUBSET)]
+    fn names(&self, _ctx: &PrimContext) -> Vec<tf::Token> {
+        vec![tf::Token::new(t::GEOM_SUBSET)]
     }
 
-    fn get(&self, ctx: &PrimContext, name: &Token) -> Option<DataSource> {
+    fn get(&self, ctx: &PrimContext, name: &tf::Token) -> Option<DataSource> {
         if name != t::GEOM_SUBSET {
             return None;
         }

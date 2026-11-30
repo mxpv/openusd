@@ -4,10 +4,11 @@ mod common;
 
 use common::{Notice, RecordingObserver};
 use common::{p, stage};
-use openusd::tf::Token;
+use openusd::{sdf, tf, usd, vt};
 use openusd_imaging::hd::locator::{Locator, LocatorSet};
 use openusd_imaging::hd::scene_index::{Added, Dirtied, Removed, SceneIndex};
 use openusd_imaging::usd_imaging::StageSceneIndex;
+use std::rc::Rc;
 
 const SCENE: &str = r#"#usda 1.0
 def Xform "world"
@@ -30,11 +31,7 @@ def Xform "world"
 }
 "#;
 
-fn setup() -> (
-    common::TempDir,
-    std::rc::Rc<StageSceneIndex>,
-    std::rc::Rc<RecordingObserver>,
-) {
+fn setup() -> (common::TempDir, Rc<StageSceneIndex>, Rc<RecordingObserver>) {
     let (dir, stage) = stage(SCENE);
     let index = StageSceneIndex::new();
     index.set_stage(stage);
@@ -83,7 +80,7 @@ fn define_and_remove() {
     assert!(
         notices.contains(&Notice::Added(Added {
             path: p("/world/new"),
-            ty: Token::from("sphere")
+            ty: tf::Token::from("sphere")
         })),
         "{notices:?}"
     );
@@ -112,7 +109,7 @@ fn retyped_resynced() {
         recorder.take(),
         [Notice::Added(Added {
             path: p("/world/geo"),
-            ty: Token::from("sphere")
+            ty: tf::Token::from("sphere")
         })]
     );
     assert_eq!(index.prim(&p("/world/geo")).ty, "sphere");
@@ -201,7 +198,7 @@ fn plugin_field_resyncs() {
     assert!(
         notices.contains(&Notice::Added(Added {
             path: p("/"),
-            ty: Token::default()
+            ty: tf::Token::default()
         })),
         "{notices:?}"
     );
@@ -240,7 +237,7 @@ fn busy_apply_waits() {
     assert!(
         notices.contains(&Notice::Added(Added {
             path: p("/world/added"),
-            ty: Token::default()
+            ty: tf::Token::default()
         })),
         "{notices:?}"
     );
@@ -257,7 +254,7 @@ fn activate_adds() {
     assert!(
         notices.contains(&Notice::Added(Added {
             path: p("/world/off"),
-            ty: Token::from("mesh")
+            ty: tf::Token::from("mesh")
         })),
         "{notices:?}"
     );
@@ -293,7 +290,7 @@ def Xform "world"
         .prim("/world/asset")
         .unwrap()
         .references()
-        .add(openusd::sdf::Reference {
+        .add(sdf::Reference {
             prim_path: p("/src"),
             ..Default::default()
         })
@@ -309,7 +306,7 @@ def Xform "world"
         assert!(
             notices.contains(&Notice::Added(Added {
                 path: p(path),
-                ty: Token::from(ty)
+                ty: tf::Token::from(ty)
             })),
             "{path}: {notices:?}"
         );
@@ -361,7 +358,7 @@ def Xform "world"
     let index = StageSceneIndex::new();
     index.set_stage(usd);
     let stage = index.stage().unwrap();
-    let root = openusd::sdf::Path::abs_root();
+    let root = sdf::Path::abs_root();
     // Listed once, so that what follows reads children held since.
     assert_eq!(index.children(&root), [p("/asset"), p("/world")]);
     assert_eq!(index.children(&p("/world")), [p("/world/a"), p("/world/inst")]);
@@ -422,7 +419,7 @@ def Xform "world"
     stage
         .prim("/world")
         .unwrap()
-        .set_metadata("primOrder", openusd::vt::Value::TokenVec(vec!["b".into(), "a".into()]))
+        .set_metadata("primOrder", vt::Value::TokenVec(vec!["b".into(), "a".into()]))
         .unwrap();
     index.apply_pending_updates();
     assert_eq!(index.children(&p("/world")), [p("/world/b"), p("/world/a")]);
@@ -433,7 +430,7 @@ def Xform "world"
 /// for `didReorderChildren`), so the children held for it are listed again.
 #[test]
 fn children_follow_layer_reorders() {
-    use openusd::usd::{ApplyMode, Diff, Edit};
+    use usd::{ApplyMode, Diff, Edit};
     let (_dir, usd) = stage(
         r#"#usda 1.0
 def Xform "world"
@@ -454,12 +451,12 @@ def Xform "world"
     assert_eq!(index.children(&p("/world")), [p("/world/a"), p("/world/b")]);
     let root = stage.root_layer().identifier().to_owned();
     let diff = Diff {
-        layer: openusd::sdf::LayerKey::default(),
+        layer: sdf::LayerKey::default(),
         edits: vec![Edit::SetField {
             path: p("/world"),
-            spec_type: openusd::sdf::SpecType::Prim,
+            spec_type: sdf::SpecType::Prim,
             field: "primChildren".into(),
-            value: openusd::vt::Value::TokenVec(vec!["b".into(), "a".into()]),
+            value: vt::Value::TokenVec(vec!["b".into(), "a".into()]),
         }],
         mapping: None,
     };

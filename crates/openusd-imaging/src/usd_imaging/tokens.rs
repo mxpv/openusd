@@ -42,14 +42,3 @@ pub mod geom_xform_vectors {
     pub const PIVOT: &str = "pivot";
     pub const ROTATION_ORDER: &str = "rotationOrder";
 }
-
-/// The `UsdGeomTokens` values and names UsdImaging reads.
-pub mod usd_geom {
-    /// The `visibility` that hides a prim.
-    pub const INVISIBLE: &str = "invisible";
-    /// The `purpose` of geometry with no other, Hydra's `geometry`.
-    pub const DEFAULT: &str = "default";
-    /// A NURBS curve's or patch's weights, which UsdImaging reads as a
-    /// primvar.
-    pub const POINT_WEIGHTS: &str = "pointWeights";
-}

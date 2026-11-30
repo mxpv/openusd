@@ -6,7 +6,7 @@ mod common;
 
 use common::{Notice, RecordingObserver};
 use common::{p, stage};
-use openusd::tf::Token;
+use openusd::tf;
 use openusd::vt::Value;
 use openusd_imaging::hd::data_source::locate;
 use openusd_imaging::hd::locator::Locator;
@@ -47,7 +47,7 @@ fn subset_prim() {
     assert_eq!(index.prim(&p("/geo/top")).ty, "geomSubset");
     assert_eq!(
         read(&index, "/geo/top", "geomSubset/type"),
-        Some(Value::Token(Token::from("typeFaceSet")))
+        Some(Value::Token(tf::Token::from("typeFaceSet")))
     );
     assert_eq!(
         read(&index, "/geo/top", "geomSubset/indices"),
@@ -55,7 +55,7 @@ fn subset_prim() {
     );
     assert_eq!(
         read(&index, "/geo/edges", "geomSubset/type"),
-        Some(Value::Token(Token::default())),
+        Some(Value::Token(tf::Token::default())),
         "edge subsets have no Hydra type"
     );
 }
