@@ -67,6 +67,13 @@ pub trait Adapter {
         self.invalidate(ctx, name)
     }
 
+    /// The adapters this one is made of ([`Composite`]), which a prim's
+    /// entries list in its place, as C++ lists every adapter of a prim
+    /// side by side; `None` for an adapter of its own.
+    fn members(&self) -> Option<&[Rc<dyn Adapter>]> {
+        None
+    }
+
     /// How a prim of this type stands in the population; asked of a prim
     /// type's adapter only (`GetPopulationMode`).
     fn population_mode(&self) -> PopulationMode {
@@ -125,6 +132,10 @@ impl Adapter for Composite {
             locators.insert_set(&adapter.invalidate_resynced(ctx, name));
         }
         locators
+    }
+
+    fn members(&self) -> Option<&[Rc<dyn Adapter>]> {
+        Some(&self.0)
     }
 
     fn population_mode(&self) -> PopulationMode {
@@ -241,7 +252,9 @@ impl AdapterRegistry {
         use crate::usd_imaging::{curves, geom_subset, implicit, mesh, nurbs_patch};
         let mut registry = Self::empty();
         let gprim = |custom: Custom, adapter: Rc<dyn Adapter>| -> Rc<dyn Adapter> {
-            Rc::new(Composite(vec![prim_data(custom), adapter]))
+            let mut adapters = prim_data(custom);
+            adapters.push(adapter);
+            Rc::new(Composite(adapters))
         };
         registry.set_type("Mesh", gprim(Custom::MESH, Rc::new(mesh::MeshAdapter)));
         registry.set_type("BasisCurves", gprim(Custom::CURVES, Rc::new(curves::BASIS_CURVES)));
@@ -266,11 +279,10 @@ impl AdapterRegistry {
         ] {
             registry.set_type(usd, gprim(Custom::GPRIM, Rc::new(adapter)));
         }
-        registry.set_type(
-            "GeomSubset",
-            Rc::new(Composite(vec![prim(), Rc::new(geom_subset::GeomSubsetAdapter)])),
-        );
-        registry.set_type("PointInstancer", prim_data(Custom::Instancer));
+        let mut subset = prim_data(Custom::None);
+        subset.push(Rc::new(geom_subset::GeomSubsetAdapter));
+        registry.set_type("GeomSubset", Rc::new(Composite(subset)));
+        registry.set_type("PointInstancer", Rc::new(Composite(prim_data(Custom::Instancer))));
         for usd in ["Shader", "NodeGraph"] {
             registry.set_type(usd, Rc::new(RepresentedByAncestor));
         }
@@ -330,29 +342,19 @@ impl AdapterRegistry {
     /// `UsdImaging_AdapterManager::_ComputeAdapters` orders them: the keyless
     /// ones, its type's ([`type_adapter`](Self::type_adapter)) or the
     /// fallback, then each applied API schema's in the composed order of the
-    /// prim definition, auto-applied schemas included. Depends on the prim's
-    /// type information alone.
+    /// prim definition, auto-applied schemas included. A [`Composite`] is
+    /// listed as its members. Depends on the prim's type information alone.
     pub fn entries(&self, prim: &usd::Prim) -> Vec<Entry> {
-        let mut entries: Vec<Entry> = self
-            .keyless
-            .iter()
-            .map(|adapter| Entry {
-                adapter: adapter.clone(),
-                instance: None,
-            })
-            .collect();
-        entries.push(Entry {
-            adapter: self.type_adapter(prim).unwrap_or(&self.fallback).clone(),
-            instance: None,
-        });
+        let mut entries = Vec::new();
+        for adapter in &self.keyless {
+            push_flat(&mut entries, adapter, None);
+        }
+        push_flat(&mut entries, self.type_adapter(prim).unwrap_or(&self.fallback), None);
         if let Ok(info) = prim.prim_type_info() {
             for schema in info.prim_definition().applied_api_schemas() {
                 let (api, instance) = SchemaRegistry::type_name_and_instance(schema);
                 if let Some(adapter) = self.by_api.get(&api) {
-                    entries.push(Entry {
-                        adapter: adapter.clone(),
-                        instance,
-                    });
+                    push_flat(&mut entries, adapter, instance);
                 }
             }
         }
@@ -360,23 +362,39 @@ impl AdapterRegistry {
     }
 }
 
+/// Appends `adapter` to `entries`, a [`Composite`] as its members.
+fn push_flat(entries: &mut Vec<Entry>, adapter: &Rc<dyn Adapter>, instance: Option<Token>) {
+    match adapter.members() {
+        Some(members) => {
+            for member in members {
+                push_flat(entries, member, instance.clone());
+            }
+        }
+        None => entries.push(Entry {
+            adapter: adapter.clone(),
+            instance,
+        }),
+    }
+}
+
 /// The data every prim carries (`UsdImagingDataSourcePrim`): transform,
 /// primvars, visibility, purpose and extent, prim info and origin. The
 /// adapter of a prim whose type has none.
 pub fn prim() -> Rc<dyn Adapter> {
-    prim_data(Custom::None)
+    Rc::new(Composite(prim_data(Custom::None)))
 }
 
-/// [`prim`]'s data, with the primvars read from attributes (`points`, ...)
-/// that `custom` adds (`UsdImagingDataSourceGprim`'s custom primvars, or a
-/// point instancer's instance data).
-fn prim_data(custom: Custom) -> Rc<dyn Adapter> {
+/// The adapters of [`prim`]'s data, with the primvars read from attributes
+/// (`points`, ...) that `custom` adds (`UsdImagingDataSourceGprim`'s custom
+/// primvars, or a point instancer's instance data). A type's adapter
+/// composes them with its own in one [`Composite`].
+fn prim_data(custom: Custom) -> Vec<Rc<dyn Adapter>> {
     use crate::usd_imaging::{imageable, prim_info, prim_origin, primvars, xform};
-    Rc::new(Composite(vec![
+    vec![
         Rc::new(xform::XformAdapter),
         Rc::new(primvars::PrimvarsAdapter(custom)),
         Rc::new(imageable::ImageableAdapter),
         Rc::new(prim_info::PrimInfoAdapter),
         Rc::new(prim_origin::PrimOriginAdapter),
-    ]))
+    ]
 }

@@ -26,7 +26,7 @@ pub mod tokens;
 pub mod xform;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::rc::{Rc, Weak};
 
 use openusd::sdf;
@@ -48,7 +48,11 @@ pub struct Globals {
     time: Cell<TimeCode>,
     /// Per prim, the locators of data sources built so far whose value may
     /// vary over time (Hydra's `FlagAsTimeVarying`).
-    time_varying: RefCell<BTreeMap<sdf::Path, LocatorSet>>,
+    time_varying: RefCell<sdf::PathTable<LocatorSet>>,
+    /// The asset-valued attributes whose data sources were built, which a
+    /// change to how asset paths resolve beneath them dirties
+    /// (`FlagAsAssetPathDependent`).
+    asset_dependents: RefCell<sdf::PathTable<()>>,
 }
 
 impl Default for Globals {
@@ -58,6 +62,7 @@ impl Default for Globals {
         Self {
             time: Cell::new(TimeCode::new(0.0)),
             time_varying: RefCell::default(),
+            asset_dependents: RefCell::default(),
         }
     }
 }
@@ -72,13 +77,28 @@ impl Globals {
     pub fn flag_time_varying(&self, path: &sdf::Path, locator: Locator) {
         self.time_varying
             .borrow_mut()
-            .entry(path.clone())
-            .or_default()
+            .get_or_insert_default(path)
             .insert(locator);
     }
 
+    /// Records that the data built for the asset-valued attribute at `path`
+    /// depends on how its asset paths resolve.
+    pub fn flag_asset_dependent(&self, path: &sdf::Path) {
+        self.asset_dependents.borrow_mut().insert(path.clone(), ());
+    }
+
+    /// The asset-valued attributes recorded at or under `root`.
+    fn asset_dependents_under(&self, root: &sdf::Path) -> Vec<sdf::Path> {
+        self.asset_dependents
+            .borrow()
+            .subtree(root)
+            .map(|(path, ())| path.clone())
+            .collect()
+    }
+
     fn forget_under(&self, root: &sdf::Path) {
-        self.time_varying.borrow_mut().retain(|p, _| !p.has_prefix(root));
+        self.time_varying.borrow_mut().remove_subtree(root);
+        self.asset_dependents.borrow_mut().remove_subtree(root);
     }
 }
 
@@ -112,6 +132,7 @@ impl Container for PrimContainer {
 
     fn get(&self, name: &Token) -> Option<DataSource> {
         Overlay::resolve(self.0.iter().filter_map(|(adapter, ctx)| adapter.get(ctx, name)))
+            .filter(|d| !matches!(d, DataSource::Block))
     }
 }
 
@@ -132,11 +153,11 @@ pub struct StageSceneIndex {
     /// `UsdImaging_AdapterManager::LookupAdapters` keeps them per
     /// `UsdPrimTypeInfo`.
     entries: RefCell<HashMap<PrimTypeId, Rc<[Entry]>>>,
-    cache: RefCell<sdf::PathMap<Prim>>,
+    cache: RefCell<sdf::PathTable<Prim>>,
     /// Each prim's children, as `children` answers them until a resync.
-    children: RefCell<sdf::PathMap<Vec<sdf::Path>>>,
+    children: RefCell<sdf::PathTable<Vec<sdf::Path>>>,
     /// Every prim announced to observers and not since removed.
-    populated: RefCell<BTreeSet<sdf::Path>>,
+    populated: RefCell<sdf::PathTable<()>>,
     /// Whether unloaded prims are prims of the index (UsdImaging's
     /// `includeUnloadedPrims`).
     include_unloaded: Cell<bool>,
@@ -158,7 +179,7 @@ impl StageSceneIndex {
             entries: RefCell::default(),
             cache: RefCell::default(),
             children: RefCell::default(),
-            populated: RefCell::new(BTreeSet::new()),
+            populated: RefCell::default(),
             include_unloaded: Cell::new(false),
             observers: Observers::default(),
         })
@@ -166,10 +187,17 @@ impl StageSceneIndex {
 
     /// Makes unloaded prims (a payload's root, without what the payload
     /// brings) prims of the index, as UsdImaging's `includeUnloadedPrims`
-    /// option does. Set it before
-    /// [`set_stage`](Self::set_stage).
+    /// option does. A change while a stage is held reads every prim again,
+    /// and resyncs them all at the next
+    /// [`apply_pending_updates`](Self::apply_pending_updates).
     pub fn set_include_unloaded_prims(&self, include: bool) {
-        self.include_unloaded.set(include);
+        if self.include_unloaded.replace(include) != include
+            && let Some(current) = self.current.borrow().as_ref()
+        {
+            self.cache.borrow_mut().clear();
+            self.children.borrow_mut().clear();
+            current.pending.borrow_mut().resynced.insert(sdf::Path::abs_root());
+        }
     }
 
     /// UsdImaging's traversal predicate: active, not abstract, and loaded
@@ -197,8 +225,16 @@ impl StageSceneIndex {
     /// [`apply_pending_updates`](Self::apply_pending_updates). Inside an edit of
     /// the stage's layers, where the stage refuses the index's sink (and is not
     /// read), the next `apply_pending_updates` installs it and adds every prim
-    /// again.
+    /// again. The stage already held does nothing.
+    ///
+    /// The adapters find a prim's types through the stage's schema registry,
+    /// so `stage` is opened with the schema families its prims use
+    /// (`openusd_schemas::schema_registry`): a prim whose type the registry
+    /// does not know has only the data every prim carries.
     pub fn set_stage(&self, stage: Stage) {
+        if self.current.borrow().as_ref().is_some_and(|c| c.stage == stage) {
+            return;
+        }
         let previous = self.current.borrow_mut().take();
         let had_stage = previous.is_some();
         if let Some(previous) = previous
@@ -227,7 +263,7 @@ impl StageSceneIndex {
         // A busy stage refuses the sink: `apply_pending_updates` installs it
         // again, then repopulates every prim.
         let sink = stage.add_sink(Recorder(Rc::downgrade(&pending))).ok();
-        *self.current.borrow_mut() = Some(Current { stage, sink, pending });
+        self.current.replace(Some(Current { stage, sink, pending }));
         let added = self.populate(&sdf::Path::abs_root());
         self.observers.send_added(self, &added);
     }
@@ -260,9 +296,9 @@ impl StageSceneIndex {
     /// children of its parent and of the absolute root (whose children
     /// include the prototypes, which any resync may add or retire).
     fn forget_under(&self, root: &sdf::Path) {
-        self.cache.borrow_mut().retain(|p, _| !p.has_prefix(root));
+        self.cache.borrow_mut().remove_subtree(root);
         let mut children = self.children.borrow_mut();
-        children.retain(|p, _| !p.has_prefix(root));
+        children.remove_subtree(root);
         if let Some(parent) = root.parent() {
             children.remove(&parent);
         }
@@ -321,11 +357,15 @@ impl StageSceneIndex {
             .prune_represented_descendants(&stage, paths)
             .into_iter()
             .map(|path| {
-                let ty = self.prim(&path).ty;
+                let ty = self.read_prim(&stage, &path, true).unwrap_or_default().ty;
                 Added { path, ty }
             })
             .collect();
-        self.populated.borrow_mut().extend(added.iter().map(|a| a.path.clone()));
+        let mut populated = self.populated.borrow_mut();
+        for entry in &added {
+            populated.insert(entry.path.clone(), ());
+        }
+        drop(populated);
         added
     }
 
@@ -337,16 +377,20 @@ impl StageSceneIndex {
     /// folded into its resync.
     pub fn apply_pending_updates(&self) {
         self.install_sink();
-        let Some(mut pending) = self
-            .current
-            .borrow()
-            .as_ref()
-            .map(|c| std::mem::take(&mut *c.pending.borrow_mut()))
-        else {
+        // What reads found since the stage last drained, delivered to the
+        // sink now, as C++ `UsdStage` notifies at once. A stage busy with an
+        // edit refuses it, and the reads updates need: everything waits for a
+        // later call.
+        if let Some(stage) = self.stage()
+            && stage.flush().is_err()
+        {
+            return;
+        }
+        let Some(mut pending) = self.current.borrow().as_ref().map(|c| c.pending.take()) else {
             return;
         };
         pending.admit_read(|path| self.holds_prototype(path));
-        pending.settle();
+        let roots = pending.settle();
         // A prim's own field may reorder its children (`primOrder`): the
         // children held for it are read again, without a notice, as they
         // were on every call before they were held.
@@ -356,7 +400,6 @@ impl StageSceneIndex {
                 children.remove(path);
             }
         }
-        let roots = pending.resync_roots();
         let mut removed = Vec::new();
         let mut added = Vec::new();
         // A shader or node graph resynced under a material or light filter
@@ -372,12 +415,7 @@ impl StageSceneIndex {
             if represented_by.is_some() {
                 continue;
             }
-            let before: Vec<sdf::Path> = {
-                let mut populated = self.populated.borrow_mut();
-                let before = populated.iter().filter(|p| p.has_prefix(root)).cloned().collect();
-                populated.retain(|p| !p.has_prefix(root));
-                before
-            };
+            let before = self.unpopulate(root);
             let now = self.populate(root);
             // As `UsdImagingStageSceneIndex::_ApplyPendingResyncs`: a prim
             // added again is resynced by its `Added` alone; each populated
@@ -394,27 +432,32 @@ impl StageSceneIndex {
         // A prim recomposed in place, with nothing beneath it implied (the
         // ancestor whose loaded state a load flips): what is held for it is
         // read again, without a notice, since USD names no such prim and
-        // UsdImaging sends nothing for it; removed with its subtree when the
-        // stage no longer exposes it.
+        // UsdImaging sends nothing for it; added with its subtree when the
+        // stage newly exposes it, and removed with it when the stage no
+        // longer does.
         if !pending.recomposed.is_empty()
             && let Some(stage) = self.stage()
         {
             for path in &pending.recomposed {
                 self.cache.borrow_mut().remove(path);
-                let held = self.populated.borrow().contains(path);
-                if Self::exposes(&stage, path, self.predicate()) {
-                    self.children.borrow_mut().remove(path);
-                } else if held {
-                    self.forget_under(path);
-                    self.globals.forget_under(path);
-                    let mut populated = self.populated.borrow_mut();
-                    removed.extend(
-                        populated
-                            .iter()
-                            .filter(|p| p.has_prefix(path))
-                            .map(|p| Removed { path: p.clone() }),
-                    );
-                    populated.retain(|p| !p.has_prefix(path));
+                let held = self.populated.borrow().contains_key(path);
+                match Self::exposes(&stage, path, self.predicate()) {
+                    Some(true) if held => {
+                        self.children.borrow_mut().remove(path);
+                    }
+                    Some(true) if !self.represented(&stage, path) => {
+                        self.forget_under(path);
+                        added.extend(self.populate(path));
+                    }
+                    Some(false) if held => {
+                        self.forget_under(path);
+                        self.globals.forget_under(path);
+                        removed.extend(self.unpopulate(path).into_iter().map(|path| Removed { path }));
+                    }
+                    // Not held and not exposed, unreadable, or one an ancestor
+                    // represents (a material's shader), which stays no prim
+                    // of the index: nothing to tell.
+                    Some(_) | None => {}
                 }
             }
         }
@@ -430,17 +473,38 @@ impl StageSceneIndex {
         // only if it was added.
         let mut resynced_properties = pending.resynced_properties;
         let mut updated_properties = pending.updated_properties;
+        // A property whose spec came or went is no longer the data source
+        // that was recorded for it (`RemoveAssetPathDependentsUnder`); an
+        // asset-valued attribute whose paths may resolve elsewhere is
+        // updated, as `InvalidateAssetPathDependentsUnder` queues it.
+        for (prim, names) in &resynced_properties {
+            for name in names {
+                if let Ok(path) = prim.append_property(name) {
+                    self.globals.forget_under(&path);
+                }
+            }
+        }
+        for root in &pending.asset_paths {
+            for path in self.globals.asset_dependents_under(root) {
+                if let Some((prim, name)) = path.split_property() {
+                    updated_properties.entry(prim).or_default().insert(name.to_owned());
+                }
+            }
+        }
         for (root, represented) in roots.iter().zip(&represented) {
             if represented.is_some() {
                 resynced_properties.insert(root.clone(), [String::new()].into());
             }
         }
-        for (i, root) in roots.iter().enumerate() {
-            if represented.get(i).is_some_and(Option::is_some) {
-                continue;
+        let mut repopulated = sdf::PathTable::new();
+        for (root, represented) in roots.iter().zip(&represented) {
+            if represented.is_none() {
+                repopulated.insert(root.clone(), ());
             }
-            resynced_properties.retain(|p, _| !p.has_prefix(root));
-            updated_properties.retain(|p, _| !p.has_prefix(root));
+        }
+        if !repopulated.is_empty() {
+            resynced_properties.retain(|p, _| !repopulated.contains_ancestor(p));
+            updated_properties.retain(|p, _| !repopulated.contains_ancestor(p));
         }
         let none = BTreeSet::new();
         let mut dirtied: Vec<Dirtied> = Vec::new();
@@ -451,7 +515,7 @@ impl StageSceneIndex {
                 let (path, locators) = if let Some((ancestor, descendant)) = self.representing_ancestor(&prim) {
                     let locators = self.invalidate_from_descendant(&ancestor, &descendant, &names);
                     (ancestor.path().clone(), locators)
-                } else if self.populated.borrow().contains(&prim) {
+                } else if self.populated.borrow().contains_key(&prim) {
                     let locators = if resync {
                         self.invalidate(&prim, &names, &none)
                     } else {
@@ -471,9 +535,18 @@ impl StageSceneIndex {
         self.observers.send_dirtied(self, &dirtied);
     }
 
+    /// The prims populated at and under `root`, parents first, no longer
+    /// recorded as populated.
+    fn unpopulate(&self, root: &sdf::Path) -> Vec<sdf::Path> {
+        let mut populated = self.populated.borrow_mut();
+        let paths = populated.subtree(root).map(|(path, ())| path.clone()).collect();
+        populated.remove_subtree(root);
+        paths
+    }
+
     /// Whether `path` is a USD prototype the index has populated.
     fn holds_prototype(&self, path: &sdf::Path) -> bool {
-        self.populated.borrow().contains(path)
+        self.populated.borrow().contains_key(path)
             && self
                 .stage()
                 .and_then(|stage| stage.prim(path).ok()?.is_prototype().ok())
@@ -518,7 +591,7 @@ impl StageSceneIndex {
             .globals
             .time_varying
             .borrow()
-            .iter()
+            .subtree(&sdf::Path::abs_root())
             .map(|(path, locators)| Dirtied {
                 path: path.clone(),
                 locators: locators.clone(),
@@ -579,40 +652,51 @@ impl StageSceneIndex {
     }
 
     /// Whether the stage exposes `path` as a prim of this index.
-    fn exposes(stage: &Stage, path: &sdf::Path, predicate: PrimPredicate) -> bool {
-        if !stage.prim_matches(path, predicate).unwrap_or(false) {
-            return false;
+    /// `None` where the stage could not be read.
+    fn exposes(stage: &Stage, path: &sdf::Path, predicate: PrimPredicate) -> Option<bool> {
+        if !stage.prim_matches(path, predicate).ok()? {
+            return Some(false);
         }
-        // Inside a native instance: the instancing filter exposes those.
-        // A material's descendants answer, as `UsdImagingStageSceneIndex::GetPrim`
-        // does, though neither population nor `children` reaches them (the
-        // material represents them, `RepresentsSelfAndDescendents`).
-        !path
-            .strict_ancestors_below_root()
-            .any(|a| stage.prim(&a).ok().is_some_and(|p| p.is_instance().unwrap_or(false)))
+        // Inside a native instance (an instance proxy): the instancing
+        // filter exposes those. A material's descendants answer, as
+        // `UsdImagingStageSceneIndex::GetPrim` does, though neither
+        // population nor `children` reaches them (the material represents
+        // them, `RepresentsSelfAndDescendents`).
+        Some(!stage.prim(path).ok()?.is_instance_proxy().ok()?)
+    }
+
+    /// The prim at `path`, held once read; `None` where the stage could not
+    /// be read. `exposed` skips asking whether the stage exposes it, for a
+    /// path the traversal has just reached.
+    fn read_prim(&self, stage: &Stage, path: &sdf::Path, exposed: bool) -> Option<Prim> {
+        if let Some(prim) = self.cache.borrow().get(path) {
+            return Some(prim.clone());
+        }
+        let prim = if exposed || path.is_abs_root() || Self::exposes(stage, path, self.predicate())? {
+            self.compute(stage, path)?
+        } else {
+            Prim::default()
+        };
+        self.cache.borrow_mut().insert(path.clone(), prim.clone());
+        Some(prim)
     }
 
     /// The absolute root's prim, typeless, with the stage's data
     /// (`UsdImagingDataSourceStage`); any other prim's type, the first
     /// opinion among its adapters (`_GetImagingSubprimType`), and its
-    /// container.
-    fn compute(&self, stage: &Stage, path: &sdf::Path) -> Prim {
+    /// container. `None` where the stage could not be read.
+    fn compute(&self, stage: &Stage, path: &sdf::Path) -> Option<Prim> {
         if path.is_abs_root() {
-            return Prim::new(Token::default(), Rc::new(globals::Root(stage.clone())));
+            return Some(Prim::new(Token::default(), Rc::new(globals::Root(stage.clone()))));
         }
-        if !Self::exposes(stage, path, self.predicate()) {
-            return Prim::default();
-        }
-        let Ok(usd_prim) = stage.prim(path) else {
-            return Prim::default();
-        };
+        let usd_prim = stage.prim(path).ok()?;
         let served = self.served(stage, &usd_prim);
         let ty = served
             .iter()
             .map(|(adapter, ctx)| adapter.prim_type(ctx))
             .find(|t| !t.as_str().is_empty())
             .unwrap_or_default();
-        Prim::new(ty, Rc::new(PrimContainer(served)))
+        Some(Prim::new(ty, Rc::new(PrimContainer(served))))
     }
 }
 
@@ -630,6 +714,14 @@ impl StageSceneIndex {
             .type_adapter(prim)
             .map(|a| a.population_mode())
             .unwrap_or_default()
+    }
+
+    /// Whether a strict ancestor of `path` represents its descendants, so
+    /// `path` is no prim of the index.
+    fn represented(&self, stage: &Stage, path: &sdf::Path) -> bool {
+        path.strict_ancestors_below_root()
+            .filter_map(|a| stage.prim(&a).ok())
+            .any(|p| self.represents_descendants(&p))
     }
 
     /// Whether `prim`'s adapter represents its descendants
@@ -673,47 +765,56 @@ impl StageSceneIndex {
 }
 
 impl StageSceneIndex {
-    fn compute_children(&self, stage: &Stage, path: &sdf::Path) -> Vec<sdf::Path> {
-        if !path.is_abs_root() && !self.prim(path).is_defined() {
-            return Vec::new();
+    /// The children of `path`, `None` where the stage could not be read.
+    fn compute_children(&self, stage: &Stage, path: &sdf::Path) -> Option<Vec<sdf::Path>> {
+        if !path.is_abs_root() && !self.read_prim(stage, path, false)?.is_defined() {
+            return Some(Vec::new());
         }
-        let Ok(prim) = stage.prim(path) else {
-            return Vec::new();
-        };
+        let prim = stage.prim(path).ok()?;
         // A material's or light filter's descendants are not prims of the
         // index.
         if self.represents_descendants(&prim) {
-            return Vec::new();
+            return Some(Vec::new());
         }
         let mut children: Vec<sdf::Path> = prim
             .filtered_children(self.predicate())
-            .map(|children| children.iter().map(|c| c.path().clone()).collect())
-            .unwrap_or_default();
+            .ok()?
+            .iter()
+            .map(|c| c.path().clone())
+            .collect();
         if path.is_abs_root() {
             // Prototypes are prims of this index too, as in UsdImaging; the
             // native-instancing filter re-roots them.
-            children.extend(stage.prototypes().unwrap_or_default());
+            children.extend(stage.prototypes().ok()?);
         }
-        children
+        Some(children)
+    }
+}
+
+impl Drop for StageSceneIndex {
+    /// Removes the index's sink from the stage, as C++ revokes its notice
+    /// registration with the index. A stage busy with an edit keeps the sink,
+    /// which records nothing once the index's queue is gone.
+    fn drop(&mut self) {
+        if let Some(current) = self.current.get_mut().take()
+            && let Some(sink) = current.sink
+        {
+            let _ = current.stage.remove_sink(sink);
+        }
     }
 }
 
 impl SceneIndex for StageSceneIndex {
+    /// A read the stage refused (busy with an edit) answers nothing and is
+    /// asked again next time.
     fn prim(&self, path: &sdf::Path) -> Prim {
-        if let Some(prim) = self.cache.borrow().get(path) {
-            return prim.clone();
-        }
-        let Some(stage) = self.stage() else {
-            return Prim::default();
-        };
-        let prim = self.compute(&stage, path);
-        self.cache.borrow_mut().insert(path.clone(), prim.clone());
-        prim
+        self.stage()
+            .and_then(|stage| self.read_prim(&stage, path, false))
+            .unwrap_or_default()
     }
 
     /// Held until a resync at or above `path` or of one of its children,
-    /// as the prims are held: openusd's child listing was most of a walk's
-    /// cost (an upstream candidate in `ROADMAP.md`).
+    /// as the prims are held, since listing a prim's children composes them.
     fn children(&self, path: &sdf::Path) -> Vec<sdf::Path> {
         if let Some(children) = self.children.borrow().get(path) {
             return children.clone();
@@ -721,7 +822,9 @@ impl SceneIndex for StageSceneIndex {
         let Some(stage) = self.stage() else {
             return Vec::new();
         };
-        let children = self.compute_children(&stage, path);
+        let Some(children) = self.compute_children(&stage, path) else {
+            return Vec::new();
+        };
         self.children.borrow_mut().insert(path.clone(), children.clone());
         children
     }

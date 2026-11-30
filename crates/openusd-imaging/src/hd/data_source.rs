@@ -181,12 +181,16 @@ impl Overlay {
         Rc::new(Self(containers))
     }
 
-    /// The union of `names`, each kept at its first place.
+    /// The union of `names`, each kept at its first place; a container's
+    /// names are distinct, so a single list is returned as it is.
     // TODO(perf): the union scans the names gathered so far for each name.
     // A hash set of the names seen, as Hydra keeps one, would not.
     pub fn union(names: impl IntoIterator<Item = Vec<tf::Token>>) -> Vec<tf::Token> {
-        let mut union: Vec<tf::Token> = Vec::new();
-        for name in names.into_iter().flatten() {
+        let mut lists = names.into_iter();
+        let Some(mut union) = lists.next() else {
+            return Vec::new();
+        };
+        for name in lists.flatten() {
             if !union.contains(&name) {
                 union.push(name);
             }
@@ -195,22 +199,27 @@ impl Overlay {
     }
 
     /// What an overlay answers at one name from what each of its containers
-    /// answers there, stronger first.
-    // TODO(perf): one container found allocates the vector that
-    // `Overlay::handle` unwraps at once; it could be kept apart until a
-    // second one is found.
+    /// answers there, stronger first. A single container is answered as it
+    /// is, and a block as a block, which a container answering for the
+    /// overlay turns into nothing.
     pub fn resolve(answers: impl IntoIterator<Item = DataSource>) -> Option<DataSource> {
-        let mut containers: Vec<ContainerHandle> = Vec::new();
+        let mut first: Option<ContainerHandle> = None;
+        let mut more: Vec<ContainerHandle> = Vec::new();
         for child in answers {
             match child {
-                DataSource::Container(child) => containers.push(child),
+                DataSource::Container(child) if first.is_none() => first = Some(child),
+                DataSource::Container(child) => more.push(child),
                 // Weaker data never replaces the containers found before it.
-                _ if !containers.is_empty() => break,
-                DataSource::Block => return None,
+                _ if first.is_some() => break,
                 other => return Some(other),
             }
         }
-        (!containers.is_empty()).then(|| DataSource::Container(Overlay::handle(containers)))
+        let first = first?;
+        if more.is_empty() {
+            return Some(DataSource::Container(first));
+        }
+        more.insert(0, first);
+        Some(DataSource::Container(Rc::new(Overlay(more))))
     }
 }
 
@@ -220,7 +229,7 @@ impl Container for Overlay {
     }
 
     fn get(&self, name: &tf::Token) -> Option<DataSource> {
-        Overlay::resolve(self.0.iter().filter_map(|c| c.get(name)))
+        Overlay::resolve(self.0.iter().filter_map(|c| c.get(name))).filter(|d| !matches!(d, DataSource::Block))
     }
 }
 
@@ -524,6 +533,19 @@ mod tests {
             Some(vt::Value::Token(tf::Token::from("component"))),
             "a sibling of the block still reads through"
         );
+    }
+
+    /// A nested overlay's block still hides what an outer overlay's weaker
+    /// containers give.
+    #[test]
+    fn resolve_keeps_block() {
+        assert!(matches!(
+            Overlay::resolve([block(), value(1i32)]),
+            Some(DataSource::Block)
+        ));
+        let inner = Overlay::resolve([block()]);
+        let outer = Overlay::resolve(inner.into_iter().chain([value(2i32)]));
+        assert!(matches!(outer, Some(DataSource::Block)));
     }
 
     #[test]

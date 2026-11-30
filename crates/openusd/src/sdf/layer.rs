@@ -637,6 +637,16 @@ impl Layer {
         sdf::absolute_path_at(resolver, self.anchor_location().as_ref(), asset_path)
     }
 
+    /// The UDIM set `udim` in resolved form, as this layer authors it: each
+    /// tile anchored at the layer ([`absolute_path`](Self::absolute_path)) and
+    /// resolved through the layer's resolver
+    /// ([`ar::UdimPath::resolve`]). `None` where no tile resolves (C++
+    /// `UsdShadeUdimUtils::ResolveUdimPath`).
+    pub fn resolve_udim(&self, udim: &ar::UdimPath) -> Option<String> {
+        let resolver = self.resolver_view(self.asset_resolver());
+        udim.resolve(resolver, Some(&|path: &str| self.absolute_path(path)))
+    }
+
     /// The resolver the layer's asset paths resolve through: the one it was
     /// read through, or the shared default for a layer read through none.
     pub(crate) fn asset_resolver(&self) -> &dyn ar::Resolver {
@@ -1939,6 +1949,28 @@ pub(crate) mod tests {
     use std::time::Duration;
 
     use crate::sdf::{self, usda, usdc, usdz};
+
+    /// A UDIM set resolves beside the layer that authors it, the pattern
+    /// put back in its first tile's path.
+    #[test]
+    fn resolve_udim_anchored() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let sub = dir.path().join("sub");
+        fs::create_dir(&sub)?;
+        fs::write(sub.join("tex.1002.exr"), "")?;
+        fs::write(sub.join("layer.usda"), "#usda 1.0\n")?;
+        let layer = Layer::open(sub.join("layer.usda").to_str().expect("utf-8 path"))?;
+        let udim = ar::UdimPath::parse("./tex.<UDIM>.exr").expect("a UDIM path");
+        let resolved = layer.resolve_udim(&udim).expect("tile 1002 resolves");
+        assert!(resolved.ends_with("tex.<UDIM>.exr"), "{resolved}");
+        assert_eq!(
+            FsPath::new(&resolved).parent().map(fs::canonicalize).transpose()?,
+            Some(fs::canonicalize(&sub)?)
+        );
+        let missing = ar::UdimPath::parse("./none.<UDIM>.exr").expect("a UDIM path");
+        assert_eq!(layer.resolve_udim(&missing), None);
+        Ok(())
+    }
 
     /// A layer opened by any spelling of its path keeps the canonical
     /// identifier, so it stays one identity and `save` finds the file it loaded

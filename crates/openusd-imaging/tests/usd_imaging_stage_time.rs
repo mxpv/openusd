@@ -93,6 +93,17 @@ fn sample_times_bracket() {
 }
 
 #[test]
+fn sample_times_edge() {
+    // Past the last sample, the interval's end stands in for the bracketing
+    // sample it has none of (`UsdImagingDataSourceAttribute`).
+    let (_dir, index) = setup();
+    index.set_time(TimeCode::new(3.0));
+    let moving = value_source(&index, "/world/moving");
+    let sampled = moving.as_sampled().unwrap();
+    assert_eq!(sampled.sample_times(-0.25, 0.25), Some(vec![-1.0, 0.0, 0.25]));
+}
+
+#[test]
 fn resync_forgets_subtree() {
     let (_dir, index) = setup();
     let _ = value_source(&index, "/world/moving");

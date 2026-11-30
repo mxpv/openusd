@@ -2,6 +2,10 @@
 
 mod common;
 
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+
 use common::{Notice, RecordingObserver};
 use common::{p, stage};
 use openusd::gf;
@@ -106,6 +110,172 @@ fn points() {
 }
 
 #[test]
+fn motion_primvars() {
+    // `UsdGeomMotionAPI`'s attributes read as primvars on a point-based prim
+    // (`dataSourceGprim.cpp`'s `_GetCustomPrimvarMappings`).
+    let (_dir, usd) = stage(
+        r#"#usda 1.0
+def Mesh "geo" (
+    prepend apiSchemas = ["MotionAPI"]
+)
+{
+    float motion:blurScale = 2
+    int motion:nonlinearSampleCount = 5
+}
+"#,
+    );
+    let index = StageSceneIndex::new();
+    index.set_stage(usd);
+    let schema = primvars(&index, "/geo");
+    let value = |name: &str| schema.primvar(name).unwrap().primvar_value().unwrap().value(0.0);
+    assert_eq!(value("blurScale"), Some(Value::Float(2.0)));
+    assert_eq!(value("nonlinearSampleCount"), Some(Value::Int(5)));
+    let recorder = RecordingObserver::on(index.as_ref());
+    index
+        .stage()
+        .unwrap()
+        .attribute("/geo.motion:blurScale")
+        .unwrap()
+        .set(3.0_f32)
+        .unwrap();
+    index.apply_pending_updates();
+    assert_eq!(
+        recorder.take(),
+        [Notice::Dirtied(Dirtied {
+            path: p("/geo"),
+            locators: LocatorSet::from(Locator::parse("primvars/blurScale")),
+        })]
+    );
+}
+
+#[test]
+fn udim_asset_resolved() {
+    // A UDIM set resolves beside the layer authoring it; any other asset
+    // path is left as value resolution gives it, a missing file unresolved
+    // (`UsdImagingDataSourceAssetPathAttribute`).
+    let dir = common::TempDir::new().unwrap();
+    dir.write("tex/albedo.1001.png", "");
+    let root = dir.write(
+        "root.usda",
+        r#"#usda 1.0
+(
+    expressionVariables = {
+        string NAME = "albedo"
+    }
+)
+def Mesh "geo"
+{
+    asset primvars:albedo = @./tex/albedo.<UDIM>.png@ (
+        interpolation = "constant"
+    )
+    asset primvars:expression = @`"./tex/${NAME}.<UDIM>.png"`@ (
+        interpolation = "constant"
+    )
+    asset primvars:missing = @./tex/missing.png@ (
+        interpolation = "constant"
+    )
+}
+"#,
+    );
+    let index = StageSceneIndex::new();
+    index.set_stage(common::open(&root));
+    let schema = primvars(&index, "/geo");
+    let asset = |name: &str| {
+        schema
+            .primvar(name)
+            .unwrap()
+            .primvar_value()
+            .unwrap()
+            .value(0.0)
+            .expect("a value")
+            .try_as_asset_path()
+            .expect("an asset path")
+    };
+    let canonical = fs::canonicalize(dir.path()).unwrap();
+    for name in ["albedo", "expression"] {
+        let asset = asset(name);
+        let resolved = asset.resolved_path().unwrap();
+        assert!(resolved.ends_with("albedo.<UDIM>.png"), "{name}: {resolved}");
+        let resolved = Path::new(resolved);
+        assert!(
+            resolved.starts_with(&canonical) || resolved.starts_with(dir.path()),
+            "{name}: {resolved:?}"
+        );
+    }
+    assert!(asset("missing").resolved_path().is_none_or(str::is_empty));
+}
+
+#[test]
+fn udim_authoring_layer() {
+    // An empty `timeSamples` authors no value: the set resolves beside the
+    // layer whose default the value comes from (`_FindLayerHandle`).
+    let dir = common::TempDir::new().unwrap();
+    dir.write("sub/tex.1001.png", "");
+    dir.write(
+        "sub/layer.usda",
+        "#usda 1.0\nover \"geo\"\n{\n    asset primvars:tex = @./tex.<UDIM>.png@\n}\n",
+    );
+    let root = dir.write(
+        "root.usda",
+        "#usda 1.0\n(\n    subLayers = [@./sub/layer.usda@]\n)\ndef Mesh \"geo\"\n{\n    asset primvars:tex (\n        interpolation = \"constant\"\n    )\n    asset primvars:tex.timeSamples = {\n    }\n}\n",
+    );
+    let index = StageSceneIndex::new();
+    index.set_stage(common::open(&root));
+    let tex = primvars(&index, "/geo")
+        .primvar("tex")
+        .unwrap()
+        .primvar_value()
+        .unwrap()
+        .value(0.0)
+        .expect("a value")
+        .try_as_asset_path()
+        .expect("an asset path");
+    let resolved = tex.resolved_path().expect("tile 1001 beside the sublayer");
+    assert!(
+        Path::new(resolved).ends_with(Path::new("sub").join("tex.<UDIM>.png")),
+        "{resolved}"
+    );
+}
+
+#[test]
+fn asset_expression_dirties() {
+    // An expression variable re-pointing an asset path dirties the
+    // asset-valued data built over it (`InvalidateAssetPathDependentsUnder`).
+    let (_dir, usd) = stage(
+        r#"#usda 1.0
+(
+    expressionVariables = {
+        string SHOT = "a"
+    }
+)
+def Mesh "geo"
+{
+    asset primvars:tex = @`"./${SHOT}.png"`@ (
+        interpolation = "constant"
+    )
+}
+"#,
+    );
+    let index = StageSceneIndex::new();
+    index.set_stage(usd);
+    let _ = primvars(&index, "/geo").primvar("tex").unwrap().primvar_value();
+    let recorder = RecordingObserver::on(index.as_ref());
+    index
+        .stage()
+        .unwrap()
+        .root_layer()
+        .edit(|e| e.set_expression_variables(HashMap::from([("SHOT".to_string(), Value::String("b".to_string()))])))
+        .unwrap();
+    index.apply_pending_updates();
+    let notices = recorder.take();
+    assert!(
+        notices.iter().any(|n| matches!(n, Notice::Dirtied(d)
+            if d.path == p("/geo") && d.locators.intersects(&Locator::parse("primvars/tex")))),
+        "{notices:?}"
+    );
+}
+
+#[test]
 fn every_primvar_equals_openusd() {
     let (_dir, index) = setup();
     let stage = index.stage().unwrap();
@@ -133,7 +303,9 @@ fn every_primvar_equals_openusd() {
         names,
         [
             "accelerations",
+            "blurScale",
             "displayColor",
+            "nonlinearSampleCount",
             "normals",
             "pairs",
             "points",

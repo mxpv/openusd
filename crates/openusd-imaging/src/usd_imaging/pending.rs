@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 use std::rc::Weak;
 
-use openusd::sdf;
 use openusd::usd::{CommittedChange, Resynced, Stage, StageSink};
+use openusd::{sdf, tf};
 
 /// What changed on the stage since updates were last applied.
 #[derive(Default)]
@@ -27,6 +27,11 @@ pub struct Pending {
     /// them, but the children held for each are forgotten, since a field
     /// such as `primOrder` reorders them.
     pub info_changed: BTreeSet<sdf::Path>,
+    /// The subtrees where asset paths may resolve elsewhere though no
+    /// authored value changed (an `expressionVariables` edit): their
+    /// asset-valued attributes' data are dirtied
+    /// (`GetResolvedAssetPathsResyncedPaths`).
+    pub asset_paths: BTreeSet<sdf::Path>,
     /// The subtrees a `recomposed` notice names: prims a read's loads
     /// dropped, and the prototypes reads composed, the index's own
     /// population among them. Each joins [`resynced`](Self::resynced) once
@@ -41,7 +46,7 @@ impl Pending {
         }
     }
 
-    fn record(&mut self, resynced: &[sdf::Path], changed_info_only: &[sdf::Path]) {
+    fn record_resyncs(&mut self, resynced: &[sdf::Path]) {
         for path in resynced {
             if path.is_property() {
                 Self::property(&mut self.resynced_properties, path);
@@ -49,28 +54,32 @@ impl Pending {
                 self.resynced.insert(path.prim_path());
             }
         }
-        for path in changed_info_only {
-            // A prim's own info-only change (the stage's metadata at the
-            // absolute root, say) notifies nothing. openusd reports the
-            // fields C++ `UsdStage` resyncs for (`typeName`, `apiSchemas`,
-            // `kind`, ...) as resyncs. `UsdImagingStageSceneIndex` also
-            // resyncs the prim for a plugin field (such as
-            // `renderSettingsPrimPath`).
-            //
-            // Workaround, an upstream candidate in `ROADMAP.md`: every other
-            // such change is taken as a built-in field's, and a plugin
-            // field's resync is missed.
+    }
+
+    /// A committed change: its resyncs, and its info-only changes, a prim's
+    /// resynced when one of its changed fields is a plugin field (`plugin`),
+    /// as `UsdImagingStageSceneIndex::_OnUsdObjectsChanged` does. A change to
+    /// a prim's built-in fields alone notifies nothing: openusd reports
+    /// those C++ `UsdStage` resyncs for (`typeName`, `apiSchemas`, `kind`,
+    /// ...) as resyncs.
+    fn record(&mut self, change: &CommittedChange<'_>, plugin: impl Fn(&tf::Token) -> bool) {
+        self.record_resyncs(change.resynced);
+        for path in change.changed_info_only {
             if path.is_property() {
                 Self::property(&mut self.updated_properties, path);
+            } else if change.changed_fields(path).any(&plugin) {
+                self.resynced.insert(path.clone());
             } else {
                 self.info_changed.insert(path.clone());
             }
         }
+        self.recomposed.extend(change.recomposed.iter().cloned());
+        self.asset_paths.extend(change.asset_paths_resynced.iter().cloned());
     }
 
     /// A notice's subtree resyncs and the prims it recomposed in place.
     fn record_resynced(&mut self, resynced: Resynced<'_>) {
-        self.record(resynced.subtrees, &[]);
+        self.record_resyncs(resynced.subtrees);
         self.recomposed.extend(resynced.prims.iter().cloned());
     }
 
@@ -86,21 +95,22 @@ impl Pending {
         }
     }
 
-    /// Drops the recomposed prims a resync covers, which repopulating it
-    /// adds again: notices from separate commits may overlap.
-    pub fn settle(&mut self) {
-        let roots = self.resync_roots();
-        self.recomposed.retain(|p| !roots.iter().any(|r| p.has_prefix(r)));
-    }
-
-    /// The resynced prims, minimal in ancestors.
-    pub fn resync_roots(&self) -> Vec<sdf::Path> {
-        let mut roots: Vec<sdf::Path> = Vec::new();
+    /// The resynced prims, minimal in ancestors, as
+    /// `_ApplyPendingResyncs` coalesces them; the recomposed prims one
+    /// covers are dropped, since repopulating it adds them again: notices
+    /// from separate commits may overlap.
+    pub fn settle(&mut self) -> Vec<sdf::Path> {
+        let mut covered = sdf::PathTable::new();
+        let mut roots = Vec::new();
+        // A prefix sorts before the paths it prefixes, so each root comes
+        // before what it covers.
         for path in &self.resynced {
-            if !roots.iter().any(|r| path.has_prefix(r)) {
+            if !covered.contains_ancestor(path) {
+                covered.insert(path.clone(), ());
                 roots.push(path.clone());
             }
         }
+        self.recomposed.retain(|p| !covered.contains_ancestor(p));
         roots
     }
 }
@@ -125,10 +135,16 @@ impl StageSink for Recorder {
         true
     }
 
-    fn after_commit(&self, _stage: &Stage, change: &CommittedChange<'_>) {
+    // TODO: under a `Provenance::DirectLayerEdit` the paths a referenced
+    // layer authors are in that layer's namespace, reported with the stage
+    // paths of the prims referencing it, so a stage prim spelled the same is
+    // dirtied too. The core keeps the two apart until it builds the notice;
+    // a stage-namespace view of a `CommittedChange` would let the index read
+    // only that half.
+    fn after_commit(&self, stage: &Stage, change: &CommittedChange<'_>) {
+        let registry = stage.schema_registry();
         self.record(|pending| {
-            pending.record(change.resynced, change.changed_info_only);
-            pending.recomposed.extend(change.recomposed.iter().cloned());
+            pending.record(change, |field| registry.metadata_field(field.as_str()).is_some());
         });
     }
 

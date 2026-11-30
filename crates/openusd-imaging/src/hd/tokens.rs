@@ -87,6 +87,11 @@ pub mod primvars {
     /// `HdTokens->velocities` and `accelerations`, the motion primvars.
     pub const VELOCITIES: &str = "velocities";
     pub const ACCELERATIONS: &str = "accelerations";
+    /// The number of samples a renderer takes across the shutter for
+    /// nonlinear motion (`HdTokens->nonlinearSampleCount`).
+    pub const NONLINEAR_SAMPLE_COUNT: &str = "nonlinearSampleCount";
+    /// The scale of the motion blur (`HdTokens->blurScale`).
+    pub const BLUR_SCALE: &str = "blurScale";
 
     pub const PRIMVAR_VALUE: &str = "primvarValue";
     pub const INDEXED_PRIMVAR_VALUE: &str = "indexedPrimvarValue";

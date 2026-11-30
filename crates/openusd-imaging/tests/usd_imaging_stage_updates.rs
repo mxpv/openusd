@@ -187,6 +187,67 @@ fn unexposed_edits_silent() {
 }
 
 #[test]
+fn plugin_field_resyncs() {
+    // A plugin field resyncs its prim (`_OnUsdObjectsChanged`): the stage's
+    // `renderSettingsPrimPath`, declared by the render family, the whole
+    // stage, which is added again.
+    let (_dir, index, recorder) = setup();
+    let stage = index.stage().unwrap();
+    stage
+        .set_stage_metadata("renderSettingsPrimPath", "/Render/settings")
+        .unwrap();
+    index.apply_pending_updates();
+    let notices = recorder.take();
+    assert!(
+        notices.contains(&Notice::Added(Added {
+            path: p("/"),
+            ty: Token::default()
+        })),
+        "{notices:?}"
+    );
+}
+
+#[test]
+fn builtin_field_silent() {
+    let (_dir, index, recorder) = setup();
+    let stage = index.stage().unwrap();
+    stage
+        .prim("/world/geo")
+        .unwrap()
+        .set_metadata("documentation", "a mesh")
+        .unwrap();
+    index.apply_pending_updates();
+    assert!(recorder.take().is_empty());
+}
+
+#[test]
+fn busy_apply_waits() {
+    // Applied inside an edit of the stage's layers, the queued updates wait
+    // for a call the stage can answer.
+    let (_dir, index, recorder) = setup();
+    let stage = index.stage().unwrap();
+    stage.define_prim("/world/added").unwrap();
+    stage
+        .root_layer()
+        .edit(|_| {
+            index.apply_pending_updates();
+            Ok(())
+        })
+        .unwrap();
+    assert!(recorder.take().is_empty(), "the stage was busy");
+    index.apply_pending_updates();
+    let notices = recorder.take();
+    assert!(
+        notices.contains(&Notice::Added(Added {
+            path: p("/world/added"),
+            ty: Token::default()
+        })),
+        "{notices:?}"
+    );
+    assert!(!notices.iter().any(|n| matches!(n, Notice::Removed(_))), "{notices:?}");
+}
+
+#[test]
 fn activate_adds() {
     let (_dir, index, recorder) = setup();
     let stage = index.stage().unwrap();
