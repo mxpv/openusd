@@ -8681,11 +8681,21 @@ def "P" (payload = @./clip.usda@</M>) {}
     fn flush_delivers_discovery() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let (stage, heard) = clip_missing(dir.path())?;
+        let commits = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&commits);
+        stage.add_sink(move |_: &Stage, _: &usd::CommittedChange<'_>| counted.set(counted.get() + 1))?;
         assert_eq!(clip_x(&stage)?, Some(5.0));
         assert!(heard.borrow().is_empty());
 
         stage.flush()?;
         assert_eq!(*heard.borrow(), [vec![sdf::path("/A")?]]);
+        // Today the recovered clip reaches sinks only as one `recomposed`
+        // subtree, with no `after_commit`, and a second flush has nothing
+        // more to deliver. Folding the callbacks into one composed-change
+        // notice changes this.
+        stage.flush()?;
+        assert_eq!(*heard.borrow(), [vec![sdf::path("/A")?]]);
+        assert_eq!(commits.get(), 0);
         Ok(())
     }
 

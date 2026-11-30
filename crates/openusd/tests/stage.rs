@@ -190,6 +190,9 @@ struct Notices {
     load_rules_prims: Vec<sdf::Path>,
     /// What settling or a delivery's walks found, as subtrees.
     recomposed: Vec<sdf::Path>,
+    /// Each `after_commit` and `recomposed` callback in the order it came,
+    /// with the resyncs (subtrees for `recomposed`) it carried.
+    deliveries: Vec<(&'static str, Vec<sdf::Path>)>,
 }
 
 /// Installs a sink recording every channel, for tests asserting exactly what an
@@ -212,13 +215,13 @@ fn capture(stage: &Stage, complete: bool) -> Rc<RefCell<Notices>> {
     stage
         .add_sink(RecordingSink {
             recomposed: Some(Box::new(move |_stage: &Stage, resynced: Resynced<'_>| {
-                recomposed
-                    .borrow_mut()
-                    .recomposed
-                    .extend(resynced.subtrees.iter().cloned());
+                let mut n = recomposed.borrow_mut();
+                n.recomposed.extend(resynced.subtrees.iter().cloned());
+                n.deliveries.push(("recomposed", resynced.subtrees.to_vec()));
             })),
             after: Some(Box::new(move |_stage: &Stage, change: &CommittedChange<'_>| {
                 let mut n = commit.borrow_mut();
+                n.deliveries.push(("after_commit", change.resynced.to_vec()));
                 n.resynced.extend(change.resynced.iter().cloned());
                 n.changed_info_only.extend(change.changed_info_only.iter().cloned());
                 n.asset_paths_resynced
@@ -2176,6 +2179,12 @@ fn read_prototype_notified() -> Result<()> {
     let heard = notices.borrow().recomposed.clone();
     assert!(heard.contains(&sdf::path("/F")?), "{heard:?}");
     assert!(heard.contains(&prototype), "{heard:?}");
+    // One `recomposed` callback carries both today, as for a drained edit
+    // (`read_prototype_before_edit`).
+    assert_eq!(
+        notices.borrow().deliveries,
+        [("recomposed", vec![sdf::path("/F")?, prototype])]
+    );
     Ok(())
 }
 
@@ -2190,7 +2199,18 @@ fn read_prototype_before_edit() -> Result<()> {
     let prototype = stage.prim("/F/I")?.prototype()?.expect("/F/I is an instance");
     stage.define_prim("/Z")?;
     assert_eq!(notices.borrow().resynced, paths(&["/Z"]));
-    assert_eq!(notices.borrow().recomposed, [sdf::path("/F")?, prototype]);
+    assert_eq!(notices.borrow().recomposed, [sdf::path("/F")?, prototype.clone()]);
+    // Today the repaired `/F`, a real invalidation, and the prototype the
+    // read composed for the first time arrive together, in one `recomposed`
+    // callback after the edit's own notice. Labelling read discoveries as
+    // their own category changes this.
+    assert_eq!(
+        notices.borrow().deliveries,
+        [
+            ("after_commit", paths(&["/Z"])),
+            ("recomposed", vec![sdf::path("/F")?, prototype])
+        ]
+    );
     Ok(())
 }
 

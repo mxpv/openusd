@@ -1449,3 +1449,93 @@ def "Ref" (
     )?;
     Ok(dir)
 }
+
+/// What one direct edit of a referenced layer reports, with the changed
+/// fields asked of each info-only path inside the notice.
+#[derive(Debug, PartialEq)]
+struct DirectEdit {
+    resynced: Vec<sdf::Path>,
+    changed_info_only: Vec<sdf::Path>,
+    /// Each info-only path with the fields `changed_fields` names for it.
+    fields: Vec<(sdf::Path, Vec<tf::Token>)>,
+    direct: bool,
+}
+
+/// Pins what a direct edit of a referenced layer reports today, where the
+/// referenced layer's own paths and the stage's share the notice: `/P`
+/// references `/R` in `t.usda`, and an unrelated stage prim `/R`, spelled
+/// like the layer path, is composed and cached.
+///
+/// Today's answer is wrong in three ways. The layer's `/R.v` and `/R/New`
+/// are reported as though they were the stage's `/R`, which the edit leaves
+/// alone. `changed_fields` names nothing for the referencing `/P.v`, and
+/// names the layer's field for the stage's `/R.v`. Reporting stage paths
+/// alone fixes all three, and this test changes with it.
+#[test]
+fn direct_edit_mixed_paths() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("t.usda"),
+        "#usda 1.0\ndef \"R\" {\n    double v = 0\n}\n",
+    )?;
+    let root = dir.path().join("root.usda");
+    fs::write(
+        &root,
+        "#usda 1.0\ndef \"P\" (\n    references = @./t.usda@</R>\n) {}\ndef \"R\" {\n    double v = 5\n}\n",
+    )?;
+    let stage = usd::Stage::open(root.to_str().expect("utf-8 temp path"))?;
+    assert_eq!(stage.attribute("/P.v")?.get::<f64>()?, Some(0.0));
+    assert_eq!(stage.attribute("/R.v")?.get::<f64>()?, Some(5.0));
+    let heard = Rc::new(RefCell::new(Vec::<DirectEdit>::new()));
+    let sink = Rc::clone(&heard);
+    stage.add_sink(move |_: &usd::Stage, change: &usd::CommittedChange<'_>| {
+        sink.borrow_mut().push(DirectEdit {
+            resynced: change.resynced.to_vec(),
+            changed_info_only: change.changed_info_only.to_vec(),
+            fields: change
+                .changed_info_only
+                .iter()
+                .map(|path| (path.clone(), change.changed_fields(path).cloned().collect()))
+                .collect(),
+            direct: matches!(change.provenance, usd::Provenance::DirectLayerEdit),
+        });
+    })?;
+    let layer = identifier_by_leaf(&stage, "t.usda");
+
+    stage.edit_layer(&layer, |e| {
+        if let Some(mut v) = e.attribute_mut("/R.v")? {
+            v.set(sdf::FieldKey::Default.as_str(), 1.0);
+        }
+        Ok(())
+    })?;
+    stage.edit_layer(&layer, |e| {
+        sdf::PrimSpec::new(e.data_mut(), "/R/New", sdf::Specifier::Def, "")?;
+        Ok(())
+    })?;
+
+    let (p_v, r_v) = (sdf::path("/P.v")?, sdf::path("/R.v")?);
+    assert_eq!(
+        *heard.borrow(),
+        [
+            DirectEdit {
+                resynced: Vec::new(),
+                changed_info_only: vec![p_v.clone(), r_v.clone()],
+                fields: vec![(p_v, Vec::new()), (r_v, vec![tf::Token::from("default")])],
+                direct: true,
+            },
+            DirectEdit {
+                resynced: paths(&["/P/New", "/R/New"]),
+                changed_info_only: Vec::new(),
+                fields: Vec::new(),
+                direct: true,
+            },
+        ]
+    );
+    assert_eq!(stage.attribute("/P.v")?.get::<f64>()?, Some(1.0));
+    assert_eq!(
+        stage.attribute("/R.v")?.get::<f64>()?,
+        Some(5.0),
+        "the stage's /R is untouched"
+    );
+    Ok(())
+}

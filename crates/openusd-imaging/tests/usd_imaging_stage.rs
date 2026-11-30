@@ -196,13 +196,30 @@ fn idle_updates_silent() {
         "root.usda",
         "#usda 1.0\ndef Xform \"world\"\n{\n    def Xform \"a\" (\n        instanceable = true\n        payload = @./element.usda@\n    )\n    {\n    }\n    def Xform \"b\" (\n        instanceable = true\n        payload = @./element.usda@\n    )\n    {\n    }\n}\n",
     );
+    let usd = common::open(&root);
     let index = StageSceneIndex::new();
-    index.set_stage(common::open(&root));
+    index.set_stage(usd.clone());
     let recorder = RecordingObserver::on(index.as_ref());
     index.apply_pending_updates();
     index.apply_pending_updates();
     assert!(recorder.take().is_empty());
     assert_eq!(index.children(&p("/")).len(), 2, "/world and one prototype");
+    // Reading the prototype again, through the stage and through the index,
+    // finds nothing new: updates stay silent.
+    let prototype = usd.prim("/world/b").unwrap().prototype().unwrap().expect("an instance");
+    assert!(
+        usd.prim(prototype.append_child("geo").unwrap())
+            .unwrap()
+            .is_valid()
+            .unwrap()
+    );
+    let children = index.children(&prototype);
+    assert_eq!(children, [prototype.append_child("geo").unwrap()]);
+    for child in children {
+        assert!(index.prim(&child).is_defined());
+    }
+    index.apply_pending_updates();
+    assert!(recorder.take().is_empty());
 }
 
 #[test]
@@ -233,13 +250,11 @@ fn read_discovery_applied() {
     assert_eq!(x(), Some(5.0));
     let recorder = RecordingObserver::on(index.as_ref());
     index.apply_pending_updates();
-    let notices = recorder.take();
-    assert!(
-        notices
-            .iter()
-            .any(|n| matches!(n, Notice::Added(a) if a.path == p("/A"))),
-        "{notices:?}"
-    );
+    // The recovered clip resyncs `/A` whole, and nothing else is sent; a
+    // second application has nothing left.
+    assert_eq!(recorder.take(), [added("/A", "")]);
+    index.apply_pending_updates();
+    assert!(recorder.take().is_empty());
 }
 
 #[test]
