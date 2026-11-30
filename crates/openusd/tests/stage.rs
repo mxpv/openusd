@@ -426,6 +426,53 @@ fn layer_held_batch_edit() -> Result<()> {
     Ok(())
 }
 
+/// A batch that deactivates a root-layer prim and adds an inert spec at the
+/// same path in a referenced layer rescans that spec: the root prefix leaves
+/// the reference's surviving dependent standing, which gains the new opinion.
+#[test]
+fn batch_rescan_other_layer() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("root.usda"),
+        "#usda 1.0\ndef \"A\" {}\ndef \"Mount\" (references = @./target.usda@</A>) {}\n",
+    )?;
+    fs::write(
+        dir.path().join("target.usda"),
+        "#usda 1.0\n(\n    subLayers = [@./weak.usda@]\n)\nover \"A\" {}\n",
+    )?;
+    fs::write(
+        dir.path().join("weak.usda"),
+        "#usda 1.0\ndef \"A\" {\n    def \"B\" {}\n}\n",
+    )?;
+    let stage = Stage::open(dir.path().join("root.usda").to_str().unwrap())?;
+    let stack = |stage: &Stage| -> Result<Vec<(String, sdf::Path)>> {
+        Ok(stage
+            .prim("/Mount/B")?
+            .prim_stack()?
+            .into_iter()
+            .map(|site| (site.layer.identifier().to_string(), site.path))
+            .collect())
+    };
+    let warm = stack(&stage)?;
+    let root = stage.root_layer();
+    let target = identifier_by_leaf(&stage, "target.usda");
+    let weak = identifier_by_leaf(&stage, "weak.usda");
+    let b = sdf::path("/A/B")?;
+    assert_eq!(warm, [(weak.clone(), b.clone())]);
+
+    stage.batch_edit(&[root.identifier(), &target], |edits| {
+        edits[0].data_mut().set_field(
+            &sdf::path("/A")?,
+            sdf::FieldKey::Active.as_str(),
+            vt::Value::Bool(false),
+        );
+        sdf::PrimSpecMut::over(edits[1].data_mut(), "/A/B")?;
+        Ok(())
+    })?;
+    assert_eq!(stack(&stage)?, [(target, b.clone()), (weak, b)]);
+    Ok(())
+}
+
 /// A borrowed layer the stage stops composing leaves the stage at once and
 /// stays readable through its guard. The registry frees it once the guard
 /// drops.
@@ -10141,6 +10188,37 @@ fn timed_read_crate_parity() -> Result<()> {
         read(crate_stage, "pts", 15.0)?,
         Some(vt::Value::FloatVec(vec![5.0, 10.0]))
     );
+    Ok(())
+}
+
+/// A change of interpolation mode resyncs the absolute root, as C++
+/// `UsdStage::SetInterpolationType` does; setting the current mode tells
+/// sinks nothing.
+#[test]
+fn interpolation_resyncs_root() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = open_text(&dir, "#usda 1.0\ndef \"A\" {}\n")?;
+    let heard: Heard = Rc::new(RefCell::new(Vec::new()));
+    let (commits, recomposed) = (Rc::clone(&heard), Rc::clone(&heard));
+    stage.add_sink(RecordingSink {
+        after: Some(Box::new(move |_, change| {
+            commits.borrow_mut().push(("commit", change.resynced.to_vec()));
+        })),
+        recomposed: Some(Box::new(move |_, resynced| {
+            recomposed.borrow_mut().push(("recomposed", resynced.subtrees.to_vec()));
+        })),
+        ..Default::default()
+    })?;
+
+    stage.set_interpolation(usd::InterpolationType::Linear);
+    assert!(heard.borrow().is_empty(), "the current mode notifies nothing");
+
+    stage.set_interpolation(usd::InterpolationType::Held);
+    assert_eq!(*heard.borrow(), [("recomposed", vec![sdf::Path::abs_root()])]);
+    assert_eq!(stage.interpolation(), usd::InterpolationType::Held);
+
+    stage.set_interpolation(usd::InterpolationType::Held);
+    assert_eq!(heard.borrow().len(), 1, "the same mode again notifies nothing");
     Ok(())
 }
 

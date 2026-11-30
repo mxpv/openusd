@@ -187,7 +187,9 @@ pub trait StageSink {
     /// A drain of edits to the stage's layers reports what its snapshot
     /// found, with what was found outside a drain since the last one, after
     /// the snapshot's transaction notices and less what those resynced: a
-    /// read delivers nothing. Never empty.
+    /// read delivers nothing. A change of [`Stage::set_interpolation`]
+    /// delivers the absolute root, as C++ `UsdStage::SetInterpolationType`
+    /// resyncs it. Never empty.
     fn recomposed(&self, stage: &Stage, resynced: Resynced<'_>) {
         let _ = (stage, resynced);
     }

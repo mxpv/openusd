@@ -58,7 +58,7 @@ use super::composition::{self, PendingEdit, StageComposition};
 
 use super::authoring::{Operation, PlanStamp, PlanState, PrimOp};
 use super::interp::{self, InterpolationType};
-use super::sink::{PendingChange, Provenance, ReplayId, StageSink, StageSinkId, TxnObserver};
+use super::sink::{PendingChange, Provenance, ReplayId, ResyncPaths, StageSink, StageSinkId, TxnObserver};
 use super::{PrimTypeId, PrimTypeInfo, SchemaRegistry, Schematics, StagePopulationMask};
 
 bitflags! {
@@ -3782,10 +3782,18 @@ impl Stage {
         self.interpolation.get()
     }
 
-    /// Override the stage-level interpolation mode at runtime.
-    /// Cheap — no recomputation, the next value resolution reads the new mode.
+    /// Override the stage-level interpolation mode at runtime (C++
+    /// `UsdStage::SetInterpolationType`). Nothing recomposes: the next value
+    /// resolution reads the new mode. A different mode tells sinks the whole
+    /// stage resynced ([`StageSink::recomposed`] with the absolute root), as
+    /// interpolated values may have moved anywhere; the current mode tells
+    /// them nothing.
     pub fn set_interpolation(&self, mode: InterpolationType) {
-        self.interpolation.set(mode);
+        if self.interpolation.replace(mode) != mode && !self.sinks.borrow().is_empty() {
+            let root = ResyncPaths::from_subtrees(vec![sdf::Path::abs_root()]);
+            self.composition
+                .announce(composition::StageNotice::Recomposed(root), self);
+        }
     }
 
     /// Returns the `timeSamples` map value resolution answers from, retimed to

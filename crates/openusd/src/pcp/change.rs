@@ -83,7 +83,7 @@
 //! session layer. A properties reorder is an info change. Collected only when
 //! a sink is listening.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::mem;
 use std::slice;
 
@@ -203,6 +203,12 @@ pub struct CacheChanges {
     /// something within one namespace and each half is named in the namespace
     /// it belongs to (see [`usd::Provenance`](crate::usd::Provenance)).
     pub(crate) authored_significant: BTreeSet<Path>,
+    /// Each significant entry's own site, under the layer that authored it:
+    /// the subtrees whose indices drop, which a spec site in the same layer
+    /// at or beneath one need not rescan. A prefix in another layer covers
+    /// nothing, since a site in a different layer can feed an index the drop
+    /// leaves standing.
+    significant_sites: HashMap<LayerId, sdf::Covering>,
     /// Drop only this index; descendants survive — for a change that reshapes
     /// this prim's own graph but cannot restructure its namespace children.
     ///
@@ -889,6 +895,11 @@ impl Changes {
     ) {
         let layer = edit.layer;
         if effects.significant {
+            self.cache
+                .significant_sites
+                .entry(layer)
+                .or_default()
+                .insert(path.clone());
             self.fanout_significant(cache, graph, layer, path);
             if path.has_variant_selection() {
                 self.fanout_significant(cache, graph, layer, &path.strip_variant_selections());
@@ -1267,16 +1278,17 @@ impl Changes {
         cache.drop_indices(&self.cache.did_change_prims);
         // Batch the spec-tier rescan: an index reached by several of this
         // round's changed sites refreshes its `has_specs` flags per site but
-        // finalizes its spec stack once. Sites subsumed by an ancestor whose
-        // subtree was already dropped are skipped — against the authored half
-        // alone, the one sharing a spec site's namespace. A site a
+        // finalizes its spec stack once. A site at or beneath a significant
+        // entry authored in its own layer is skipped: the entry's fanout dropped
+        // every index depending on that layer's subtree there. A site a
         // dependency-derived stage path covers is rescanned anyway and finds
         // nothing: its registrations went with the drop. Nothing reads
         // `did_change_specs` after this, so move its sites out rather than
         // cloning each `Path`.
+        let significant = &self.cache.significant_sites;
         let sites: Vec<(LayerId, Path)> = mem::take(&mut self.cache.did_change_specs)
             .into_iter()
-            .filter(|(_, path)| !self.cache.authored_significant.iter().any(|p| path.has_prefix(p)))
+            .filter(|(layer, site)| !significant.get(layer).is_some_and(|prefixes| prefixes.covers(site)))
             .collect();
         let mut rescanned = Rescanned::default();
         if !sites.is_empty() {
@@ -1498,8 +1510,6 @@ fn apply_vars_deltas(cache: &mut IndexCache, graph: &LayerGraph, deltas: &[Stack
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use super::*;
     use crate::pcp::Diagnostics;
     use crate::pcp::layer_stack::{ExprVarId, ExprVarInterner, VarsSource};
