@@ -1723,11 +1723,11 @@ fn root_resync_names_once() -> Result<()> {
     Ok(())
 }
 
-/// An edit that resyncs the subtree a read found covers the find, though not
-/// the prototype the read composed under it, which goes out with the find.
-/// The edit drops the prototype's instance, and its settling gives the
-/// prototype its source again, which its notice names, as C++ names each
-/// prototype that changes its source.
+/// An edit that resyncs the subtree a read found covers the find. The edit
+/// drops the prototype the read composed under it, and its settling gives
+/// the prototype its source again, which its notice names, as C++ names
+/// each prototype that changes its source: told as a change, the prototype
+/// is no discovery after it.
 #[test]
 fn edit_covers_read_find() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -1735,9 +1735,9 @@ fn edit_covers_read_find() -> Result<()> {
     let (notices, _sink) = capture_notices(&stage);
     let prototype = stage.prim("/F/I")?.prototype()?.expect("/F/I is an instance");
     stage.prim("/F")?.set_active(true)?;
-    assert_eq!(notices.borrow().resynced, [sdf::path("/F")?, prototype.clone()]);
+    assert_eq!(notices.borrow().resynced, [sdf::path("/F")?, prototype]);
     assert!(notices.borrow().recomposed.is_empty());
-    assert_eq!(notices.borrow().discovered, [prototype]);
+    assert!(notices.borrow().discovered.is_empty());
     Ok(())
 }
 
@@ -1844,9 +1844,9 @@ def "B" (
 
 /// What a read found is composed with what it found, after the edit's own
 /// walk: the prototype nested in one a read composed goes out with the
-/// read's, and the edit's commit names neither.
+/// read's, a discovery too, and the edit's commit names neither.
 #[test]
-fn read_nested_stays_recomposed() -> Result<()> {
+fn read_nested_discovered() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let stage = open_text(
         &dir,
@@ -1878,13 +1878,11 @@ def "A" (
     let prototypes = stage.prototypes()?;
     assert_eq!(prototypes.len(), 2, "{prototypes:?}");
     // The read discovered the outer prototype; the work it left composed
-    // the nested one after it.
+    // the nested one after it, which the read discovered as well.
     let notices = notices.borrow();
-    let found: Vec<&sdf::Path> = notices.recomposed.iter().chain(&notices.discovered).collect();
-    for prototype in &prototypes {
-        assert!(found.contains(&prototype), "{found:?}");
-    }
-    assert!(notices.discovered.contains(&outer), "{found:?}");
+    assert!(notices.recomposed.is_empty(), "{:?}", notices.deliveries);
+    assert_eq!(notices.discovered, prototypes, "{:?}", notices.deliveries);
+    assert!(prototypes.contains(&outer));
     Ok(())
 }
 
@@ -2330,6 +2328,26 @@ fn read_prototype_before_edit() -> Result<()> {
             ("discovered", vec![prototype])
         ]
     );
+    Ok(())
+}
+
+/// A prototype a read composed whose last instance an edit removes before
+/// the next delivery is reported by the edit, retired, and never after as
+/// a discovery.
+#[test]
+fn read_prototype_retired() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = open_text(
+        &dir,
+        "#usda 1.0\ndef \"Geo\"\n{\n    def \"m\" {}\n}\ndef \"A\" (\n    instanceable = true\n    references = </Geo>\n) {}\n",
+    )?;
+    let (notices, _sink) = capture_notices(&stage);
+    let prototype = stage.prim("/A")?.prototype()?.expect("/A is an instance");
+    stage.remove_prim("/A")?;
+    assert!(stage.prototypes()?.is_empty());
+    let notices = notices.borrow();
+    assert!(notices.resynced.contains(&prototype), "{:?}", notices.deliveries);
+    assert!(notices.discovered.is_empty(), "{:?}", notices.deliveries);
     Ok(())
 }
 
@@ -10265,12 +10283,18 @@ fn timed_read_crate_parity() -> Result<()> {
 }
 
 /// A change of interpolation mode resyncs the absolute root, as C++
-/// `UsdStage::SetInterpolationType` does; setting the current mode tells
-/// sinks nothing.
+/// `UsdStage::SetInterpolationType` does, and beside it each prototype root
+/// sinks were told of, a namespace of its own; one no read composed yet is
+/// not composed for it. Setting the current mode tells sinks nothing.
 #[test]
 fn interpolation_resyncs_root() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let stage = open_text(&dir, "#usda 1.0\ndef \"A\" {}\n")?;
+    let stage = open_text(
+        &dir,
+        "#usda 1.0\ndef \"A\" {\n    def \"C\" {}\n}\ndef \"B\" {\n    def \"C\" {}\n}\n\
+         def \"I\" (\n    instanceable = true\n    references = </A>\n) {}\n\
+         def \"J\" (\n    instanceable = true\n    references = </B>\n) {}\n",
+    )?;
     let heard: Heard = Rc::new(RefCell::new(Vec::new()));
     let (commits, recomposed) = (Rc::clone(&heard), Rc::clone(&heard));
     let _sink = stage.add_sink(RecordingSink {
@@ -10283,15 +10307,94 @@ fn interpolation_resyncs_root() -> Result<()> {
         ..Default::default()
     })?;
 
+    let prototype = stage.prim("/I")?.prototype()?.expect("an instance");
+    stage.flush()?;
+    heard.borrow_mut().clear();
+
     stage.set_interpolation(usd::InterpolationType::Linear);
     assert!(heard.borrow().is_empty(), "the current mode notifies nothing");
 
     stage.set_interpolation(usd::InterpolationType::Held);
-    assert_eq!(*heard.borrow(), [("recomposed", vec![sdf::Path::abs_root()])]);
+    assert_eq!(
+        *heard.borrow(),
+        [("recomposed", vec![sdf::Path::abs_root(), prototype])]
+    );
     assert_eq!(stage.interpolation(), usd::InterpolationType::Held);
 
     stage.set_interpolation(usd::InterpolationType::Held);
     assert_eq!(heard.borrow().len(), 1, "the same mode again notifies nothing");
+    Ok(())
+}
+
+/// A prototype a read discovered and no delivery told yet is named
+/// discovered ahead of the interpolation change that names it.
+#[test]
+fn interpolation_after_discovery() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = open_text(
+        &dir,
+        "#usda 1.0\ndef \"A\" {\n    def \"C\" {}\n}\n\
+         def \"I\" (\n    instanceable = true\n    references = </A>\n) {}\n",
+    )?;
+    let heard: Heard = Rc::new(RefCell::new(Vec::new()));
+    let (discovered, recomposed) = (Rc::clone(&heard), Rc::clone(&heard));
+    let _sink = stage.add_sink(RecordingSink {
+        discovered: Some(Box::new(move |_, roots| {
+            discovered.borrow_mut().push(("discovered", roots.to_vec()));
+        })),
+        recomposed: Some(Box::new(move |_, resynced| {
+            recomposed.borrow_mut().push(("recomposed", resynced.subtrees.clone()));
+        })),
+        ..Default::default()
+    })?;
+
+    let prototype = stage.prim("/I")?.prototype()?.expect("an instance");
+    stage.set_interpolation(usd::InterpolationType::Held);
+    assert_eq!(
+        *heard.borrow(),
+        [
+            ("discovered", vec![prototype.clone()]),
+            ("recomposed", vec![sdf::Path::abs_root(), prototype]),
+        ]
+    );
+    Ok(())
+}
+
+/// A prototype the settling of an edit mints is named by the edit's notice
+/// and by an interpolation change drained with it, which the root layer's
+/// own sink makes before the stage hears the edit.
+#[test]
+fn interpolation_after_mint() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = two_referrers(&dir, false)?;
+    let (notices, _sink) = capture_complete(&stage);
+    assert!(stage.prim("/W/B")?.is_valid()?);
+    stage.flush()?;
+    notices.borrow_mut().deliveries.clear();
+    let interpolate = stage.clone();
+    let _layer_sink = stage.root_layer().add_sink(RecordingLayerSink {
+        after: Some(Box::new(move |_, _| {
+            interpolate.set_interpolation(usd::InterpolationType::Held);
+        })),
+        ..Default::default()
+    })?;
+
+    stage.root_layer().edit(|e| {
+        let b = sdf::path("/W/B")?;
+        e.data_mut()
+            .set_field(&b, sdf::FieldKey::Instanceable.as_str(), vt::Value::Bool(true));
+        Ok(())
+    })?;
+    let prototype = first_prototype(&stage)?;
+    let notices = notices.borrow();
+    assert_eq!(
+        notices.deliveries,
+        [
+            ("after_commit", Vec::new()),
+            ("objects", vec![sdf::path("/W/B")?, prototype.clone()]),
+            ("recomposed", vec![sdf::Path::abs_root(), prototype]),
+        ]
+    );
     Ok(())
 }
 

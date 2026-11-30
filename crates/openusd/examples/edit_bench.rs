@@ -17,6 +17,8 @@
 //!   count it ends with shows whether retracted clips are released.
 //! - `reclaim` unloads and loads one payload among `n` loaded ones, each
 //!   with a layer of its own.
+//! - `define` defines 10,000 prims in one edit of the root layer
+//!   ([`Stage::edit_layer`]), reads each, then removes them in another.
 //!
 //! The change-notice scenarios time one authoring call each and print, apart,
 //! the time the call spent queueing its edit (`plan`), committing and
@@ -101,6 +103,9 @@ fn main() -> openusd::Result<()> {
     }
     if runs("reclaim") {
         reclaim()?;
+    }
+    if runs("define") {
+        define()?;
     }
     let scenarios: [(&str, Scenario); 9] = [
         ("field", field),
@@ -296,6 +301,43 @@ fn reclaim() -> openusd::Result<()> {
         })?;
         row(&format!("n {n:>5}: unload+load"), time, PAIRS, tally, &stage);
     }
+    Ok(())
+}
+
+/// Defines 10,000 prims in one edit of the root layer, reads each, then
+/// removes them all in another: the significant tier at its widest.
+fn define() -> openusd::Result<()> {
+    const PRIMS: usize = 10_000;
+    println!("define: define {PRIMS} prims in one root-layer edit, read them, then remove them in one");
+    let dir = tempfile::tempdir()?;
+    let stage = open(dir.path(), "")?;
+    let root = stage.root_layer().identifier().to_owned();
+    let paths = (0..PRIMS)
+        .map(|i| sdf::path(format!("/P{i}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let (time, tally) = timed(&stage, || {
+        stage.edit_layer(&root, |e| {
+            for path in &paths {
+                sdf::PrimSpec::new(e.data_mut(), path.clone(), sdf::Specifier::Def, "")?;
+            }
+            Ok(())
+        })?;
+        Ok(())
+    })?;
+    row(&format!("{PRIMS} prims: define"), time, 1, tally, &stage);
+    for path in &paths {
+        stage.prim(path.clone())?.is_valid()?;
+    }
+    let (time, tally) = timed(&stage, || {
+        stage.edit_layer(&root, |e| {
+            for path in &paths {
+                e.remove_spec(path)?;
+            }
+            Ok(())
+        })?;
+        Ok(())
+    })?;
+    row(&format!("{PRIMS} prims: remove"), time, 1, tally, &stage);
     Ok(())
 }
 

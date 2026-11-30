@@ -39,10 +39,10 @@ use crate::{pcp, sdf, tf};
 ///
 /// Every event method defaults to doing nothing, so a sink implements only the
 /// events it cares about. [`interests`](Self::interests) defaults to
-/// [`Interests::default`]. Sinks fire in installation order, after composition has been
-/// invalidated and all stage borrows are released — so a sink may read (or
-/// further author) the `stage`, and end any sink's [`Subscription`], but not
-/// install a sink from within a callback.
+/// [`Interests::default`]. Sinks fire in installation order, after
+/// composition has been invalidated and all stage borrows are released. A
+/// sink may read (or further author) the `stage` and end any sink's
+/// [`Subscription`], but not install a sink from within a callback.
 ///
 /// A stage tells two things apart, as C++ sends a layer notice and a stage
 /// notice: transactions, each edit of its layers as it landed
@@ -52,8 +52,9 @@ use crate::{pcp, sdf, tf};
 /// ([`objects_changed`](Self::objects_changed)), each with its [`Cause`].
 ///
 /// Notices arrive in commit order: each transaction's `after_commit`, to
-/// every sink, then the composed change it made, to every sink, when it
-/// made one ([`Cause::Commit`]), then what settling its snapshot found. A
+/// every sink, then the composed change it made, to every sink asking for
+/// it ([`Interests::OBJECTS`]), when it made one ([`Cause::Commit`]), then
+/// what settling its snapshot found. A
 /// mutation's own notice (load rules, muting, retried loads) comes ahead of
 /// the edits its settling reconciled. Nothing is delivered while a read, an
 /// edit of a layer or a mutation runs: what reads find waits for the next
@@ -83,7 +84,8 @@ pub trait StageSink {
     /// for every transaction that landed, including one that changed nothing
     /// composed; what it changed follows in
     /// [`objects_changed`](Self::objects_changed), after every sink has heard
-    /// this.
+    /// this. A sink that unwinds out of it leaves the sinks after it to hear
+    /// the record at the next delivery, still ahead of what follows it.
     fn after_commit(&self, stage: &Stage, change: &CommittedChange<'_>) {
         let _ = (stage, change);
     }
@@ -133,9 +135,10 @@ pub trait StageSink {
     /// Observe a layer mute/unmute (C++ `UsdNotice::LayerMutingChanged`).
     ///
     /// Delivered for every real toggle, even of an identifier that resolves
-    /// to nothing loaded, ahead of the [`objects_changed`](Self::objects_changed)
-    /// naming what the toggle recomposed ([`Cause::Mute`]), which is sent
-    /// only when the toggle recomposed something.
+    /// to nothing loaded, ahead of the
+    /// [`objects_changed`](Self::objects_changed) naming what the toggle
+    /// recomposed ([`Cause::Mute`]), which is sent only when the toggle
+    /// recomposed something.
     fn layer_muting_changed(&self, stage: &Stage, layer: &str, muted: bool) {
         let _ = (stage, layer, muted);
     }
@@ -145,8 +148,9 @@ pub trait StageSink {
     /// its [`after_commit`](Self::after_commit), a load-rules change, a
     /// retry of the failed loads, a mute, what settling transactions
     /// together composed, what reads found, an interpolation change. Its
-    /// [`cause`](ObjectsChanged::cause) says which. Never empty. A commit's
-    /// is built only while a sink asks for it ([`Interests::OBJECTS`]).
+    /// [`cause`](ObjectsChanged::cause) says which. Never empty. Delivered
+    /// only to a sink asking for [`Interests::OBJECTS`], and built, of any
+    /// cause, only while one is installed.
     fn objects_changed(&self, stage: &Stage, change: &ObjectsChanged<'_>) {
         let _ = (stage, change);
     }
@@ -232,8 +236,9 @@ bitflags! {
     /// ([`StageSink::interests`]).
     ///
     /// The stage builds a part of its notices while a sink installed on it
-    /// asks for that part, and lends each notice to every sink: interests
-    /// decide what is built, not which callbacks a sink receives.
+    /// asks for that part. The transaction callbacks reach every sink;
+    /// [`StageSink::objects_changed`] reaches only the sinks asking for
+    /// [`OBJECTS`](Self::OBJECTS).
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct Interests: u8 {
         /// The transaction record of each edit: its layers' change lists
@@ -243,8 +248,10 @@ bitflags! {
         /// while any sink is installed. A sink asking for this alone leaves
         /// the composed report unbuilt.
         const TRANSACTIONS = 1 << 0;
-        /// The composed report of each edit ([`ObjectsChanged`] for a
-        /// [`Cause::Commit`]), which is not sent while no sink asks for it.
+        /// The composed reports ([`ObjectsChanged`]) of every cause, an
+        /// edit's and those of loads, mutes and reads alike, delivered only
+        /// to the sinks asking for them. While no sink asks, the stage
+        /// builds and queues none, and keeps nothing of what reads found.
         const OBJECTS = 1 << 1;
         /// Every prototype a resync creates named in the composed report,
         /// which this includes, and not only the ones the stage's operations
@@ -864,9 +871,6 @@ pub(super) struct Payload {
     /// The spec tier's sites that are stage paths, until
     /// [`finish`](Self::finish) decides each.
     spec_sites: Vec<sdf::Path>,
-    /// The stage paths the significant tier restructures, until
-    /// [`finish`](Self::finish) folds them into [`rows`](Self::rows).
-    restructured: Vec<sdf::Path>,
     /// One row per reported stage path, sorted by path and reduced
     /// ([`reduce`](Self::reduce)).
     rows: Vec<Row>,
@@ -917,19 +921,36 @@ impl Contributors {
         }
     }
 
-    /// Adds `other`'s entries.
-    fn merge(&mut self, other: Contributors) {
-        let merged = match (mem::take(self), other) {
-            (Contributors::None, other) | (other, Contributors::None) => other,
-            (Contributors::One(a), Contributors::One(b)) if a == b => Contributors::One(a),
-            (mine, other) => {
-                let mut ids: Vec<EntryId> = mine.as_slice().iter().chain(other.as_slice()).copied().collect();
-                ids.sort();
-                ids.dedup();
+    /// Appends `other`'s entries, which stay unsorted and may repeat until
+    /// [`settle`](Self::settle).
+    fn extend(&mut self, other: Contributors) {
+        if matches!(other, Contributors::None) {
+            return;
+        }
+        *self = match mem::take(self) {
+            Contributors::None => other,
+            Contributors::One(id) => {
+                let mut ids = Vec::with_capacity(1 + other.as_slice().len());
+                ids.push(id);
+                ids.extend_from_slice(other.as_slice());
+                Contributors::Many(ids)
+            }
+            Contributors::Many(mut ids) => {
+                ids.extend_from_slice(other.as_slice());
                 Contributors::Many(ids)
             }
         };
-        *self = merged;
+    }
+
+    /// Sorts the entries and keeps each once.
+    fn settle(&mut self) {
+        if let Contributors::Many(ids) = self {
+            ids.sort_unstable();
+            ids.dedup();
+            if let [id] = ids[..] {
+                *self = Contributors::One(id);
+            }
+        }
     }
 }
 
@@ -951,6 +972,9 @@ pub(super) struct Covering {
     root: bool,
     /// The subtrees below the pseudo-root, prototype namespaces included.
     below: sdf::Covering,
+    /// The paths named at a coverage that stands for no subtree
+    /// ([`name`](Self::name)).
+    named: sdf::PathSet,
 }
 
 impl Covering {
@@ -972,6 +996,17 @@ impl Covering {
         self.under_root(path) || self.below.covers(path)
     }
 
+    /// Adds `path`, named at a coverage that stands for itself alone.
+    pub(super) fn name(&mut self, path: sdf::Path) {
+        self.named.insert(path);
+    }
+
+    /// Whether `path` was [named](Self::name), or lies at or beneath one of
+    /// the subtrees.
+    pub(super) fn names(&self, path: &sdf::Path) -> bool {
+        self.covers(path) || self.named.contains(path)
+    }
+
     /// Whether `path` lies strictly beneath one of the subtrees.
     fn covers_below(&self, path: &sdf::Path) -> bool {
         (self.under_root(path) && !path.is_abs_root()) || self.below.covers_below(path)
@@ -991,7 +1026,6 @@ impl Payload {
         Self {
             projections: reported.projections,
             spec_sites: reported.spec_sites,
-            restructured: changes.cache.significant_stage.iter().cloned().collect(),
             ..Self::default()
         }
     }
@@ -1060,13 +1094,15 @@ impl Payload {
     /// rebuild changed no composed set publishes nothing at all (see
     /// [`pcp::Changes::apply`]).
     ///
-    /// Each entry's projection is a row carrying the entry, and the paths
-    /// the significant tier restructures and the outcome's resyncs are
-    /// subtree rows with no entry of their own (C++ `UsdStage` adding PCP's
-    /// structural resyncs beside each entry's `_AddAffectedStagePaths`). A
-    /// spec site the rescan refreshed in place changed info; any other
-    /// gained or lost its spec. `found` is what resolving the sublayers the
-    /// recompose demanded discovered: it joins the subtree resyncs.
+    /// Each entry's projection is a row carrying the entry, a subtree resync
+    /// at each path the significant tier restructures, and the outcome's
+    /// resyncs are subtree rows with no entry of their own (C++ `UsdStage`
+    /// adding PCP's structural resyncs beside each entry's
+    /// `_AddAffectedStagePaths`). A
+    /// spec site the rescan refreshed in place, at its own path or at the
+    /// prototype prim that answers for it, changed info; any other gained or
+    /// lost its spec. `found` is what resolving the sublayers the recompose
+    /// demanded discovered: it joins the subtree resyncs.
     ///
     /// `remap` names each stage path as the notice reports it, or drops it
     /// ([`pcp::IndexCache::notice_path`]): a path beneath an instance in its
@@ -1086,7 +1122,10 @@ impl Payload {
         } = outcome;
         let refreshed: HashSet<&sdf::Path> = refreshed_prims.iter().collect();
         let spec_sites = mem::take(&mut self.spec_sites).into_iter().map(|site| {
-            let coverage = match refreshed.contains(&site) {
+            // A site beneath an instance is decided by its index, cached at
+            // the stage path or at the prototype prim that answers for it.
+            let info = refreshed.contains(&site) || remap(&site).is_some_and(|prim| refreshed.contains(&prim));
+            let coverage = match info {
                 true => ObjectCoverage::Info,
                 false => ObjectCoverage::ExactPrimRefresh,
             };
@@ -1102,10 +1141,7 @@ impl Payload {
             let id = EntryId { record, entry };
             (projection.path, Some(coverage), false, Contributors::One(id))
         });
-        let subtrees = mem::take(&mut self.restructured)
-            .into_iter()
-            .chain(resynced)
-            .chain(found);
+        let subtrees = resynced.into_iter().chain(found);
         let with = |coverage| move |path: sdf::Path| (path, Some(coverage), false, Contributors::None);
         let raw: Vec<_> = projections
             .chain(spec_sites)
@@ -1144,23 +1180,23 @@ impl Payload {
     /// root is a namespace of its own ([`Covering`]). Then the derived path
     /// sets are built again.
     fn reduce(&mut self) {
-        self.rows.sort_by(|a, b| a.path.cmp(&b.path));
-        let mut merged: Vec<Row> = Vec::with_capacity(self.rows.len());
-        for row in mem::take(&mut self.rows) {
-            match merged.last_mut() {
-                Some(last) if last.path == row.path => {
-                    last.object = last.object.max(row.object);
-                    last.asset_subtree |= row.asset_subtree;
-                    last.contributors.merge(row.contributors);
-                }
-                _ => merged.push(row),
+        // The rows of one path merge to the same row in any order: the
+        // strongest coverage, either asset bit, the contributors sorted.
+        self.rows.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        self.rows.dedup_by(|row, last| {
+            if row.path != last.path {
+                return false;
             }
-        }
+            last.object = last.object.max(row.object);
+            last.asset_subtree |= row.asset_subtree;
+            last.contributors.extend(mem::take(&mut row.contributors));
+            true
+        });
         // A path sorts before every path it prefixes, so each covering
         // ancestor is seen before its descendants.
         let mut subtrees = Covering::default();
         let mut assets = Covering::default();
-        merged.retain_mut(|row| {
+        self.rows.retain_mut(|row| {
             if subtrees.covers_below(&row.path) {
                 return false;
             }
@@ -1174,9 +1210,13 @@ impl Payload {
                     false => assets.insert(row.path.clone()),
                 }
             }
+            // The row's path is merged: its entries are all in.
+            row.contributors.settle();
             row.object.is_some() || row.asset_subtree
         });
-        self.rows = merged;
+        if self.rows.len() < self.rows.capacity() / 4 {
+            self.rows.shrink_to_fit();
+        }
         let paths = |keep: fn(&Row) -> bool| -> Vec<sdf::Path> {
             self.rows
                 .iter()
@@ -1193,6 +1233,11 @@ impl Payload {
         let rows = &self.rows;
         self.discovered
             .retain(|root| rows.binary_search_by(|row| row.path.cmp(root)).is_err());
+    }
+
+    /// The paths the finished payload names a change of, at any coverage.
+    pub(super) fn paths(&self) -> impl Iterator<Item = &sdf::Path> {
+        self.rows.iter().map(|row| &row.path)
     }
 
     /// The subtrees the finished payload resyncs, each standing for
@@ -1267,12 +1312,16 @@ mod tests {
         paths.iter().map(|s| p(s)).collect()
     }
 
-    /// Builds a payload whose significant tier restructures `subtrees` and
-    /// whose entries project as `projections` (path, report, entry ordinal
-    /// in record 0), then folds `outcome` in.
-    fn shaped(subtrees: &[&str], projections: &[(&str, pcp::Report, usize)], outcome: pcp::ApplyOutcome) -> Payload {
+    /// Builds a payload whose entries project as `projections` (path,
+    /// report, entry ordinal in record 0), then folds `outcome` in with
+    /// `subtrees` resynced beside its own, no entry reaching them.
+    fn shaped(
+        subtrees: &[&str],
+        projections: &[(&str, pcp::Report, usize)],
+        mut outcome: pcp::ApplyOutcome,
+    ) -> Payload {
+        outcome.resynced.extend(paths(subtrees));
         let mut changes = pcp::Changes::reporting();
-        changes.cache.significant_stage.extend(paths(subtrees));
         changes.cache.reported.projections = projections
             .iter()
             .map(|&(path, report, entry)| pcp::Projection {
@@ -1486,9 +1535,9 @@ mod tests {
         assert_eq!(record.committed_change().layer.identifier, "strong.usda");
 
         let mut payload = shaped(&[], &[("/A", pcp::Report::Info, 0)], pcp::ApplyOutcome::default());
-        payload.rows[0]
-            .contributors
-            .merge(Contributors::One(EntryId { record: 1, entry: 0 }));
+        let contributors = &mut payload.rows[0].contributors;
+        contributors.extend(Contributors::One(EntryId { record: 1, entry: 0 }));
+        contributors.settle();
         let cause = Cause::Commit(record.generation);
         let change = payload.objects_changed(&cause, &record.layer_changes);
         assert_eq!(change.changed_fields(&p("/B")).count(), 0, "no row names /B");

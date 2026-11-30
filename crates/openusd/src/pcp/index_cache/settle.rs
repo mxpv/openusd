@@ -909,7 +909,7 @@ mod tests {
     }
 
     /// The owner the window tests credit their settlement to.
-    const OWNER: Owner = Owner(1);
+    const OWNER: Owner = Owner::new(1);
 
     /// A prim's dumped index, children and specifier ([`composed`]).
     type Composed = (Path, String, Vec<Token>, Option<Value>);

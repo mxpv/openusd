@@ -1003,6 +1003,9 @@ pub struct StageInner {
     /// marks it inactive at once; a sink stays in the list, hearing nothing,
     /// until the stage reaps it at a boundary ([`Stage::reap_sinks`]).
     sinks: RefCell<Vec<Installed>>,
+    /// How many sinks were ever installed: the next one's
+    /// [`seq`](Installed::seq).
+    installed: Cell<u64>,
     /// The id of the last group [`Stage::grouped`] opened.
     groups: Cell<u64>,
     /// How many active sinks there are, and how many ask for each part of a
@@ -1039,8 +1042,15 @@ pub struct StageInner {
 
 /// A sink installed on a stage ([`Stage::add_sink`]).
 struct Installed {
+    /// Where the sink stands in installation order, which a fan-out resumed
+    /// after a sink unwound out of it goes on from
+    /// ([`CompositionHooks::notify`](composition::CompositionHooks::notify)).
+    seq: u64,
     /// Whether the sink's [`Subscription`] still lives, shared with it.
     active: Rc<Cell<bool>>,
+    /// What the sink asks for ([`StageSink::interests`]), read once as it
+    /// was installed.
+    interests: Interests,
     /// The sink.
     sink: Box<dyn StageSink>,
 }
@@ -1220,21 +1230,25 @@ impl composition::CompositionHooks for Stage {
         self.listeners.get().sinks > 0
     }
 
-    fn notify(&self, notice: composition::CompositionNotice) {
-        let record = &notice.record;
-        let change = record.committed_change();
-        self.each_sink(|sink| sink.after_commit(self, &change));
-        // What the transaction changed follows its record, to every sink;
-        // an edit a sink makes in either is queued behind both.
-        if let Some(payload) = notice.payload.as_ref().filter(|payload| !payload.is_empty()) {
-            let cause = Cause::Commit(record.generation);
-            let objects = payload.objects_changed(&cause, &record.layer_changes);
-            self.each_sink(|sink| sink.objects_changed(self, &objects));
-        }
+    fn notify(&self, notice: &composition::CompositionNotice, next: &Cell<u64>) {
+        let change = notice.record.committed_change();
+        self.each_sink_from(next, Interests::empty(), |sink| sink.after_commit(self, &change));
     }
 
-    fn aborted(&self, generation: u64) {
-        self.each_sink(|sink| sink.aborted(self, generation));
+    // What the transaction changed follows its record, to every sink asking
+    // for it; an edit a sink makes in either is queued behind both.
+    fn notify_objects(&self, notice: &composition::CompositionNotice, next: &Cell<u64>) {
+        let Some(payload) = &notice.payload else {
+            return;
+        };
+        let record = &notice.record;
+        let cause = Cause::Commit(record.generation);
+        let objects = payload.objects_changed(&cause, &record.layer_changes);
+        self.each_sink_from(next, Interests::OBJECTS, |sink| sink.objects_changed(self, &objects));
+    }
+
+    fn aborted(&self, generation: u64, next: &Cell<u64>) {
+        self.each_sink_from(next, Interests::empty(), |sink| sink.aborted(self, generation));
     }
 
     fn observe(&self, notice: &composition::CompositionNotice) {
@@ -1248,15 +1262,19 @@ impl composition::CompositionHooks for Stage {
         }
     }
 
-    fn notify_stage(&self, notice: &composition::StageNotice) {
+    fn notify_stage(&self, notice: &composition::StageNotice, next: &Cell<u64>) {
         match notice {
-            composition::StageNotice::EditTarget => self.each_sink(|sink| sink.edit_target_changed(self)),
+            composition::StageNotice::EditTarget => {
+                self.each_sink_from(next, Interests::empty(), |sink| sink.edit_target_changed(self));
+            }
             composition::StageNotice::Muting { layer, muted } => {
-                self.each_sink(|sink| sink.layer_muting_changed(self, layer, *muted));
+                self.each_sink_from(next, Interests::empty(), |sink| {
+                    sink.layer_muting_changed(self, layer, *muted);
+                });
             }
             composition::StageNotice::Objects(cause, payload) => {
                 let change = payload.objects_changed(cause, &[]);
-                self.each_sink(|sink| sink.objects_changed(self, &change));
+                self.each_sink_from(next, Interests::OBJECTS, |sink| sink.objects_changed(self, &change));
             }
         }
     }
@@ -1307,7 +1325,7 @@ impl composition::CompositionHooks for Stage {
         let ended: Vec<Installed> = sinks.extract_if(.., |installed| !installed.active.get()).collect();
         drop(sinks);
         self.sinks_changed.set(false);
-        if self.listeners.get().sinks == 0 {
+        if self.listeners.get().objects == 0 {
             self.composition.forget_discovered();
         }
         // The ended sinks drop last, with no borrow held: dropping one runs
@@ -1355,16 +1373,27 @@ impl Stage {
         self.composition.settle(self)
     }
 
-    /// Calls `deliver` with each active sink in turn, until one poisons the
-    /// stage: a poisoned stage delivers nothing more. A sink whose
-    /// subscription ends during the fan-out, its own or an earlier sink's
-    /// doing, is skipped from then on.
-    fn each_sink(&self, mut deliver: impl FnMut(&dyn StageSink)) {
+    /// Calls `deliver` with each active sink whose interests include
+    /// `asking` in turn, until one poisons the stage: a poisoned stage
+    /// delivers nothing more. A sink whose subscription ends during the
+    /// fan-out, its own or an earlier sink's doing, is skipped from then on.
+    fn each_sink(&self, asking: Interests, deliver: impl FnMut(&dyn StageSink)) {
+        self.each_sink_from(&Cell::new(0), asking, deliver);
+    }
+
+    /// [`each_sink`](Self::each_sink) from the sink `next` names
+    /// ([`Installed::seq`]) on, `next` moving past each sink before it is
+    /// called: a sink that unwinds leaves `next` at the one after it.
+    fn each_sink_from(&self, next: &Cell<u64>, asking: Interests, mut deliver: impl FnMut(&dyn StageSink)) {
         for installed in self.sinks.borrow().iter() {
             if self.composition.is_poisoned() {
                 return;
             }
-            if installed.active.get() {
+            if installed.seq < next.get() {
+                continue;
+            }
+            next.set(installed.seq + 1);
+            if installed.active.get() && installed.interests.contains(asking) {
                 deliver(&*installed.sink);
             }
         }
@@ -2364,22 +2393,29 @@ impl Stage {
         let interests = sink.interests();
         self.flush_sinks()?;
         let active = Rc::new(Cell::new(true));
+        let seq = self.installed.get();
         let installed = Installed {
+            seq,
             active: Rc::clone(&active),
+            interests,
             sink: Box::new(sink),
         };
         self.sinks
             .try_borrow_mut()
             .map_err(|_| sdf::LayerError::Busy)?
             .push(installed);
-        self.composition.listen();
+        self.installed.set(seq + 1);
+        if interests.contains(Interests::OBJECTS) {
+            self.composition.listen();
+        }
         self.count_sinks(|listeners| listeners.join(interests));
         Ok(Subscription::new(self.downgrade(), active, interests))
     }
 
     /// Updates the counts of [`listeners`](StageInner::listeners) with
     /// `update`, then catches up with the changed sink set if the stage is
-    /// at a boundary ([`reap_sinks`](composition::CompositionHooks::reap_sinks)).
+    /// at a boundary
+    /// ([`reap_sinks`](composition::CompositionHooks::reap_sinks)).
     pub(super) fn count_sinks(&self, update: impl FnOnce(&mut Listeners)) {
         let mut listeners = self.listeners.get();
         update(&mut listeners);
@@ -2393,14 +2429,22 @@ impl Stage {
     /// so its set changes freely. Fails with [`sdf::LayerError::Busy`] where
     /// `flush` does, and from a sink's callback, whose fan-out would deliver
     /// what is pending only after the set changed.
+    ///
+    /// A sink's callback can read during the flush and find what the flush
+    /// had already taken, so the flush runs again while anything is left:
+    /// each pass delivers what the sinks found during the one before, and
+    /// the set changes once a pass leaves nothing behind.
     pub(super) fn flush_sinks(&self) -> Result<()> {
         if self.sinks.try_borrow_mut().is_err() {
             return Err(sdf::LayerError::Busy.into());
         }
-        if self.composition.is_poisoned() {
-            return Ok(());
+        while !self.composition.is_poisoned() {
+            self.composition.flush(self)?;
+            if !self.composition.has_undelivered() {
+                break;
+            }
         }
-        Ok(self.composition.flush(self)?)
+        Ok(())
     }
 
     /// Delivers to the stage's sinks what reads found since the last drain
@@ -3036,7 +3080,7 @@ impl Stage {
         for observer in observers {
             observer.capture(self, &pending, layer);
         }
-        self.each_sink(|sink| sink.before_commit(self, &pending));
+        self.each_sink(Interests::empty(), |sink| sink.before_commit(self, &pending));
     }
 
     /// Returns the number of layers the stage holds (including session layers).
@@ -3865,11 +3909,12 @@ impl Stage {
     /// Override the stage-level interpolation mode at runtime (C++
     /// `UsdStage::SetInterpolationType`). Nothing recomposes: the next value
     /// resolution reads the new mode. A different mode tells sinks the whole
-    /// stage resynced ([`StageSink::objects_changed`] with the absolute root,
-    /// for [`Cause::Interpolation`]), as interpolated values may have moved
+    /// stage resynced ([`StageSink::objects_changed`] with the absolute root
+    /// and each prototype root they were told of, for
+    /// [`Cause::Interpolation`]), as interpolated values may have moved
     /// anywhere; the current mode tells them nothing.
     pub fn set_interpolation(&self, mode: InterpolationType) {
-        if self.interpolation.replace(mode) != mode && self.listeners.get().sinks > 0 {
+        if self.interpolation.replace(mode) != mode && self.listeners.get().objects > 0 {
             let root = Payload::structural(vec![sdf::Path::abs_root()], Vec::new());
             let notice = composition::StageNotice::Objects(Cause::Interpolation, Box::new(root));
             self.composition.announce(notice, self);
@@ -5619,6 +5664,7 @@ impl StageBuilder {
             saved_edit_targets: RefCell::default(),
             layer_stack_id,
             sinks: RefCell::default(),
+            installed: Cell::new(0),
             groups: Cell::new(0),
             listeners: Cell::default(),
             sinks_changed: Cell::new(false),
@@ -8797,6 +8843,17 @@ def "P" (payload = @./clip.usda@</M>) {}
         Ok(())
     }
 
+    /// What a read found goes out once, ahead of an interpolation change.
+    #[test]
+    fn interpolation_after_found() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (stage, heard, _sink) = clip_missing(dir.path())?;
+        assert_eq!(clip_x(&stage)?, Some(5.0));
+        stage.set_interpolation(usd::InterpolationType::Held);
+        assert_eq!(*heard.borrow(), [vec![sdf::path("/A")?], vec![sdf::Path::abs_root()]]);
+        Ok(())
+    }
+
     /// A retry's notice follows what reads found before it.
     #[test]
     fn retry_after_discovery() -> Result<()> {
@@ -8901,6 +8958,50 @@ def "P" (payload = @./clip.usda@</M>) {}
         assert!(second.borrow().is_empty(), "the new sink hears nothing older");
         stage.flush()?;
         assert_eq!(first.borrow().len(), 1, "nothing is left to deliver");
+        Ok(())
+    }
+
+    /// What a sink's callback reads during the flush adding a sink finds is
+    /// delivered to the sinks already there, and the new one hears none of
+    /// it.
+    #[test]
+    fn add_sink_reflushes() -> Result<()> {
+        /// Reads `/B.x`, whose clip a read found missing, on hearing a
+        /// discovery.
+        struct Reader;
+        impl StageSink for Reader {
+            fn objects_changed(&self, stage: &Stage, change: &usd::ObjectsChanged<'_>) {
+                if found(change.cause) {
+                    assert_eq!(b_x(stage).expect("the clip reads"), Some(5.0));
+                }
+            }
+        }
+        /// The value of `/B.x` at time 0.
+        fn b_x(stage: &Stage) -> Result<Option<f64>> {
+            stage.attribute("/B.x")?.get_at::<f64>(usd::TimeCode::new(0.0))
+        }
+        let dir = tempfile::tempdir()?;
+        let root = clip_fixture(dir.path(), "late.usda")?;
+        let text = fs::read_to_string(&root)?;
+        let b = text
+            .replace("#usda 1.0\n", "")
+            .replace("\"A\"", "\"B\"")
+            .replace("late.usda", "late_b.usda");
+        fs::write(&root, format!("{text}{b}"))?;
+        let stage = Stage::open(&root)?;
+        let first: Heard = Rc::default();
+        let _first = stage.add_sink(Recomposed(Rc::clone(&first)))?;
+        let _reader = stage.add_sink(Reader)?;
+        assert_eq!((clip_x(&stage)?, b_x(&stage)?), (None, None));
+        fs::copy(dir.path().join("clip.usda"), dir.path().join("late.usda"))?;
+        fs::copy(dir.path().join("clip.usda"), dir.path().join("late_b.usda"))?;
+        assert_eq!(clip_x(&stage)?, Some(5.0));
+
+        let second: Heard = Rc::default();
+        let _second = stage.add_sink(Recomposed(Rc::clone(&second)))?;
+        let heard = [vec![sdf::path("/A")?], vec![sdf::path("/B")?]];
+        assert_eq!(*first.borrow(), heard, "the read's discovery went out");
+        assert!(second.borrow().is_empty(), "the new sink hears nothing older");
         Ok(())
     }
 
@@ -11846,9 +11947,9 @@ def \"I\" (
     }
 
     /// A sink asking only for transaction records hears each edit's layer
-    /// records and no composed report, until a sink asking for one joins: a
-    /// closure observing commits does not, one observing composed changes
-    /// does.
+    /// records and never a composed report: the report is built once a
+    /// sink asking for it joins (a closure observing commits does not, one
+    /// observing composed changes does), and reaches that sink alone.
     #[test]
     fn interests_gate_report() -> Result<()> {
         /// Each transaction's record count and how many paths what it
@@ -11875,9 +11976,35 @@ def \"I\" (
         let _commits = stage.add_sink(|_: &Stage, _: &usd::CommittedChange<'_>| {})?;
         stage.define_prim("/B")?;
         assert_eq!(*heard.borrow(), [(1, 0), (1, 0)]);
-        let _objects = stage.add_sink(usd::ObjectsSink(|_: &Stage, _: &usd::ObjectsChanged<'_>| {}))?;
+        let objects = Rc::new(Cell::new(0));
+        let count = Rc::clone(&objects);
+        let _objects = stage.add_sink(usd::ObjectsSink(move |_: &Stage, change: &usd::ObjectsChanged<'_>| {
+            count.set(count.get() + change.resynced.len());
+        }))?;
         stage.define_prim("/C")?;
-        assert_eq!(*heard.borrow(), [(1, 0), (1, 0), (1, 1)]);
+        // The report reaches the sink asking for it alone.
+        assert_eq!(*heard.borrow(), [(1, 0), (1, 0), (1, 0)]);
+        assert_eq!(objects.get(), 1);
+        Ok(())
+    }
+
+    /// What a read found while no sink asks for composed reports is not
+    /// kept: a sink asking for them, installed later, hears nothing of it,
+    /// while a sink asking for transactions alone stays installed
+    /// throughout.
+    #[test]
+    fn read_unheard_forgotten() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let stage = hooked_stage(dir.path(), NESTED, &[], "none.usda")?;
+        let _commits = stage.add_sink(|_: &Stage, _: &usd::CommittedChange<'_>| {})?;
+        let first = stage.add_sink(Events(Rc::new(RefCell::new(Vec::new())), true))?;
+        drop(first);
+        stage.flush()?;
+        stage.prim("/A")?.prototype()?.expect("/A is an instance");
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let _sink = stage.add_sink(Events(Rc::clone(&events), true))?;
+        stage.flush()?;
+        assert!(events.borrow().is_empty(), "{:?}", events.borrow());
         Ok(())
     }
 
@@ -11903,17 +12030,11 @@ def \"I\" (
         let prototypes = stage.prototypes()?;
         assert_eq!(prototypes.len(), 2, "{prototypes:?}");
         assert!(prototypes.contains(&outer));
-        // The read discovered the outer prototype; the work it left composed
-        // the nested one, a change, in the same notice.
-        let inner = prototypes.into_iter().find(|prototype| *prototype != outer);
-        let inner = inner.expect("the nested prototype");
+        // The read discovered the outer prototype, and the nested one the
+        // work it left composed, in the same notice.
         assert_eq!(
             *events.borrow(),
-            [
-                ("recomposed", vec![inner]),
-                ("discovered", vec![outer]),
-                ("commit", vec![sdf::path("/Later")?])
-            ]
+            [("discovered", prototypes), ("commit", vec![sdf::path("/Later")?])]
         );
         Ok(())
     }

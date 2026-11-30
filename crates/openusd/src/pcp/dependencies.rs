@@ -374,18 +374,6 @@ impl Dependencies {
             .flat_map(|(site, deps)| deps.iter().map(move |dep| (site, dep)))
     }
 
-    /// Whether `path` or an ancestor of it carries a layer-agnostic
-    /// self-registration ([`by_prim`](Self::by_prim)), stopping at a
-    /// variant-selection boundary like
-    /// [`ancestor_sites`](Self::ancestor_sites).
-    ///
-    /// A self-registration observes exactly its own path, so an ancestor
-    /// holding one says only that the changed path itself is affected — which
-    /// is what the caller contributes, at any depth.
-    pub(super) fn has_path_ancestor(&self, path: &Path) -> bool {
-        ancestors_to_variant_boundary(path).any(|p| self.by_prim.contains_key(&p))
-    }
-
     /// Find prim indices whose graph reads exactly `(layer_id, site_path)`,
     /// with no ancestor or subtree walk. The spec-tier rescan uses this to
     /// reach the nodes sitting at that precise site whose `has_specs` flag an
@@ -526,9 +514,7 @@ impl Dependencies {
 
     /// Prim indices that observe exactly `path`, independent of layer.
     ///
-    /// [`exact_lookup`](Self::exact_lookup) folds this in, as does a
-    /// significant change's fanout through
-    /// [`has_path_ancestor`](Self::has_path_ancestor), so a first opinion
+    /// [`exact_lookup`](Self::exact_lookup) folds this in, so a first opinion
     /// authored at `path` reaches the prims registered there regardless of
     /// which layer carried it.
     fn path_dependents(&self, path: &Path) -> &[Path] {
@@ -791,7 +777,7 @@ fn retract<K: Eq + Hash>(forward: &mut HashMap<K, sdf::PathSet>, reverse: &mut s
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::fmt::Debug;
 
     use super::*;
@@ -804,6 +790,13 @@ mod tests {
 
     fn p(s: &str) -> Path {
         Path::new(s).expect("valid path")
+    }
+
+    /// Whether `path` or an ancestor of it carries a layer-agnostic
+    /// self-registration (`by_prim`), stopping at a variant-selection
+    /// boundary like [`Dependencies::ancestor_sites`].
+    pub(in crate::pcp) fn has_path_ancestor(deps: &Dependencies, path: &Path) -> bool {
+        ancestors_to_variant_boundary(path).any(|p| deps.by_prim.contains_key(&p))
     }
 
     /// Registers `index`'s dependencies for `path`, as a cached build does.
@@ -897,8 +890,8 @@ mod tests {
             "only the graph reader registers a site here"
         );
         assert!(
-            deps.has_path_ancestor(&source),
-            "the bystander's self-registration is what the invalidation lookup folds in"
+            has_path_ancestor(&deps, &source),
+            "the bystander keeps its self-registration"
         );
     }
 
@@ -921,7 +914,7 @@ mod tests {
             "the self-Root edge registers no site"
         );
         assert!(
-            deps.has_path_ancestor(&foo),
+            has_path_ancestor(&deps, &foo),
             "the layer-agnostic entry covers it instead"
         );
         assert_eq!(deps.exact_lookup(&g, l1, &foo), vec![foo.clone()]);
@@ -1079,9 +1072,9 @@ mod tests {
             &g,
             ExprVarDeps::default(),
         );
-        assert!(deps.has_path_ancestor(&p("/Model/Child")));
+        assert!(has_path_ancestor(&deps, &p("/Model/Child")));
         assert!(
-            !deps.has_path_ancestor(&p("/Model{lod=high}Child")),
+            !has_path_ancestor(&deps, &p("/Model{lod=high}Child")),
             "the selection ends the chain before /Model's self-registration"
         );
     }
@@ -1132,7 +1125,7 @@ mod tests {
         assert!(!dependents(&deps, &g, l0, &there).is_empty());
         deps.remove(&here);
         assert!(dependents(&deps, &g, l0, &there).is_empty());
-        assert!(!deps.has_path_ancestor(&here), "the self-registration goes too");
+        assert!(!has_path_ancestor(&deps, &here), "the self-registration goes too");
     }
 
     /// A prim whose index registers no site but reads a `defaultPrim` is
@@ -1155,10 +1148,10 @@ mod tests {
             deps.prims_using_default_prim(l1).is_empty(),
             "the replacement retracts it"
         );
-        assert!(deps.has_path_ancestor(&foo));
+        assert!(has_path_ancestor(&deps, &foo));
 
         deps.remove(&foo);
-        assert!(!deps.has_path_ancestor(&foo), "the self-registration goes");
+        assert!(!has_path_ancestor(&deps, &foo), "the self-registration goes");
         assert!(deps.by_prim.is_empty() && deps.root_users.is_empty());
         assert!(deps.by_default_prim.is_empty() && deps.by_prim_default_prim.is_empty());
     }
@@ -1182,7 +1175,7 @@ mod tests {
         }
         deps.remove_all(&inside);
         assert_eq!(dependents(&deps, &g, l0, &shared), vec![outside.clone()]);
-        assert!(!deps.has_path_ancestor(&inside[0]), "the self-registration goes too");
+        assert!(!has_path_ancestor(&deps, &inside[0]), "the self-registration goes too");
         deps.remove_all(&[outside]);
         assert!(dependents(&deps, &g, l0, &shared).is_empty());
     }

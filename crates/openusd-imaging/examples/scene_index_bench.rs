@@ -40,7 +40,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
-use std::{env, fs, io, process};
+use std::{env, fs, io};
 
 use openusd::usd::Stage;
 use openusd::{gf, sdf, vt};
@@ -88,8 +88,8 @@ fn main() -> openusd::Result<()> {
             _ => return Err(io::Error::other(format!("unknown argument {arg:?}")).into()),
         }
     }
-    let dir = Scratch::new()?;
-    let root = dir.write_scene()?;
+    let dir = tempfile::tempdir()?;
+    let root = write_scene(dir.path())?;
     let mut samples: Vec<Vec<Measured>> = PHASES.iter().map(|_| Vec::new()).collect();
     let mut notices = Vec::new();
     for run in 0..runs {
@@ -260,56 +260,32 @@ impl hd::Observer for Counts {
     }
 }
 
-/// A directory of the benchmark's own under the temporary directory,
-/// removed on drop.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    /// Creates the directory, emptying one a previous run of this process id
-    /// left.
-    fn new() -> io::Result<Self> {
-        let dir = env::temp_dir().join(format!("scene_index_bench-{}", process::id()));
-        if dir.exists() {
-            fs::remove_dir_all(&dir)?;
+/// Writes the scene's root and asset layers into `dir`, returning the
+/// root's path.
+fn write_scene(dir: &Path) -> io::Result<PathBuf> {
+    fs::write(
+        dir.join("asset.usda"),
+        format!("#usda 1.0\ndef Xform \"Asset\" {{\n{}}}\n", mesh("Geo", "    ")),
+    )?;
+    let mut root = String::from("#usda 1.0\ndef Xform \"W\" {\n");
+    for g in 0..GROUPS {
+        writeln!(root, "    def Xform \"G{g}\" {{").expect("a string takes text");
+        for m in 0..MESHES {
+            root.push_str(&mesh(&format!("M{m}"), "        "));
         }
-        fs::create_dir_all(&dir)?;
-        Ok(Self(dir))
+        root.push_str("    }\n");
     }
-
-    /// Writes the scene's root and asset layers, returning the root's path.
-    fn write_scene(&self) -> io::Result<PathBuf> {
-        fs::write(
-            self.0.join("asset.usda"),
-            format!("#usda 1.0\ndef Xform \"Asset\" {{\n{}}}\n", mesh("Geo", "    ")),
-        )?;
-        let mut root = String::from("#usda 1.0\ndef Xform \"W\" {\n");
-        for g in 0..GROUPS {
-            writeln!(root, "    def Xform \"G{g}\" {{").expect("a string takes text");
-            for m in 0..MESHES {
-                root.push_str(&mesh(&format!("M{m}"), "        "));
-            }
-            root.push_str("    }\n");
-        }
-        root.push_str("}\n");
-        for i in 0..INSTANCES {
-            writeln!(
-                root,
-                "def Xform \"I{i}\" (\n    instanceable = true\n    references = @./asset.usda@</Asset>\n) {{}}"
-            )
-            .expect("a string takes text");
-        }
-        let path = self.0.join("root.usda");
-        fs::write(&path, root)?;
-        Ok(path)
+    root.push_str("}\n");
+    for i in 0..INSTANCES {
+        writeln!(
+            root,
+            "def Xform \"I{i}\" (\n    instanceable = true\n    references = @./asset.usda@</Asset>\n) {{}}"
+        )
+        .expect("a string takes text");
     }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        // Nothing reads the directory after the run; a file the OS still
-        // holds open only leaves it behind.
-        let _ = fs::remove_dir_all(&self.0);
-    }
+    let path = dir.join("root.usda");
+    fs::write(&path, root)?;
+    Ok(path)
 }
 
 /// A one-triangle `Mesh` named `name` with an extent and a red

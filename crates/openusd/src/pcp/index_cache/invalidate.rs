@@ -235,9 +235,18 @@ impl IndexCache {
     /// registered instance and prototype root it reached that way.
     ///
     /// Returns the composed prims the rescan reached, apart by what a
-    /// consumer must do ([`Rescanned`]).
-    pub(in crate::pcp) fn rescan_specs(&mut self, graph: &LayerView<'_>, sites: &[(LayerId, Path)]) -> Rescanned {
-        let mut rescan = SpecRescan::default();
+    /// consumer must do ([`Rescanned`]). With `report`, a prim merely
+    /// spelled like a site, and no dependent of it, is left out.
+    pub(in crate::pcp) fn rescan_specs(
+        &mut self,
+        graph: &LayerView<'_>,
+        sites: &[(LayerId, Path)],
+        report: bool,
+    ) -> Rescanned {
+        let mut rescan = SpecRescan {
+            report,
+            ..SpecRescan::default()
+        };
         for (layer, path) in sites {
             self.store.refresh_specs(graph, *layer, path, &mut rescan);
         }
@@ -249,6 +258,7 @@ impl IndexCache {
             appeared,
             spelled,
             dependents,
+            ..
         } = rescan;
         self.store.remove_all(&rebuild);
         // An index condemned after an earlier site had already refreshed it
@@ -302,9 +312,9 @@ impl IndexCache {
                 .filter(reached)
                 .chain(uncached)
                 .chain(appeared.into_iter().filter(reached))
-                .chain(retired)
                 .collect(),
             refreshed: refreshed.into_iter().filter(reached).collect(),
+            retired,
         }
     }
 
@@ -425,13 +435,17 @@ impl IndexCache {
 pub(crate) struct Rescanned {
     /// The prims to re-resolve, each standing for itself alone: an index the
     /// refresh could not make current and dropped, a prim reached through an
-    /// ancestor with no index cached, a prim that gained its first opinion or
-    /// lost its last, and the instances and prototype roots whose instance key
-    /// the spec moved, with the prototypes retired.
+    /// ancestor with no index cached, and a prim that gained its first
+    /// opinion or lost its last.
     pub(crate) resynced: Vec<Path>,
     /// The prims refreshed in place: a site of theirs gained or lost an
     /// opinion, and they compose as they did otherwise.
     pub(crate) refreshed: Vec<Path>,
+    /// The prototype roots retired because a spec moved the instance key of
+    /// an instance or root the rescan reached, then the instances that shared
+    /// them ([`invalidate_prototypes`](IndexCache::invalidate_prototypes)).
+    /// Each stands for its whole subtree.
+    pub(crate) retired: Vec<Path>,
 }
 
 #[cfg(test)]

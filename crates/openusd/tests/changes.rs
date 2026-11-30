@@ -4,10 +4,11 @@
 //! layer-stack edits. The change-record derivation itself
 //! (`sdf::ChangeList::from_overlay`) is unit-tested in `src/sdf/change.rs`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fs;
 use std::mem;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::Path as FsPath;
 use std::rc::Rc;
 
@@ -684,10 +685,14 @@ fn respelling_info_only_notice() -> Result<()> {
     assert!(notices.resynced.is_empty(), "nothing resyncs: {:?}", notices.resynced);
     // C++ `_AddAffectedStagePaths` reports no stage `/` for a layer outside
     // the root layer stack (stage.cpp:4295-4310).
-    // TODO: C++ also names `/Empty` and `/Explicit` here, reaching them by
-    // recursing below the site (`FindSiteDependencies` with `recurseOnSite`);
-    // that needs the dependency map to tell the arcs that introduce a
-    // dependency from the nodes they deepen.
+    // TODO: project a referenced layer's pseudo-root metadata: C++ also
+    // names `/Empty` and `/Explicit` here, the mounts reading the layer's
+    // `/`, by recursing below the site (`FindSiteDependencies` with
+    // `recurseOnSite`), and a `defaultPrim` retarget runs the significant
+    // query from the old target (pcp/changes.cpp:916). It is the
+    // `defaultPrim` retarget the README's "Change notification" row lists
+    // as remaining, and needs the dependency map to tell the arcs that
+    // introduce a dependency from the nodes they deepen.
     assert!(!notices.changed_info_only.contains(&sdf::Path::abs_root()));
     Ok(())
 }
@@ -1775,6 +1780,123 @@ fn object_rows_contract() -> Result<()> {
     Ok(())
 }
 
+/// An inert spec in a referenced layer at a path a stage prim both spells
+/// and reads, through its ancestor's reference, joins that prim's stack.
+#[test]
+fn spelled_mount_refreshed() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("t.usda"), "#usda 1.0\ndef \"S\" {}\n")?;
+    let root = dir.path().join("root.usda");
+    fs::write(
+        &root,
+        "#usda 1.0\ndef \"S\" (\n    references = @./t.usda@</S>\n) {\n    def \"O\" {}\n}\n",
+    )?;
+    let stage = usd::Stage::open(root.to_str().expect("utf-8 temp path"))?;
+    let layers = |stage: &usd::Stage| -> Result<Vec<String>> {
+        Ok(stage
+            .prim("/S/O")?
+            .prim_stack()?
+            .iter()
+            .map(|site| site.layer.identifier().to_owned())
+            .collect())
+    };
+    assert_eq!(layers(&stage)?.len(), 1);
+    let target = identifier_by_leaf(&stage, "t.usda");
+    stage.edit_layer(&target, |e| {
+        sdf::PrimSpec::new(e.data_mut(), "/S/O", sdf::Specifier::Over, "")?;
+        Ok(())
+    })?;
+    assert_eq!(layers(&stage)?, [stage.root_layer().identifier().to_owned(), target]);
+    Ok(())
+}
+
+/// A spec that moves an instance's key retires its prototype: the
+/// prototype's whole namespace resyncs, beside the instance.
+#[test]
+fn rekey_retires_subtree() -> Result<()> {
+    use usd::ObjectCoverage::SubtreeResync;
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("t.usda"),
+        "#usda 1.0
+def \"A\" {
+    def \"C\" {}
+}
+",
+    )?;
+    let root = dir.path().join("root.usda");
+    fs::write(
+        &root,
+        "#usda 1.0
+def \"Inst\" (
+    instanceable = true
+             references = [@./t.usda@</A>, @./t.usda@</B>]
+) {}
+",
+    )?;
+    let stage = usd::Stage::open(root.to_str().expect("utf-8 temp path"))?;
+    let prototype = stage.prim("/Inst")?.prototype()?.expect("an instance");
+    stage.prim(prototype.append_child("C")?)?.is_valid()?;
+    let (heard, _sink) = capture_rows(&stage);
+    let target = identifier_by_leaf(&stage, "t.usda");
+    stage.edit_layer(&target, |e| {
+        sdf::PrimSpec::new(e.data_mut(), "/B", sdf::Specifier::Over, "")?;
+        Ok(())
+    })?;
+    stage.flush()?;
+    // C++ `PcpChanges::DidChangeSpecs` resyncs the instance significantly
+    // (pcp/changes.cpp:2001-2002), and the prototype it composed goes with
+    // its namespace.
+    let source = [("t.usda", "/B")];
+    assert_eq!(
+        *heard.borrow(),
+        [vec![
+            row("/Inst", Some(SubtreeResync), &source, &[]),
+            row(&prototype.to_string(), Some(SubtreeResync), &source, &[]),
+            row("/__Prototype_2", Some(SubtreeResync), &[], &[]),
+        ]]
+    );
+    Ok(())
+}
+
+/// Removing a prim from a referenced layer resyncs the mount that reads a
+/// site beneath it, and the mount's row carries the removal.
+#[test]
+fn removal_below_mount_attributed() -> Result<()> {
+    use usd::ObjectCoverage::SubtreeResync;
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("t.usda"),
+        "#usda 1.0\ndef \"A\" {\n    def \"X\" {\n        double x = 0\n    }\n}\n",
+    )?;
+    let root = dir.path().join("root.usda");
+    fs::write(
+        &root,
+        "#usda 1.0\ndef \"A\" {\n    def \"B\" (\n        references = @./t.usda@</A/X>\n    ) {}\n}\n",
+    )?;
+    let stage = usd::Stage::open(root.to_str().expect("utf-8 temp path"))?;
+    stage.attribute("/A/B.x")?.get::<f64>()?;
+    let (heard, _sink) = capture_rows(&stage);
+    let target = identifier_by_leaf(&stage, "t.usda");
+    stage.edit_layer(&target, |e| {
+        e.remove_spec(&sdf::path("/A")?)?;
+        Ok(())
+    })?;
+    // The removal of `/X` beneath it, which the mount reads exactly, reaches
+    // the mount too.
+    let removal = [("t.usda", "/A/X"), ("t.usda", "/A")];
+    assert_eq!(
+        *heard.borrow(),
+        [vec![row(
+            "/A/B",
+            Some(SubtreeResync),
+            &removal,
+            &["primChildren", "propertyChildren"]
+        )]]
+    );
+    Ok(())
+}
+
 /// A significant edit of a referenced layer retires only the prototypes of
 /// the prims it restructures: a stage instance spelled like the edited path,
 /// reading another layer, keeps its prototype (C++ `UsdStage` recomposing
@@ -1817,5 +1939,149 @@ fn bystander_keeps_prototype() -> Result<()> {
     );
     assert_eq!(stage.prim("/S")?.prototype()?, Some(prototype.clone()));
     assert_eq!(stage.prim("/T")?.prototype()?, Some(prototype));
+    Ok(())
+}
+
+/// Removing the last spec of a prim a mount reads below it names the prim
+/// it took away as refreshed, though no index of it was composed, as the
+/// removal of a stage path's own last spec does.
+#[test]
+fn uncached_removal_refreshed() -> Result<()> {
+    use usd::ObjectCoverage::ExactPrimRefresh;
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("t.usda"),
+        "#usda 1.0\ndef \"S\" {\n    over \"C\" {}\n}\n",
+    )?;
+    let root = dir.path().join("root.usda");
+    fs::write(&root, "#usda 1.0\ndef \"M\" (\n    references = @./t.usda@</S>\n) {}\n")?;
+    let stage = usd::Stage::open(root.to_str().expect("utf-8 temp path"))?;
+    stage.prim("/M")?.is_valid()?;
+    let (heard, _sink) = capture_rows(&stage);
+    let target = identifier_by_leaf(&stage, "t.usda");
+    stage.edit_layer(&target, |e| {
+        e.remove_spec(&sdf::path("/S/C")?)?;
+        Ok(())
+    })?;
+    assert_eq!(
+        *heard.borrow(),
+        [vec![row("/M/C", Some(ExactPrimRefresh), &[("t.usda", "/S/C")], &[])]]
+    );
+    assert!(!stage.prim("/M/C")?.is_valid()?);
+    Ok(())
+}
+
+/// A sink unwinding out of `after_commit` leaves the transaction queued: the
+/// next delivery hands its record to the sinks after the failing one, then
+/// its composed report to every sink. Every sink hears the record before the
+/// report. A sink unwinding out of `objects_changed` leaves the report queued
+/// for the sinks after it alike.
+#[test]
+fn objects_survive_panic() -> Result<()> {
+    struct Failing {
+        name: &'static str,
+        fail: Cell<bool>,
+        fail_objects: Rc<Cell<bool>>,
+        heard: Rc<RefCell<Vec<String>>>,
+    }
+    impl usd::StageSink for Failing {
+        fn after_commit(&self, _: &usd::Stage, _: &usd::CommittedChange<'_>) {
+            self.heard.borrow_mut().push(format!("{} commit", self.name));
+            if self.fail.replace(false) {
+                panic!("a failing sink");
+            }
+        }
+        fn objects_changed(&self, _: &usd::Stage, change: &usd::ObjectsChanged<'_>) {
+            let resynced: Vec<_> = change.resynced.iter().map(ToString::to_string).collect();
+            self.heard
+                .borrow_mut()
+                .push(format!("{} objects {}", self.name, resynced.join(",")));
+            if self.fail_objects.replace(false) {
+                panic!("a failing sink");
+            }
+        }
+    }
+    let stage = open_in_memory();
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let fail_objects = Rc::new(Cell::new(false));
+    let sink = |name, fail, fail_objects| Failing {
+        name,
+        fail: Cell::new(fail),
+        fail_objects,
+        heard: Rc::clone(&heard),
+    };
+    let _first = stage.add_sink(sink("first", true, Rc::clone(&fail_objects)))?;
+    let _second = stage.add_sink(sink("second", false, Rc::default()))?;
+
+    let unwound = panic::catch_unwind(AssertUnwindSafe(|| stage.define_prim("/A")));
+    assert!(unwound.is_err(), "the sink panics in after_commit");
+    assert_eq!(*heard.borrow(), ["first commit"]);
+
+    stage.flush()?;
+    assert_eq!(
+        *heard.borrow(),
+        ["first commit", "second commit", "first objects /A", "second objects /A"]
+    );
+
+    heard.borrow_mut().clear();
+    fail_objects.set(true);
+    let unwound = panic::catch_unwind(AssertUnwindSafe(|| stage.define_prim("/B")));
+    assert!(unwound.is_err(), "the sink panics in objects_changed");
+    assert_eq!(*heard.borrow(), ["first commit", "second commit", "first objects /B"]);
+
+    stage.flush()?;
+    assert_eq!(
+        *heard.borrow(),
+        ["first commit", "second commit", "first objects /B", "second objects /B"]
+    );
+    Ok(())
+}
+
+/// A sink let go as a later one is installed, whose destructor commits
+/// through a layer handle, has its edit drained as the handle's commit ends,
+/// before the new sink joins: the new sink hears neither half of that
+/// transaction.
+#[test]
+fn reaped_sink_edit_unheard() -> Result<()> {
+    struct Committing(sdf::LayerHandle);
+    impl usd::StageSink for Committing {}
+    impl Drop for Committing {
+        fn drop(&mut self) {
+            self.0
+                .edit(|e| {
+                    sdf::PrimSpec::new(e.data_mut(), "/Z", sdf::Specifier::Def, "")?;
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+    struct Hearing(Rc<RefCell<Vec<String>>>);
+    impl usd::StageSink for Hearing {
+        fn before_commit(&self, _: &usd::Stage, change: &usd::PendingChange<'_>) {
+            self.0.borrow_mut().push(format!("before {}", change.generation));
+        }
+        fn after_commit(&self, _: &usd::Stage, change: &usd::CommittedChange<'_>) {
+            self.0.borrow_mut().push(format!("after {}", change.generation));
+        }
+    }
+    let stage = open_in_memory();
+    let root = stage.root_layer();
+    let before = Rc::new(RefCell::new(Vec::new()));
+    let _before = stage.add_sink(Hearing(Rc::clone(&before)))?;
+    let committing = stage.add_sink(Committing(root.clone()))?;
+    // Ended inside an edit of the layers, the sink is let go only at the
+    // stage's next boundary: the flush installing the next sink.
+    root.edit(|_| {
+        drop(committing);
+        Ok(())
+    })?;
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let _hearing = stage.add_sink(Hearing(Rc::clone(&heard)))?;
+    assert!(stage.prim("/Z")?.is_valid()?);
+    stage.define_prim("/A")?;
+    let before = before.borrow();
+    let heard = heard.borrow();
+    assert_eq!(before.len(), 4, "the sink installed first hears both: {before:?}");
+    assert_eq!(*heard, before[2..], "the sink installed next hears the second");
     Ok(())
 }

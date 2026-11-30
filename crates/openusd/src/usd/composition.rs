@@ -120,8 +120,11 @@ pub(super) trait CompositionHooks {
     /// the path with no listener stays allocation-free.
     fn wants_notice(&self) -> bool;
 
-    /// Whether the composed report of a transaction is worth building: a
-    /// sink asks for [`Interests::OBJECTS`](super::Interests::OBJECTS).
+    /// Whether a composed report is worth building, a transaction's or one
+    /// of any other cause: a sink asks for
+    /// [`Interests::OBJECTS`](super::Interests::OBJECTS). With none, no
+    /// composed report is built or queued, and what operations found is not
+    /// kept.
     fn wants_objects(&self) -> bool {
         self.delivers()
     }
@@ -132,21 +135,32 @@ pub(super) trait CompositionHooks {
         self.wants_notice()
     }
 
-    /// Delivers a reconciled transaction. Called with no composition borrow
-    /// held, so a sink may read the settled stage or author into it.
-    fn notify(&self, notice: CompositionNotice);
+    /// Delivers a reconciled transaction's record to the sinks from the one
+    /// `next` names on, moving `next` past each before it hears the record,
+    /// so a sink that unwinds leaves the sinks after it to the next
+    /// delivery. Called with no composition borrow held, so a sink may read
+    /// the settled stage or author into it.
+    fn notify(&self, notice: &CompositionNotice, next: &Cell<u64>);
+
+    /// Delivers what a reconciled transaction changed in the composed
+    /// scene, its non-empty payload, after [`notify`](Self::notify) is
+    /// through with it. Called as [`notify`](Self::notify) is, `next` moving
+    /// as it does.
+    fn notify_objects(&self, notice: &CompositionNotice, next: &Cell<u64>) {
+        let _ = (notice, next);
+    }
 
     /// Delivers that the transaction `generation` began committing to one of
     /// the stage's layers and did not land. Called as
-    /// [`notify`](Self::notify) is.
-    fn aborted(&self, generation: u64) {
-        let _ = generation;
+    /// [`notify`](Self::notify) is, `next` moving as it does.
+    fn aborted(&self, generation: u64, next: &Cell<u64>) {
+        let _ = (generation, next);
     }
 
     /// Delivers a change to the stage that no layer edit made. Called as
-    /// [`notify`](Self::notify) is.
-    fn notify_stage(&self, notice: &StageNotice) {
-        let _ = notice;
+    /// [`notify`](Self::notify) is, `next` moving as it does.
+    fn notify_stage(&self, notice: &StageNotice, next: &Cell<u64>) {
+        let _ = (notice, next);
     }
 
     /// Tells the stage's internal observers that `notice`'s transaction was
@@ -181,8 +195,9 @@ pub(super) trait CompositionHooks {
     fn match_interests(&self) {}
 
     /// Lets go of the sinks whose subscriptions ended, where the stage is at
-    /// a boundary that allows it, after [`match_interests`](Self::match_interests).
-    /// Called at the end of each drain.
+    /// a boundary that allows it, after
+    /// [`match_interests`](Self::match_interests). Called at the end of each
+    /// drain.
     fn reap_sinks(&self) {}
 
     /// The layers of the stage's edit target and of the targets its open
@@ -207,6 +222,44 @@ enum Notice {
     Aborted(u64),
     /// A change to the stage that no layer edit made.
     Stage(StageNotice),
+    /// A change to the stage that a follow-up queued behind the commit of
+    /// this generation ([`Anchor::Commit`]).
+    FollowUp(u64, StageNotice),
+    /// A notice going out, kept at the front of the outbox while it does,
+    /// with the sink it goes on to: a sink that unwinds leaves it there, to
+    /// go on to the sinks after it at the next delivery.
+    Outgoing(Outgoing, Rc<Cell<u64>>),
+}
+
+/// A notice as it goes out to the stage's sinks.
+#[derive(Clone)]
+enum Outgoing {
+    /// A transaction's record ([`CompositionHooks::notify`]).
+    Record(Rc<CompositionNotice>),
+    /// What a transaction changed in the composed scene, queued right
+    /// behind its record as the record goes out
+    /// ([`CompositionHooks::notify_objects`]).
+    Objects(Rc<CompositionNotice>),
+    /// A transaction that did not land, by id ([`CompositionHooks::aborted`]).
+    Aborted(u64),
+    /// A change to the stage that no layer edit made
+    /// ([`CompositionHooks::notify_stage`]).
+    Stage(Rc<StageNotice>),
+    /// A change to the stage that a follow-up queued behind the commit of
+    /// this generation ([`CompositionHooks::notify_stage`]).
+    FollowUp(u64, Rc<StageNotice>),
+}
+
+impl Outgoing {
+    /// The transaction the notice is about, for a record, its report or a
+    /// follow-up queued behind it.
+    fn generation(&self) -> Option<u64> {
+        match self {
+            Self::Record(notice) | Self::Objects(notice) => Some(notice.record.generation),
+            Self::FollowUp(generation, _) => Some(*generation),
+            Self::Aborted(_) | Self::Stage(_) => None,
+        }
+    }
 }
 
 /// A change to the stage that no layer edit made, delivered in order with the
@@ -231,6 +284,16 @@ impl StageNotice {
             payload.discover(discovered);
         }
         Self::Objects(cause, Box::new(payload))
+    }
+
+    /// Whether a sink hears the notice: one asking for composed reports
+    /// ([`CompositionHooks::wants_objects`]) for a report, any sink for the
+    /// rest.
+    fn reaches(&self, hooks: &dyn CompositionHooks) -> bool {
+        match self {
+            Self::Objects(..) => hooks.wants_objects(),
+            Self::EditTarget | Self::Muting { .. } => hooks.delivers(),
+        }
     }
 
     /// Whether the notice is a composed report that names nothing.
@@ -293,13 +356,20 @@ enum Anchor {
     Back,
 }
 
+/// The owner of work a read left unsettled: what settling it registers is
+/// reported as what reads discovered
+/// ([`ObjectsChanged::discovered`](super::ObjectsChanged::discovered)).
+/// Work any other owner holds outranks it in a claim, whatever path either
+/// covers ([`pcp::Owner::LEAST`]).
+const READ: pcp::Owner = pcp::Owner::LEAST;
+
 /// The owner of work that survived the operation that queued it: what
 /// settling it registers is reported with what operations found.
-const CARRY: pcp::Owner = pcp::Owner(1);
+const CARRY: pcp::Owner = pcp::Owner::new(1);
 
 /// The owner of work that only restores the population temporary load
 /// rules left: what settling it registers is not reported.
-const SILENT: pcp::Owner = pcp::Owner(2);
+const SILENT: pcp::Owner = pcp::Owner::new(2);
 
 /// What a panic interrupted when it poisoned the stage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -467,7 +537,7 @@ impl StageComposition {
             targets: RefCell::default(),
             credited: RefCell::default(),
             follow_ups: RefCell::default(),
-            owners: Cell::new(SILENT.0),
+            owners: Cell::new(SILENT.id()),
             deferred: Cell::default(),
             poisoned: Cell::new(None),
             snapshots: Cell::new(0),
@@ -782,9 +852,10 @@ impl StageComposition {
             hooks.reap_sinks();
             return;
         }
-        // A mutation's scope delivers nothing, so a read inside it with
-        // notices queued has nothing to drain either.
-        if self.pending_is_empty() && (self.quiet.get() || self.outbox.borrow().is_empty()) {
+        // A mutation's scope delivers nothing, and neither does a drain
+        // inside a delivery, which leaves the outbox to it: a read inside
+        // either with notices queued has nothing to drain.
+        if self.pending_is_empty() && (self.quiet.get() || self.delivering.get() || self.outbox.borrow().is_empty()) {
             // Reclamation a panic kept a delivery's drain from finishing
             // finishes at the next call.
             self.reclaim_deferred(hooks);
@@ -997,7 +1068,26 @@ impl StageComposition {
                             self.enqueue(Notice::Aborted(generation));
                         }
                     }
-                    Group::Stage(notice) => self.enqueue(Notice::Stage(notice)),
+                    Group::Stage(mut notice) if notice.reaches(hooks) => {
+                        // What operations found, and the roots reads
+                        // discovered, are told ahead of a notice naming
+                        // every prototype, as a mutation tells them ahead of
+                        // its own ([`mark`](Self::mark)), less what the
+                        // notices before it name a change of. A prototype
+                        // root found is kept, as at the snapshot's end.
+                        if let StageNotice::Objects(Cause::Interpolation, _) = notice {
+                            found.extend(self.discovered.take());
+                            found.retain(|path| is_prototype_root(path) || !covered.covers(path));
+                            roots.extend(self.read_roots.take());
+                            roots.extend(self.take_credits(READ));
+                            roots.retain(|root| !covered.names(root));
+                            let found = mem::take(&mut found);
+                            self.report(None, Cause::Found, found, mem::take(&mut roots), hooks);
+                        }
+                        self.name_prototypes(&mut notice);
+                        self.enqueue(Notice::Stage(notice));
+                    }
+                    Group::Stage(_) => {}
                     // A panic applying a transaction poisons the stage,
                     // naming it.
                     Group::Edit(mut group) => {
@@ -1044,7 +1134,7 @@ impl StageComposition {
             // A drain a read's loads need settles nothing, and leaves its
             // work to the settlement the read runs on with.
             if let Some(owner) = snapshot.close() {
-                self.close_snapshot(owner, &edits, &mut covered, &mut found);
+                self.close_snapshot(owner, &edits, &mut covered, &mut found, hooks);
             }
             // What settling the snapshot's work found follows its notices,
             // with what its own composition found, less what they reported.
@@ -1056,7 +1146,11 @@ impl StageComposition {
                 true => Cause::Found,
                 false => Cause::Settlement(edits),
             };
+            // A root the snapshot's notices name a change of, a retirement
+            // among them, is told there, ahead of this notice: it is no
+            // discovery after it.
             roots.extend(self.read_roots.take());
+            roots.retain(|root| !covered.names(root));
             self.report(None, cause, found, roots, hooks);
             self.settle_follow_ups(hooks);
         }
@@ -1070,7 +1164,7 @@ impl StageComposition {
     /// fails as busy before it composes anything.
     fn open_scope(&self, target: Target) -> Scope<'_> {
         let owner = (self.listening.get() && !self.cache.is_borrowed()).then(|| {
-            let owner = self.new_owner(target);
+            let owner = self.new_owner(target, pcp::Owner::new);
             self.scopes.borrow_mut().push(owner);
             self.cache.borrow_mut().set_owner(Some(owner));
             owner
@@ -1083,7 +1177,8 @@ impl StageComposition {
 
     /// Abandons `owner`'s scope, which an early return or a panic left
     /// unclosed: its work, and the roots credited to it, go to the scope it
-    /// was opened in, or to [`CARRY`] once none is open, which report them.
+    /// was opened in, or to [`CARRY`] once none is open ([`READ`] for a
+    /// read's), which report them.
     /// A temporary scope's rules end, and what it registered stays private
     /// ([`end_temporary`](Self::end_temporary)). Each borrow is only tried:
     /// a panic may have left one held, and this runs as it unwinds.
@@ -1103,7 +1198,11 @@ impl StageComposition {
             .ok()
             .and_then(|mut targets| targets.remove(&owner));
         let temporary = matches!(target, Some(Target::Discard));
-        let heir = if temporary { SILENT } else { current };
+        let heir = match target {
+            Some(Target::Discard) => SILENT,
+            Some(Target::Found) if current == CARRY => READ,
+            _ => current,
+        };
         if self.cache.is_borrowed() {
             return;
         }
@@ -1128,11 +1227,13 @@ impl StageComposition {
         }
     }
 
-    /// Hands out an owner whose registrations are reported in `target`.
-    fn new_owner(&self, target: Target) -> pcp::Owner {
+    /// Hands out an owner whose registrations are reported in `target`,
+    /// made by `make` from its id: [`pcp::Owner::least`] for one every other
+    /// owner outranks in a claim, [`pcp::Owner::new`] otherwise.
+    fn new_owner(&self, target: Target, make: fn(u64) -> pcp::Owner) -> pcp::Owner {
         let id = self.owners.get() + 1;
         self.owners.set(id);
-        let owner = pcp::Owner(id);
+        let owner = make(id);
         self.targets.borrow_mut().insert(owner, target);
         owner
     }
@@ -1172,12 +1273,22 @@ impl StageComposition {
     }
 
     /// Closes a drain snapshot's scope: the roots credited to it go to the
-    /// commit's notice when the snapshot settled one transaction, `edits`
-    /// holding its generation alone, and to `found`, which its
+    /// commit's notice, and to each interpolation change queued behind it,
+    /// when the snapshot settled one transaction, `edits` holding its
+    /// generation alone, and to `found`, which its
     /// [`Cause::Settlement`] notice reports, when it settled several
     /// together against the layers as the last of them left them. What work
-    /// that outlived its own operation registered goes to `found` too.
-    fn close_snapshot(&self, owner: pcp::Owner, edits: &[u64], covered: &mut Covering, found: &mut Vec<sdf::Path>) {
+    /// that outlived its own operation registered goes to `found` too, and
+    /// what work a read left registered to the roots reads discovered, while
+    /// a sink asks for composed reports.
+    fn close_snapshot(
+        &self,
+        owner: pcp::Owner,
+        edits: &[u64],
+        covered: &mut Covering,
+        found: &mut Vec<sdf::Path>,
+        hooks: &dyn CompositionHooks,
+    ) {
         let (roots, remaining) = self.close_scope(owner);
         let single = match edits {
             [generation] => Some(*generation),
@@ -1185,23 +1296,32 @@ impl StageComposition {
         };
         let mut outbox = self.outbox.borrow_mut();
         let committed = single.filter(|_| !roots.is_empty()).and_then(|generation| {
-            outbox.iter_mut().find_map(|notice| match notice {
-                Notice::Committed(notice) if notice.record.generation == generation => notice.payload.as_mut(),
-                _ => None,
+            outbox.iter().position(|notice| {
+                matches!(notice, Notice::Committed(notice)
+                    if notice.record.generation == generation && notice.payload.is_some())
             })
         });
         match committed {
-            Some(payload) => {
+            Some(at) => {
                 // What the commit names covers what settling found beneath.
                 for root in &roots {
                     covered.insert(root.clone());
                 }
-                payload.add_resynced(roots);
+                name_behind(&mut outbox, at + 1, &roots);
+                if let Some(Notice::Committed(notice)) = outbox.get_mut(at)
+                    && let Some(payload) = notice.payload.as_mut()
+                {
+                    payload.add_resynced(roots);
+                }
             }
             None => found.extend(roots),
         }
         drop(outbox);
         found.extend(self.take_credits(CARRY));
+        let read = self.take_credits(READ);
+        if hooks.wants_objects() {
+            self.read_roots.borrow_mut().extend(read);
+        }
         if remaining {
             let anchor = single.map_or(Anchor::Back, Anchor::Commit);
             self.leave(owner, anchor, Cause::Settlement(edits.to_vec()));
@@ -1226,15 +1346,16 @@ impl StageComposition {
             self.cache.borrow_mut().reown(owner, CARRY);
             return;
         }
-        let follow = self.new_owner(Target::FollowUp(anchor, cause));
+        let follow = self.new_owner(Target::FollowUp(anchor, cause), pcp::Owner::new);
         self.cache.borrow_mut().reown(owner, follow);
         self.follow_ups.borrow_mut().push(follow);
     }
 
     /// Queues the notice of each follow-up whose work settled, and, once no
     /// scope is open, of every follow-up, what is left of its work going to
-    /// [`CARRY`]. What [`CARRY`] registered joins what operations found, and
-    /// what [`SILENT`] registered is dropped.
+    /// [`CARRY`]. What [`CARRY`] registered joins what operations found, what
+    /// [`READ`] registered the roots reads discovered, each while a sink asks
+    /// for composed reports, and what [`SILENT`] registered is dropped.
     fn settle_follow_ups(&self, hooks: &dyn CompositionHooks) {
         if !self.listening.get() {
             return;
@@ -1256,13 +1377,17 @@ impl StageComposition {
                 Some(Target::FollowUp(anchor, cause)) => (anchor, cause),
                 _ => (Anchor::Back, Cause::Settlement(Vec::new())),
             };
-            if !roots.is_empty() && hooks.delivers() {
+            if !roots.is_empty() && hooks.wants_objects() {
                 self.insert_after(anchor, StageNotice::objects(cause, roots, Vec::new()));
             }
         }
         self.follow_ups.borrow_mut().extend(waiting);
         let carried = self.take_credits(CARRY);
-        self.discovered.borrow_mut().extend(carried);
+        self.discover(carried, hooks);
+        let read = self.take_credits(READ);
+        if hooks.wants_objects() {
+            self.read_roots.borrow_mut().extend(read);
+        }
         self.take_credits(SILENT);
     }
 
@@ -1276,14 +1401,25 @@ impl StageComposition {
             return;
         }
         let mut outbox = self.outbox.borrow_mut();
-        let at = match anchor {
-            Anchor::Commit(generation) => outbox
-                .iter()
-                .position(|queued| matches!(queued, Notice::Committed(committed) if committed.record.generation == generation))
-                .map_or(outbox.len(), |at| at + 1),
-            Anchor::Back => outbox.len(),
-        };
-        outbox.insert(at, Notice::Stage(notice));
+        // A commit's notices, its record, its report and the follow-ups
+        // queued behind it, whether still queued or going out, stand
+        // together: the notice goes behind the last of them.
+        match anchor {
+            Anchor::Commit(generation) => {
+                let at = outbox
+                    .iter()
+                    .rposition(|queued| match queued {
+                        Notice::Committed(committed) => committed.record.generation == generation,
+                        Notice::FollowUp(anchor, _) => *anchor == generation,
+                        Notice::Outgoing(outgoing, _) => outgoing.generation() == Some(generation),
+                        Notice::Aborted(_) | Notice::Stage(_) => false,
+                    })
+                    .map_or(outbox.len(), |at| at + 1);
+                name_behind(&mut outbox, at, &prototype_roots(&notice));
+                outbox.insert(at, Notice::FollowUp(generation, notice));
+            }
+            Anchor::Back => outbox.push_back(Notice::Stage(notice)),
+        }
     }
 
     /// Opens a scope for a walk under temporary load rules
@@ -1403,19 +1539,29 @@ impl StageComposition {
         let mut found = self.discovered.take();
         let mut roots = self.read_roots.take();
         found.extend(self.take_credits(CARRY));
+        roots.extend(self.take_credits(READ));
         // The work operations left is the flush's from here on: what
         // settling it registers goes out in the flush's notice, settled by
-        // the drain or after it.
+        // the drain or after it, the work reads left as discoveries. That
+        // work keeps the rank of [`READ`]'s, below every other owner's.
         let scope = self.open_scope(Target::Mutation);
-        if let Some(owner) = scope.owner {
-            self.cache.borrow_mut().reown(CARRY, owner);
-        }
+        let reader = scope.owner.map(|owner| {
+            let reader = self.new_owner(Target::Found, pcp::Owner::least);
+            let mut cache = self.cache.borrow_mut();
+            cache.reown(CARRY, owner);
+            cache.reown(READ, reader);
+            reader
+        });
         if !self.pending_is_empty()
             && let Err(error) = self.reconcile(true, hooks)
         {
-            // What was found waits for the next delivery.
-            self.discovered.borrow_mut().extend(found);
-            self.read_roots.borrow_mut().extend(roots);
+            // What was found waits for the next delivery, while a sink asks
+            // for composed reports.
+            roots.extend(reader.map(|reader| self.end_reader(reader)).unwrap_or_default());
+            self.discover(found, hooks);
+            if hooks.wants_objects() {
+                self.read_roots.borrow_mut().extend(roots);
+            }
             return Err(error);
         }
         if self.listening.get() {
@@ -1427,18 +1573,48 @@ impl StageComposition {
         if let Some(owner) = scope.close() {
             self.close_mutation(owner, Cause::Found, &mut found);
         }
+        if let Some(reader) = reader {
+            roots.extend(self.end_reader(reader));
+        }
         self.settle_follow_ups(hooks);
         found.extend(self.discovered.take());
         roots.extend(self.read_roots.take());
-        if !(found.is_empty() && roots.is_empty()) && hooks.delivers() {
+        if !(found.is_empty() && roots.is_empty()) && hooks.wants_objects() {
             self.queue_at(at, StageNotice::objects(Cause::Found, found, roots), hooks);
         }
         self.process_pending(hooks);
         Ok(())
     }
 
+    /// Whether a [`flush`](Self::flush) has anything to deliver: an edit
+    /// pending, or what reads or operations found since the last delivery.
+    pub(super) fn has_undelivered(&self) -> bool {
+        !self.pending_is_empty()
+            || !self.discovered.borrow().is_empty()
+            || !self.read_roots.borrow().is_empty()
+            || self
+                .credited
+                .borrow()
+                .iter()
+                .any(|(_, owner)| [CARRY, READ].contains(owner))
+    }
+
+    /// Ends `reader`, the owner a [`flush`](Self::flush) holds the work
+    /// reads left under while it settles: returns the roots credited to it,
+    /// and hands what is left of its work back to [`READ`].
+    fn end_reader(&self, reader: pcp::Owner) -> Vec<sdf::Path> {
+        self.targets.borrow_mut().remove(&reader);
+        let roots = self.take_credits(reader);
+        let mut cache = self.cache.borrow_mut();
+        if cache.has_work_of(reader) {
+            cache.reown(reader, READ);
+        }
+        roots
+    }
+
     /// Drops what operations found for no sink to hear, and the record of
-    /// who the work is reported for: the last sink left.
+    /// who the work is reported for: the last sink asking for composed
+    /// reports left.
     pub(super) fn forget_discovered(&self) {
         self.discovered.take();
         self.read_roots.take();
@@ -1452,7 +1628,8 @@ impl StageComposition {
 
     /// Records the work queued from here on for who it is reported for,
     /// and credits the prototypes settling it registers
-    /// ([`pcp::IndexCache::set_owner`]): a sink was installed.
+    /// ([`pcp::IndexCache::set_owner`]): a sink asking for composed reports
+    /// was installed.
     pub(super) fn listen(&self) {
         if !self.listening.replace(true) {
             self.cache.borrow_mut().set_owner(Some(CARRY));
@@ -1476,7 +1653,7 @@ impl StageComposition {
     /// mutation's own loads) dropped that no notice carries, for the next
     /// drain to report. Nothing is kept with no sink to tell.
     fn discover(&self, found: Vec<sdf::Path>, hooks: &dyn CompositionHooks) {
-        if hooks.delivers() {
+        if hooks.wants_objects() {
             self.discovered.borrow_mut().extend(found);
         }
     }
@@ -1501,7 +1678,7 @@ impl StageComposition {
         discovered: Vec<sdf::Path>,
         hooks: &dyn CompositionHooks,
     ) {
-        if (found.is_empty() && discovered.is_empty()) || !hooks.delivers() {
+        if (found.is_empty() && discovered.is_empty()) || !hooks.wants_objects() {
             return;
         }
         let notice = StageNotice::objects(cause, found, discovered);
@@ -1521,6 +1698,22 @@ impl StageComposition {
             }
         }
         self.outbox.borrow_mut().push_back(notice);
+    }
+
+    /// Names, beside the stage namespace an interpolation change resyncs,
+    /// each prototype's: the roots registered once the transactions queued
+    /// before it are applied. A prototype no sink has been told of is
+    /// dropped as [`enqueue`](Self::enqueue) drops it. Runs in a drain,
+    /// which [`reconcile`](Self::reconcile) starts only with the cache
+    /// unborrowed and which holds no borrow of it between transactions.
+    fn name_prototypes(&self, notice: &mut StageNotice) {
+        let StageNotice::Objects(Cause::Interpolation, payload) = notice else {
+            return;
+        };
+        debug_assert!(!self.cache.is_borrowed_mut(), "a drain names the prototypes");
+        let mut subtrees = vec![sdf::Path::abs_root()];
+        subtrees.extend(self.cache.borrow().prototypes());
+        **payload = Payload::structural(subtrees, Vec::new());
     }
 
     /// Drops from `notice` the paths in the namespace of a prototype no
@@ -1630,7 +1823,9 @@ impl StageComposition {
     /// The delivering half of [`process_pending`](Self::process_pending): hand
     /// the outbox to the stage's sinks in order. A no-op while a delivery is
     /// running, which picks up what was added. A sink that panics leaves the
-    /// notices after it for the next delivery.
+    /// notices after it for the next delivery: the notice it panicked in
+    /// goes on to the sinks after it, then the rest. A transaction's composed
+    /// report is queued right behind its record as the record goes out.
     fn deliver_notices(&self, hooks: &dyn CompositionHooks) {
         if self.quiet.get() || self.delivering.replace(true) {
             return;
@@ -1647,12 +1842,48 @@ impl StageComposition {
                 self.outbox.take();
                 break;
             }
-            let next = self.outbox.borrow_mut().pop_front();
-            match next {
-                Some(Notice::Committed(notice)) => hooks.notify(*notice),
-                Some(Notice::Aborted(generation)) => hooks.aborted(generation),
-                Some(Notice::Stage(notice)) => hooks.notify_stage(&notice),
+            let mut outbox = self.outbox.borrow_mut();
+            let (outgoing, next) = match outbox.pop_front() {
+                // A notice going out stays queued until every sink has heard
+                // it.
+                Some(Notice::Outgoing(outgoing, next)) => {
+                    outbox.push_front(Notice::Outgoing(outgoing.clone(), Rc::clone(&next)));
+                    (outgoing, next)
+                }
+                Some(Notice::Committed(notice)) => {
+                    let notice = Rc::<CompositionNotice>::from(notice);
+                    if notice.payload.as_ref().is_some_and(|payload| !payload.is_empty()) {
+                        outbox.push_front(Notice::Outgoing(Outgoing::Objects(Rc::clone(&notice)), Rc::default()));
+                    }
+                    outbox.push_front(Notice::Outgoing(Outgoing::Record(notice), Rc::default()));
+                    continue;
+                }
+                Some(Notice::Aborted(generation)) => {
+                    outbox.push_front(Notice::Outgoing(Outgoing::Aborted(generation), Rc::default()));
+                    continue;
+                }
+                Some(Notice::Stage(notice)) => {
+                    outbox.push_front(Notice::Outgoing(Outgoing::Stage(Rc::new(notice)), Rc::default()));
+                    continue;
+                }
+                Some(Notice::FollowUp(generation, notice)) => {
+                    let outgoing = Outgoing::FollowUp(generation, Rc::new(notice));
+                    outbox.push_front(Notice::Outgoing(outgoing, Rc::default()));
+                    continue;
+                }
                 None => break,
+            };
+            drop(outbox);
+            match &outgoing {
+                Outgoing::Record(notice) => hooks.notify(notice, &next),
+                Outgoing::Objects(notice) => hooks.notify_objects(notice, &next),
+                Outgoing::Aborted(generation) => hooks.aborted(*generation, &next),
+                Outgoing::Stage(notice) | Outgoing::FollowUp(_, notice) => hooks.notify_stage(notice, &next),
+            }
+            let mut outbox = self.outbox.borrow_mut();
+            // A sink that poisons the stage took the outbox with it.
+            if matches!(outbox.front(), Some(Notice::Outgoing(_, queued)) if Rc::ptr_eq(queued, &next)) {
+                outbox.pop_front();
             }
         }
     }
@@ -1686,11 +1917,14 @@ impl StageComposition {
         let scope = outermost.then(|| self.open_scope(Target::Found));
         let mut found = Vec::new();
         let result = read(&mut found);
-        // The prototypes the read itself announced are its discoveries.
+        // The prototypes the read itself announced are its discoveries, and
+        // so are those the work it left registers once it settles ([`READ`]).
         if let Some(owner) = scope.and_then(Scope::close) {
-            let mut roots = Vec::new();
-            self.close_mutation(owner, Cause::Found, &mut roots);
-            if hooks.delivers() {
+            let (roots, remaining) = self.close_scope(owner);
+            if remaining {
+                self.cache.borrow_mut().reown(owner, READ);
+            }
+            if hooks.wants_objects() {
                 self.read_roots.borrow_mut().extend(roots);
             }
             self.settle_follow_ups(hooks);
@@ -1927,9 +2161,14 @@ impl StageComposition {
                 cache.queue_resyncs(&subtrees, &prims);
             }
             drop(cache);
-            if hooks.delivers() {
+            if hooks.wants_objects() {
                 for path in payload.covering() {
                     covered.insert(path.clone());
+                }
+                // A prototype root named at any coverage, a retirement among
+                // them, is no discovery after the commit.
+                for root in payload.paths().filter(|path| is_prototype_root(path)) {
+                    covered.name(root.clone());
                 }
             }
         }
@@ -2889,7 +3128,8 @@ impl StageComposition {
                 _ => {
                     let held = joints.iter().find(|(held, _)| *held == owners).map(|(_, joint)| *joint);
                     if held.is_none() {
-                        let joint = self.new_owner(Target::FollowUp(Anchor::Back, Cause::Settlement(Vec::new())));
+                        let cause = Cause::Settlement(Vec::new());
+                        let joint = self.new_owner(Target::FollowUp(Anchor::Back, cause), pcp::Owner::new);
                         self.follow_ups.borrow_mut().push(joint);
                         joints.push((owners, joint));
                     }
@@ -2985,20 +3225,20 @@ impl StageComposition {
         found.extend(self.discovered.take());
         // The toggle is told ahead of what it recomposed, which is told
         // only when it is anything.
-        if hooks.delivers() {
+        if hooks.wants_objects() {
             self.queue_at(mark, StageNotice::objects(cause(), found, Vec::new()), hooks);
-            self.queue_at(mark, StageNotice::Muting { layer: changed, muted }, hooks);
         }
+        self.queue_at(mark, StageNotice::Muting { layer: changed, muted }, hooks);
         self.settle_follow_ups(hooks);
     }
 
     /// Queues `notice` for the stage's sinks at `mark`, the outbox's length
     /// when the operation it reports began: ahead of the notices of edits
     /// the operation itself reconciled. Nothing is queued with no sink to
-    /// tell.
+    /// tell ([`StageNotice::reaches`]).
     fn queue_at(&self, mark: usize, mut notice: StageNotice, hooks: &dyn CompositionHooks) {
         // A poisoned stage dropped its outbox, and delivers nothing more.
-        if !hooks.delivers() || self.poisoned.get().is_some() {
+        if !notice.reaches(hooks) || self.poisoned.get().is_some() {
             return;
         }
         // Nothing is delivered while the operation runs, a mutation
@@ -3011,6 +3251,7 @@ impl StageComposition {
         let mut outbox = self.outbox.borrow_mut();
         debug_assert!(mark <= outbox.len(), "the outbox was delivered past the mark");
         let at = mark.min(outbox.len());
+        name_behind(&mut outbox, at, &prototype_roots(&notice));
         outbox.insert(at, Notice::Stage(notice));
     }
 
@@ -3235,7 +3476,7 @@ impl StageComposition {
         found.extend(self.discovered.take());
         if victims.subtrees.is_empty() && victims.prims.is_empty() {
             self.discover(found, hooks);
-        } else if hooks.delivers() {
+        } else if hooks.wants_objects() {
             found.extend(victims.subtrees);
             let payload = Payload::structural(found, victims.prims);
             self.queue_at(mark, StageNotice::Objects(Cause::LoadRules, Box::new(payload)), hooks);
@@ -3458,6 +3699,33 @@ fn is_prototype_root(path: &sdf::Path) -> bool {
     pcp::is_prototype_namespace(path) && path.is_root_prim()
 }
 
+/// The prototype roots `notice` names a change of.
+fn prototype_roots(notice: &StageNotice) -> Vec<sdf::Path> {
+    match notice {
+        StageNotice::Objects(_, payload) => payload
+            .paths()
+            .filter(|path| is_prototype_root(path))
+            .cloned()
+            .collect(),
+        StageNotice::EditTarget | StageNotice::Muting { .. } => Vec::new(),
+    }
+}
+
+/// Names `roots`, prototype roots a notice ahead of position `from` in the
+/// outbox tells, in each interpolation change queued from there on: it
+/// resyncs every prototype its sinks were told of
+/// ([`StageComposition::name_prototypes`]).
+fn name_behind(outbox: &mut VecDeque<Notice>, from: usize, roots: &[sdf::Path]) {
+    if roots.is_empty() {
+        return;
+    }
+    for notice in outbox.range_mut(from..) {
+        if let Notice::Stage(StageNotice::Objects(Cause::Interpolation, payload)) = notice {
+            payload.add_resynced(roots.to_vec());
+        }
+    }
+}
+
 /// Poisons the stage when dropped armed: a panic left the step it guards
 /// ([`StageComposition::guarded`]).
 struct Unwind<'a> {
@@ -3581,7 +3849,7 @@ mod tests {
             true
         }
 
-        fn notify(&self, _notice: CompositionNotice) {}
+        fn notify(&self, _notice: &CompositionNotice, _next: &Cell<u64>) {}
     }
 
     /// `swap_load_rules` drains before installing, so a queued edit is
@@ -3619,7 +3887,7 @@ mod tests {
             fn wants_notice(&self) -> bool {
                 true
             }
-            fn notify(&self, _notice: CompositionNotice) {
+            fn notify(&self, _notice: &CompositionNotice, _next: &Cell<u64>) {
                 // Standing in for a sink installing load rules from `after_commit`.
                 if !self.1.replace(true) {
                     self.0
@@ -3657,7 +3925,7 @@ mod tests {
             fn wants_notice(&self) -> bool {
                 true
             }
-            fn notify(&self, _notice: CompositionNotice) {
+            fn notify(&self, _notice: &CompositionNotice, _next: &Cell<u64>) {
                 // A mutable borrow of each cell succeeds only while neither is
                 // borrowed.
                 let free = panic::catch_unwind(AssertUnwindSafe(|| {
@@ -3692,5 +3960,83 @@ mod tests {
         assert!(demands.is_empty(), "an empty stage demands nothing");
         // Both borrows are gone, so a mutable pair is available immediately.
         composition.update_pair(|layers, _| assert_eq!(layers.len(), 0));
+    }
+
+    /// Follow-ups queued behind one commit go out in the order they were
+    /// queued, together behind its notice and ahead of the next commit's,
+    /// and behind a follow-up of it already going out.
+    #[test]
+    fn follow_ups_fifo() {
+        let committed = |generation| {
+            Notice::Committed(Box::new(CompositionNotice {
+                record: TxnRecord {
+                    layer_changes: Vec::new(),
+                    provenance: Provenance::LocalStack,
+                    generation,
+                    own: false,
+                    replay: None,
+                },
+                payload: None,
+                footprints: Vec::new(),
+            }))
+        };
+        let follow_up = |path: &str| {
+            let path = sdf::path(path).expect("a valid path");
+            StageNotice::objects(Cause::Settlement(vec![7]), vec![path], Vec::new())
+        };
+        let named = |generation: u64, notice: &StageNotice| match notice {
+            StageNotice::Objects(_, payload) => {
+                let paths: Vec<_> = payload.paths().map(ToString::to_string).collect();
+                format!("{generation}:{}", paths.join(","))
+            }
+            _ => "other".to_owned(),
+        };
+        let order = |composition: &StageComposition| -> Vec<String> {
+            composition
+                .outbox
+                .borrow()
+                .iter()
+                .map(|notice| match notice {
+                    Notice::Committed(notice) => notice.record.generation.to_string(),
+                    Notice::FollowUp(generation, notice) => named(*generation, notice),
+                    Notice::Outgoing(Outgoing::FollowUp(generation, notice), _) => named(*generation, notice),
+                    _ => "other".to_owned(),
+                })
+                .collect()
+        };
+        let queued = composition();
+        queued.outbox.borrow_mut().extend([committed(7), committed(8)]);
+        queued.insert_after(Anchor::Commit(7), follow_up("/A"));
+        queued.insert_after(Anchor::Commit(7), follow_up("/B"));
+        assert_eq!(order(&queued), ["7", "7:/A", "7:/B", "8"]);
+
+        // Commit 7's record is out, and its first follow-up is going out as
+        // a sink commits 8.
+        let in_flight = composition();
+        let outgoing = Outgoing::FollowUp(7, Rc::new(follow_up("/A")));
+        in_flight
+            .outbox
+            .borrow_mut()
+            .extend([Notice::Outgoing(outgoing, Rc::default()), committed(8)]);
+        in_flight.insert_after(Anchor::Commit(7), follow_up("/B"));
+        assert_eq!(order(&in_flight), ["7:/A", "7:/B", "8"]);
+    }
+
+    /// A notice queued at a mark ahead of an interpolation change names the
+    /// prototype roots it tells in that change.
+    #[test]
+    fn queue_at_names_roots() {
+        let root = sdf::path("/__Prototype_1").expect("a valid path");
+        let composition = composition();
+        let interpolation = StageNotice::objects(Cause::Interpolation, vec![sdf::Path::abs_root()], Vec::new());
+        composition.outbox.borrow_mut().push_back(Notice::Stage(interpolation));
+        let found = StageNotice::objects(Cause::Found, vec![root.clone()], Vec::new());
+        composition.queue_at(0, found, &StubHooks);
+
+        let outbox = composition.outbox.borrow();
+        let Some(Notice::Stage(StageNotice::Objects(Cause::Interpolation, payload))) = outbox.get(1) else {
+            panic!("the interpolation change stays behind the mark");
+        };
+        assert!(payload.paths().any(|path| *path == root), "the root is named");
     }
 }

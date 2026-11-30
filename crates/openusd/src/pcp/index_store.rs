@@ -109,9 +109,36 @@ pub(super) struct IndexStore {
 /// Who a unit of settlement work, and what settling it registers, is
 /// reported for. The id is the stage's to hand out and to map to a notice:
 /// `pcp` compares ids, which grow with the order they were handed out in,
-/// and never interprets them.
+/// and interprets only whether an owner is least ([`least`](Self::least)).
+/// A least owner orders below every other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct Owner(pub(crate) u64);
+pub(crate) struct Owner {
+    /// Whether the owner outranks the least ones in a claim.
+    ranked: bool,
+    /// The stage's id for the owner.
+    id: u64,
+}
+
+impl Owner {
+    /// The least owner with the first id.
+    pub(crate) const LEAST: Self = Self::least(0);
+
+    /// The owner with `id` that outranks the least ones.
+    pub(crate) const fn new(id: u64) -> Self {
+        Self { ranked: true, id }
+    }
+
+    /// The owner with `id` that every other owner outranks in a claim
+    /// ([`IndexStore::claim`]), whatever path either's work covers.
+    pub(crate) const fn least(id: u64) -> Self {
+        Self { ranked: false, id }
+    }
+
+    /// The stage's id for the owner.
+    pub(crate) const fn id(self) -> u64 {
+        self.id
+    }
+}
 
 /// A path whose instances settlement registers
 /// ([`IndexStore::queue_walk`]).
@@ -143,16 +170,13 @@ pub(super) struct Walk {
 }
 
 impl Walk {
-    /// The walk that keeps a path queued by both: a change's outranks a
-    /// walk's that only reaches the path, and between two of a kind, the
-    /// newer owner's.
+    /// The walk that keeps a path queued by both, by the precedence of a
+    /// claim ([`IndexStore::claim`]): any other owner's outranks a least
+    /// one's ([`Owner::least`]), then a change's outranks a walk's that only
+    /// reaches the path, then the newer owner's.
     fn merge(self, other: Walk) -> Walk {
-        match (self.change, other.change) {
-            (true, false) => self,
-            (false, true) => other,
-            _ if other.owner > self.owner => other,
-            _ => self,
-        }
+        let key = |walk: Walk| (walk.owner.ranked, walk.change, walk.owner);
+        if key(other) > key(self) { other } else { self }
     }
 }
 
@@ -289,6 +313,10 @@ pub(super) struct SpecRescan {
     /// removed ([`PrimIndex::is_empty`](super::PrimIndex::is_empty) flipped),
     /// whichever partition they landed in: the prim appeared or vanished.
     pub(super) appeared: sdf::PathSet,
+    /// Whether the rescan sorts the prims it reaches into
+    /// [`spelled`](Self::spelled) and [`dependents`](Self::dependents), for a
+    /// report of what it reached: both stay empty otherwise.
+    pub(super) report: bool,
     /// The prims the rescan reached by being spelled like a site in a layer
     /// outside the stage's root layer stack, through their layer-agnostic
     /// self-registration. Such a prim is no dependent of that site.
@@ -296,6 +324,20 @@ pub(super) struct SpecRescan {
     /// The prims the rescan reached as dependents of a site. A prim here is
     /// reported whatever else [`spelled`](Self::spelled) holds for it.
     pub(super) dependents: sdf::PathSet,
+    /// Per layer a reported site is in, whether it is in the stage's root
+    /// layer stack, asked once for all of that layer's sites.
+    pub(super) root_stack: HashMap<LayerId, bool>,
+}
+
+impl SpecRescan {
+    /// Whether `layer` is in the stage's root layer stack, so a site in it
+    /// is a stage path.
+    fn in_root_stack(&mut self, graph: &LayerView<'_>, layer: LayerId) -> bool {
+        *self
+            .root_stack
+            .entry(layer)
+            .or_insert_with(|| graph.in_root_stack(layer))
+    }
 }
 
 /// How far a value-tier invalidation reaches from the prim it is recorded at.
@@ -748,14 +790,19 @@ impl IndexStore {
         path: &Path,
         rescan: &mut SpecRescan,
     ) {
-        // The prim at the site's own spelling is a dependent of it only where
-        // the site is a stage path or the prim's graph registers it.
-        let literal = graph.in_root_stack(layer) && !path.has_variant_selection();
         for prim in self.deps_mut().exact_lookup(graph, layer, path) {
-            match prim == *path && !literal && !self.dependencies().registers(graph, layer, path, &prim) {
-                true => rescan.spelled.insert(prim.clone()),
-                false => rescan.dependents.insert(prim.clone()),
-            };
+            // The prim at the site's own spelling is a dependent of it only
+            // where the site is a stage path (its layer in the root stack) or
+            // the prim's graph registers it.
+            if rescan.report {
+                let spelled = prim == *path
+                    && !rescan.in_root_stack(graph, layer)
+                    && !self.dependencies().registers(graph, layer, path, &prim);
+                match spelled {
+                    true => rescan.spelled.insert(prim.clone()),
+                    false => rescan.dependents.insert(prim.clone()),
+                };
+            }
             // An index this round already condemned recomposes from scratch,
             // flags included, so the rescan leaves it alone.
             if rescan.rebuild.contains(&prim) {
@@ -782,6 +829,10 @@ impl IndexStore {
             // The local prim is one of its own dependents (it reads its own
             // site). Rebuild it when it carries no contributing node there;
             // rebuild any index whose culled site the spec just filled in.
+            // TODO(perf): a prim merely spelled like the site holds there only
+            // inert nodes its graph does not register, and composes nothing
+            // from them; once inert nodes register their sites, a prim whose
+            // graph does not register the site could skip the rebuild.
             if refresh.needs_rebuild || (prim == *path && !refresh.contributing) {
                 rescan.rebuild.insert(prim);
             } else {
@@ -798,7 +849,9 @@ impl IndexStore {
             return;
         }
         for prim in self.translated_ancestor_dependents(graph, layer, path) {
-            rescan.dependents.insert(prim.clone());
+            if rescan.report {
+                rescan.dependents.insert(prim.clone());
+            }
             if rescan.rebuild.contains(&prim) {
                 continue;
             }
@@ -860,8 +913,7 @@ impl IndexStore {
     ///
     /// Only the composition graph's registrations answer: a prim merely
     /// cached at `/Source` registers itself on every layer, so that it stays
-    /// findable when a spec is first authored at its path
-    /// ([`has_path_ancestor`](Dependencies::has_path_ancestor)), and would
+    /// findable when a spec is first authored at its path, and would
     /// otherwise answer a question about `/Source` in a layer it does not
     /// read.
     pub(super) fn graph_ancestor_lookup(&self, graph: &GraphState, layer_id: LayerId, site_path: &Path) -> Vec<Path> {
@@ -1331,16 +1383,17 @@ impl IndexStore {
 
     /// The owner of the outstanding work that covers the instance at each
     /// of `paths`, when some does, for the instance's registration to be
-    /// credited to. The change that touched the prim outranks a walk that
-    /// only reaches it, then the deepest covering path, then the newest
-    /// owner: a retired record listing the instance, a dropped prim at or
-    /// above it, and a walk an invalidation queued are changes; a walk of a
-    /// parent's children or of a namespace is not. A walk of a prim alone
-    /// covers its own path only.
+    /// credited to. Any other owner outranks a least one
+    /// ([`Owner::least`]), then the change that touched the prim outranks a
+    /// walk that only reaches it, then the deepest covering path, then the
+    /// newest owner. A retired record listing the instance, a dropped prim
+    /// at or above it, and a walk an invalidation queued are changes; a
+    /// walk of a parent's children or of a namespace is not. A walk of a
+    /// prim alone covers its own path only.
     pub(super) fn claim(&self, paths: &[&Path]) -> Option<Owner> {
-        let mut best: Option<(bool, usize, Owner)> = None;
+        let mut best: Option<(bool, bool, usize, Owner)> = None;
         let mut offer = |change: bool, depth: usize, owner: Owner| {
-            let key = (change, depth, owner);
+            let key = (owner.ranked, change, depth, owner);
             if best.is_none_or(|held| key > held) {
                 best = Some(key);
             }
@@ -1365,7 +1418,7 @@ impl IndexStore {
                 }
             }
         }
-        best.map(|(_, _, owner)| owner)
+        best.map(|(_, _, _, owner)| owner)
     }
 
     /// Whether any work the work set holds settles for `owner`.
@@ -1661,8 +1714,8 @@ pub(crate) mod tests {
         );
     }
 
-    /// The layer-agnostic self-registration contributes the *changed* path, not
-    /// the ancestor path it was registered at.
+    /// The layer-agnostic self-registration at an ancestor of a changed path
+    /// is found from the changed path.
     #[test]
     fn self_path_translates() {
         let g = graph(1);
@@ -1675,7 +1728,7 @@ pub(crate) mod tests {
 
         let changed = p("/Foo/Child");
         assert!(
-            store.dependencies().has_path_ancestor(&changed),
+            crate::pcp::dependencies::tests::has_path_ancestor(store.dependencies(), &changed),
             "the self-registration reaches the changed path itself"
         );
     }
@@ -1702,8 +1755,8 @@ pub(crate) mod tests {
 
         assert_eq!(store.graph_ancestor_lookup(&g, l1, &site), vec![user.clone()]);
         assert!(
-            store.dependencies().has_path_ancestor(&site),
-            "the self-registration still reaches the site for invalidation"
+            crate::pcp::dependencies::tests::has_path_ancestor(store.dependencies(), &site),
+            "the self-registration still names the site"
         );
     }
     /// The paths `store`'s work set holds, parents before children.
@@ -1798,7 +1851,7 @@ pub(crate) mod tests {
     fn prim_walk_keeps_descent() {
         let mut store = IndexStore::default();
         store.set_complete(true);
-        let (subtree, prim) = (Owner(3), Owner(4));
+        let (subtree, prim) = (Owner::new(3), Owner::new(4));
         store.queue_walk(p("/A"), true, true, subtree);
         store.queue_walk(p("/A"), false, true, prim);
         assert_eq!(store.claim(&[&p("/A")]), Some(prim));
@@ -1806,11 +1859,42 @@ pub(crate) mod tests {
         assert!(store.has_work_of(subtree) && store.has_work_of(prim));
     }
 
+    /// The least owner's walk of a deeper path ranks below another owner's
+    /// walk of an ancestor.
+    #[test]
+    fn least_owner_ranks_last() {
+        let mut store = IndexStore::default();
+        store.set_complete(true);
+        store.queue_walk(p("/A"), true, true, Owner::new(3));
+        store.queue_walk(p("/A/B"), true, true, Owner::LEAST);
+        assert_eq!(store.claim(&[&p("/A/B/C")]), Some(Owner::new(3)));
+        assert_eq!(store.claim(&[&p("/D")]), None);
+        // A least owner's deeper change loses to a walk of another owner
+        // that only reaches the prim, a least owner handed out later too.
+        store.queue_namespace(p("/E"), Owner::new(3));
+        store.queue_walk(p("/E/F"), true, true, Owner::LEAST);
+        store.queue_walk(p("/E/F/G"), true, true, Owner::least(5));
+        assert_eq!(store.claim(&[&p("/E/F/G/H")]), Some(Owner::new(3)));
+        // Between least owners, the deeper change wins.
+        store.queue_walk(p("/I"), true, true, Owner::LEAST);
+        store.queue_walk(p("/I/J"), true, true, Owner::least(5));
+        assert_eq!(store.claim(&[&p("/I/J/K")]), Some(Owner::least(5)));
+        // Queued at one path, a least owner's change keeps no walk of another
+        // owner's from the path, in either order.
+        store.queue_namespace(p("/L"), Owner::new(3));
+        store.queue_walk(p("/L"), true, true, Owner::least(6));
+        store.queue_walk(p("/M"), true, true, Owner::least(6));
+        store.queue_namespace(p("/M"), Owner::new(3));
+        for path in ["/L/N", "/M/N"] {
+            assert_eq!(store.claim(&[&p(path)]), Some(Owner::new(3)));
+        }
+    }
+
     /// No walk is queued unless complete notices are asked for.
     #[test]
     fn walks_need_complete() {
         let mut store = IndexStore::default();
-        store.queue_walk(p("/A"), true, true, Owner(3));
+        store.queue_walk(p("/A"), true, true, Owner::new(3));
         assert!(store.walk_work().is_empty());
     }
 }

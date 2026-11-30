@@ -13,8 +13,8 @@ use openusd::{sdf, tf, usd};
 pub struct Pending {
     /// Prims whose subtree must be repopulated.
     pub resynced: BTreeSet<sdf::Path>,
-    /// Prims recomposed in place by no edit (the ancestors whose loaded
-    /// state a load flips), none of them at or under a resynced prim once
+    /// The ancestors whose loaded state a load flipped with no payload of
+    /// their own to recompose, none of them at or under a resynced prim once
     /// [`settle`](Self::settle)d: what is held for each is read again,
     /// without a notice.
     pub recomposed: BTreeSet<sdf::Path>,
@@ -47,24 +47,25 @@ impl Pending {
 
     /// A composed change, row by row, as
     /// `UsdImagingStageSceneIndex::_OnUsdObjectsChanged` queues it: a
-    /// resynced prim's subtree is repopulated, and a prim an edit refreshed
-    /// alone is too, as C++ `UsdStage` names it among its resyncs, while one
-    /// anything else recomposed in place is read again without a notice; a
-    /// property whose spec came or went is resynced, and one whose info
-    /// changed updated; a prim whose info changed is resynced when one of
-    /// its changed fields is a plugin field (`plugin`), and otherwise
-    /// notifies nothing. A change to a prim's built-in fields alone notifies
-    /// nothing: openusd reports those C++ `UsdStage` resyncs for
-    /// (`typeName`, `apiSchemas`, `kind`, ...) as resyncs. An asset subtree
-    /// is queued for its asset-valued attributes beside whatever else its
-    /// row reports. A prototype a read discovered waits for
-    /// [`admit_read`](Self::admit_read).
+    /// resynced prim's subtree is repopulated, and so is a prim recomposed
+    /// alone, as UsdImaging repopulates the subtree of every prim path C++
+    /// `UsdStage` resyncs, but for an ancestor whose loaded state a load
+    /// flipped (`usd::Cause::LoadRules`), which C++ never names and which is
+    /// [`recomposed`](Self::recomposed); a property whose spec came or went
+    /// is resynced, and one whose info changed updated; a prim whose info
+    /// changed is resynced when one of its changed fields is a plugin field
+    /// (`plugin`), and otherwise notifies nothing. A change to a prim's
+    /// built-in fields alone notifies nothing: openusd reports those C++
+    /// `UsdStage` resyncs for (`typeName`, `apiSchemas`, `kind`, ...) as
+    /// resyncs. An asset subtree is queued for its asset-valued attributes
+    /// beside whatever else its row reports. A prototype a read discovered
+    /// waits for [`admit_read`](Self::admit_read).
     fn record(&mut self, change: &usd::ObjectsChanged<'_>, plugin: impl Fn(&tf::Token) -> bool) {
-        let edit = matches!(change.cause, usd::Cause::Commit(_));
+        let load = matches!(change.cause, usd::Cause::LoadRules);
         for object in change.objects.iter() {
             let path = object.path();
             match object.coverage() {
-                Some(usd::ObjectCoverage::ExactPrimRefresh) if !edit => {
+                Some(usd::ObjectCoverage::ExactPrimRefresh) if load => {
                     self.recomposed.insert(path.clone());
                 }
                 Some(usd::ObjectCoverage::SubtreeResync | usd::ObjectCoverage::ExactPrimRefresh) => {

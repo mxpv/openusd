@@ -3,14 +3,17 @@
 mod common;
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::fs;
 use std::rc::{Rc, Weak};
 
 use common::{Notice, RecordingObserver};
 use common::{TempDir, open_masked, p, stage};
 use openusd::{sdf, tf, usd};
-use openusd_imaging::hd::scene_index::{Added, Removed, SceneIndex};
+use openusd_imaging::hd::locator::{Locator, LocatorSet};
+use openusd_imaging::hd::scene_index::{Added, Dirtied, Removed, SceneIndex};
 use openusd_imaging::usd_imaging::StageSceneIndex;
+use openusd_imaging::usd_imaging::adapter::{Adapter, AdapterRegistry, PopulationMode};
 
 const SCENE: &str = r#"#usda 1.0
 def Xform "world"
@@ -344,6 +347,280 @@ fn unloaded_prims_included() {
     assert!(with_unloaded.prim(&p("/world/elem")).is_defined());
     assert!(!with_unloaded.prim(&p("/world/elem/geo")).is_defined());
     assert!(with_unloaded.children(&p("/world/elem")).is_empty());
+}
+
+/// An inert spec that fills the empty target of a held prim's reference
+/// rebuilds its index alone: the target appears, and the prim is
+/// repopulated with its descendants, as UsdImaging repopulates every prim
+/// the stage resyncs.
+#[test]
+fn inert_spec_resyncs() {
+    let (_dir, usd) = stage(
+        "#usda 1.0\ndef Xform \"holder\" (\n    references = </Target>\n)\n{\n    def Mesh \"child\"\n    {\n    }\n}\n",
+    );
+    let index = StageSceneIndex::new();
+    index.set_stage(usd.clone());
+    let recorder = RecordingObserver::on(index.as_ref());
+    usd.root_layer()
+        .edit(|e| {
+            sdf::PrimSpec::new(e.data_mut(), "/Target", sdf::Specifier::Over, "")?;
+            Ok(())
+        })
+        .unwrap();
+    index.apply_pending_updates();
+    assert_eq!(
+        recorder.take(),
+        [
+            added("/Target", ""),
+            added("/holder", ""),
+            added("/holder/child", "mesh")
+        ]
+    );
+    assert_eq!(index.children(&p("/holder")), [p("/holder/child")]);
+}
+
+/// An adapter that stands for its prim's descendants, as a material's does.
+struct Representing;
+
+impl Adapter for Representing {
+    fn population_mode(&self) -> PopulationMode {
+        PopulationMode::RepresentsSelfAndDescendants
+    }
+}
+
+/// A material that answers for a change to a shader it stands for, as
+/// `UsdImagingMaterialAdapter` invalidates from a descendant.
+struct Shading;
+
+impl Adapter for Shading {
+    fn population_mode(&self) -> PopulationMode {
+        PopulationMode::RepresentsSelfAndDescendants
+    }
+
+    fn invalidate_from_descendant(
+        &self,
+        _ancestor: &usd::Prim,
+        _descendant: &usd::Prim,
+        properties: &BTreeSet<String>,
+        resync: bool,
+    ) -> LocatorSet {
+        match resync && properties.contains("") {
+            true => LocatorSet::from(Locator::parse("material")),
+            false => LocatorSet::new(),
+        }
+    }
+}
+
+/// A shader whose index an inert spec rebuilds alone is resynced as
+/// UsdImaging resyncs a prim its ancestor represents: its material is
+/// dirtied in its place.
+#[test]
+fn inert_spec_dirties_material() {
+    let (_dir, usd) = stage(
+        "#usda 1.0\ndef Material \"mat\"\n{\n    def Shader \"sh\" (\n        references = </Target>\n    )\n    {\n    }\n}\n",
+    );
+    let mut registry = AdapterRegistry::standard();
+    registry.set_type("Material", Rc::new(Shading));
+    let index = StageSceneIndex::with_adapters(registry);
+    index.set_stage(usd.clone());
+    let recorder = RecordingObserver::on(index.as_ref());
+    usd.root_layer()
+        .edit(|e| {
+            sdf::PrimSpec::new(e.data_mut(), "/Target", sdf::Specifier::Over, "")?;
+            Ok(())
+        })
+        .unwrap();
+    index.apply_pending_updates();
+    assert_eq!(
+        recorder.take(),
+        [
+            added("/Target", ""),
+            Notice::Dirtied(Dirtied {
+                path: p("/mat"),
+                locators: LocatorSet::from(Locator::parse("material")),
+            })
+        ]
+    );
+}
+
+/// Removing the typed `over` a held prim's reference reads rebuilds the
+/// prim's index alone, and leaves it a material no longer: the descendants
+/// the material stood for are added with it.
+#[test]
+fn mode_change_repopulates() {
+    let (_dir, usd) = stage(
+        "#usda 1.0\nover Material \"Target\"\n{\n}\ndef \"holder\" (\n    references = </Target>\n)\n{\n    def Mesh \"child\"\n    {\n    }\n}\n",
+    );
+    let mut registry = AdapterRegistry::standard();
+    registry.set_type("Material", Rc::new(Representing));
+    let index = StageSceneIndex::with_adapters(registry);
+    index.set_stage(usd.clone());
+    assert!(index.children(&p("/holder")).is_empty());
+    let recorder = RecordingObserver::on(index.as_ref());
+    usd.root_layer()
+        .edit(|e| {
+            e.remove_spec(&p("/Target"))?;
+            Ok(())
+        })
+        .unwrap();
+    index.apply_pending_updates();
+    assert_eq!(
+        recorder.take(),
+        [
+            Notice::Removed(Removed { path: p("/Target") }),
+            added("/holder", ""),
+            added("/holder/child", "mesh")
+        ]
+    );
+    assert_eq!(index.children(&p("/holder")), [p("/holder/child")]);
+}
+
+/// A held prim that becomes a material, its index rebuilt alone, in the
+/// same update as a child resynced beneath it is repopulated in the child's
+/// place: the child it now stands for is not announced.
+#[test]
+fn mode_change_covers_resync() {
+    let (_dir, usd) = stage(
+        "#usda 1.0\nover Xform \"Strong\"\n{\n}\nover Material \"Weak\"\n{\n}\n\
+         def \"holder\" (\n    references = [</Strong>, </Weak>]\n)\n{\n    def Mesh \"child\"\n    {\n    }\n}\n",
+    );
+    let mut registry = AdapterRegistry::standard();
+    registry.set_type("Material", Rc::new(Representing));
+    let index = StageSceneIndex::with_adapters(registry);
+    index.set_stage(usd.clone());
+    assert_eq!(index.children(&p("/holder")), [p("/holder/child")]);
+    let recorder = RecordingObserver::on(index.as_ref());
+    usd.root_layer()
+        .edit(|e| {
+            sdf::PrimSpec::new(e.data_mut(), "/holder/added", sdf::Specifier::Def, "Mesh")?;
+            Ok(())
+        })
+        .unwrap();
+    usd.root_layer()
+        .edit(|e| {
+            e.remove_spec(&p("/Strong"))?;
+            Ok(())
+        })
+        .unwrap();
+    index.apply_pending_updates();
+    assert_eq!(
+        recorder.take(),
+        [
+            Notice::Removed(Removed { path: p("/Strong") }),
+            Notice::Removed(Removed {
+                path: p("/holder/child")
+            }),
+            added("/holder", "")
+        ]
+    );
+    assert!(index.children(&p("/holder")).is_empty());
+}
+
+/// Two nested held prims that both become materials, their indices rebuilt
+/// alone, are repopulated once, from the outer one, which removes the inner
+/// one it now stands for.
+#[test]
+fn nested_mode_change() {
+    let (_dir, usd) = stage(
+        "#usda 1.0
+over Xform \"Strong\"
+{
+}
+over Material \"Weak\"
+{
+}
+         def \"holder\" (
+    references = [</Strong>, </Weak>]
+)
+{
+         def \"inner\" (
+    references = [</Strong>, </Weak>]
+)
+{
+    def Mesh \"child\"
+    {
+    }
+}
+}
+",
+    );
+    let mut registry = AdapterRegistry::standard();
+    registry.set_type("Material", Rc::new(Representing));
+    let index = StageSceneIndex::with_adapters(registry);
+    index.set_stage(usd.clone());
+    assert_eq!(index.children(&p("/holder/inner")), [p("/holder/inner/child")]);
+    let recorder = RecordingObserver::on(index.as_ref());
+    usd.root_layer()
+        .edit(|e| {
+            e.remove_spec(&p("/Strong"))?;
+            Ok(())
+        })
+        .unwrap();
+    index.apply_pending_updates();
+    assert_eq!(
+        recorder.take(),
+        [
+            Notice::Removed(Removed { path: p("/Strong") }),
+            Notice::Removed(Removed {
+                path: p("/holder/inner")
+            }),
+            Notice::Removed(Removed {
+                path: p("/holder/inner/child")
+            }),
+            added("/holder", "")
+        ]
+    );
+    assert!(index.children(&p("/holder")).is_empty());
+}
+
+/// A held prim that becomes a native instance, its index rebuilt alone, loses
+/// the local child the instance does not share, and regains it when it stops
+/// being an instance.
+#[test]
+fn instance_flip_repopulates() {
+    let (_dir, usd) = stage(
+        "#usda 1.0
+def Scope \"Inst\" (
+    instanceable = true
+    inherits = </Class>
+)
+{
+         def Mesh \"Local\"
+    {
+    }
+}
+",
+    );
+    let index = StageSceneIndex::new();
+    index.set_stage(usd.clone());
+    assert_eq!(index.children(&p("/Inst")), [p("/Inst/Local")]);
+    let recorder = RecordingObserver::on(index.as_ref());
+    usd.override_prim("/Class").unwrap();
+    index.apply_pending_updates();
+    assert_eq!(
+        recorder.take(),
+        [
+            Notice::Removed(Removed { path: p("/Inst/Local") }),
+            added("/Class", ""),
+            added("/Inst", ""),
+            added("/__Prototype_1", "")
+        ]
+    );
+    assert!(index.children(&p("/Inst")).is_empty());
+    assert!(usd.remove_prim("/Class").unwrap());
+    index.apply_pending_updates();
+    assert_eq!(
+        recorder.take(),
+        [
+            Notice::Removed(Removed { path: p("/Class") }),
+            Notice::Removed(Removed {
+                path: p("/__Prototype_1")
+            }),
+            added("/Inst", ""),
+            added("/Inst/Local", "mesh")
+        ]
+    );
+    assert_eq!(index.children(&p("/Inst")), [p("/Inst/Local")]);
 }
 
 #[test]
