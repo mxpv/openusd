@@ -574,6 +574,48 @@ impl RenderProductSchema {
     }
 }
 
+/// `HdRendererCreateArgsSchema`: the arguments a host creates a renderer
+/// with, the container itself (not a member of a prim).
+///
+/// Only `gpuEnabled` is read. Hydra's `drivers` holds `HdDriver` objects
+/// (Hgi and the like), which a `vt::Value` cannot carry: a renderer that
+/// needs a device takes it from its plugin.
+#[derive(Clone)]
+pub struct RendererCreateArgsSchema(ContainerHandle);
+
+impl RendererCreateArgsSchema {
+    /// The schema over `args`.
+    pub fn new(args: ContainerHandle) -> Self {
+        Self(args)
+    }
+
+    /// Create args with no data.
+    pub fn empty() -> Self {
+        Self(crate::hd::data_source::retained::RetainedContainer::default().into_handle())
+    }
+
+    /// Create args with `gpuEnabled` set to `gpu_enabled` (`BuildRetained`).
+    pub fn build(gpu_enabled: bool) -> Self {
+        Self(
+            crate::hd::data_source::retained::RetainedContainer::new([(
+                tokens::renderer_create_args::GPU_ENABLED,
+                value(gpu_enabled),
+            )])
+            .into_handle(),
+        )
+    }
+
+    /// The container read.
+    pub fn container(&self) -> &ContainerHandle {
+        &self.0
+    }
+
+    /// Whether the host offers the renderer a GPU, `None` when unsaid.
+    pub fn gpu_enabled(&self) -> Option<bool> {
+        member_value(&self.0, tokens::renderer_create_args::GPU_ENABLED)?.try_as_bool()
+    }
+}
+
 /// The data source named `name`, one of the [`tokens`], in `container`.
 pub fn member(container: &ContainerHandle, name: &'static str) -> Option<DataSource> {
     container.get(&tf::Token::new(name))
@@ -611,6 +653,15 @@ mod tests {
 
     fn flattened(primvar: &PrimvarSchema) -> Option<vt::Value> {
         primvar.primvar_value()?.value(0.0)
+    }
+
+    #[test]
+    fn create_args_gpu() {
+        assert_eq!(RendererCreateArgsSchema::build(true).gpu_enabled(), Some(true));
+        assert_eq!(RendererCreateArgsSchema::build(false).gpu_enabled(), Some(false));
+        let args = RendererCreateArgsSchema::empty();
+        assert_eq!(args.gpu_enabled(), None);
+        assert!(args.container().names().is_empty());
     }
 
     #[test]

@@ -409,3 +409,12 @@ pub mod volume {
 pub mod builtin_material {
     pub const BUILTIN_MATERIAL: &str = "builtinMaterial";
 }
+
+/// `HdRendererCreateArgsSchemaTokens`: the arguments a host creates a
+/// renderer with.
+pub mod renderer_create_args {
+    pub const RENDERER_CREATE_ARGS: &str = "rendererCreateArgs";
+    pub const GPU_ENABLED: &str = "gpuEnabled";
+    pub const DRIVERS: &str = "drivers";
+    pub const HGI: &str = "hgi";
+}

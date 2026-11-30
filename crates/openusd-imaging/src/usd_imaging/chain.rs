@@ -36,7 +36,8 @@ use crate::usd_imaging::unloaded_draw_mode::UnloadedDrawModeSceneIndex;
 ///
 /// Light linking, dependency forwarding and the scene globals a host sets
 /// are not in it: a render index adds them over it, as a renderer's scene
-/// index plugins.
+/// index plugins ([`renderer_filters`](crate::hd::renderer_filters),
+/// [`create_renderer`](crate::hd::create_renderer)).
 ///
 /// [`standard_with`] builds it with UsdImaging's options.
 pub fn standard(stage: Rc<StageSceneIndex>) -> SceneIndexHandle {
