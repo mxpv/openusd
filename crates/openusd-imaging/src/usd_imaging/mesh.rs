@@ -3,17 +3,18 @@
 //! arrays are flagged time-varying, and a topology or subdivision tag edit
 //! dirties its whole container.
 
-use openusd::tf::Token;
-
-use crate::hd::data_source::DataSource;
-use crate::hd::locator::{Locator, LocatorSet};
 use crate::hd::tokens::mesh as t;
 use crate::hd::tokens::prim_type;
-use crate::usd_imaging::PrimContext;
-use crate::usd_imaging::adapter::Adapter;
-use crate::usd_imaging::table::{Member, TableContainer, invalidate};
+use crate::usd_imaging::table::{Member, TableAdapter};
 
-const MESH: &[Member] = &[
+/// The adapter of `Mesh` prims.
+pub const MESH: TableAdapter = TableAdapter {
+    prim_type: prim_type::MESH,
+    schema: t::MESH,
+    members: MEMBERS,
+};
+
+const MEMBERS: &[Member] = &[
     Member::Nested(
         t::TOPOLOGY,
         &[
@@ -39,24 +40,3 @@ const MESH: &[Member] = &[
     ),
     Member::Unflagged(t::DOUBLE_SIDED, "doubleSided"),
 ];
-
-/// The adapter of `Mesh` prims.
-pub struct MeshAdapter;
-
-impl Adapter for MeshAdapter {
-    fn prim_type(&self, _ctx: &PrimContext) -> Token {
-        Token::from(prim_type::MESH)
-    }
-
-    fn names(&self, _ctx: &PrimContext) -> Vec<Token> {
-        vec![Token::from(t::MESH)]
-    }
-
-    fn get(&self, ctx: &PrimContext, name: &Token) -> Option<DataSource> {
-        (name == t::MESH).then(|| TableContainer::data_source(ctx, Locator::new([t::MESH]), MESH))
-    }
-
-    fn invalidate(&self, _ctx: &PrimContext, name: &str) -> LocatorSet {
-        invalidate(&Locator::new([t::MESH]), MESH, name)
-    }
-}

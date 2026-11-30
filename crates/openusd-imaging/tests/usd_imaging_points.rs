@@ -8,7 +8,7 @@ mod common;
 
 use common::{Notice, RecordingObserver};
 use common::{p, stage};
-use openusd::tf::Token;
+use openusd::tf;
 use openusd::vt::Value;
 use openusd_imaging::hd::data_source::locate;
 use openusd_imaging::hd::locator::Locator;
@@ -85,7 +85,7 @@ fn points_carry_their_primvars() {
                 "/particles",
                 &format!("primvars/{primvar}/interpolation")
             ),
-            Some(Value::Token(Token::from(interpolation))),
+            Some(Value::Token(tf::Token::from(interpolation))),
             "{primvar}"
         );
     }

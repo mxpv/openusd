@@ -10,6 +10,7 @@ use openusd_imaging::hd::data_source::{DataSource, locate};
 use openusd_imaging::hd::locator::{Locator, LocatorSet};
 use openusd_imaging::hd::scene_index::{Dirtied, SceneIndex};
 use openusd_imaging::usd_imaging::StageSceneIndex;
+use std::rc::Rc;
 
 const SCENE: &str = r#"#usda 1.0
 def Xform "world"
@@ -34,7 +35,7 @@ fn value_source(index: &StageSceneIndex, prim: &str) -> DataSource {
     locate(&data, &Locator::parse("primvars/anim/primvarValue")).unwrap()
 }
 
-fn setup() -> (common::TempDir, std::rc::Rc<StageSceneIndex>) {
+fn setup() -> (common::TempDir, Rc<StageSceneIndex>) {
     let (dir, stage) = stage(SCENE);
     let index = StageSceneIndex::new();
     index.set_stage(stage);

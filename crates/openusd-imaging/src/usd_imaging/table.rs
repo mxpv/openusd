@@ -7,7 +7,7 @@
 
 use std::rc::Rc;
 
-use openusd::tf::Token;
+use openusd::tf;
 
 use crate::hd::data_source::{Container, DataSource};
 use crate::hd::locator::{Locator, LocatorSet};
@@ -63,11 +63,11 @@ impl TableContainer {
 }
 
 impl Container for TableContainer {
-    fn names(&self) -> Vec<Token> {
-        self.members.iter().map(|m| Token::from(m.name())).collect()
+    fn names(&self) -> Vec<tf::Token> {
+        self.members.iter().map(|m| tf::Token::new(m.name())).collect()
     }
 
-    fn get(&self, name: &Token) -> Option<DataSource> {
+    fn get(&self, name: &tf::Token) -> Option<DataSource> {
         let member = self.members.iter().find(|m| m.name() == name.as_str())?;
         let locator = self.locator.append(member.name());
         match member {
@@ -94,15 +94,15 @@ pub struct TableAdapter {
 }
 
 impl Adapter for TableAdapter {
-    fn prim_type(&self, _ctx: &PrimContext) -> Token {
-        Token::from(self.prim_type)
+    fn prim_type(&self, _ctx: &PrimContext) -> tf::Token {
+        tf::Token::new(self.prim_type)
     }
 
-    fn names(&self, _ctx: &PrimContext) -> Vec<Token> {
-        vec![Token::from(self.schema)]
+    fn names(&self, _ctx: &PrimContext) -> Vec<tf::Token> {
+        vec![tf::Token::new(self.schema)]
     }
 
-    fn get(&self, ctx: &PrimContext, name: &Token) -> Option<DataSource> {
+    fn get(&self, ctx: &PrimContext, name: &tf::Token) -> Option<DataSource> {
         (name == self.schema).then(|| TableContainer::data_source(ctx, Locator::new([self.schema]), self.members))
     }
 
@@ -113,7 +113,7 @@ impl Adapter for TableAdapter {
 
 /// The locators a change to the USD attribute `attribute` dirties, for a
 /// schema whose table is `members` at `base`.
-pub fn invalidate(base: &Locator, members: &[Member], attribute: &str) -> LocatorSet {
+fn invalidate(base: &Locator, members: &[Member], attribute: &str) -> LocatorSet {
     let mut locators = LocatorSet::new();
     for member in members {
         match member {

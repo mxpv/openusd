@@ -4,13 +4,14 @@ mod common;
 
 use common::{Notice, RecordingObserver};
 use common::{p, stage};
-use openusd::tf::Token;
+use openusd::tf;
 use openusd::vt::Value;
 use openusd_imaging::hd::data_source::locate;
 use openusd_imaging::hd::locator::Locator;
 use openusd_imaging::hd::scene_index::SceneIndex;
 use openusd_imaging::hd::schema::MeshSchema;
 use openusd_imaging::usd_imaging::StageSceneIndex;
+use std::rc::Rc;
 
 const SCENE: &str = r#"#usda 1.0
 def Mesh "quad"
@@ -64,7 +65,7 @@ const MEMBERS: &[(&str, &str)] = &[
     ("doubleSided", "doubleSided"),
 ];
 
-fn setup() -> (common::TempDir, std::rc::Rc<StageSceneIndex>) {
+fn setup() -> (common::TempDir, Rc<StageSceneIndex>) {
     let (dir, stage) = stage(SCENE);
     let index = StageSceneIndex::new();
     index.set_stage(stage);
@@ -99,7 +100,7 @@ fn a_quad() {
     assert_eq!(topology.face_vertex_indices(), Some(vec![0, 1, 2, 3]));
     assert_eq!(
         topology.orientation(),
-        Some(Token::from("rightHanded")),
+        Some(tf::Token::from("rightHanded")),
         "the schema fallback"
     );
     assert_eq!(mesh.double_sided(), Some(false));
@@ -128,16 +129,19 @@ fn unvalued_reads_zero() {
 fn creases_and_holes() {
     let (_dir, index) = setup();
     let creased = MeshSchema::get(&index.prim(&p("/creased")).data.unwrap()).unwrap();
-    assert_eq!(creased.subdivision_scheme(), Some(Token::from("catmullClark")));
+    assert_eq!(creased.subdivision_scheme(), Some(tf::Token::from("catmullClark")));
     let tags = creased.subdivision_tags().unwrap();
     assert_eq!(tags.crease_indices(), Some(vec![1, 4]));
     assert_eq!(tags.crease_lengths(), Some(vec![2]));
     assert_eq!(tags.crease_sharpnesses(), Some(vec![2.5]));
     assert_eq!(tags.corner_indices(), Some(vec![0]));
-    assert_eq!(tags.interpolate_boundary(), Some(Token::from("edgeOnly")));
+    assert_eq!(tags.interpolate_boundary(), Some(tf::Token::from("edgeOnly")));
     let holed = MeshSchema::get(&index.prim(&p("/holed")).data.unwrap()).unwrap();
     assert_eq!(holed.topology().unwrap().hole_indices(), Some(vec![1]));
-    assert_eq!(holed.topology().unwrap().orientation(), Some(Token::from("leftHanded")));
+    assert_eq!(
+        holed.topology().unwrap().orientation(),
+        Some(tf::Token::from("leftHanded"))
+    );
     assert_eq!(holed.double_sided(), Some(true));
 }
 

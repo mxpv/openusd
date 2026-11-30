@@ -6,8 +6,7 @@ use std::fs;
 
 use common::{Notice, RecordingObserver};
 use common::{TempDir, open_masked, p, stage};
-use openusd::sdf;
-use openusd::tf::Token;
+use openusd::{sdf, tf, usd};
 use openusd_imaging::hd::scene_index::{Added, Removed, SceneIndex};
 use openusd_imaging::usd_imaging::StageSceneIndex;
 
@@ -26,7 +25,7 @@ def Xform "world"
 fn added(path: &str, ty: &str) -> Notice {
     Notice::Added(Added {
         path: p(path),
-        ty: Token::from(ty),
+        ty: tf::Token::from(ty),
     })
 }
 
@@ -226,7 +225,7 @@ fn read_discovery_applied() {
     let x = || {
         usd.attribute("/A.x")
             .unwrap()
-            .get_at::<f64>(openusd::usd::TimeCode::new(0.0))
+            .get_at::<f64>(usd::TimeCode::new(0.0))
             .unwrap()
     };
     assert_eq!(x(), None);
@@ -271,7 +270,7 @@ fn unloaded_prims_included() {
     );
     let open_unloaded = || {
         common::stage_builder()
-            .load(openusd::usd::InitialLoadSet::LoadNone)
+            .load(usd::InitialLoadSet::LoadNone)
             .open(root.to_str().unwrap())
             .unwrap()
     };
@@ -296,14 +295,14 @@ fn load_leaves_siblings() {
         "#usda 1.0\ndef Xform \"world\"\n{\n    def Xform \"a\" (\n        payload = @./element.usda@\n    )\n    {\n    }\n    def Xform \"b\" (\n        payload = @./element.usda@\n    )\n    {\n    }\n}\n",
     );
     let usd = common::stage_builder()
-        .load(openusd::usd::InitialLoadSet::LoadNone)
+        .load(usd::InitialLoadSet::LoadNone)
         .open(root.to_str().unwrap())
         .unwrap();
     let index = StageSceneIndex::new();
     index.set_include_unloaded_prims(true);
     index.set_stage(usd.clone());
     let recorder = RecordingObserver::on(index.as_ref());
-    usd.load("/world/a", openusd::usd::LoadPolicy::WithDescendants).unwrap();
+    usd.load("/world/a", usd::LoadPolicy::WithDescendants).unwrap();
     index.apply_pending_updates();
     // The loaded prim is resynced with its subtree, as USD names it alone.
     // `/world`, which openusd reports recomposed in place (its loaded state
@@ -321,7 +320,7 @@ fn load_adds_parent_once() {
         "#usda 1.0\ndef Xform \"world\"\n{\n    def Xform \"a\" (\n        payload = @./element.usda@\n    )\n    {\n    }\n}\n",
     );
     let usd = common::stage_builder()
-        .load(openusd::usd::InitialLoadSet::LoadNone)
+        .load(usd::InitialLoadSet::LoadNone)
         .open(root.to_str().unwrap())
         .unwrap();
     let index = StageSceneIndex::new();
@@ -330,7 +329,7 @@ fn load_adds_parent_once() {
     // Unloaded prims excluded: `/world`, which has no payload, is loaded and
     // added with the stage; its unloaded child is not.
     assert_eq!(recorder.take(), [added("/", ""), added("/world", "")]);
-    usd.load("/world/a", openusd::usd::LoadPolicy::WithDescendants).unwrap();
+    usd.load("/world/a", usd::LoadPolicy::WithDescendants).unwrap();
     index.apply_pending_updates();
     assert_eq!(recorder.take(), [added("/world/a", ""), added("/world/a/geo", "mesh")]);
     assert_eq!(index.children(&p("/world")), [p("/world/a")]);

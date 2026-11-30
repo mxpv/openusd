@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
+use std::{fs, io};
 
 use openusd::sdf;
 use openusd::usd::{InitialLoadSet, Stage, StageBuilder, StagePopulationMask};
@@ -14,7 +15,7 @@ use openusd_imaging::hd::{Added, Dirtied, Observer, Removed, Renamed, SceneIndex
 pub struct TempDir(tempfile::TempDir);
 
 impl TempDir {
-    pub fn new() -> std::io::Result<Self> {
+    pub fn new() -> io::Result<Self> {
         tempfile::tempdir().map(Self)
     }
 
@@ -26,9 +27,9 @@ impl TempDir {
     pub fn write(&self, name: &str, text: &str) -> PathBuf {
         let path = self.0.path().join(name);
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).unwrap();
+            fs::create_dir_all(parent).unwrap();
         }
-        std::fs::write(&path, text).unwrap();
+        fs::write(&path, text).unwrap();
         path
     }
 }
@@ -94,7 +95,7 @@ impl RecordingObserver {
 
     /// The notices recorded since the last call, which are cleared.
     pub fn take(&self) -> Vec<Notice> {
-        std::mem::take(&mut *self.0.borrow_mut())
+        self.0.take()
     }
 }
 

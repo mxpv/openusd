@@ -7,11 +7,8 @@
 
 use std::rc::Rc;
 
-use openusd::sdf;
-
-use openusd::tf::Token;
-use openusd::usd;
 use openusd::vt::Value;
+use openusd::{sdf, tf, usd};
 
 use crate::hd::data_source::retained::{container, value};
 use crate::hd::data_source::{Container, DataSource};
@@ -21,6 +18,24 @@ use crate::usd_imaging::tokens::usd_prim_info as t;
 
 /// Contributes `__usdPrimInfo` to every prim.
 pub struct PrimInfoAdapter;
+
+impl Adapter for PrimInfoAdapter {
+    fn names(&self, ctx: &PrimContext) -> Vec<tf::Token> {
+        if ctx.prim().is_some() {
+            vec![tf::Token::new(t::USD_PRIM_INFO)]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn get(&self, ctx: &PrimContext, name: &tf::Token) -> Option<DataSource> {
+        if name != t::USD_PRIM_INFO {
+            return None;
+        }
+        let prim = ctx.prim()?;
+        Some(DataSource::Container(Rc::new(PrimInfo { prim })))
+    }
+}
 
 /// The fields, in `UsdImagingDataSourceUsdPrimInfo::GetNames`' order.
 const FIELDS: &[&str] = &[
@@ -37,10 +52,32 @@ const FIELDS: &[&str] = &[
 /// One prim's `__usdPrimInfo`.
 struct PrimInfo {
     prim: usd::Prim,
-    ctx: PrimContext,
+}
+
+impl Container for PrimInfo {
+    fn names(&self) -> Vec<tf::Token> {
+        FIELDS
+            .iter()
+            .filter(|name| match **name {
+                t::NI_PROTOTYPE_PATH => self.prim.is_instance().unwrap_or(false),
+                t::IS_NI_PROTOTYPE => self.is_ni_prototype(),
+                _ => true,
+            })
+            .map(|name| tf::Token::new(name))
+            .collect()
+    }
+
+    fn get(&self, name: &tf::Token) -> Option<DataSource> {
+        self.field(name.as_str())
+    }
 }
 
 impl PrimInfo {
+    /// Whether the prim is a prototype's root.
+    fn is_ni_prototype(&self) -> bool {
+        self.prim.is_prototype().unwrap_or(false) && self.prim.path().is_root_prim()
+    }
+
     fn field(&self, name: &str) -> Option<DataSource> {
         let prim = &self.prim;
         match name {
@@ -50,7 +87,7 @@ impl PrimInfo {
                     sdf::Specifier::Over => t::OVER,
                     sdf::Specifier::Class => t::CLASS,
                 };
-                Some(value(Value::Token(Token::from(token))))
+                Some(value(Value::Token(tf::Token::new(token))))
             }
             t::TYPE_NAME => {
                 let type_name = prim.type_name().ok().flatten().unwrap_or_default();
@@ -74,8 +111,8 @@ impl PrimInfo {
                 (!selections.is_empty()).then(|| {
                     container(selections.into_iter().map(|(set, selection)| {
                         (
-                            Token::from(set.as_str()),
-                            value(Value::Token(Token::from(selection.as_str()))),
+                            tf::Token::from(set.as_str()),
+                            value(Value::Token(tf::Token::from(selection.as_str()))),
                         )
                     }))
                 })
@@ -87,46 +124,8 @@ impl PrimInfo {
                 let prototype = prim.prototype().ok()??;
                 Some(value(Value::Path(prototype)))
             }
-            t::IS_NI_PROTOTYPE => {
-                (prim.is_prototype().unwrap_or(false) && self.ctx.path.is_root_prim()).then(|| value(true))
-            }
+            t::IS_NI_PROTOTYPE => self.is_ni_prototype().then(|| value(true)),
             _ => None,
         }
-    }
-}
-
-impl Container for PrimInfo {
-    fn names(&self) -> Vec<Token> {
-        FIELDS
-            .iter()
-            .filter(|name| match **name {
-                t::NI_PROTOTYPE_PATH => self.prim.is_instance().unwrap_or(false),
-                t::IS_NI_PROTOTYPE => self.field(name).is_some(),
-                _ => true,
-            })
-            .map(|name| Token::from(*name))
-            .collect()
-    }
-
-    fn get(&self, name: &Token) -> Option<DataSource> {
-        self.field(name.as_str())
-    }
-}
-
-impl Adapter for PrimInfoAdapter {
-    fn names(&self, ctx: &PrimContext) -> Vec<Token> {
-        if ctx.prim().is_some() {
-            vec![Token::from(t::USD_PRIM_INFO)]
-        } else {
-            Vec::new()
-        }
-    }
-
-    fn get(&self, ctx: &PrimContext, name: &Token) -> Option<DataSource> {
-        if name != t::USD_PRIM_INFO {
-            return None;
-        }
-        let prim = ctx.prim()?;
-        Some(DataSource::Container(Rc::new(PrimInfo { prim, ctx: ctx.clone() })))
     }
 }

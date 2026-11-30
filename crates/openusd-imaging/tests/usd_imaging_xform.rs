@@ -4,13 +4,16 @@ mod common;
 
 use common::{Notice, RecordingObserver};
 use common::{p, stage};
-use openusd::gf;
 use openusd::usd::TimeCode;
+use openusd::vt::Value;
+use openusd::{gf, tf};
+use openusd_imaging::hd::data_source::locate;
 use openusd_imaging::hd::locator::Locator;
 use openusd_imaging::hd::scene_index::SceneIndex;
 use openusd_imaging::hd::schema::XformSchema;
 use openusd_imaging::usd_imaging::StageSceneIndex;
 use openusd_schemas::geom::XformQuery;
+use std::rc::Rc;
 
 const SCENE: &str = r#"#usda 1.0
 def Xform "trs"
@@ -44,7 +47,7 @@ def Xform "cancelled"
 }
 "#;
 
-fn setup() -> (common::TempDir, std::rc::Rc<StageSceneIndex>) {
+fn setup() -> (common::TempDir, Rc<StageSceneIndex>) {
     let (dir, stage) = stage(SCENE);
     let index = StageSceneIndex::new();
     index.set_stage(stage);
@@ -145,12 +148,6 @@ fn edits_dirty_xform() {
 
 #[test]
 fn xform_vectors_names() {
-    use openusd::gf;
-    use openusd::tf::Token;
-    use openusd::vt::Value;
-    use openusd_imaging::hd::data_source::locate;
-    use openusd_imaging::hd::locator::Locator;
-
     let (_dir, usd) = common::stage(
         r#"#usda 1.0
 def Xform "moved"
@@ -163,7 +160,7 @@ def Xform "still"
 }
 "#,
     );
-    let index = openusd_imaging::usd_imaging::StageSceneIndex::new();
+    let index = StageSceneIndex::new();
     index.set_stage(usd);
     let moved = index.prim(&common::p("/moved")).data.unwrap();
     assert_eq!(
@@ -172,14 +169,14 @@ def Xform "still"
     );
     assert_eq!(
         locate(&moved, &Locator::parse("geomXformVectors/rotationOrder")).and_then(|d| d.value()),
-        Some(Value::Token(Token::from("RotationOrderXYZ")))
+        Some(Value::Token(tf::Token::from("RotationOrderXYZ")))
     );
     let still = index.prim(&common::p("/still")).data.unwrap();
     let names = still.names();
-    assert!(names.contains(&Token::from("xform")), "every Xformable names xform");
+    assert!(names.contains(&tf::Token::from("xform")), "every Xformable names xform");
     assert!(
         locate(&still, &Locator::parse("xform")).is_none(),
         "with no effect, no data"
     );
-    assert!(!names.contains(&Token::from("geomXformVectors")));
+    assert!(!names.contains(&tf::Token::from("geomXformVectors")));
 }

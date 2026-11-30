@@ -4,15 +4,14 @@
 //! An adapter names the Hydra prim type, builds the data sources it
 //! contributes to the prim's container, and maps a changed property to the
 //! locators it dirties. A prim is served by its
-//! [`entries`](AdapterRegistry::entries), strongest first, as
+//! [`adapters`](AdapterRegistry::adapters), strongest first, as
 //! `UsdImaging_AdapterManager` orders them. Family adapters register here as
 //! they land.
 
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
-use openusd::tf::Token;
-use openusd::usd::{self, SchemaRegistry};
+use openusd::{tf, usd};
 
 use crate::hd::data_source::{DataSource, Overlay};
 use crate::hd::locator::LocatorSet;
@@ -40,17 +39,17 @@ pub enum PopulationMode {
 pub trait Adapter {
     /// The Hydra prim type for the prim, or the empty token for no opinion:
     /// the first opinion among a prim's entries wins.
-    fn prim_type(&self, _ctx: &PrimContext) -> Token {
-        Token::default()
+    fn prim_type(&self, _ctx: &PrimContext) -> tf::Token {
+        tf::Token::default()
     }
 
     /// The names of the data sources this adapter contributes.
-    fn names(&self, _ctx: &PrimContext) -> Vec<Token> {
+    fn names(&self, _ctx: &PrimContext) -> Vec<tf::Token> {
         Vec::new()
     }
 
     /// The data source named `name`, if this adapter contributes it.
-    fn get(&self, _ctx: &PrimContext, _name: &Token) -> Option<DataSource> {
+    fn get(&self, _ctx: &PrimContext, _name: &tf::Token) -> Option<DataSource> {
         None
     }
 
@@ -65,13 +64,6 @@ pub trait Adapter {
     /// adapter tells them apart.
     fn invalidate_resynced(&self, ctx: &PrimContext, name: &str) -> LocatorSet {
         self.invalidate(ctx, name)
-    }
-
-    /// The adapters this one is made of ([`Composite`]), which a prim's
-    /// entries list in its place, as C++ lists every adapter of a prim
-    /// side by side; `None` for an adapter of its own.
-    fn members(&self) -> Option<&[Rc<dyn Adapter>]> {
-        None
     }
 
     /// How a prim of this type stands in the population; asked of a prim
@@ -95,47 +87,31 @@ pub trait Adapter {
 
 /// Adapters read as one, stronger first, as a C++ prim adapter's data source
 /// builds on its base classes' (`UsdImagingDataSourceMeshPrim` over
-/// `UsdImagingDataSourceGprim` over `UsdImagingDataSourcePrim`): their data
-/// overlaid, the first type opinion winning, their invalidations united.
-/// Its population mode is the first one among them that is not
-/// [`PopulationMode::RepresentsSelf`].
+/// `UsdImagingDataSourceGprim` over `UsdImagingDataSourcePrim`): one entry
+/// of a prim, its members' data overlaid, the first type opinion winning,
+/// their invalidations united. Its population mode is the first one among
+/// them that is not [`PopulationMode::RepresentsSelf`].
 pub struct Composite(pub Vec<Rc<dyn Adapter>>);
 
 impl Adapter for Composite {
-    fn prim_type(&self, ctx: &PrimContext) -> Token {
-        self.0
-            .iter()
-            .map(|a| a.prim_type(ctx))
-            .find(|t| !t.as_str().is_empty())
-            .unwrap_or_default()
+    fn prim_type(&self, ctx: &PrimContext) -> tf::Token {
+        first_type(self.0.iter().map(|a| a.prim_type(ctx)))
     }
 
-    fn names(&self, ctx: &PrimContext) -> Vec<Token> {
+    fn names(&self, ctx: &PrimContext) -> Vec<tf::Token> {
         Overlay::union(self.0.iter().map(|a| a.names(ctx)))
     }
 
-    fn get(&self, ctx: &PrimContext, name: &Token) -> Option<DataSource> {
+    fn get(&self, ctx: &PrimContext, name: &tf::Token) -> Option<DataSource> {
         Overlay::resolve(self.0.iter().filter_map(|a| a.get(ctx, name)))
     }
 
     fn invalidate(&self, ctx: &PrimContext, name: &str) -> LocatorSet {
-        let mut locators = LocatorSet::new();
-        for adapter in &self.0 {
-            locators.insert_set(&adapter.invalidate(ctx, name));
-        }
-        locators
+        unite(self.0.iter().map(|a| a.invalidate(ctx, name)))
     }
 
     fn invalidate_resynced(&self, ctx: &PrimContext, name: &str) -> LocatorSet {
-        let mut locators = LocatorSet::new();
-        for adapter in &self.0 {
-            locators.insert_set(&adapter.invalidate_resynced(ctx, name));
-        }
-        locators
-    }
-
-    fn members(&self) -> Option<&[Rc<dyn Adapter>]> {
-        Some(&self.0)
+        unite(self.0.iter().map(|a| a.invalidate_resynced(ctx, name)))
     }
 
     fn population_mode(&self) -> PopulationMode {
@@ -152,11 +128,11 @@ impl Adapter for Composite {
         descendant: &usd::Prim,
         properties: &BTreeSet<String>,
     ) -> LocatorSet {
-        let mut locators = LocatorSet::new();
-        for adapter in &self.0 {
-            locators.insert_set(&adapter.invalidate_from_descendant(ancestor, descendant, properties));
-        }
-        locators
+        unite(
+            self.0
+                .iter()
+                .map(|a| a.invalidate_from_descendant(ancestor, descendant, properties)),
+        )
     }
 }
 
@@ -164,8 +140,8 @@ impl Adapter for Composite {
 struct Typed(&'static str);
 
 impl Adapter for Typed {
-    fn prim_type(&self, _: &PrimContext) -> Token {
-        Token::from(self.0)
+    fn prim_type(&self, _: &PrimContext) -> tf::Token {
+        tf::Token::new(self.0)
     }
 }
 
@@ -177,11 +153,11 @@ impl Adapter for Typed {
 struct LightApi;
 
 impl Adapter for LightApi {
-    fn prim_type(&self, ctx: &PrimContext) -> Token {
+    fn prim_type(&self, ctx: &PrimContext) -> tf::Token {
         if ctx.instance.is_some() {
-            return Token::default();
+            return tf::Token::default();
         }
-        Token::from(prim_type::LIGHT)
+        tf::Token::new(prim_type::LIGHT)
     }
 }
 
@@ -211,23 +187,40 @@ pub struct Entry {
     pub adapter: Rc<dyn Adapter>,
     /// The applied instance name, `None` but for an instance of a
     /// multiple-apply API schema (`appliedInstanceName`).
-    pub instance: Option<Token>,
+    pub instance: Option<tf::Token>,
+}
+
+/// The adapters serving one prim type (C++
+/// `UsdImaging_AdapterManager::AdaptersEntry`).
+pub struct Adapters {
+    /// The prim type's own adapter, `None` where the type has none (the
+    /// fallback serves it among the entries).
+    pub primary: Option<Rc<dyn Adapter>>,
+    /// Every adapter serving the prim, strongest first.
+    pub entries: Vec<Entry>,
+}
+
+impl Adapters {
+    /// How a prim of the type stands in the population, by its type's
+    /// adapter; a type with none represents itself.
+    pub fn population_mode(&self) -> PopulationMode {
+        self.primary.as_ref().map(|a| a.population_mode()).unwrap_or_default()
+    }
 }
 
 /// The adapters of a stage scene index.
 #[derive(Clone)]
 pub struct AdapterRegistry {
     /// By USD prim type name (`Mesh`, `DomeLight_1`, ...).
-    by_type: HashMap<Token, Rc<dyn Adapter>>,
+    by_type: HashMap<tf::Token, Rc<dyn Adapter>>,
     /// By applied API schema name (`MaterialBindingAPI`, `CollectionAPI`).
-    by_api: HashMap<Token, Rc<dyn Adapter>>,
+    by_api: HashMap<tf::Token, Rc<dyn Adapter>>,
     /// Applied to every prim, stronger than any other (C++'s keyless API
     /// schema adapters).
     keyless: Vec<Rc<dyn Adapter>>,
     /// The USD types whose adapter also serves the types derived from them
-    /// that have no adapter of their own (`includeDerivedPrimTypes`), in
-    /// registration order.
-    derived: Vec<Token>,
+    /// that have no adapter of their own (`includeDerivedPrimTypes`).
+    derived: Vec<tf::Token>,
     /// The adapter of a prim whose type has none: the prim data
     /// (`_BasePrimAdapterAPISchemaAdapter`).
     fallback: Rc<dyn Adapter>,
@@ -251,22 +244,29 @@ impl AdapterRegistry {
     pub fn standard() -> Self {
         use crate::usd_imaging::{curves, geom_subset, implicit, mesh, nurbs_patch};
         let mut registry = Self::empty();
-        let gprim = |custom: Custom, adapter: Rc<dyn Adapter>| -> Rc<dyn Adapter> {
+        // A type's own data over the data every prim carries.
+        let with_prim_data = |custom: Custom, adapter: Rc<dyn Adapter>| -> Rc<dyn Adapter> {
             let mut adapters = prim_data(custom);
             adapters.push(adapter);
             Rc::new(Composite(adapters))
         };
-        registry.set_type("Mesh", gprim(Custom::MESH, Rc::new(mesh::MeshAdapter)));
-        registry.set_type("BasisCurves", gprim(Custom::CURVES, Rc::new(curves::BASIS_CURVES)));
+        registry.set_type("Mesh", with_prim_data(Custom::MESH, Rc::new(mesh::MESH)));
+        registry.set_type(
+            "BasisCurves",
+            with_prim_data(Custom::CURVES, Rc::new(curves::BASIS_CURVES)),
+        );
         registry.set_type(
             "NurbsCurves",
-            gprim(Custom::NURBS_CURVES, Rc::new(curves::NURBS_CURVES)),
+            with_prim_data(Custom::NURBS_CURVES, Rc::new(curves::NURBS_CURVES)),
         );
         registry.set_type(
             "NurbsPatch",
-            gprim(Custom::NURBS_PATCH, Rc::new(nurbs_patch::NURBS_PATCH)),
+            with_prim_data(Custom::NURBS_PATCH, Rc::new(nurbs_patch::NURBS_PATCH)),
         );
-        registry.set_type("Points", gprim(Custom::POINTS, Rc::new(Typed(prim_type::POINTS))));
+        registry.set_type(
+            "Points",
+            with_prim_data(Custom::POINTS, Rc::new(Typed(prim_type::POINTS))),
+        );
         for (usd, adapter) in [
             ("Sphere", implicit::SPHERE),
             ("Cube", implicit::CUBE),
@@ -277,11 +277,12 @@ impl AdapterRegistry {
             ("Capsule_1", implicit::CAPSULE_1),
             ("Plane", implicit::PLANE),
         ] {
-            registry.set_type(usd, gprim(Custom::GPRIM, Rc::new(adapter)));
+            registry.set_type(usd, with_prim_data(Custom::GPRIM, Rc::new(adapter)));
         }
-        let mut subset = prim_data(Custom::None);
-        subset.push(Rc::new(geom_subset::GeomSubsetAdapter));
-        registry.set_type("GeomSubset", Rc::new(Composite(subset)));
+        registry.set_type(
+            "GeomSubset",
+            with_prim_data(Custom::None, Rc::new(geom_subset::GeomSubsetAdapter)),
+        );
         registry.set_type("PointInstancer", Rc::new(Composite(prim_data(Custom::Instancer))));
         for usd in ["Shader", "NodeGraph"] {
             registry.set_type(usd, Rc::new(RepresentedByAncestor));
@@ -295,23 +296,23 @@ impl AdapterRegistry {
 
     /// Sets the adapter for prims of USD type `usd_type`.
     pub fn set_type(&mut self, usd_type: &str, adapter: Rc<dyn Adapter>) {
-        self.by_type.insert(Token::from(usd_type), adapter);
+        self.by_type.insert(tf::Token::from(usd_type), adapter);
     }
 
     /// Sets the adapter for prims of USD type `usd_type` and of every type
-    /// derived from it that has no adapter of its own (UsdImaging's
-    /// `includeDerivedPrimTypes`).
+    /// derived from it that has no adapter of its own, nor a nearer base
+    /// type with one (UsdImaging's `includeDerivedPrimTypes`).
     pub fn set_type_and_derived(&mut self, usd_type: &str, adapter: Rc<dyn Adapter>) {
         self.set_type(usd_type, adapter);
         if !self.derived.iter().any(|t| t == usd_type) {
-            self.derived.push(Token::from(usd_type));
+            self.derived.push(tf::Token::from(usd_type));
         }
     }
 
     /// Sets the adapter for prims that apply `api`, each instance of a
     /// multiple-apply schema served on its own.
     pub fn add_api(&mut self, api: &str, adapter: Rc<dyn Adapter>) {
-        self.by_api.insert(Token::from(api), adapter);
+        self.by_api.insert(tf::Token::from(api), adapter);
     }
 
     /// Adds an adapter applied to every prim but the absolute root, stronger
@@ -320,60 +321,51 @@ impl AdapterRegistry {
         self.keyless.push(adapter);
     }
 
-    /// The adapter serving prims of `prim`'s type: its schema type's (as
-    /// `fallbackPrimTypes` maps it), else that of the first type registered
-    /// with its derived types that it derives from, else none.
-    pub fn type_adapter(&self, prim: &usd::Prim) -> Option<&Rc<dyn Adapter>> {
+    /// The adapter of `prim`'s type: its schema type's (as
+    /// `fallbackPrimTypes` maps it), else that of the nearest base type
+    /// that has one, where that one serves its derived types (C++
+    /// `UsdImagingAdapterRegistry` hands such an adapter down to the types
+    /// below it that have none), else none.
+    pub fn type_adapter(&self, prim: &usd::Prim) -> Option<Rc<dyn Adapter>> {
         let info = prim.prim_type_info().ok()?;
         let schema_type = info.schema_type_name();
         if let Some(adapter) = self.by_type.get(schema_type) {
-            return Some(adapter);
+            return Some(adapter.clone());
         }
-        if schema_type.as_str().is_empty() {
+        if self.derived.is_empty() || schema_type.as_str().is_empty() {
             return None;
         }
-        self.derived
-            .iter()
-            .find(|base| prim.is_a(base.as_str()).unwrap_or(false))
-            .and_then(|base| self.by_type.get(base))
+        let registry = prim.stage().schema_registry();
+        let base = registry
+            .ancestors(schema_type)
+            .into_iter()
+            .find(|base| *base != schema_type && self.by_type.contains_key(*base))?;
+        self.derived.contains(base).then(|| self.by_type[base].clone())
     }
 
     /// The adapters serving `prim`, strongest first, as
     /// `UsdImaging_AdapterManager::_ComputeAdapters` orders them: the keyless
     /// ones, its type's ([`type_adapter`](Self::type_adapter)) or the
     /// fallback, then each applied API schema's in the composed order of the
-    /// prim definition, auto-applied schemas included. A [`Composite`] is
-    /// listed as its members. Depends on the prim's type information alone.
-    pub fn entries(&self, prim: &usd::Prim) -> Vec<Entry> {
-        let mut entries = Vec::new();
-        for adapter in &self.keyless {
-            push_flat(&mut entries, adapter, None);
-        }
-        push_flat(&mut entries, self.type_adapter(prim).unwrap_or(&self.fallback), None);
+    /// prim definition, auto-applied schemas included. Depends on the prim's
+    /// type information alone.
+    pub fn adapters(&self, prim: &usd::Prim) -> Adapters {
+        let entry = |adapter: &Rc<dyn Adapter>, instance| Entry {
+            adapter: adapter.clone(),
+            instance,
+        };
+        let primary = self.type_adapter(prim);
+        let mut entries: Vec<Entry> = self.keyless.iter().map(|a| entry(a, None)).collect();
+        entries.push(entry(primary.as_ref().unwrap_or(&self.fallback), None));
         if let Ok(info) = prim.prim_type_info() {
             for schema in info.prim_definition().applied_api_schemas() {
-                let (api, instance) = SchemaRegistry::type_name_and_instance(schema);
+                let (api, instance) = usd::SchemaRegistry::type_name_and_instance(schema);
                 if let Some(adapter) = self.by_api.get(&api) {
-                    push_flat(&mut entries, adapter, instance);
+                    entries.push(entry(adapter, instance));
                 }
             }
         }
-        entries
-    }
-}
-
-/// Appends `adapter` to `entries`, a [`Composite`] as its members.
-fn push_flat(entries: &mut Vec<Entry>, adapter: &Rc<dyn Adapter>, instance: Option<Token>) {
-    match adapter.members() {
-        Some(members) => {
-            for member in members {
-                push_flat(entries, member, instance.clone());
-            }
-        }
-        None => entries.push(Entry {
-            adapter: adapter.clone(),
-            instance,
-        }),
+        Adapters { primary, entries }
     }
 }
 
@@ -397,4 +389,19 @@ fn prim_data(custom: Custom) -> Vec<Rc<dyn Adapter>> {
         Rc::new(prim_info::PrimInfoAdapter),
         Rc::new(prim_origin::PrimOriginAdapter),
     ]
+}
+
+/// The first type opinion among `types`, the empty token for none
+/// (`_GetImagingSubprimType`: the strongest non-empty opinion wins).
+pub(crate) fn first_type(types: impl IntoIterator<Item = tf::Token>) -> tf::Token {
+    types.into_iter().find(|t| !t.as_str().is_empty()).unwrap_or_default()
+}
+
+/// The union of `sets`.
+fn unite(sets: impl Iterator<Item = LocatorSet>) -> LocatorSet {
+    let mut locators = LocatorSet::new();
+    for set in sets {
+        locators.insert_set(&set);
+    }
+    locators
 }
