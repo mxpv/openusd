@@ -14,7 +14,7 @@ use std::ptr;
 use openusd::sdf;
 
 use super::{Context, ROOT, input_name, make_name, split};
-use crate::document::{Collection, Document, Input, Look, MaterialAssign, ReadError, Variant, VariantSet};
+use crate::document::{Collection, Document, Input, Look, MaterialAssign, ReadError, Variant, VariantSet, qualified};
 
 /// The prim the looks are variants of (C++ `UsdMtlxRead`'s default
 /// `externalPath`).
@@ -375,7 +375,8 @@ impl<'d> Context<'d> {
         prim.doc.clone_from(&look.doc);
         let base = match &look.inherit {
             Some(inherit) => {
-                let base = looks.append_child(make_name(inherit))?;
+                let name = base_of(&self.doc.looks, look).map_or(inherit.as_str(), |base| &base.name);
+                let base = looks.append_child(make_name(name))?;
                 self.prim(path, "").reference(base.clone());
                 read.get(&base)
             }
@@ -467,11 +468,7 @@ impl<'d> Context<'d> {
 fn inheritance<'d>(looks: &'d [Look], look: &'d Look) -> Result<Vec<&'d Look>, ReadError> {
     let mut stack = vec![look];
     let mut at = look;
-    while let Some(base) = at
-        .inherit
-        .as_deref()
-        .and_then(|name| looks.iter().find(|l| l.name == name))
-    {
+    while let Some(base) = base_of(looks, at) {
         if stack.iter().any(|l| ptr::eq(*l, base)) {
             return Err(ReadError::LookCycle {
                 look: base.name.clone(),
@@ -482,6 +479,16 @@ fn inheritance<'d>(looks: &'d [Look], look: &'d Look) -> Result<Vec<&'d Look>, R
     }
     stack.reverse();
     Ok(stack)
+}
+
+/// The look of `looks` that `look` inherits from (MaterialX
+/// `getInheritsFrom`): the one its `inherit` names, qualified by the look's
+/// namespace first.
+fn base_of<'d>(looks: &'d [Look], look: &Look) -> Option<&'d Look> {
+    let name = look.inherit.as_deref()?;
+    let namespaced = qualified(look.namespace.as_deref(), name);
+    let find = |name: &str| looks.iter().find(|l| l.name == name);
+    find(&namespaced).or_else(|| find(name))
 }
 
 /// Whether a look binds its materials to collections: C++ binds through

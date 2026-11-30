@@ -6,10 +6,12 @@
 //! once; a document's own `<nodedef>`s come before them for that document.
 //! C++ `usdMtlx` reads the same libraries through `UsdMtlxGetDocument("")`.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::iter;
 use std::sync::OnceLock;
 
-use crate::document::{self, Included, Node};
+use crate::document::{self, Included, Node, qualified};
 
 /// The embedded definition documents, in the order a lookup reads them.
 const LIBRARIES: &[&str] = &[
@@ -55,6 +57,9 @@ pub(crate) struct NodeDef {
     /// The targets it is for, set apart by commas or spaces, all of them
     /// where it names none.
     pub target: Option<String>,
+    /// The namespace of the document it is read from, which qualifies its
+    /// `node`.
+    pub namespace: Option<String>,
     /// The nodedef it inherits ports from.
     pub inherit: Option<String>,
     /// `(name, type)`, the inherited ones first once a [`Library`] resolves
@@ -109,6 +114,7 @@ impl NodeDef {
             version: el.attribute("version").map(str::to_owned),
             default_version: el.attribute("isdefaultversion") == Some("true"),
             target: el.attribute("target").filter(|t| !t.is_empty()).map(str::to_owned),
+            namespace: None,
             inherit: el.attribute("inherit").map(str::to_owned),
             inputs: ports("input"),
             outputs,
@@ -164,7 +170,10 @@ impl Library {
     /// others and `base`'s.
     fn with_base(mut defs: Vec<NodeDef>, base: Option<&Library>) -> Self {
         let by_name: HashMap<String, usize> = defs.iter().enumerate().map(|(i, d)| (d.name.clone(), i)).collect();
-        let lookup = |name: &str| {
+        // The nodedef `def` inherits from, found by its plain name as C++
+        // `_GetInheritanceStack` finds it.
+        let parent = |def: &NodeDef| {
+            let name = def.inherit.as_deref()?;
             let own = by_name.get(name).map(|&i| &defs[i]);
             own.or_else(|| base.and_then(|b| b.by_name(name)))
         };
@@ -176,7 +185,7 @@ impl Library {
                 // The chain from the most derived, a cycle cut where it
                 // repeats.
                 let mut chain = vec![def];
-                while let Some(parent) = chain.last().and_then(|d| d.inherit.as_deref()).and_then(lookup) {
+                while let Some(parent) = chain.last().and_then(|d| parent(d)) {
                     if chain.iter().any(|d| d.name == parent.name) {
                         break;
                     }
@@ -202,7 +211,8 @@ impl Library {
         }
         let mut by_category: HashMap<String, Vec<usize>> = HashMap::new();
         for (i, def) in defs.iter().enumerate() {
-            by_category.entry(def.node.clone()).or_default().push(i);
+            let category = qualified(def.namespace.as_deref(), &def.node).into_owned();
+            by_category.entry(category).or_default().push(i);
         }
         Self {
             defs,
@@ -212,10 +222,16 @@ impl Library {
     }
 
     /// The nodedefs `node` may be written as an instance of, in the order
-    /// they are declared.
-    fn instantiated_by<'a>(&'a self, node: &Node) -> impl Iterator<Item = &'a NodeDef> {
+    /// they are declared, as nodes of `category`. A nodedef's category is
+    /// its `node` qualified by its namespace (MaterialX
+    /// `Document::getMatchingNodeDefs`).
+    fn instantiated_by<'a, 'n>(
+        &'a self,
+        node: &'n Node,
+        category: &str,
+    ) -> impl Iterator<Item = &'a NodeDef> + use<'a, 'n> {
         self.by_category
-            .get(&node.category)
+            .get(category)
             .into_iter()
             .flatten()
             .map(|&i| &self.defs[i])
@@ -228,15 +244,24 @@ impl Library {
     }
 
     /// The nodedef `node` resolves to among these alone, as MaterialX
-    /// resolves it (`Node::getNodeDef`): the one it names, or the first it
-    /// instantiates at its version whose inputs take every input it authors.
-    /// An unversioned node is at a nodedef's version when the nodedef has
-    /// none or is its category's default.
+    /// resolves it (`Node::getNodeDef`): the one it names, by its name
+    /// qualified by the node's namespace first (MaterialX
+    /// `resolveNameReference`), or the first it
+    /// instantiates at its version whose inputs take every input it authors,
+    /// of its category qualified by its namespace and then of its plain
+    /// category. An unversioned node is at a nodedef's version when the
+    /// nodedef has none or is its category's default.
     fn declared(&self, node: &Node) -> Option<&NodeDef> {
         if let Some(name) = &node.node_def {
-            return self.by_name(name);
+            let namespaced = self.by_name(&qualified(node.namespace.as_deref(), name));
+            return namespaced.or_else(|| self.by_name(name));
         }
-        self.instantiated_by(node).find(|d| {
+        let category = qualified(node.namespace.as_deref(), &node.category);
+        let plain = matches!(category, Cow::Owned(_)).then_some(node.category.as_str());
+        let mut candidates = iter::once(&*category)
+            .chain(plain)
+            .flat_map(|category| self.instantiated_by(node, category));
+        candidates.find(|d| {
             (d.version == node.version || (d.default_version && node.version.is_none())) && d.takes_inputs(node)
         })
     }
@@ -251,7 +276,7 @@ impl Library {
     fn matching(&self, node: &Node, inputs: bool) -> Option<&NodeDef> {
         let mut found = None;
         let candidates = self
-            .instantiated_by(node)
+            .instantiated_by(node, &node.category)
             .filter(|d| targets_match(node.target.as_deref(), d.target.as_deref()))
             .filter(|d| !inputs || d.takes_inputs(node));
         let version = node.version.as_deref().and_then(parse_version);

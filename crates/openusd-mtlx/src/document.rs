@@ -25,6 +25,9 @@ pub(crate) struct Document {
     pub cms_config: Option<String>,
     /// The document's `geomprefix`.
     pub geom_prefix: Option<String>,
+    /// The document's `namespace`, which qualifies the names of its elements
+    /// in a document including it.
+    pub namespace: Option<String>,
     /// The nodes at the document's own level, in document order.
     pub nodes: Vec<Node>,
     /// The `<nodegraph>`s.
@@ -85,6 +88,9 @@ pub(crate) struct Node {
     /// The targets it is written for, set apart by commas or spaces: the
     /// nodedef it instantiates shares one where both name any.
     pub target: Option<String>,
+    /// The namespace of the document it is read from, which qualifies its
+    /// category where a nodedef is looked up for it.
+    pub namespace: Option<String>,
     /// The node it inherits from, for a material node.
     pub inherit: Option<String>,
     pub color_space: Option<String>,
@@ -178,6 +184,9 @@ pub(crate) struct Look {
     pub name: String,
     /// The look it inherits from.
     pub inherit: Option<String>,
+    /// The namespace of the document it is read from, which qualifies the
+    /// name of the look it inherits from where that is looked up.
+    pub namespace: Option<String>,
     pub doc: Option<String>,
     pub geom_prefix: Option<String>,
     /// Its `<materialassign>`s.
@@ -251,46 +260,62 @@ impl Document {
     /// (MaterialX `Document::importLibrary`): each one whose name is not in
     /// `taken`, which then holds it. An element that sets no `fileprefix`,
     /// `colorspace` or `geomprefix` of its own keeps the library's.
-    // TODO: qualify each imported name with the library's `namespace`
-    // (MaterialX `getQualifiedName`), and look a node's nodedef up by its
-    // qualified category first; a namespace is not read.
-    fn import(&mut self, library: Document, taken: &mut HashSet<String>) {
-        let mut free = |name: &str| taken.insert(name.to_owned());
+    ///
+    /// The library's `namespace` qualifies the name of each element it does
+    /// not qualify already (MaterialX `getQualifiedName`): `ns:name`. The
+    /// elements' references to one another are left as written. A node's
+    /// `nodedef` and a look's `inherit` find their element by its qualified
+    /// name first (MaterialX `resolveNameReference`); the references C++
+    /// looks up by plain name, a `nodename`, a `nodegraph`, a material's or
+    /// a nodedef's `inherit`, no longer find theirs, as in C++.
+    fn import(&mut self, mut library: Document, taken: &mut HashSet<String>) {
+        let namespace = library.namespace.take();
+        // Qualifies `name` and claims it. A name holding a `:` was qualified
+        // by a library this one includes, whose namespace it keeps, as the
+        // element keeps that library's `namespace` in MaterialX.
+        let mut free = |name: &mut String| {
+            if let Some(namespace) = &namespace
+                && !name.contains(':')
+            {
+                *name = format!("{namespace}:{name}");
+            }
+            taken.insert(name.clone())
+        };
         for mut node in library.nodes {
-            if free(&node.name) {
+            if free(&mut node.name) {
                 node.file_prefix = node.file_prefix.or_else(|| library.file_prefix.clone());
                 node.color_space = node.color_space.or_else(|| library.color_space.clone());
                 self.nodes.push(node);
             }
         }
         for mut graph in library.graphs {
-            if free(&graph.name) {
+            if free(&mut graph.name) {
                 graph.file_prefix = graph.file_prefix.or_else(|| library.file_prefix.clone());
                 graph.color_space = graph.color_space.or_else(|| library.color_space.clone());
                 self.graphs.push(graph);
             }
         }
-        self.outputs
-            .extend(library.outputs.into_iter().filter(|o| free(&o.name)));
-        self.node_defs
-            .extend(library.node_defs.into_iter().filter(|d| free(&d.name)));
-        self.type_defs
-            .extend(library.type_defs.into_iter().filter(|t| free(&t.name)));
+        library.outputs.retain_mut(|o| free(&mut o.name));
+        self.outputs.extend(library.outputs);
+        library.node_defs.retain_mut(|d| free(&mut d.name));
+        self.node_defs.extend(library.node_defs);
+        library.type_defs.retain_mut(|t| free(&mut t.name));
+        self.type_defs.extend(library.type_defs);
         for mut set in library.variant_sets {
-            if free(&set.name) {
+            if free(&mut set.name) {
                 set.file_prefix = set.file_prefix.or_else(|| library.file_prefix.clone());
                 set.color_space = set.color_space.or_else(|| library.color_space.clone());
                 self.variant_sets.push(set);
             }
         }
         for mut collection in library.collections {
-            if free(&collection.name) {
+            if free(&mut collection.name) {
                 collection.geom_prefix = collection.geom_prefix.or_else(|| library.geom_prefix.clone());
                 self.collections.push(collection);
             }
         }
         for mut look in library.looks {
-            if free(&look.name) {
+            if free(&mut look.name) {
                 look.geom_prefix = look.geom_prefix.or_else(|| library.geom_prefix.clone());
                 self.looks.push(look);
             }
@@ -455,6 +480,18 @@ const REPORTED: &[&str] = &[
     "propertyset",
 ];
 
+/// `name` qualified by `namespace` (MaterialX `Element::getQualifiedName`):
+/// `namespace:name`, or `name` itself where it is qualified by `namespace`
+/// already or there is no namespace.
+pub(crate) fn qualified<'a>(namespace: Option<&str>, name: &'a str) -> Cow<'a, str> {
+    match namespace {
+        Some(namespace) if name.strip_prefix(namespace).is_none_or(|rest| !rest.starts_with(':')) => {
+            Cow::Owned(format!("{namespace}:{name}"))
+        }
+        _ => Cow::Borrowed(name),
+    }
+}
+
 /// The namespace of an `xi:include` element.
 const XINCLUDE: &str = "http://www.w3.org/2001/XInclude";
 
@@ -494,6 +531,7 @@ pub(crate) fn parse(text: &str, source_name: &str, include: &mut Include<'_>) ->
         cms: attr(root, "cms"),
         cms_config: attr(root, "cmsconfig"),
         geom_prefix: attr(root, "geomprefix"),
+        namespace: filled(root, "namespace"),
         ..Document::default()
     };
     let mut skipped = Vec::new();
@@ -524,6 +562,23 @@ pub(crate) fn parse(text: &str, source_name: &str, include: &mut Include<'_>) ->
             tag if REPORTED.contains(&tag) => not_translated(tag, &mut skipped),
             tag if NOT_NODES.contains(&tag) => {}
             _ => doc.nodes.push(node(el, name, None, &mut skipped)),
+        }
+    }
+    // Each node, nodedef and look that the document it was included from
+    // gave no namespace takes this document's.
+    if let Some(namespace) = &doc.namespace {
+        for node in doc
+            .nodes
+            .iter_mut()
+            .chain(doc.graphs.iter_mut().flat_map(|g| &mut g.nodes))
+        {
+            node.namespace.get_or_insert_with(|| namespace.clone());
+        }
+        for def in &mut doc.node_defs {
+            def.namespace.get_or_insert_with(|| namespace.clone());
+        }
+        for look in &mut doc.looks {
+            look.namespace.get_or_insert_with(|| namespace.clone());
         }
     }
     doc.skipped.extend(skipped);
@@ -701,7 +756,7 @@ fn graph(el: roxmltree::Node<'_, '_>, name: String, notes: &mut Vec<String>) -> 
 /// it is in one.
 fn node(el: roxmltree::Node<'_, '_>, name: String, graph: Option<&str>, notes: &mut Vec<String>) -> Node {
     let mut n = Node {
-        category: el.tag_name().name().to_owned(),
+        category: category(el),
         name,
         type_name: el.attribute("type").unwrap_or_default().to_owned(),
         version: filled(el, "version"),
@@ -728,6 +783,16 @@ fn node(el: roxmltree::Node<'_, '_>, name: String, graph: Option<&str>, notes: &
         }
     }
     n
+}
+
+/// The category of the node `el`: its tag, with the prefix it is written
+/// with (`ns:foo`), which MaterialX reads as a namespace.
+fn category(el: roxmltree::Node<'_, '_>) -> String {
+    let tag = el.tag_name();
+    match tag.namespace().and_then(|uri| el.lookup_prefix(uri)) {
+        Some(prefix) => format!("{prefix}:{}", tag.name()),
+        None => tag.name().to_owned(),
+    }
 }
 
 fn variant_set(el: roxmltree::Node<'_, '_>, name: String, notes: &mut Vec<String>) -> VariantSet {
@@ -1061,5 +1126,14 @@ mod tests {
     fn not_materialx() {
         assert!(matches!(read("<x/>"), Err(ReadError::NotMaterialX { .. })));
         assert!(matches!(read("<materialx"), Err(ReadError::Xml { .. })));
+    }
+
+    /// A name is qualified by a namespace that does not qualify it already.
+    #[test]
+    fn names_qualified() {
+        assert_eq!(qualified(None, "foo"), "foo");
+        assert_eq!(qualified(Some("ns"), "foo"), "ns:foo");
+        assert_eq!(qualified(Some("ns"), "ns:foo"), "ns:foo");
+        assert_eq!(qualified(Some("ns"), "nsx:foo"), "ns:nsx:foo");
     }
 }

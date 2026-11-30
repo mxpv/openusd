@@ -418,12 +418,16 @@ impl<'d> Context<'d> {
             self.input(mat, Some(node), input, Some(def), None);
             let source = match (&input.node_graph, &input.output, &input.node_name) {
                 (Some(graph), Some(_), _) => {
-                    if let Some(graph) = doc.graph(graph) {
-                        self.bind(mat, Some(graph), input)?
-                    } else {
-                        self.warn(format!("{}.{}: no node graph {graph}", node.name, input.name));
-                        None
+                    // An input naming a node graph the document lacks reads
+                    // the document's own nodes, as in C++.
+                    let read = doc.graph(graph);
+                    if read.is_none() {
+                        self.warn(format!(
+                            "{}.{}: no node graph {graph}; the document's own nodes are read",
+                            node.name, input.name
+                        ));
                     }
+                    self.bind(mat, read, input)?
                 }
                 (None, Some(_), _) | (_, None, Some(_)) => self.bind(mat, None, input)?,
                 (Some(graph), None, None) => {

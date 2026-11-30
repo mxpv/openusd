@@ -41,7 +41,11 @@ translates the document and evaluates nothing.
   shader output, named for its `context` where that is `surface`,
   `displacement`, `volume` or `light`, and otherwise for the type.
 - `xi:include`, each included document found from the one including it,
-  inside a package too.
+  inside a package too. The `namespace` of an included document qualifies
+  the names of its elements (`ns:name`, a prim `ns__name`) and the
+  categories of its nodedefs. As in `usdMtlx`, a `nodename`, `nodegraph`
+  or `inherit` inside it naming another of its elements by plain name no
+  longer finds it; a node's `nodedef` does.
 - Values of every MaterialX type USD has a value type for; a type it has
   none for (`BSDF`) is a `token` with the type as its `renderType`.
 - `fileprefix`, folded into each `filename` value.
@@ -66,11 +70,12 @@ Whatever the translation leaves out is listed in the layer's
 - Custom nodedefs implemented by a `<nodegraph>`, and a shader node inside
   a node graph.
 - A document older than MaterialX 1.39 is not upgraded before it is read.
-- The `namespace` of an included document: its elements keep their plain
-  names.
 - A reload that is not forced does not notice a change in an included
   document; only the document that was opened is checked.
 - A document in an encoding other than UTF-8.
+- A node whose tag has a prefix no `xmlns` declares (`<ns:foo>`): the
+  document does not parse. With the prefix declared, the node's category
+  is `ns:foo`, as MaterialX reads it.
 
 ## Differences from `usdMtlx`
 
@@ -78,3 +83,8 @@ Whatever the translation leaves out is listed in the layer's
   writes the version MaterialX upgraded the document to.
 - A node no nodedef matches by its inputs is given the nodedef of its
   category and type, with a warning. `usdMtlx` writes it with no `info:id`.
+- A qualified name (`ns:x`) is the USD name `ns__x` wherever it names a
+  prim or property. `usdMtlx` takes it as written in places: it fails to
+  read a document with a look of a namespaced included document, and
+  leaves unconnected a shader input reading a qualified node graph output
+  or node of the document's own nodes.

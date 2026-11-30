@@ -1,0 +1,124 @@
+#usda 1.0
+
+def "MaterialX"
+{
+    def "Materials"
+    {
+        def Material "ns__m" (
+            prepend apiSchemas = ["MaterialXConfigAPI"]
+        )
+        {
+            string config:mtlx:version = "1.39"
+        }
+
+        def Material "ns__m2" (
+            prepend apiSchemas = ["MaterialXConfigAPI"]
+        )
+        {
+            string config:mtlx:version = "1.39"
+        }
+
+        def Material "r" (
+            prepend apiSchemas = ["MaterialXConfigAPI"]
+        )
+        {
+            string config:mtlx:version = "1.39"
+            float inputs:g = 5
+            token outputs:mtlx:surface.connect = </MaterialX/Materials/r/t.outputs:surface>
+
+            def Shader "t" (
+                prepend references = </MaterialX/Shaders/t>
+            )
+            {
+                float inputs:g.connect = </MaterialX/Materials/r.inputs:g>
+            }
+        }
+
+        def Material "r2" (
+            prepend apiSchemas = ["MaterialXConfigAPI"]
+        )
+        {
+            string config:mtlx:version = "1.39"
+            float inputs:g
+            token outputs:mtlx:surface.connect = </MaterialX/Materials/r2/ns__s.outputs:surface>
+
+            def Shader "ns__s" (
+                prepend references = </MaterialX/Shaders/ns__s>
+            )
+            {
+                float inputs:g.connect = </MaterialX/Materials/r2.inputs:g>
+            }
+
+            def "NodeGraphs" (
+                prepend references = </MaterialX/NodeGraphs>
+            )
+            {
+            }
+        }
+
+        def Material "r3" (
+            prepend apiSchemas = ["MaterialXConfigAPI"]
+        )
+        {
+            string config:mtlx:version = "1.39"
+            float inputs:a = 2
+            float inputs:b
+            token outputs:mtlx:surface.connect = </MaterialX/Materials/r3/ns__u.outputs:surface>
+
+            def Shader "ns__u" (
+                prepend references = </MaterialX/Shaders/ns__u>
+            )
+            {
+                float inputs:b.connect = </MaterialX/Materials/r3.inputs:b>
+            }
+        }
+
+        def Material "r4" (
+            prepend apiSchemas = ["MaterialXConfigAPI"]
+        )
+        {
+            string config:mtlx:version = "1.39"
+            float inputs:g = 7
+            token outputs:mtlx:surface.connect = </MaterialX/Materials/r4/z.outputs:surface>
+
+            def Shader "z" (
+                prepend references = </MaterialX/Shaders/z>
+            )
+            {
+                float inputs:g.connect = </MaterialX/Materials/r4.inputs:g>
+            }
+        }
+    }
+
+    def "Shaders"
+    {
+        def Shader "t"
+        {
+            uniform token info:id = "ns:ND_foo"
+            token outputs:surface
+        }
+
+        def Shader "ns__s"
+        {
+            uniform token info:id = "ns:ND_foo"
+            token outputs:surface
+        }
+
+        def Shader "ns__u"
+        {
+            uniform token info:id = "ns:ND_derived"
+            token outputs:surface
+        }
+
+        def Shader "z"
+        {
+            uniform token info:id = "ns:ND_foo"
+            token outputs:surface
+        }
+    }
+
+    def NodeGraph "NodeGraphs"
+    {
+    }
+}
+

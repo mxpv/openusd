@@ -295,7 +295,7 @@ fn cpp_baselines() -> Result {
         "collection:c_setgeom:includes: /X/Y/b//* is not a USD path, and is left out",
     ];
     // Each document, with the version it declares and its warnings.
-    let cases: [(&str, &str, &[&str]); 11] = [
+    let cases: [(&str, &str, &[&str]); 12] = [
         ("GraphlessNodes", "1.38", &[]),
         ("usd_preview_surface_gold", "1.38", &[]),
         ("Looks", "1.38", &looks),
@@ -311,6 +311,17 @@ fn cpp_baselines() -> Result {
         ("nodedefs/Target", "1.39", &[]),
         ("nodedefs/ShaderTypeDef", "1.39", &[]),
         ("nodedefs/StandardType", "1.39", &[]),
+        (
+            "namespace/Namespace",
+            "1.39",
+            &[
+                "ns:m.surfaceshader: no node s",
+                "ns:m2.surfaceshader: no node s",
+                "ns:s.g: no node graph g; the document's own nodes are read",
+                "g: no output o to read",
+                "ns:m2: no material m to inherit from",
+            ],
+        ),
     ];
     let documents = cases
         .into_iter()

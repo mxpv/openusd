@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<materialx version="1.39" namespace="ns">
+  <nodedef name="ND_foo" node="foo"><input name="g" type="float" value="0" /><output name="out" type="surfaceshader" /></nodedef>
+  <nodedef name="ND_base" node="base"><input name="a" type="float" value="0" /><output name="out" type="surfaceshader" /></nodedef>
+  <nodedef name="ND_derived" node="derived" inherit="ND_base"><input name="b" type="float" value="0" /><output name="out" type="surfaceshader" /></nodedef>
+  <nodegraph name="g">
+    <constant name="c" type="float"><input name="value" type="float" value="3" /></constant>
+    <output name="o" type="float" nodename="c" />
+  </nodegraph>
+  <foo name="s" type="surfaceshader"><input name="g" type="float" nodegraph="g" output="o" /></foo>
+  <derived name="u" type="surfaceshader" nodedef="ND_derived"><input name="a" type="float" value="2" /></derived>
+  <surfacematerial name="m" type="material"><input name="surfaceshader" type="surfaceshader" nodename="s" /></surfacematerial>
+  <surfacematerial name="m2" type="material" inherit="m"><input name="surfaceshader" type="surfaceshader" nodename="s" /></surfacematerial>
+</materialx>

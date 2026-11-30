@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+<materialx version="1.39" xmlns:xi="http://www.w3.org/2001/XInclude" xmlns:ns="urn:ns">
+  <xi:include href="Library.mtlx" />
+  <standard_surface name="t" type="surfaceshader" nodedef="ns:ND_foo"><input name="g" type="float" value="5" /></standard_surface>
+  <surfacematerial name="r" type="material"><input name="surfaceshader" type="surfaceshader" nodename="t" /></surfacematerial>
+  <surfacematerial name="r2" type="material"><input name="surfaceshader" type="surfaceshader" nodename="ns:s" /></surfacematerial>
+  <surfacematerial name="r3" type="material"><input name="surfaceshader" type="surfaceshader" nodename="ns:u" /></surfacematerial>
+  <ns:foo name="z" type="surfaceshader"><input name="g" type="float" value="7" /></ns:foo>
+  <surfacematerial name="r4" type="material"><input name="surfaceshader" type="surfaceshader" nodename="z" /></surfacematerial>
+</materialx>

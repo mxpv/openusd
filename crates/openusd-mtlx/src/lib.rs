@@ -52,7 +52,9 @@
 //! where that is `surface`, `displacement`, `volume` or `light`, and
 //! otherwise for the type.
 //! A document's `xi:include`s are read with it, each found from the document
-//! that includes it. A `fileprefix` is folded into each `filename` value;
+//! that includes it, and the `namespace` of an included document qualifies
+//! the names of its elements as MaterialX qualifies them (`ns:name`).
+//! A `fileprefix` is folded into each `filename` value;
 //! asset paths stay as authored, so they anchor at the `.mtlx` that authors
 //! them.
 //!
