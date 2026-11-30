@@ -143,9 +143,11 @@ this crate.
 More runnable examples live in the [`examples/`](https://github.com/mxpv/openusd/tree/main/crates/openusd/examples) directory:
 
 ```bash
+cargo run -p openusd --example usdcat -- path/to/file.usdc
+cargo run -p openusd --example usdcat -- --flatten scene.usda -o flat.usdc
+cargo run -p openusd --example usdtree -- path/to/file.usd
 cargo run -p openusd --example dump_usdc -- path/to/file.usdc
-cargo run -p openusd --example write_usda
-cargo run -p openusd --example author_variant_and_reference
+cargo run -p openusd --example authoring_variants
 ```
 
 ## Beyond the core specification

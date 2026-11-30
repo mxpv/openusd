@@ -117,12 +117,15 @@ if let Some(material) = shade::Material::get(&stage, "/World/Material")? {
 }
 ```
 
-More runnable examples, including file conversion and variant authoring, are
-available in [`crates/openusd/examples`](crates/openusd/examples):
+More runnable examples, including versions of `usdcat` and `usdtree` and a
+variant authoring tutorial, are available in
+[`crates/openusd/examples`](crates/openusd/examples):
 
 ```sh
+cargo run -p openusd --example usdcat -- path/to/file.usdc
+cargo run -p openusd --example usdtree -- path/to/file.usd
 cargo run -p openusd --example dump_usdc -- path/to/file.usdc
-cargo run -p openusd --example author_variant_and_reference
+cargo run -p openusd --example authoring_variants
 ```
 
 ## Minimum supported Rust version (MSRV)
