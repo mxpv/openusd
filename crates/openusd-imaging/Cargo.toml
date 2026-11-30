@@ -17,7 +17,14 @@ openusd.workspace = true
 openusd-schemas = { version = "0.9.0", path = "../openusd-schemas", features = ["geom", "lux", "render", "shade", "vol"] }
 thiserror.workspace = true
 
+[features]
+# The test renderer (`render::testing`), for this crate's tests and for hosts
+# testing their own render loop.
+testing = []
+
 [dev-dependencies]
+# The crate's own tests use the test renderer.
+openusd-imaging = { path = ".", features = ["testing"] }
 # A host's `.mtlx` format, for the tests of MaterialX networks.
 openusd-mtlx = { version = "0.9.0", path = "../openusd-mtlx" }
 tempfile.workspace = true

@@ -2,6 +2,7 @@
 
 #![allow(dead_code)]
 
+pub mod control;
 pub mod render;
 
 use std::cell::RefCell;
