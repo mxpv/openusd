@@ -150,9 +150,8 @@ impl Adapter for Typed {
 
 /// The `LightAPI` adapter's type opinion: `light`, for a prim that applies
 /// the schema (single-apply, so never an instance of it), weaker than the
-/// prim type's own (`UsdImagingLightAPIAdapter::GetImagingSubprimType`).
-// TODO: the light data (`UsdImagingLightAPIAdapter::GetImagingSubprimData`)
-// arrives with the lux adapters.
+/// prim type's own (`UsdImagingLightAPIAdapter::GetImagingSubprimType`). Its
+/// data is [`crate::usd_imaging::light::LightAdapter`]'s.
 struct LightApi;
 
 impl Adapter for LightApi {
@@ -173,15 +172,6 @@ impl Adapter for RepresentedByAncestor {
         PopulationMode::RepresentedByAncestor
     }
 }
-
-/// An adapter contributing nothing, for the prim types whose UsdImaging
-/// adapters give no `UsdImagingDataSourcePrim` data.
-// TODO: the render prims' own data and types (`renderSettings`,
-// `renderProduct`, `renderVar`, `renderPass`) arrive with the render
-// adapters.
-struct Opaque;
-
-impl Adapter for Opaque {}
 
 /// One adapter serving a prim, with the instance name of the multiple-apply
 /// API schema it serves (C++ `UsdImaging_AdapterManager::AdapterEntry`).
@@ -241,11 +231,15 @@ impl AdapterRegistry {
         }
     }
 
-    /// UsdImaging's adapters for the families read so far: the geometry
-    /// types over the data every prim carries (transform, primvars,
-    /// visibility, purpose, extent, prim info and origin).
+    /// UsdImaging's adapters: each type's over the data every prim carries
+    /// (transform, primvars, visibility, purpose, extent, model, prim info
+    /// and origin), as its C++ data source builds on
+    /// `UsdImagingDataSourcePrim`, and the API schemas'.
     pub fn standard() -> Self {
-        use crate::usd_imaging::{curves, geom_subset, implicit, mesh, nurbs_patch};
+        use crate::usd_imaging::{
+            camera, collection, coord_sys, curves, geom_subset, implicit, light, material, material_binding, mesh,
+            model, nurbs_patch, particle_field, point_instancer, render, volume,
+        };
         let mut registry = Self::empty();
         // A type's own data over the data every prim carries.
         let with_prim_data = |custom: Custom, adapter: Rc<dyn Adapter>| -> Rc<dyn Adapter> {
@@ -286,14 +280,63 @@ impl AdapterRegistry {
             "GeomSubset",
             with_prim_data(Custom::None, Rc::new(geom_subset::GeomSubsetAdapter)),
         );
-        registry.set_type("PointInstancer", Rc::new(Composite(prim_data(Custom::Instancer))));
+        registry.set_type(
+            "PointInstancer",
+            with_prim_data(Custom::Instancer, Rc::new(point_instancer::PointInstancerAdapter)),
+        );
+        registry.set_type_and_derived(
+            particle_field::PARTICLE_FIELD,
+            with_prim_data(Custom::ParticleField, Rc::new(particle_field::ParticleFieldAdapter)),
+        );
+        registry.set_type("Volume", with_prim_data(Custom::GPRIM, Rc::new(volume::VolumeAdapter)));
+        registry.set_type("Camera", with_prim_data(Custom::None, Rc::new(camera::CameraAdapter)));
+        registry.set_type(
+            "Material",
+            with_prim_data(Custom::None, Rc::new(material::MaterialAdapter)),
+        );
+        for (usd, hydra) in [
+            ("SphereLight", prim_type::SPHERE_LIGHT),
+            ("RectLight", prim_type::RECT_LIGHT),
+            ("DiskLight", prim_type::DISK_LIGHT),
+            ("CylinderLight", prim_type::CYLINDER_LIGHT),
+            ("DistantLight", prim_type::DISTANT_LIGHT),
+            ("DomeLight", prim_type::DOME_LIGHT),
+            ("DomeLight_1", prim_type::DOME_LIGHT),
+        ] {
+            registry.set_type(usd, with_prim_data(Custom::None, Rc::new(Typed(hydra))));
+        }
+        registry.set_type_and_derived(
+            "LightFilter",
+            with_prim_data(Custom::None, Rc::new(light::LightFilterAdapter)),
+        );
+        registry.set_type(
+            "PluginLightFilter",
+            with_prim_data(Custom::None, Rc::new(light::LightFilterAdapter)),
+        );
         for usd in ["Shader", "NodeGraph"] {
             registry.set_type(usd, Rc::new(RepresentedByAncestor));
         }
-        for usd in ["RenderSettings", "RenderProduct", "RenderVar", "RenderPass"] {
-            registry.set_type(usd, Rc::new(Opaque));
-        }
-        registry.add_api("LightAPI", Rc::new(LightApi));
+        registry.set_type(
+            "OpenVDBAsset",
+            with_prim_data(Custom::None, Rc::new(volume::OPENVDB_ASSET)),
+        );
+        registry.set_type(
+            "Field3DAsset",
+            with_prim_data(Custom::None, Rc::new(volume::FIELD3D_ASSET)),
+        );
+        // The render prims' data alone, without the prim data.
+        registry.set_type("RenderSettings", Rc::new(render::SETTINGS));
+        registry.set_type("RenderProduct", Rc::new(render::PRODUCT));
+        registry.set_type("RenderVar", Rc::new(render::VAR));
+        registry.set_type("RenderPass", Rc::new(render::PASS));
+        registry.add_api(
+            "LightAPI",
+            Rc::new(Composite(vec![Rc::new(LightApi), Rc::new(light::LightAdapter)])),
+        );
+        registry.add_api("MaterialBindingAPI", Rc::new(material_binding::MaterialBindingAdapter));
+        registry.add_api("GeomModelAPI", Rc::new(model::GeomModelAdapter));
+        registry.add_api("CollectionAPI", Rc::new(collection::CollectionsAdapter));
+        registry.add_api("CoordSysAPI", Rc::new(coord_sys::CoordSysAdapter));
         registry
     }
 
@@ -373,7 +416,7 @@ impl AdapterRegistry {
 }
 
 /// The data every prim carries (`UsdImagingDataSourcePrim`): transform,
-/// primvars, visibility, purpose and extent, prim info and origin. The
+/// primvars, visibility, purpose and extent, model, prim info and origin. The
 /// adapter of a prim whose type has none.
 pub fn prim() -> Rc<dyn Adapter> {
     Rc::new(Composite(prim_data(Custom::None)))
@@ -391,6 +434,7 @@ fn prim_data(custom: Custom) -> Vec<Rc<dyn Adapter>> {
         Rc::new(imageable::ImageableAdapter),
         Rc::new(prim_info::PrimInfoAdapter),
         Rc::new(prim_origin::PrimOriginAdapter),
+        Rc::new(crate::usd_imaging::model::ModelAdapter),
     ]
 }
 
