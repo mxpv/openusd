@@ -9290,6 +9290,34 @@ fn in_memory_stage() -> Result<Stage> {
     Stage::builder().in_memory("anon.usda")
 }
 
+/// A created stage anchors the arcs it authors at its root layer's file and
+/// saves the scene back there (C++ `UsdStage::CreateNew`).
+#[test]
+fn create_and_save() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("sphere.usda"), "#usda 1.0\ndef Sphere \"Ball\" {}\n")?;
+    let path = dir.path().join("scene.usda");
+    let path = path.to_str().expect("utf-8 path");
+
+    let stage = Stage::create(path)?;
+    let prim = stage.define_prim("/World")?;
+    prim.references().add(sdf::Reference {
+        asset_path: "./sphere.usda".to_owned(),
+        prim_path: sdf::path("/Ball")?,
+        ..Default::default()
+    })?;
+    assert_eq!(
+        prim.type_name()?.as_deref(),
+        Some("Sphere"),
+        "the reference composes before a save"
+    );
+    stage.root_layer().save()?;
+
+    let reopened = Stage::open(path)?;
+    assert_eq!(reopened.prim("/World")?.type_name()?.as_deref(), Some("Sphere"));
+    Ok(())
+}
+
 #[test]
 fn author_default_prim() -> Result<()> {
     let stage = in_memory_stage()?;

@@ -460,6 +460,56 @@ impl LayerRegistry {
         Ok(self.find_or_read(&identifier, context)?.map(|layer| layer.handle))
     }
 
+    /// A new, empty layer at `asset_path`, written there and held here (C++
+    /// `SdfLayer::CreateNew`). The resolver names the new asset
+    /// ([`create_identifier_for_new_asset`](ar::Resolver::create_identifier_for_new_asset))
+    /// and the location it is written at
+    /// ([`resolve_for_new_asset`](ar::Resolver::resolve_for_new_asset)), and
+    /// the identifier's extension names its format, which may not be a
+    /// package. A file already there is replaced.
+    ///
+    /// Fails with [`Error::UnresolvedAsset`](crate::Error::UnresolvedAsset)
+    /// when the resolver gives the asset no location, with
+    /// [`LayerError::Duplicate`](sdf::LayerError::Duplicate) when a layer open
+    /// here already has the identifier or location, with
+    /// [`LayerError::Busy`](sdf::LayerError::Busy) from inside an edit on this
+    /// registry, and with the [`sdf::ExportError`] of the write.
+    pub fn create(&self, asset_path: &str) -> crate::Result<sdf::LayerHandle> {
+        let resolver = self.resolver();
+        let identifier = resolver.create_identifier_for_new_asset(asset_path, None);
+        let resolved = resolver
+            .resolve_for_new_asset(&identifier)
+            .ok_or_else(|| crate::Error::UnresolvedAsset(identifier.clone()))?;
+        // A package is written by the tools that pack it, so none is created
+        // here (C++ `Sdf_IsPackageOrPackagedLayer`).
+        let format = Self::export_format(&self.formats.list(), &identifier, &resolver.extension(&identifier))?;
+        if format.is_package() || ar::is_package_relative_path(&identifier) {
+            return Err(sdf::ExportError::NotEditable {
+                identifier,
+                format: format.format_id(),
+            }
+            .into());
+        }
+        self.ensure_writable()?;
+        let prepared = PreparedLayer {
+            identifier,
+            resolved,
+            data: Box::new(sdf::Data::rooted()),
+            format: Some(format),
+            modified: sdf::layer::AssetTime::Unread,
+        };
+        let layer = sdf::Layer::new_resolved(
+            prepared,
+            self.resolver.clone(),
+            self.formats.clone(),
+            ar::ResolverContext::new(),
+        );
+        let packages = self.package_listings(layer.real_path());
+        let handle = self.store().insert(layer, packages).map_err(|refused| refused.error)?;
+        handle.save()?;
+        Ok(handle)
+    }
+
     /// The registry's resolver under `context`.
     pub(crate) fn view<'a>(&'a self, context: &'a ar::ResolverContext) -> ar::ResolverView<'a> {
         ar::ResolverView::new(self.resolver(), context)
@@ -2650,6 +2700,78 @@ pub(crate) mod tests {
         let text = dir.path().join("b.usda");
         layer.borrow().export(text.to_str().expect("utf-8 path"))?;
         assert!(fs::read_to_string(text)?.contains("def Scope \"A\""));
+        Ok(())
+    }
+
+    /// A created layer replaces the file at its path at once, and a later
+    /// open of the path finds the layer held here.
+    #[test]
+    fn create_replaces() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("new.usda");
+        fs::write(&path, "#usda 1.0\ndef \"Old\" {}\n")?;
+        let path = path.to_str().expect("utf-8 path");
+        let registry = registry();
+        let created = registry.create(path)?;
+        assert!(sdf::Layer::open(path)?.prim("/Old")?.is_none(), "the file is replaced");
+        let opened = registry.find_or_open(path, None)?.expect("resolves");
+        assert_eq!(opened.identifier(), created.identifier());
+        Ok(())
+    }
+
+    /// A layer created through one spelling of its path is the layer a later
+    /// open through another spelling finds.
+    #[test]
+    fn create_spelling_shared() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        fs::create_dir(dir.path().join("sub"))?;
+        let created = dir.path().join("sub").join("..").join("new.usda");
+        let opened = dir.path().join("new.usda");
+        let registry = registry();
+        let created = registry.create(created.to_str().expect("utf-8 path"))?;
+        let opened = registry
+            .find_or_open(opened.to_str().expect("utf-8 path"), None)?
+            .expect("resolves");
+        assert_eq!(opened.identifier(), created.identifier());
+        assert!(
+            registry.create(opened.identifier()).is_err(),
+            "the created layer is held"
+        );
+        Ok(())
+    }
+
+    /// Creating a layer the registry already holds is refused, and the held
+    /// layer and its file are left as they are.
+    #[test]
+    fn create_refuses_held() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("held.usda");
+        fs::write(&path, "#usda 1.0\ndef \"Kept\" {}\n")?;
+        let path = path.to_str().expect("utf-8 path");
+        let registry = registry();
+        let _held = registry.find_or_open(path, None)?.expect("resolves");
+        let error = registry.create(path).expect_err("already held");
+        assert!(
+            matches!(error, crate::Error::Layer(sdf::LayerError::Duplicate { .. })),
+            "{error:?}"
+        );
+        assert!(sdf::Layer::open(path)?.prim("/Kept")?.is_some());
+        Ok(())
+    }
+
+    /// A package format cannot be created through the registry.
+    #[test]
+    fn create_refuses_package() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("new.usdz");
+        let error = registry()
+            .create(path.to_str().expect("utf-8 path"))
+            .expect_err("a package");
+        assert!(
+            matches!(error, crate::Error::Export(sdf::ExportError::NotEditable { .. })),
+            "{error:?}"
+        );
+        assert!(!path.exists());
         Ok(())
     }
 

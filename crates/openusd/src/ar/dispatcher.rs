@@ -187,6 +187,29 @@ impl Dispatcher {
         self.schemed(path).unwrap_or(self.primary.as_ref())
     }
 
+    /// `asset_path` authored at `anchor` as `identify` names it through the
+    /// [`identifying`](Self::identifying) resolver (C++
+    /// `_CreateIdentifierHelper`). A packaged anchor anchors at its outer
+    /// package, and a package-relative path has its package identified and
+    /// keeps its entry.
+    fn identify(
+        &self,
+        asset_path: &str,
+        anchor: Option<&ResolvedPath>,
+        identify: impl Fn(&dyn Resolver, &str, Option<&ResolvedPath>) -> String,
+    ) -> String {
+        let resolver = self.identifying(asset_path, anchor);
+        let outer = anchor
+            .map(ResolvedPath::as_str)
+            .and_then(outer_package)
+            .map(ResolvedPath::new);
+        let anchor = outer.as_ref().or(anchor);
+        match split_authored_package(asset_path) {
+            Some((package, entry)) => join_package_relative_path(&identify(resolver, &package, anchor), &entry),
+            None => identify(resolver, asset_path, anchor),
+        }
+    }
+
     /// The resolver that identifies `asset_path` authored at `anchor`: the
     /// scheme resolver for the path's scheme, the primary one for a URI it
     /// serves, else the one serving the anchor.
@@ -262,18 +285,18 @@ impl Resolver for Dispatcher {
     /// to the entry name (`pkg.usdz[tex\stone.png]` names `tex/stone.png`,
     /// where C++ leaves it as authored).
     fn create_identifier(&self, asset_path: &str, anchor: Option<&ResolvedPath>, context: &ResolverContext) -> String {
-        let resolver = self.identifying(asset_path, anchor);
-        let outer = anchor
-            .map(ResolvedPath::as_str)
-            .and_then(outer_package)
-            .map(ResolvedPath::new);
-        let anchor = outer.as_ref().or(anchor);
-        match split_authored_package(asset_path) {
-            Some((package, entry)) => {
-                join_package_relative_path(&identify_routed(resolver, &package, anchor, context), &entry)
-            }
-            None => identify_routed(resolver, asset_path, anchor, context),
-        }
+        self.identify(asset_path, anchor, |resolver, path, anchor| {
+            identify_routed(resolver, path, anchor, context)
+        })
+    }
+
+    /// A new asset's identifier, routed and anchored as
+    /// [`create_identifier`](Self::create_identifier) routes and anchors an
+    /// identifier (C++ `ArDispatchingResolver::_CreateIdentifierForNewAsset`).
+    fn create_identifier_for_new_asset(&self, asset_path: &str, anchor: Option<&ResolvedPath>) -> String {
+        self.identify(asset_path, anchor, |resolver, path, anchor| {
+            resolver.create_identifier_for_new_asset(path, anchor)
+        })
     }
 
     /// Resolves the outermost package of a package-relative path through the

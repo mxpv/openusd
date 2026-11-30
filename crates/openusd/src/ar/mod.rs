@@ -146,6 +146,18 @@ pub trait Resolver: Send + Sync {
     /// asking, which C++ binds around the call (`ArResolverContextBinder`).
     fn create_identifier(&self, asset_path: &str, anchor: Option<&ResolvedPath>, context: &ResolverContext) -> String;
 
+    /// The identifier of a new asset at `asset_path`, anchored at `anchor`
+    /// where it is relative (C++ `ArResolver::CreateIdentifierForNewAsset`).
+    /// The asset need not exist, so the identifier names the location it
+    /// will be created at, whatever the resolver would find for the path
+    /// today. The base trait answers as
+    /// [`create_identifier`](Self::create_identifier) does under the empty
+    /// context; a resolver whose identifiers depend on what already exists
+    /// overrides it, and one that wraps another forwards it.
+    fn create_identifier_for_new_asset(&self, asset_path: &str, anchor: Option<&ResolvedPath>) -> String {
+        self.create_identifier(asset_path, anchor, ResolverContext::empty())
+    }
+
     /// Resolves an asset path to a physical location under `context`, the
     /// state of the consumer asking (C++ `ArResolver::Resolve` under the
     /// bound context).

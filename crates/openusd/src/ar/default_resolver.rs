@@ -170,7 +170,15 @@ impl Resolver for DefaultResolver {
     /// is spelled as its `file` URI (`file:///tex/a%5B1%5D`) in an
     /// identifier and in the location it resolves to.
     fn create_identifier(&self, asset_path: &str, anchor: Option<&ResolvedPath>, _context: &ResolverContext) -> String {
-        identify(asset_path, anchor.and_then(file_location).as_deref())
+        identify(asset_path, anchor.and_then(file_location).as_deref(), Lookup::Search)
+    }
+
+    /// The path anchored as [`create_identifier`](Self::create_identifier)
+    /// anchors it, except that a search path is in the anchor's directory,
+    /// else the current working directory, whatever the search directories
+    /// hold (C++ `ArDefaultResolver::_CreateIdentifierForNewAsset`).
+    fn create_identifier_for_new_asset(&self, asset_path: &str, anchor: Option<&ResolvedPath>) -> String {
+        identify(asset_path, anchor.and_then(file_location).as_deref(), Lookup::New)
     }
 
     /// Tries the path against the search directories of the
@@ -533,9 +541,34 @@ pub(super) fn host_path(asset_path: &str) -> Option<Cow<'_, Path>> {
     .then_some(Cow::Borrowed(path))
 }
 
+/// How [`identify`] anchors a search path: under the look-here-first rule of
+/// an asset that may exist, or beside its anchor for a new one.
+#[derive(Clone, Copy)]
+enum Lookup {
+    /// A search path keeps its bare spelling unless the asset is in the
+    /// anchor directory.
+    Search,
+    /// A search path is in the anchor directory.
+    New,
+}
+
+impl Lookup {
+    /// The identifier of the file at the absolute `path`: its
+    /// [`canonical_identifier`] for an asset that may exist, and for a new
+    /// one the spelling of its [`real_path`], which is the identifier the
+    /// file has once it is written.
+    fn identifier(self, path: PathBuf) -> Option<String> {
+        match self {
+            Lookup::Search => canonical_identifier(path),
+            Lookup::New => file_identifier(&real_path(path)),
+        }
+    }
+}
+
 /// The identifier of `asset_path` authored in the file at `anchor`
-/// ([`Resolver::create_identifier`]).
-fn identify(asset_path: &str, anchor: Option<&Path>) -> String {
+/// ([`Resolver::create_identifier`]), with search paths
+/// anchored as `lookup` says.
+fn identify(asset_path: &str, anchor: Option<&Path>, lookup: Lookup) -> String {
     if asset_path.is_empty() {
         return String::new();
     }
@@ -545,7 +578,7 @@ fn identify(asset_path: &str, anchor: Option<&Path>) -> String {
         let path = file_uri_path(asset_path);
         return match path.as_deref().and_then(Path::to_str) {
             Some(path) => {
-                let identifier = identify(path, anchor);
+                let identifier = identify(path, anchor, lookup);
                 kept_uri(Path::new(&identifier)).unwrap_or(identifier)
             }
             None => asset_path.to_string(),
@@ -558,19 +591,21 @@ fn identify(asset_path: &str, anchor: Option<&Path>) -> String {
 
     // Absolute paths are their own identifier.
     if path.is_absolute() {
-        return canonical_identifier(path.into_owned()).unwrap_or_else(|| asset_path.to_string());
+        return lookup
+            .identifier(path.into_owned())
+            .unwrap_or_else(|| asset_path.to_string());
     }
 
     // Anchor relative paths.
     if let Some(dir) = anchor.and_then(Path::parent) {
-        return anchor_in(dir, &path, asset_path);
+        return anchor_in(dir, &path, asset_path, lookup);
     }
 
     // Without an anchor, the current working directory is the anchor
     // directory. C++ `ArDefaultResolver::_Resolve` looks there first for
     // a relative path.
     if let Ok(cwd) = env::current_dir() {
-        return anchor_in(&cwd, &path, asset_path);
+        return anchor_in(&cwd, &path, asset_path, lookup);
     }
 
     asset_path.to_string()
@@ -579,10 +614,11 @@ fn identify(asset_path: &str, anchor: Option<&Path>) -> String {
 /// The identifier of the relative `path` (the host spelling of `asset_path`)
 /// anchored in `dir`, under the look-here-first rule: a search path keeps its
 /// bare spelling unless the asset exists in `dir`. Resolving the bare
-/// spelling goes through the search directories.
-fn anchor_in(dir: &Path, path: &Path, asset_path: &str) -> String {
+/// spelling goes through the search directories. A [`Lookup::New`] path is
+/// in `dir` either way.
+fn anchor_in(dir: &Path, path: &Path, asset_path: &str, lookup: Lookup) -> String {
     let anchored = dir.join(path);
-    if is_search_path(asset_path) {
+    if matches!(lookup, Lookup::Search) && is_search_path(asset_path) {
         return match anchored.canonicalize() {
             // A file beside the layer whose path is not UTF-8 keeps the
             // spelling that names it there, which has no location.
@@ -592,7 +628,7 @@ fn anchor_in(dir: &Path, path: &Path, asset_path: &str) -> String {
             Err(_) => path.to_string_lossy().into_owned(),
         };
     }
-    canonical_identifier(anchored).unwrap_or_else(|| asset_path.to_owned())
+    lookup.identifier(anchored).unwrap_or_else(|| asset_path.to_owned())
 }
 
 /// Renders `path` as a stable layer identifier: its filesystem-canonical
@@ -1120,6 +1156,27 @@ mod tests {
         assert!(resolved.is_some());
         let resolved = resolved.unwrap();
         assert!(Path::new(resolved.as_str()).is_absolute());
+    }
+
+    /// A new asset's search path is beside its anchor, else in the current
+    /// working directory, where an existing asset's keeps the spelling the
+    /// search directories resolve.
+    #[test]
+    fn new_asset_identifier() {
+        let library = tempfile::tempdir().unwrap();
+        fs::write(library.path().join("shared.usda"), "#usda 1.0\n").unwrap();
+        let layers = tempfile::tempdir().unwrap();
+        let anchor = ResolvedPath::new(layers.path().join("root.usda").to_str().unwrap());
+        let resolver = DefaultResolver::with_search_paths([library.path()]);
+
+        let existing = resolver.create_identifier("shared.usda", Some(&anchor), ResolverContext::empty());
+        assert_eq!(existing, "shared.usda");
+        let new = resolver.create_identifier_for_new_asset("shared.usda", Some(&anchor));
+        let beside = layers.path().canonicalize().unwrap().join("shared.usda");
+        assert_eq!(Path::new(&new), beside);
+        let unanchored = resolver.create_identifier_for_new_asset("shared.usda", None);
+        let cwd = env::current_dir().unwrap().canonicalize().unwrap();
+        assert_eq!(Path::new(&unanchored), cwd.join("shared.usda"));
     }
 
     /// A file written through a [`DefaultResolver`] holds what was written

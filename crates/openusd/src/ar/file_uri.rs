@@ -18,6 +18,32 @@ impl FileResolver {
     pub fn new(files: DefaultResolver) -> Self {
         Self(files)
     }
+
+    /// The identifier of `asset_path` authored at `anchor`. A search path
+    /// not beside the layer is the file the resolver under this one finds
+    /// under `search`, where it is given.
+    fn identify(&self, asset_path: &str, anchor: Option<&ResolvedPath>, search: Option<&ResolverContext>) -> String {
+        let dir = anchor.and_then(|anchor| {
+            let anchor = anchor.as_str();
+            let anchor = host_path(anchor).filter(|anchor| anchor.is_absolute())?;
+            anchor.parent().map(Path::to_path_buf)
+        });
+        let identifier = if is_file_uri(asset_path) {
+            file_uri_path(asset_path).and_then(|path| uri_identifier(path, dir.as_deref()))
+        } else {
+            dir.zip(host_path(asset_path)).and_then(|(dir, path)| {
+                let beside = dir.join(path);
+                let found = search
+                    .filter(|_| is_search_path(asset_path) && !beside.exists())
+                    .and_then(|context| self.0.resolve(asset_path, context));
+                match found.as_ref().and_then(file_location) {
+                    Some(found) => file_uri(&found),
+                    None => uri_identifier(beside, None),
+                }
+            })
+        };
+        identifier.unwrap_or_else(|| asset_path.to_owned())
+    }
 }
 
 impl Resolver for FileResolver {
@@ -31,26 +57,14 @@ impl Resolver for FileResolver {
     /// directories and those of `context`, as that resolver's
     /// look-here-first rule has it.
     fn create_identifier(&self, asset_path: &str, anchor: Option<&ResolvedPath>, context: &ResolverContext) -> String {
-        let dir = anchor.and_then(|anchor| {
-            let anchor = anchor.as_str();
-            let anchor = host_path(anchor).filter(|anchor| anchor.is_absolute())?;
-            anchor.parent().map(Path::to_path_buf)
-        });
-        let identifier = if is_file_uri(asset_path) {
-            file_uri_path(asset_path).and_then(|path| uri_identifier(path, dir.as_deref()))
-        } else {
-            dir.zip(host_path(asset_path)).and_then(|(dir, path)| {
-                let beside = dir.join(path);
-                let found = (is_search_path(asset_path) && !beside.exists())
-                    .then(|| self.0.resolve(asset_path, context))
-                    .flatten();
-                match found.as_ref().and_then(file_location) {
-                    Some(found) => file_uri(&found),
-                    None => uri_identifier(beside, None),
-                }
-            })
-        };
-        identifier.unwrap_or_else(|| asset_path.to_owned())
+        self.identify(asset_path, anchor, Some(context))
+    }
+
+    /// The identifier [`create_identifier`](Self::create_identifier) makes,
+    /// with a search path beside the layer whatever the search directories
+    /// hold.
+    fn create_identifier_for_new_asset(&self, asset_path: &str, anchor: Option<&ResolvedPath>) -> String {
+        self.identify(asset_path, anchor, None)
     }
 
     /// A search path, whose identifier follows what the filesystem holds

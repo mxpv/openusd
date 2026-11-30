@@ -1543,6 +1543,12 @@ impl Stage {
         Self::builder().open(root_path)
     }
 
+    /// Opens a stage on a new, empty root layer written to `root_path` (C++
+    /// `UsdStage::CreateNew`); see [`StageBuilder::create`].
+    pub fn create(root_path: &str) -> Result<Self> {
+        Self::builder().create(root_path)
+    }
+
     /// Creates a [`StageBuilder`] for configuring how the stage is opened.
     ///
     /// # Example
@@ -5290,6 +5296,16 @@ impl StageBuilder {
         let builder = self.settle()?;
         let root = builder.registry.prepare_root(root_path, ar::ResolverContext::empty())?;
         builder.open_root(root)
+    }
+
+    /// Opens a stage on a new, empty root layer written to `root_path` (C++
+    /// `UsdStage::CreateNew`), as [`sdf::LayerRegistry::create`] creates it.
+    /// [`Stage::root_layer`]'s `save` writes the authored scene back there.
+    pub fn create(self, root_path: &str) -> Result<Stage> {
+        let _scope = ar::CacheScope::begin();
+        let builder = self.settle()?;
+        let root = builder.registry.create(root_path)?;
+        builder.open_root(root.into())
     }
 
     /// Opens a stage whose root is `layer`, a layer already read (C++
