@@ -3,7 +3,6 @@
 use std::path::Path;
 use std::rc::Rc;
 
-use openusd::vt::Value;
 use openusd::{ar, sdf, usd, vt};
 
 use crate::hd::data_source::{DataSource, Sampled};
@@ -76,12 +75,12 @@ impl AttributeValue {
     /// resolves it without a layer, and stays unresolved when relative,
     /// which only the process's working directory would anchor. Any other
     /// value as it is.
-    fn resolve_udim(&self, value: Value, time: usd::TimeCode) -> Value {
-        let Value::AssetPath(mut asset) = value else {
+    fn resolve_udim(&self, value: vt::Value, time: usd::TimeCode) -> vt::Value {
+        let vt::Value::AssetPath(mut asset) = value else {
             return value;
         };
         let Some(udim) = ar::UdimPath::parse(asset.asset_path()) else {
-            return Value::AssetPath(asset);
+            return vt::Value::AssetPath(asset);
         };
         let authoring = self.attribute.property_stack_at(time).ok().and_then(|stack| {
             stack.into_iter().find(|site| {
@@ -99,7 +98,7 @@ impl AttributeValue {
         if let Some(resolved) = layer.and_then(|layer| layer.borrow().resolve_udim(&udim)) {
             asset.set_resolved_path(resolved);
         }
-        Value::AssetPath(asset)
+        vt::Value::AssetPath(asset)
     }
 }
 
@@ -108,9 +107,9 @@ impl Sampled for AttributeValue {
     /// the zero or empty value of the attribute's type, as
     /// `UsdImagingDataSourceAttribute::GetTypedValue` returns its
     /// value-initialized `T`.
-    fn value(&self, offset: f32) -> Option<Value> {
+    fn value(&self, offset: f32) -> Option<vt::Value> {
         let time = self.globals.time_at(offset);
-        match self.attribute.get_at::<Value>(time).ok().flatten() {
+        match self.attribute.get_at::<vt::Value>(time).ok().flatten() {
             Some(value) => Some(self.resolve_udim(value, time)),
             None if !self.typed => None,
             None => self
@@ -156,7 +155,7 @@ impl Sampled for AttributeValue {
 /// [`AttributeValue`].
 pub struct MappedAttributeValue {
     inner: AttributeValue,
-    map: Box<dyn Fn(Value) -> Option<Value>>,
+    map: Box<dyn Fn(vt::Value) -> Option<vt::Value>>,
 }
 
 impl MappedAttributeValue {
@@ -166,7 +165,7 @@ impl MappedAttributeValue {
         attribute: usd::Attribute,
         ctx: &PrimContext,
         locator: Locator,
-        map: impl Fn(Value) -> Option<Value> + 'static,
+        map: impl Fn(vt::Value) -> Option<vt::Value> + 'static,
     ) -> DataSource {
         ctx.flag_if_varying(&attribute, locator);
         Self::unflagged(attribute, ctx, map)
@@ -177,7 +176,7 @@ impl MappedAttributeValue {
     pub fn unflagged(
         attribute: usd::Attribute,
         ctx: &PrimContext,
-        map: impl Fn(Value) -> Option<Value> + 'static,
+        map: impl Fn(vt::Value) -> Option<vt::Value> + 'static,
     ) -> DataSource {
         DataSource::Sampled(Rc::new(Self {
             inner: AttributeValue::new(attribute, ctx, true),
@@ -187,7 +186,7 @@ impl MappedAttributeValue {
 }
 
 impl Sampled for MappedAttributeValue {
-    fn value(&self, offset: f32) -> Option<Value> {
+    fn value(&self, offset: f32) -> Option<vt::Value> {
         self.inner.value(offset).and_then(&self.map)
     }
 

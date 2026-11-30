@@ -8,8 +8,7 @@
 
 use std::rc::Rc;
 
-use openusd::vt::Value;
-use openusd::{gf, tf, usd};
+use openusd::{gf, tf, usd, vt};
 use openusd_schemas::geom;
 
 use crate::hd::data_source::retained::{container, value};
@@ -144,9 +143,9 @@ impl Container for Purpose {
 
     fn get(&self, name: &tf::Token) -> Option<DataSource> {
         match name.as_str() {
-            t::PURPOSE if self.authored => Some(value(Value::Token(self.token.clone()))),
+            t::PURPOSE if self.authored => Some(value(vt::Value::Token(self.token.clone()))),
             t::INHERITABLE if self.authored => Some(value(true)),
-            t::FALLBACK if !self.authored => Some(value(Value::Token(self.token.clone()))),
+            t::FALLBACK if !self.authored => Some(value(vt::Value::Token(self.token.clone()))),
             _ => None,
         }
     }
@@ -184,8 +183,8 @@ impl ExtentsHint {
     /// value that is no `float3[]`, which `UsdImagingDataSourceExtentsHint`
     /// casts away.
     fn count(&self) -> usize {
-        let corners = match self.attribute.get_at::<Value>(self.ctx.globals.time()) {
-            Ok(Some(Value::Vec3fVec(v))) => v.len(),
+        let corners = match self.attribute.get_at::<vt::Value>(self.ctx.globals.time()) {
+            Ok(Some(vt::Value::Vec3fVec(v))) => v.len(),
             _ => 0,
         };
         (corners / 2).min(extents_hint::PURPOSES.len())
@@ -210,11 +209,11 @@ fn purpose(prim: &usd::Prim) -> Option<(tf::Token, bool)> {
 
 /// One corner of an extent, as a double vector; a missing corner reads
 /// (0, 0, 0), as `UsdImagingDataSourceExtentCoordinate` answers.
-fn extent_corner(value: Value, corner: usize) -> Option<Value> {
+fn extent_corner(value: vt::Value, corner: usize) -> Option<vt::Value> {
     let zero = gf::Vec3d { x: 0.0, y: 0.0, z: 0.0 };
     match value {
-        Value::Vec3fVec(v) => Some(Value::Vec3d(v.get(corner).map_or(zero, |&c| c.into()))),
-        Value::Vec3dVec(v) => Some(Value::Vec3d(v.get(corner).copied().unwrap_or(zero))),
+        vt::Value::Vec3fVec(v) => Some(vt::Value::Vec3d(v.get(corner).map_or(zero, |&c| c.into()))),
+        vt::Value::Vec3dVec(v) => Some(vt::Value::Vec3d(v.get(corner).copied().unwrap_or(zero))),
         _ => None,
     }
 }

@@ -7,8 +7,7 @@
 
 use std::rc::Rc;
 
-use openusd::vt::Value;
-use openusd::{sdf, tf, usd};
+use openusd::{sdf, tf, usd, vt};
 
 use crate::hd::data_source::retained::{container, value};
 use crate::hd::data_source::{Container, DataSource};
@@ -87,11 +86,11 @@ impl PrimInfo {
                     sdf::Specifier::Over => t::OVER,
                     sdf::Specifier::Class => t::CLASS,
                 };
-                Some(value(Value::Token(tf::Token::new(token))))
+                Some(value(vt::Value::Token(tf::Token::new(token))))
             }
             t::TYPE_NAME => {
                 let type_name = prim.type_name().ok().flatten().unwrap_or_default();
-                Some(value(Value::Token(type_name)))
+                Some(value(vt::Value::Token(type_name)))
             }
             t::IS_LOADED => Some(value(prim.is_loaded().unwrap_or(false))),
             // Composed, the typed schema's built-in API schemas included, as
@@ -103,16 +102,16 @@ impl PrimInfo {
                     .prim_definition()
                     .map(|d| d.applied_api_schemas().to_vec())
                     .unwrap_or_default();
-                (!schemas.is_empty()).then(|| value(Value::TokenVec(schemas)))
+                (!schemas.is_empty()).then(|| value(vt::Value::TokenVec(schemas)))
             }
-            t::KIND => prim.kind().ok().flatten().map(|kind| value(Value::Token(kind))),
+            t::KIND => prim.kind().ok().flatten().map(|kind| value(vt::Value::Token(kind))),
             t::VARIANT_SELECTIONS => {
                 let selections = prim.variant_sets().selections().unwrap_or_default();
                 (!selections.is_empty()).then(|| {
                     container(selections.into_iter().map(|(set, selection)| {
                         (
                             tf::Token::from(set.as_str()),
-                            value(Value::Token(tf::Token::from(selection.as_str()))),
+                            value(vt::Value::Token(tf::Token::from(selection.as_str()))),
                         )
                     }))
                 })
@@ -122,7 +121,7 @@ impl PrimInfo {
                     return None;
                 }
                 let prototype = prim.prototype().ok()??;
-                Some(value(Value::Path(prototype)))
+                Some(value(vt::Value::Path(prototype)))
             }
             t::IS_NI_PROTOTYPE => self.is_ni_prototype().then(|| value(true)),
             _ => None,

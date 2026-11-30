@@ -147,7 +147,7 @@ mod tests {
     ];
 
     #[test]
-    fn nested_attributes_dirty_their_container() {
+    fn nested_dirties_container() {
         let base = Locator::parse("mesh");
         assert_eq!(
             invalidate(&base, TABLE, "faceVertexCounts"),

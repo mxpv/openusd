@@ -13,6 +13,7 @@
 //! it.
 
 use std::any::Any;
+use std::collections::HashSet;
 use std::fmt;
 use std::rc::Rc;
 
@@ -181,17 +182,21 @@ impl Overlay {
         Rc::new(Self(containers))
     }
 
-    /// The union of `names`, each kept at its first place; a container's
-    /// names are distinct, so a single list is returned as it is.
-    // TODO(perf): the union scans the names gathered so far for each name.
-    // A hash set of the names seen, as Hydra keeps one, would not.
+    /// The union of `names`, each kept at its first place, the names seen
+    /// held in a set as Hydra's overlay holds them; a container's names are
+    /// distinct, so a single list is returned as it is.
     pub fn union(names: impl IntoIterator<Item = Vec<tf::Token>>) -> Vec<tf::Token> {
         let mut lists = names.into_iter();
         let Some(mut union) = lists.next() else {
             return Vec::new();
         };
-        for name in lists.flatten() {
-            if !union.contains(&name) {
+        let mut rest = lists.flatten().peekable();
+        if rest.peek().is_none() {
+            return union;
+        }
+        let mut seen: HashSet<tf::Token> = union.iter().cloned().collect();
+        for name in rest {
+            if seen.insert(name.clone()) {
                 union.push(name);
             }
         }
