@@ -197,9 +197,10 @@ impl Subscription {
     /// it was installed ([`Stage::flush`]).
     ///
     /// Fails with [`sdf::LayerError::Busy`] where the stage cannot deliver
-    /// first, as [`Stage::add_sink`] does, and returns the subscription,
-    /// still active, for a later try. A poisoned stage delivers nothing, and
-    /// a dropped stage has nothing to deliver: both detach at once.
+    /// everything first, as [`Stage::add_sink`] does, and returns the
+    /// subscription, still active, for a later try. A stage poisoned before
+    /// or during the delivery delivers nothing more, and a dropped stage has
+    /// nothing to deliver: both detach at once.
     pub fn detach(self) -> Result<(), (Self, crate::Error)> {
         if let Some(stage) = self.stage.upgrade()
             && self.active.get()

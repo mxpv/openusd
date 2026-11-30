@@ -2380,7 +2380,10 @@ impl Stage {
     /// Fails with [`sdf::LayerError::Busy`], installing nothing, where what
     /// is pending cannot be delivered to the sinks already installed first
     /// ([`flush`](Self::flush)): inside an edit of a layer on the stage's
-    /// registry, from user code composition runs, or from a sink's callback.
+    /// registry, from user code composition runs, from a sink's callback, or
+    /// where a sink read during that delivery and what it found is left for a
+    /// later one. A stage poisoned before or during the delivery installs the
+    /// sink, which hears nothing.
     pub fn add_sink<S: StageSink + 'static>(&self, sink: S) -> Result<Subscription> {
         // Asked first: what the answer's user code finds goes out before the
         // sink joins.
@@ -2424,15 +2427,24 @@ impl Stage {
 
     /// Delivers what is pending to the installed sinks before the set
     /// changes ([`flush`](Self::flush)). A poisoned stage delivers nothing,
-    /// so its set changes freely. Fails with [`sdf::LayerError::Busy`] where
-    /// `flush` does, and from a sink's callback, whose fan-out would deliver
-    /// what is pending only after the set changed.
+    /// so its set changes freely, and so does one a sink poisons during the
+    /// delivery. Fails with [`sdf::LayerError::Busy`] where `flush` does,
+    /// where what a sink found during the delivery is left for a later one,
+    /// and from a sink's callback, whose fan-out would deliver what is
+    /// pending only after the set changed.
     pub(super) fn flush_sinks(&self) -> Result<()> {
         if self.sinks.try_borrow_mut().is_err() {
             return Err(sdf::LayerError::Busy.into());
         }
-        if !self.composition.is_poisoned() {
-            self.composition.flush(self)?;
+        if self.composition.is_poisoned() {
+            return Ok(());
+        }
+        match self.composition.flush(self) {
+            Err(_) if self.composition.is_poisoned() => return Ok(()),
+            result => result?,
+        }
+        if self.composition.has_undelivered() {
+            return Err(sdf::LayerError::Busy.into());
         }
         Ok(())
     }
@@ -2445,10 +2457,12 @@ impl Stage {
     /// Fails with [`sdf::LayerError::Busy`], delivering nothing, where it
     /// could not deliver everything: inside an edit of a layer on the stage's
     /// registry, or from user code composition runs. Fails with
-    /// [`pcp::QueryError::Poisoned`] on a poisoned stage. A sink that reads
-    /// during the delivery and finds more has that delivered too, before
-    /// the call returns. Called from a sink, the notice follows the ones
-    /// being delivered.
+    /// [`pcp::QueryError::Poisoned`] on a poisoned stage, and on one a sink
+    /// poisons during the delivery. A sink that reads during the delivery
+    /// and finds more has that delivered too, before the call returns, unless
+    /// the stage is then busy: what it found waits for the next delivery, and
+    /// the call still succeeds. Called from a sink, the notice follows the
+    /// ones being delivered.
     pub fn flush(&self) -> Result<()> {
         Ok(self.composition.flush(self)?)
     }
@@ -14275,6 +14289,41 @@ def \"P\" (references = @lib.usda@</L>) {
         drop(second.take());
         assert_eq!(*log.borrow(), ["a dropped", "b dropped"]);
         assert_eq!(recorder_counts(&stage).0, 0);
+        Ok(())
+    }
+
+    /// A sink that poisons the stage during the delivery a detach makes
+    /// first ends the subscription all the same.
+    #[test]
+    fn poisoned_flush_detaches() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let armed = Arc::new(AtomicBool::new(false));
+        let trigger = Arc::clone(&armed);
+        let stage = resolving_stage(
+            dir.path(),
+            REFERENCED,
+            &[("a.usda", TARGET)],
+            |_| {},
+            move |asset_path| {
+                if trigger.load(Ordering::Relaxed) && asset_path == "a.usda" {
+                    panic!("the resolver failed");
+                }
+            },
+        )?;
+        let poisoning = stage.add_sink(move |stage: &Stage, _: &usd::CommittedChange<'_>| {
+            armed.store(true, Ordering::Relaxed);
+            let read = panic::catch_unwind(AssertUnwindSafe(|| {
+                let _ = stage.prim("/P/Inner").expect("a prim path").is_valid();
+            }));
+            assert!(read.is_err(), "the read's resolver panicked");
+        })?;
+        {
+            let _layers = stage.layers();
+            define_raw(&stage.root_layer(), "/X");
+        }
+        assert!(!stage.composition.is_poisoned(), "the edit waits for the detach");
+        poisoning.detach().map_err(|(_, error)| error)?;
+        assert!(stage.composition.is_poisoned());
         Ok(())
     }
 

@@ -1975,7 +1975,9 @@ fn uncached_removal_refreshed() -> Result<()> {
 /// next delivery hands its record to the sinks after the failing one, then
 /// its composed report to every sink. Every sink hears the record before the
 /// report. A sink unwinding out of `objects_changed` leaves the report queued
-/// for the sinks after it alike.
+/// for the sinks after it alike. A read from inside an edit through a layer
+/// handle delivers none of it: the edit holds the layers' store. A read after
+/// an edit that commits nothing delivers it.
 #[test]
 fn objects_survive_panic() -> Result<()> {
     struct Failing {
@@ -2033,6 +2035,52 @@ fn objects_survive_panic() -> Result<()> {
     assert_eq!(
         *heard.borrow(),
         ["first commit", "second commit", "first objects /B", "second objects /B"]
+    );
+
+    // A read inside a later edit through a layer handle finds the store
+    // held: the report left queued waits for the edit's end, ahead of the
+    // edit's own.
+    heard.borrow_mut().clear();
+    fail_objects.set(true);
+    let unwound = panic::catch_unwind(AssertUnwindSafe(|| stage.define_prim("/C")));
+    assert!(unwound.is_err(), "the sink panics in objects_changed");
+    assert_eq!(*heard.borrow(), ["first commit", "second commit", "first objects /C"]);
+
+    stage.root_layer().edit(|e| {
+        let _read = stage.prim("/C").unwrap().is_valid();
+        assert_eq!(*heard.borrow(), ["first commit", "second commit", "first objects /C"]);
+        sdf::PrimSpec::new(e.data_mut(), "/D", sdf::Specifier::Def, "")?;
+        Ok(())
+    })?;
+    assert_eq!(
+        *heard.borrow(),
+        [
+            "first commit",
+            "second commit",
+            "first objects /C",
+            "second objects /C",
+            "first commit",
+            "second commit",
+            "first objects /D",
+            "second objects /D",
+        ]
+    );
+
+    // An edit through a layer handle that commits nothing leaves the report
+    // queued, and the next plain read delivers it.
+    heard.borrow_mut().clear();
+    fail_objects.set(true);
+    let unwound = panic::catch_unwind(AssertUnwindSafe(|| stage.define_prim("/E")));
+    assert!(unwound.is_err(), "the sink panics in objects_changed");
+    stage.root_layer().edit(|_| {
+        let _read = stage.prim("/E").unwrap().is_valid();
+        Ok(())
+    })?;
+    assert_eq!(*heard.borrow(), ["first commit", "second commit", "first objects /E"]);
+    assert!(stage.prim("/E")?.is_valid()?);
+    assert_eq!(
+        *heard.borrow(),
+        ["first commit", "second commit", "first objects /E", "second objects /E"]
     );
     Ok(())
 }

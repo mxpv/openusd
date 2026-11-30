@@ -324,6 +324,26 @@ pub(super) struct SpecRescan {
     /// The prims the rescan reached as dependents of a site. A prim here is
     /// reported whatever else [`spelled`](Self::spelled) holds for it.
     pub(super) dependents: sdf::PathSet,
+    /// The last layer [`in_root_stack`](Self::in_root_stack) was asked
+    /// about, with its answer.
+    pub(super) root_stack: Option<(LayerId, bool)>,
+}
+
+impl SpecRescan {
+    /// Whether `layer` is in the stage's root layer stack
+    /// ([`LayerGraph::in_root_stack`](super::LayerGraph::in_root_stack)),
+    /// remembered for the last layer asked: a round's sites come grouped by
+    /// layer.
+    fn in_root_stack(&mut self, graph: &LayerView<'_>, layer: LayerId) -> bool {
+        match self.root_stack {
+            Some((asked, answer)) if asked == layer => answer,
+            _ => {
+                let answer = graph.in_root_stack(layer);
+                self.root_stack = Some((layer, answer));
+                answer
+            }
+        }
+    }
 }
 
 /// How far a value-tier invalidation reaches from the prim it is recorded at.
@@ -782,7 +802,7 @@ impl IndexStore {
             // the prim's graph registers it.
             if rescan.report {
                 let spelled = prim == *path
-                    && !graph.in_root_stack(layer)
+                    && !rescan.in_root_stack(graph, layer)
                     && !self.dependencies().registers(graph, layer, path, &prim);
                 match spelled {
                     true => rescan.spelled.insert(prim.clone()),

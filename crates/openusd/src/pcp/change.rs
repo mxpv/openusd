@@ -631,9 +631,9 @@ impl Changes {
         }
 
         // Every prim entry that authored something names itself in the notice.
-        // A significant one is named twice over — the resync tier reports it as
-        // well — and the reporting layer drops the weaker of the two. A prim to
-        // rebuild is named as a resync of its subtree.
+        // A significant one projects once, as subtree resyncs onto the
+        // dependents it restructures (`apply_effects`), and a prim to rebuild
+        // is named as a resync of its subtree.
         effects.report = Some(report(Self::rebuilds(entry) || variant_sets));
 
         // The fields a prim's schema identity is composed from. `apiSchemas` is

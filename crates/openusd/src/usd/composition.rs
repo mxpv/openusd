@@ -1310,9 +1310,11 @@ impl StageComposition {
                     covered.insert(root.clone());
                 }
                 name_behind(&mut outbox, at + 1, || roots.clone());
-                // A queued commit is shared only once it goes out.
                 if let Some(Notice::Committed(notice)) = outbox.get_mut(at)
-                    && let Some(payload) = Rc::get_mut(notice).and_then(|notice| notice.payload.as_mut())
+                    && let Some(payload) = Rc::get_mut(notice)
+                        .expect("a queued commit is shared only once it goes out")
+                        .payload
+                        .as_mut()
                 {
                     payload.add_resynced(roots);
                 }
@@ -1515,14 +1517,24 @@ impl StageComposition {
     ///
     /// A sink can read during the delivery and find what the flush had
     /// already taken, so the flush runs again while anything is left: each
-    /// pass delivers what the sinks found during the one before. Called from
-    /// a sink, it makes one pass, whose notice waits behind the ones being
-    /// delivered.
+    /// pass delivers what the sinks found during the one before. A later pass
+    /// that fails with `Busy` ends the flush with `Ok`, what is left waiting
+    /// for the next delivery ([`has_undelivered`](Self::has_undelivered)
+    /// still holds), and a pass that poisons the stage fails with
+    /// [`pcp::QueryError::Poisoned`]. Called from a sink, it makes one pass,
+    /// whose notice waits behind the ones being delivered.
     pub(super) fn flush(&self, hooks: &dyn CompositionHooks) -> Result<(), pcp::QueryError> {
+        self.flush_pass(hooks)?;
         loop {
-            self.flush_pass(hooks)?;
-            if self.delivering.get() || self.poisoned.get().is_some() || !self.has_undelivered() {
+            if let Some(poisoned) = self.poisoned.get() {
+                return Err(poisoned.error());
+            }
+            if self.delivering.get() || !self.has_undelivered() {
                 return Ok(());
+            }
+            match self.flush_pass(hooks) {
+                Err(error) if error.is_busy() => return Ok(()),
+                result => result?,
             }
         }
     }
@@ -1596,7 +1608,7 @@ impl StageComposition {
 
     /// Whether a [`flush`](Self::flush) has anything to deliver: an edit
     /// pending, or what reads or operations found since the last delivery.
-    fn has_undelivered(&self) -> bool {
+    pub(super) fn has_undelivered(&self) -> bool {
         !self.pending_is_empty()
             || !self.discovered.borrow().is_empty()
             || !self.read_roots.borrow().is_empty()
@@ -1859,8 +1871,12 @@ impl StageComposition {
     /// notices after it for the next delivery: the notice it panicked in
     /// goes on to the sinks after it, then the rest. A transaction's composed
     /// report is queued right behind its record as the record goes out.
+    ///
+    /// Delivers nothing while an edit or a composition read holds the
+    /// layers' store, where a sink could not edit them: the notices, and the
+    /// cursor of one a panic left part-way out, wait for a later delivery.
     fn deliver_notices(&self, hooks: &dyn CompositionHooks) {
-        if self.quiet.get() || self.delivering.replace(true) {
+        if self.quiet.get() || self.store.ensure_writable().is_err() || self.delivering.replace(true) {
             return;
         }
         // A sink can drop a layer's last handle; the layer is freed once the
@@ -2017,13 +2033,15 @@ impl StageComposition {
         }
     }
 
-    /// [`settle`](Self::settle) when edits are queued, for a read of the
-    /// walk: one a load of the walk committed reconciles before the next
-    /// prim is read, and a read with nothing queued does not start a
-    /// settlement round. Either way a poisoned or busy stage fails the
-    /// read, as [`settle`](Self::settle) does.
+    /// [`settle`](Self::settle) when edits are queued or notices wait
+    /// outside a delivery, for a read of the walk: one a load of the walk
+    /// committed reconciles before the next prim is read, notices a held
+    /// store or a panicking sink left go out, and a read with neither does
+    /// not start a settlement round. Either way a poisoned or busy stage
+    /// fails the read, as [`settle`](Self::settle) does.
     fn settle_pending(&self, hooks: &dyn CompositionHooks) -> Result<(), pcp::QueryError> {
-        if !self.pending_is_empty() {
+        let waiting = !(self.quiet.get() || self.delivering.get() || self.outbox.borrow().is_empty());
+        if !self.pending_is_empty() || waiting {
             self.process_pending(hooks);
         }
         self.check_settled()
