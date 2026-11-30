@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<materialx version="1.38">
+  <nodegraph name="other">
+    <constant name="k" type="color3"><input name="value" type="color3" value="0.1, 0.2, 0.3" /></constant>
+    <output name="o" type="color3" nodename="k" />
+  </nodegraph>
+  <nodegraph name="g">
+    <add name="a" type="float"><input name="in1" type="float" nodegraph="other" output="o" channels="y" /><input name="in2" type="float" value="1" /></add>
+    <output name="f" type="float" nodename="a" />
+  </nodegraph>
+  <standard_surface name="s" type="surfaceshader"><input name="base" type="float" nodegraph="g" output="f" /></standard_surface>
+  <surfacematerial name="m" type="material"><input name="surfaceshader" type="surfaceshader" nodename="s" /></surfacematerial>
+</materialx>

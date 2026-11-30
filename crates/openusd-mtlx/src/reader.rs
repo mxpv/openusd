@@ -591,6 +591,9 @@ impl<'d> Context<'d> {
             self.graph_node(&path, node, graph)?;
         }
         for output in outputs_of(doc, graph) {
+            if let Some(channels) = &output.channels {
+                self.warn(format!("{}: its channels {channels} is not translated", output.name));
+            }
             let source = match output.node_name.as_deref() {
                 Some(upstream) => self.source(&path, graph, upstream, output.output.as_deref(), &output.name)?,
                 None => None,

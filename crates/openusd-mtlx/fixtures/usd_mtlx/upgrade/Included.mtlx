@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<materialx version="1.38" xmlns:xi="http://www.w3.org/2001/XInclude">
+  <xi:include href="IncludedLibrary.mtlx" />
+  <nodegraph name="g">
+    <input name="r" type="vector3" value="1, 1, 1" />
+    <input name="cc" type="color3" value="0.2, 0.4, 0.6" />
+    <subsurface_bsdf name="ss" type="BSDF"><input name="radius" type="vector3" interfacename="r" /></subsurface_bsdf>
+    <swizzle name="sw" type="float" nodedef="ND_swizzle_color3_float"><input name="in" type="color3" interfacename="cc" /><input name="channels" type="string" value="g" /></swizzle>
+    <output name="o" type="BSDF" nodename="ss" />
+    <output name="f" type="float" nodename="sw" />
+  </nodegraph>
+  <surface name="s" type="surfaceshader"><input name="bsdf" type="BSDF" nodegraph="g" output="o" /><input name="opacity" type="float" nodegraph="g" output="f" /></surface>
+  <surfacematerial name="m" type="material"><input name="surfaceshader" type="surfaceshader" nodename="s" /></surfacematerial>
+  <standard_surface name="ss3" type="surfaceshader"><input name="base" type="float" nodegraph="lg" output="o" /></standard_surface>
+  <surfacematerial name="m3" type="material"><input name="surfaceshader" type="surfaceshader" nodename="ss3" /></surfacematerial>
+</materialx>

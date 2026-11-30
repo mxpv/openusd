@@ -1,0 +1,7 @@
+<?xml version="1.0"?>
+<materialx version="1.39">
+  <nodegraph name="lg">
+    <switch name="sw7" type="float"><input name="in1" type="float" value="1" /><input name="in8" type="float" value="8" /><input name="which" type="float" value="7" /></switch>
+    <output name="o" type="float" nodename="sw7" />
+  </nodegraph>
+</materialx>

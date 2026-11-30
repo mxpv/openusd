@@ -10,6 +10,8 @@ use openusd::sdf;
 
 use crate::node_defs::NodeDef;
 
+mod upgrade;
+
 /// A parsed `.mtlx` document.
 #[derive(Debug, Default)]
 pub(crate) struct Document {
@@ -171,6 +173,9 @@ pub(crate) struct Output {
     pub node_name: Option<String>,
     /// The output of `nodename`'s node it forwards.
     pub output: Option<String>,
+    /// The channels it forwards of its source, a swizzle a 1.38 document
+    /// authors.
+    pub channels: Option<String>,
     pub doc: Option<String>,
 }
 
@@ -576,9 +581,9 @@ pub(crate) fn parse(text: &str, source_name: &str, include: &mut Include<'_>) ->
             root: root.tag_name().name().to_owned(),
         });
     }
-    // TODO: upgrade a document older than the embedded libraries as
-    // MaterialX does on read (`Document::upgradeVersion`): `<material>` and
-    // `<shaderref>` elements, renamed nodes and inputs.
+    // TODO: upgrade a document older than 1.38 as MaterialX does on read
+    // (`Document::upgradeVersion`): `<material>` and `<shaderref>` elements,
+    // renamed nodes and inputs.
     let mut doc = Document {
         version: root.attribute("version").unwrap_or("1.39").to_owned(),
         color_space: attr(root, "colorspace"),
@@ -639,6 +644,10 @@ pub(crate) fn parse(text: &str, source_name: &str, include: &mut Include<'_>) ->
             _ => doc.nodes.push(node(el, name, None, &mut skipped)),
         }
     }
+    // The document with what it includes, as MaterialX upgrades it once
+    // the includes are imported; before the namespaces, so a node the
+    // upgrade adds takes its level's.
+    upgrade::upgrade(&mut doc);
     // Each node, nodedef, look and node graph that sets no namespace of its
     // own, and that the document it was included from gave none, takes the
     // nearest around it (MaterialX `getQualifiedName`): a node of a node
@@ -1070,6 +1079,7 @@ fn output(el: roxmltree::Node<'_, '_>, name: String) -> Output {
         type_name: el.attribute("type").unwrap_or_default().to_owned(),
         node_name: filled(el, "nodename"),
         output: filled(el, "output"),
+        channels: filled(el, "channels"),
         doc: filled(el, "doc"),
     }
 }

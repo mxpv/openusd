@@ -155,7 +155,7 @@ fn root_layer() -> Result {
     assert!(material.is_valid()?);
     assert_eq!(
         material.attribute("config:mtlx:version").get::<vt::Value>()?,
-        Some(vt::Value::String("1.38".into()))
+        Some(vt::Value::String("1.39".into()))
     );
     Ok(())
 }
@@ -280,8 +280,7 @@ fn reports_warnings() -> Result {
 
 /// Documents of C++ `testUsdMtlxFileFormat`, and documents of this crate's
 /// own whose layers `usdcat` of OpenUSD 25.08 wrote, translate into the
-/// layers C++ `usdMtlx` wrote for them, but for the version, C++ writing the
-/// one MaterialX upgraded the document to, and for the warnings, which C++
+/// layers C++ `usdMtlx` wrote for them, but for the warnings, which C++
 /// posts.
 #[test]
 fn cpp_baselines() -> Result {
@@ -295,31 +294,36 @@ fn cpp_baselines() -> Result {
         "collection:c_lamphouse:includes: /X/Y/a/lamp1/housing*Mesh is not a USD path, and is left out",
         "collection:c_setgeom:includes: /X/Y/b//* is not a USD path, and is left out",
     ];
-    // Each document, with the version it declares and its warnings.
-    let cases: [(&str, &str, &[&str]); 17] = [
-        ("GraphlessNodes", "1.38", &[]),
-        ("NestedLocalCustomNodes", "1.39", &[]),
-        ("custom/CustomMaterial", "1.39", &[]),
-        ("custom/Implementation", "1.39", &[]),
-        ("graphs/ShaderInGraph", "1.39", &["base_color: no node c"]),
-        ("graphs/FirstOutput", "1.39", &[]),
-        ("usd_preview_surface_gold", "1.38", &[]),
-        ("Looks", "1.38", &looks),
-        ("include/Include", "1.38", &looks),
-        ("looks/GeomBinding", "1.39", &[]),
-        ("looks/InheritedReread", "1.39", &[]),
+    // Each document, with its warnings.
+    let cases: [(&str, &[&str]); 21] = [
+        ("GraphlessNodes", &[]),
+        ("LocalCustomNodes", &[]),
+        ("upgrade/Rules", &[]),
+        ("upgrade/Included", &[]),
+        (
+            "upgrade/ChannelsInGraph",
+            &["swizzle.in: a node graph (other) read inside a node graph is not translated"],
+        ),
+        ("NestedLocalCustomNodes", &[]),
+        ("custom/CustomMaterial", &[]),
+        ("custom/Implementation", &[]),
+        ("graphs/ShaderInGraph", &["base_color: no node c"]),
+        ("graphs/FirstOutput", &[]),
+        ("usd_preview_surface_gold", &[]),
+        ("Looks", &looks),
+        ("include/Include", &looks),
+        ("looks/GeomBinding", &[]),
+        ("looks/InheritedReread", &[]),
         (
             "looks/LookVariantAssign",
-            "1.39",
             &["l: the look's own variant assignment la selects no variant, as in usdMtlx"],
         ),
-        ("looks/EmptySelection", "1.39", &[]),
-        ("nodedefs/Target", "1.39", &[]),
-        ("nodedefs/ShaderTypeDef", "1.39", &[]),
-        ("nodedefs/StandardType", "1.39", &[]),
+        ("looks/EmptySelection", &[]),
+        ("nodedefs/Target", &[]),
+        ("nodedefs/ShaderTypeDef", &[]),
+        ("nodedefs/StandardType", &[]),
         (
             "namespace/Namespace",
-            "1.39",
             &[
                 "ns:m.surfaceshader: no node s",
                 "ns:m2.surfaceshader: no node s",
@@ -331,7 +335,7 @@ fn cpp_baselines() -> Result {
     ];
     let documents = cases
         .into_iter()
-        .map(|(name, version, noted)| (fixtures.join(name).with_extension("mtlx"), name, version, noted));
+        .map(|(name, noted)| (fixtures.join(name).with_extension("mtlx"), name, noted));
     // A document inside a package includes the documents beside it there.
     let package = fixtures.join("include/Include.usdz");
     let packaged = (
@@ -340,10 +344,9 @@ fn cpp_baselines() -> Result {
             "Include.mtlx",
         )),
         "include/Include_From_Usdz",
-        "1.38",
         &looks[..],
     );
-    for (document, name, version, noted) in documents.chain([packaged]) {
+    for (document, name, noted) in documents.chain([packaged]) {
         let (text, warnings) = split_warnings(&document)?;
         // A custom node's source asset is the document declaring its
         // nodedef, by its absolute path; the baseline names it from the
@@ -358,12 +361,7 @@ fn cpp_baselines() -> Result {
             })
             .collect();
         assert_eq!(warnings, noted, "{name}");
-        let expected = fs::read_to_string(fixtures.join(name).with_extension("usda"))?
-            .replace("\r\n", "\n")
-            .replace(
-                "config:mtlx:version = \"1.39\"",
-                &format!("config:mtlx:version = \"{version}\""),
-            );
+        let expected = fs::read_to_string(fixtures.join(name).with_extension("usda"))?.replace("\r\n", "\n");
         assert_eq!(text, expected, "{name}");
     }
     Ok(())

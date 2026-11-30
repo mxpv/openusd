@@ -1,0 +1,217 @@
+#usda 1.0
+
+def "MaterialX"
+{
+    def "Materials"
+    {
+        def Material "m" (
+            prepend apiSchemas = ["MaterialXConfigAPI"]
+        )
+        {
+            string config:mtlx:version = "1.39"
+            token inputs:bsdf (
+                renderType = "BSDF"
+            )
+            token inputs:edf (
+                renderType = "EDF"
+            )
+            float inputs:opacity
+            bool inputs:thin_walled
+            token outputs:mtlx:surface.connect = </MaterialX/Materials/m/s.outputs:surface>
+
+            def Shader "s" (
+                prepend references = </MaterialX/Shaders/s>
+            )
+            {
+                token inputs:bsdf (
+                    renderType = "BSDF"
+                )
+                token inputs:bsdf.connect = </MaterialX/Materials/m/g.outputs:o>
+                token inputs:edf (
+                    renderType = "EDF"
+                )
+                token inputs:edf.connect = </MaterialX/Materials/m.inputs:edf>
+                float inputs:opacity.connect = </MaterialX/Materials/m/g.outputs:f>
+                bool inputs:thin_walled.connect = </MaterialX/Materials/m.inputs:thin_walled>
+            }
+
+            def "g" (
+                prepend references = </MaterialX/NodeGraphs/g>
+            )
+            {
+            }
+        }
+
+        def Material "m3" (
+            prepend apiSchemas = ["MaterialXConfigAPI"]
+        )
+        {
+            string config:mtlx:version = "1.39"
+            float inputs:base
+            color3f inputs:base_color
+            float inputs:coat
+            float inputs:coat_affect_color
+            float inputs:coat_affect_roughness
+            float inputs:coat_anisotropy
+            color3f inputs:coat_color
+            float inputs:coat_IOR
+            float3 inputs:coat_normal
+            float inputs:coat_rotation
+            float inputs:coat_roughness
+            float inputs:diffuse_roughness
+            float inputs:emission
+            color3f inputs:emission_color
+            float inputs:metalness
+            float3 inputs:normal
+            color3f inputs:opacity
+            float inputs:sheen
+            color3f inputs:sheen_color
+            float inputs:sheen_roughness
+            float inputs:specular
+            float inputs:specular_anisotropy
+            color3f inputs:specular_color
+            float inputs:specular_IOR
+            float inputs:specular_rotation
+            float inputs:specular_roughness
+            float inputs:subsurface
+            float inputs:subsurface_anisotropy
+            color3f inputs:subsurface_color
+            color3f inputs:subsurface_radius
+            float inputs:subsurface_scale
+            float3 inputs:tangent
+            float inputs:thin_film_IOR
+            float inputs:thin_film_thickness
+            bool inputs:thin_walled
+            float inputs:transmission
+            color3f inputs:transmission_color
+            float inputs:transmission_depth
+            float inputs:transmission_dispersion
+            float inputs:transmission_extra_roughness
+            color3f inputs:transmission_scatter
+            float inputs:transmission_scatter_anisotropy
+            token outputs:mtlx:surface.connect = </MaterialX/Materials/m3/ss3.outputs:surface>
+
+            def Shader "ss3" (
+                prepend references = </MaterialX/Shaders/ss3>
+            )
+            {
+                float inputs:base.connect = </MaterialX/Materials/m3/lg.outputs:o>
+                color3f inputs:base_color.connect = </MaterialX/Materials/m3.inputs:base_color>
+                float inputs:coat.connect = </MaterialX/Materials/m3.inputs:coat>
+                float inputs:coat_affect_color.connect = </MaterialX/Materials/m3.inputs:coat_affect_color>
+                float inputs:coat_affect_roughness.connect = </MaterialX/Materials/m3.inputs:coat_affect_roughness>
+                float inputs:coat_anisotropy.connect = </MaterialX/Materials/m3.inputs:coat_anisotropy>
+                color3f inputs:coat_color.connect = </MaterialX/Materials/m3.inputs:coat_color>
+                float inputs:coat_IOR.connect = </MaterialX/Materials/m3.inputs:coat_IOR>
+                float3 inputs:coat_normal.connect = </MaterialX/Materials/m3.inputs:coat_normal>
+                float inputs:coat_rotation.connect = </MaterialX/Materials/m3.inputs:coat_rotation>
+                float inputs:coat_roughness.connect = </MaterialX/Materials/m3.inputs:coat_roughness>
+                float inputs:diffuse_roughness.connect = </MaterialX/Materials/m3.inputs:diffuse_roughness>
+                float inputs:emission.connect = </MaterialX/Materials/m3.inputs:emission>
+                color3f inputs:emission_color.connect = </MaterialX/Materials/m3.inputs:emission_color>
+                float inputs:metalness.connect = </MaterialX/Materials/m3.inputs:metalness>
+                float3 inputs:normal.connect = </MaterialX/Materials/m3.inputs:normal>
+                color3f inputs:opacity.connect = </MaterialX/Materials/m3.inputs:opacity>
+                float inputs:sheen.connect = </MaterialX/Materials/m3.inputs:sheen>
+                color3f inputs:sheen_color.connect = </MaterialX/Materials/m3.inputs:sheen_color>
+                float inputs:sheen_roughness.connect = </MaterialX/Materials/m3.inputs:sheen_roughness>
+                float inputs:specular.connect = </MaterialX/Materials/m3.inputs:specular>
+                float inputs:specular_anisotropy.connect = </MaterialX/Materials/m3.inputs:specular_anisotropy>
+                color3f inputs:specular_color.connect = </MaterialX/Materials/m3.inputs:specular_color>
+                float inputs:specular_IOR.connect = </MaterialX/Materials/m3.inputs:specular_IOR>
+                float inputs:specular_rotation.connect = </MaterialX/Materials/m3.inputs:specular_rotation>
+                float inputs:specular_roughness.connect = </MaterialX/Materials/m3.inputs:specular_roughness>
+                float inputs:subsurface.connect = </MaterialX/Materials/m3.inputs:subsurface>
+                float inputs:subsurface_anisotropy.connect = </MaterialX/Materials/m3.inputs:subsurface_anisotropy>
+                color3f inputs:subsurface_color.connect = </MaterialX/Materials/m3.inputs:subsurface_color>
+                color3f inputs:subsurface_radius.connect = </MaterialX/Materials/m3.inputs:subsurface_radius>
+                float inputs:subsurface_scale.connect = </MaterialX/Materials/m3.inputs:subsurface_scale>
+                float3 inputs:tangent.connect = </MaterialX/Materials/m3.inputs:tangent>
+                float inputs:thin_film_IOR.connect = </MaterialX/Materials/m3.inputs:thin_film_IOR>
+                float inputs:thin_film_thickness.connect = </MaterialX/Materials/m3.inputs:thin_film_thickness>
+                bool inputs:thin_walled.connect = </MaterialX/Materials/m3.inputs:thin_walled>
+                float inputs:transmission.connect = </MaterialX/Materials/m3.inputs:transmission>
+                color3f inputs:transmission_color.connect = </MaterialX/Materials/m3.inputs:transmission_color>
+                float inputs:transmission_depth.connect = </MaterialX/Materials/m3.inputs:transmission_depth>
+                float inputs:transmission_dispersion.connect = </MaterialX/Materials/m3.inputs:transmission_dispersion>
+                float inputs:transmission_extra_roughness.connect = </MaterialX/Materials/m3.inputs:transmission_extra_roughness>
+                color3f inputs:transmission_scatter.connect = </MaterialX/Materials/m3.inputs:transmission_scatter>
+                float inputs:transmission_scatter_anisotropy.connect = </MaterialX/Materials/m3.inputs:transmission_scatter_anisotropy>
+            }
+
+            def "lg" (
+                prepend references = </MaterialX/NodeGraphs/lg>
+            )
+            {
+            }
+        }
+    }
+
+    def "Shaders"
+    {
+        def Shader "s"
+        {
+            uniform token info:id = "ND_surface"
+            token outputs:surface
+        }
+
+        def Shader "ss3"
+        {
+            uniform token info:id = "ND_standard_surface_surfaceshader"
+            token outputs:surface
+        }
+    }
+
+    def "NodeGraphs"
+    {
+        def NodeGraph "g"
+        {
+            color3f inputs:cc = (0.2, 0.4, 0.6)
+            float3 inputs:r = (1, 1, 1)
+            float outputs:f.connect = </MaterialX/NodeGraphs/g/sw.outputs:out>
+            token outputs:o (
+                renderType = "BSDF"
+            )
+            token outputs:o.connect = </MaterialX/NodeGraphs/g/ss.outputs:out>
+
+            def Shader "ss"
+            {
+                uniform token info:id = "ND_subsurface_bsdf"
+                color3f inputs:radius.connect = </MaterialX/NodeGraphs/g/convert.outputs:out>
+                token outputs:out (
+                    renderType = "BSDF"
+                )
+            }
+
+            def Shader "sw"
+            {
+                uniform token info:id = "ND_extract_color3"
+                color3f inputs:in.connect = </MaterialX/NodeGraphs/g.inputs:cc>
+                int inputs:index = 1
+                float outputs:out
+            }
+
+            def Shader "convert"
+            {
+                uniform token info:id = "ND_convert_vector3_color3"
+                float3 inputs:in.connect = </MaterialX/NodeGraphs/g.inputs:r>
+                color3f outputs:out
+            }
+        }
+
+        def NodeGraph "lg"
+        {
+            float outputs:o.connect = </MaterialX/NodeGraphs/lg/sw7.outputs:out>
+
+            def Shader "sw7"
+            {
+                uniform token info:id = "ND_switch_float"
+                float inputs:in1 = 1
+                float inputs:in8 = 8
+                float inputs:which = 0
+                float outputs:out
+            }
+        }
+    }
+}
+

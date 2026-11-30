@@ -69,14 +69,17 @@
 //! where that is not the document's. A layer referencing a material does not
 //! compose the document's own `colorspace`, in C++ as here.
 //!
-//! The layer differs from the one `usdMtlx` writes in three ways:
+//! A 1.38 document is read as MaterialX upgrades it to 1.39 on read, the
+//! version `config:mtlx:version` then holds: its `swizzle` nodes and
+//! `channels` as the nodes 1.39 has for them, and the nodes 1.39 changed with
+//! their 1.39 inputs. An older document is read as written.
 //!
-//! - `config:mtlx:version` is the version the document declares. MaterialX
-//!   upgrades a document to its own version as it reads it, and `usdMtlx`
-//!   writes that one; this crate translates the document as written.
+//! The layer differs from the one `usdMtlx` writes in two ways:
+//!
 //! - A node no nodedef matches by its inputs is given the nodedef of its
 //!   category and type, where `usdMtlx` writes it with no `info:id`. A
-//!   document older than the libraries is the usual cause.
+//!   document older than 1.38, which is read without an upgrade, is the
+//!   usual cause.
 //! - What the translation leaves out it lists in the layer's
 //!   `customLayerData`, as the strings of `mtlx:warnings` (a key path:
 //!   `warnings` in the `mtlx` dictionary), where `usdMtlx` posts warnings.

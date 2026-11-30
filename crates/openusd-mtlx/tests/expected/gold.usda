@@ -13,7 +13,7 @@ def "MaterialX"
             prepend apiSchemas = ["MaterialXConfigAPI"]
         )
         {
-            string config:mtlx:version = "1.38"
+            string config:mtlx:version = "1.39"
             float inputs:base = 1
             color3f inputs:base_color = (0.910751, 0.793992, 0.405919)
             float inputs:coat

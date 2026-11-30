@@ -1,0 +1,30 @@
+<?xml version="1.0"?>
+<materialx version="1.38">
+  <nodegraph name="g">
+    <constant name="c" type="color3"><input name="value" type="color3" value="0.1, 0.2, 0.3" /></constant>
+    <constant name="v" type="vector3"><input name="value" type="vector3" value="1, 2, 3" /></constant>
+    <swizzle name="sw_s" type="vector2"><input name="in" type="color3" nodename="c" /><input name="channels" type="string" value="b1" /></swizzle>
+    <swizzle name="sw_f" type="color3"><input name="in" type="float" value="0.5" nodename="c" /><input name="channels" type="string" value="x0x" /></swizzle>
+    <normalmap name="nm" type="vector3"><input name="in" type="vector3" nodename="v" /><input name="space" type="string" value="object" /></normalmap>
+    <subsurface_bsdf name="ss" type="BSDF"><input name="radius" type="vector3" value="1, 1, 1" /></subsurface_bsdf>
+    <dielectric_bsdf name="d" type="BSDF"><input name="ior" type="float" value="1.4" /></dielectric_bsdf>
+    <thin_film_bsdf name="tf" type="BSDF"><input name="thickness" type="float" value="550" /><input name="ior" type="float" value="1.5" /></thin_film_bsdf>
+    <layer name="ly" type="BSDF"><input name="top" type="BSDF" nodename="tf" /><input name="base" type="BSDF" nodename="d" /></layer>
+    <mix name="mx" type="BSDF"><input name="fg" type="BSDF" nodename="ly" /><input name="bg" type="BSDF" nodename="ss" /><input name="mix" type="float" value="0.5" /></mix>
+    <output name="o1" type="vector2" nodename="sw_s" />
+    <output name="o2" type="color3" nodename="sw_f" />
+    <output name="o3" type="vector3" nodename="nm" />
+    <output name="o4" type="BSDF" nodename="mx" />
+    <output name="o5" type="float" nodename="c" channels="g" />
+  </nodegraph>
+  <surface name="srf" type="surfaceshader"><input name="bsdf" type="BSDF" nodegraph="g" output="o4" /></surface>
+  <constant name="k" type="color3"><input name="value" type="color3" value="0.4, 0.5, 0.6" /></constant>
+  <standard_surface name="ss2" type="surfaceshader">
+    <input name="base" type="float" nodegraph="g" output="o5" />
+    <input name="specular" type="float" nodename="k" channels="r" />
+    <input name="coat_color" type="color3" nodegraph="g" output="o2" />
+    <input name="normal" type="vector3" nodegraph="g" output="o3" />
+  </standard_surface>
+  <surfacematerial name="m" type="material"><input name="surfaceshader" type="surfaceshader" nodename="srf" /></surfacematerial>
+  <surfacematerial name="m2" type="material"><input name="surfaceshader" type="surfaceshader" nodename="ss2" /></surfacematerial>
+</materialx>
