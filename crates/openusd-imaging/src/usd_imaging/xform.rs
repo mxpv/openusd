@@ -70,7 +70,7 @@ impl Adapter for XformAdapter {
     /// effect), and `geomXformVectors` where `xformOpOrder` is authored.
     fn names(&self, ctx: &PrimContext) -> Vec<Token> {
         let xformable = ctx.prim().is_some_and(|p| crate::usd_imaging::is_a(&p, "Xformable"));
-        if ctx.path.is_abs_root() || !xformable {
+        if !xformable {
             return Vec::new();
         }
         let mut names = vec![Token::from(t::XFORM)];
@@ -81,9 +81,6 @@ impl Adapter for XformAdapter {
     }
 
     fn get(&self, ctx: &PrimContext, name: &Token) -> Option<DataSource> {
-        if ctx.path.is_abs_root() {
-            return None;
-        }
         // Never flagged time-varying nor invalidated, as UsdImaging's.
         if name == v::GEOM_XFORM_VECTORS {
             return xform_vectors(ctx);

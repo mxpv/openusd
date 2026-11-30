@@ -113,9 +113,6 @@ fn is_a(ctx: &PrimContext, schema: &'static str) -> bool {
 
 impl Adapter for ImageableAdapter {
     fn names(&self, ctx: &PrimContext) -> Vec<Token> {
-        if ctx.path.is_abs_root() {
-            return Vec::new();
-        }
         let mut names = Vec::new();
         if is_a(ctx, "Imageable") {
             names.push(Token::from(t::VISIBILITY));
@@ -130,9 +127,6 @@ impl Adapter for ImageableAdapter {
     }
 
     fn get(&self, ctx: &PrimContext, name: &Token) -> Option<DataSource> {
-        if ctx.path.is_abs_root() {
-            return None;
-        }
         match name.as_str() {
             t::VISIBILITY if is_a(ctx, "Imageable") && authored(ctx, t::VISIBILITY) => {
                 let attribute = ctx.prim()?.attribute(t::VISIBILITY);

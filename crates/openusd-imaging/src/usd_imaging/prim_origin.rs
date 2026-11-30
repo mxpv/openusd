@@ -11,10 +11,8 @@ use crate::hd::data_source::retained::{container, value};
 use crate::hd::tokens::prim_origin as t;
 use crate::usd_imaging::PrimContext;
 use crate::usd_imaging::adapter::Adapter;
-use crate::usd_imaging::prim_info::skips_prim_data;
 
-/// Contributes `primOrigin/scenePath` to every prim UsdImaging gives prim
-/// data (`skips_prim_data`).
+/// Contributes `primOrigin/scenePath`.
 pub struct PrimOriginAdapter;
 
 /// The prim's path, relative to its prototype root when it lies inside a
@@ -39,16 +37,12 @@ pub fn scene_path(ctx: &PrimContext) -> sdf::Path {
 }
 
 impl Adapter for PrimOriginAdapter {
-    fn names(&self, ctx: &PrimContext) -> Vec<Token> {
-        if ctx.path.is_abs_root() || ctx.prim().is_some_and(|p| skips_prim_data(&p)) {
-            Vec::new()
-        } else {
-            vec![Token::from(t::PRIM_ORIGIN)]
-        }
+    fn names(&self, _ctx: &PrimContext) -> Vec<Token> {
+        vec![Token::from(t::PRIM_ORIGIN)]
     }
 
     fn get(&self, ctx: &PrimContext, name: &Token) -> Option<DataSource> {
-        if name != t::PRIM_ORIGIN || ctx.path.is_abs_root() || ctx.prim().is_some_and(|p| skips_prim_data(&p)) {
+        if name != t::PRIM_ORIGIN {
             return None;
         }
         Some(container([(t::SCENE_PATH, value(Value::Path(scene_path(ctx))))]))
