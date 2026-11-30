@@ -1,0 +1,23 @@
+section static
+prim / 
+prim /patch nurbsPatch
+edit 0 set /patch.xformOp:translate double3 (1, 2, 3)
+dirtied /patch xform
+edit 1 set /patch.xformOp:translate double3 (1, 2, 3)
+edit 2 set /patch.visibility token "invisible"
+dirtied /patch visibility
+edit 3 set /patch.visibility token "invisible"
+edit 4 set /patch.purpose token "proxy"
+dirtied /patch purpose
+edit 5 set /patch.purpose token "proxy"
+edit 6 set /patch.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /patch primvars
+dirtied /patch primvars/displayColor
+edit 7 set /patch.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 define /patch/parity_new Mesh
+added /patch/parity_new mesh
+edit 9 remove /patch
+removed /patch
+removed /patch/parity_new
+edit 10 time 2
+end

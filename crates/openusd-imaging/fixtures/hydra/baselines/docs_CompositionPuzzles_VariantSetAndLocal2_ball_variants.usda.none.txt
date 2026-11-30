@@ -1,0 +1,6 @@
+section static
+prim / 
+prim /World 
+prim /World/Sphere 
+edit 0 time 2
+end

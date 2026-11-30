@@ -1,0 +1,10 @@
+#usda 1.0
+(
+    defaultPrim = "element"
+)
+def Xform "element"
+{
+    def Mesh "geo"
+    {
+    }
+}

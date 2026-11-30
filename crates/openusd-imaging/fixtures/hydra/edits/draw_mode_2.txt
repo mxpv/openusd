@@ -1,0 +1,12 @@
+set /asset.xformOp:translate double3 (1, 2, 3)
+set /asset.xformOp:translate double3 (1, 2, 3)
+set /asset/chair/geo.visibility token "invisible"
+set /asset/chair/geo.visibility token "invisible"
+set /asset/chair/geo.purpose token "proxy"
+set /asset/chair/geo.purpose token "proxy"
+set /asset/chair/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+set /asset/chair/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+define /asset/parity_new Mesh
+instanceable /set/a false
+remove /asset/chair/geo
+time 2

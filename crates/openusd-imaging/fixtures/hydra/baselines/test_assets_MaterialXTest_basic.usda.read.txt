@@ -1,0 +1,30 @@
+section static
+prim / 
+  #7:494981f1cfd1a22e
+prim /MaterialX 
+  #8:1c135e9b2c4ba464
+prim /sphere sphere
+  #13:2dcadda8eb1e3b5c
+edit 0 set /sphere.xformOp:translate double3 (1, 2, 3)
+dirtied /sphere xform
+edit 1 set /sphere.xformOp:translate double3 (1, 2, 3)
+edit 2 set /sphere.visibility token "invisible"
+dirtied /sphere visibility
+edit 3 set /sphere.visibility token "invisible"
+edit 4 set /sphere.purpose token "proxy"
+dirtied /sphere purpose
+edit 5 set /sphere.purpose token "proxy"
+edit 6 set /sphere.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /sphere primvars
+dirtied /sphere primvars/displayColor
+edit 7 set /sphere.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 define /MaterialX/parity_new Mesh
+added /MaterialX/parity_new mesh
+edit 9 remove /sphere
+removed /sphere
+edit 10 time 2
+section final
+prim /MaterialX/parity_new mesh
+  #22:9db1b34dc735d3ce
+gone /sphere
+end

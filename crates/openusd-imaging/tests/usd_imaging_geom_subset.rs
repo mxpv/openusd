@@ -53,6 +53,14 @@ fn subset_prim() {
         read(&index, "/geo/top", "geomSubset/indices"),
         Some(Value::IntVec(vec![1]))
     );
+    assert!(
+        locate(
+            &index.prim(&p("/geo/top")).data.unwrap(),
+            &Locator::parse("usdMaterialBindings")
+        )
+        .is_some(),
+        "its binding opinions, as any prim's"
+    );
     assert_eq!(
         read(&index, "/geo/edges", "geomSubset/type"),
         Some(Value::Token(tf::Token::default())),

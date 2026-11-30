@@ -1,0 +1,7 @@
+section static
+prim / 
+prim /red material
+edit 0 define /red/parity_new Mesh
+added /red/parity_new mesh
+edit 1 time 2
+end

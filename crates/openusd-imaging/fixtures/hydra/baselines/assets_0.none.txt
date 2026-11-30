@@ -1,0 +1,10 @@
+section static
+prim / 
+prim /look material
+edit 0 set /look/surface.inputs:diffuseColor color3f (0.5, 0.25, 0.125)
+dirtied /look material//nodes/surface material//terminals/surface material/__all/nodes/surface
+edit 1 set /look/surface.inputs:diffuseColor color3f (0.5, 0.25, 0.125)
+edit 2 define /look/parity_new Mesh
+added /look/parity_new mesh
+edit 3 time 2
+end

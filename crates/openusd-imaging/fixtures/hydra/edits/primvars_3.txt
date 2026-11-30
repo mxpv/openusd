@@ -1,0 +1,5 @@
+set /pi.xformOp:translate double3 (1, 2, 3)
+set /pi.xformOp:translate double3 (1, 2, 3)
+set /pi.positions point3f[] [(1.0, 0.0, 0.0)]
+define /pi/parity_new Mesh
+time 2

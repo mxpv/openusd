@@ -1,0 +1,23 @@
+section static
+prim / 
+  __usdUpAxis/upAxis = Y
+  sceneGlobals/endTimeCode = 0
+  sceneGlobals/startTimeCode = 0
+  sceneGlobals/timeCodesPerSecond = 24
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /red material
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Material
+  __usdUpAxis/upAxis = Y
+  primOrigin/scenePath = /red
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+edit 0 define /red/parity_new Mesh
+added /red/parity_new mesh
+edit 1 time 2
+section final
+end

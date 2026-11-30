@@ -1,0 +1,10 @@
+#usda 1.0
+def Xform "world"
+{
+    def Mesh "a"
+    {
+    }
+    def Mesh "b"
+    {
+    }
+}

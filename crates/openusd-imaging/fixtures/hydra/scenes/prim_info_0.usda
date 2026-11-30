@@ -1,0 +1,27 @@
+#usda 1.0
+def Xform "world" (
+    kind = "group"
+)
+{
+    def DomeLight_1 "dome" (
+        prepend apiSchemas = ["ShapingAPI", "NoSuchRendererAPI"]
+    )
+    {
+    }
+    def Xform "moving"
+    {
+        double3 xformOp:translate.timeSamples = {
+            1: (0, 0, 0),
+            2: (1, 0, 0),
+        }
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Xform "still"
+    {
+        double3 xformOp:translate = (1, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+}
+over "loose"
+{
+}

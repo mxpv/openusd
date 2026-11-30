@@ -1,0 +1,15 @@
+set /Environment/Plane.xformOp:translate double3 (1, 2, 3)
+set /Environment/Plane.visibility token "invisible"
+set /Environment/Plane.visibility token "invisible"
+set /Environment/Plane.purpose token "proxy"
+set /Environment/Plane.purpose token "proxy"
+set /Environment/Plane.primvars:displayColor color3f[] [(1, 0, 0)]
+set /Environment/Plane.primvars:displayColor color3f[] [(1, 0, 0)]
+set /Environment/Looks/Floor/Shader.inputs:clearcoat float 0.5
+targets /Environment/Plane.material:binding /World/Looks/metal
+set /Environment/Lights/SphereLight.inputs:intensity float 2.5
+targets /Environment/Lights/SphereLight.collection:lightLink:includes /Environment/Plane
+set /Environment/Lights/SphereLight.collection:lightLink:includeRoot bool false
+set /Environment/Lights/SphereLight.collection:lightLink:includeRoot bool false
+define /Environment/parity_new Mesh
+time 2

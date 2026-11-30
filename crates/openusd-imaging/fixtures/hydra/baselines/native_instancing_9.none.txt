@@ -1,0 +1,23 @@
+section static
+prim / 
+prim /window 
+prim /window/pane mesh
+edit 0 set /window.xformOp:translate double3 (1, 2, 3)
+dirtied /window xform
+edit 1 set /window.xformOp:translate double3 (1, 2, 3)
+edit 2 set /window/pane.visibility token "invisible"
+dirtied /window/pane visibility
+edit 3 set /window/pane.visibility token "invisible"
+edit 4 set /window/pane.purpose token "proxy"
+dirtied /window/pane purpose
+edit 5 set /window/pane.purpose token "proxy"
+edit 6 set /window/pane.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /window/pane primvars
+dirtied /window/pane primvars/displayColor
+edit 7 set /window/pane.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 define /window/parity_new Mesh
+added /window/parity_new mesh
+edit 9 remove /window/pane
+removed /window/pane
+edit 10 time 2
+end

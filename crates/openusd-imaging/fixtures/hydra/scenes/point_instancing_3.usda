@@ -1,0 +1,40 @@
+#usda 1.0
+def Xform "world"
+{
+    def PointInstancer "a" (
+        inactiveIds = [2]
+    )
+    {
+        rel prototypes = [</world/a/protos/round>, </world/a/protos/flat>]
+        int[] protoIndices = [0, 1, 0]
+        point3f[] positions = [(0, 0, 0), (1, 0, 0), (2, 0, 0)]
+        int64[] ids = [0, 1, 2]
+        int64[] invisibleIds = [1]
+        def Scope "protos"
+        {
+            def Mesh "round"
+            {
+            }
+            def Mesh "flat"
+            {
+            }
+        }
+    }
+    def PointInstancer "b" (
+        inactiveIds = [1, 3]
+    )
+    {
+        rel prototypes = [</world/b/protos/round>, </world/b/protos/flat>]
+        int[] protoIndices = [0, 1, 0, 1]
+        point3f[] positions = [(0, 0, 0), (1, 0, 0), (2, 0, 0), (3, 0, 0)]
+        def Scope "protos"
+        {
+            def Mesh "round"
+            {
+            }
+            def Mesh "flat"
+            {
+            }
+        }
+    }
+}

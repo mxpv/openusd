@@ -1,0 +1,11 @@
+set /world.xformOp:translate double3 (1, 2, 3)
+set /world.xformOp:translate double3 (1, 2, 3)
+set /world/moving.visibility token "invisible"
+set /world/moving.visibility token "invisible"
+set /world/moving.purpose token "proxy"
+set /world/moving.purpose token "proxy"
+set /world/moving.primvars:displayColor color3f[] [(1, 0, 0)]
+set /world/moving.primvars:displayColor color3f[] [(1, 0, 0)]
+define /world/parity_new Mesh
+remove /world/still
+time 2

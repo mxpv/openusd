@@ -1,0 +1,126 @@
+section static
+prim / 
+  __usdUpAxis/upAxis = Y
+  sceneGlobals/endTimeCode = 0
+  sceneGlobals/startTimeCode = 0
+  sceneGlobals/timeCodesPerSecond = 24
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Xform
+  __usdUpAxis/upAxis = Y
+  primOrigin/scenePath = /world
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/procedural 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Xform
+  __usdUpAxis/upAxis = Y
+  primOrigin/scenePath = /world/procedural
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/smoke volume
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Volume
+  __usdUpAxis/upAxis = Y
+  primOrigin/scenePath = /world/smoke
+  visibility/visibility = 1
+  volumeFieldBinding/density = /world/smoke/density
+  volumeFieldBinding/temperature = /world/smoke/temperature
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/smoke/density openvdbAsset
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = OpenVDBAsset
+  __usdUpAxis/upAxis = Y
+  primOrigin/scenePath = /world/smoke/density
+  visibility/visibility = 1
+  volumeField/fieldClass = 
+  volumeField/fieldDataType = float
+  volumeField/fieldIndex = 0
+  volumeField/fieldName = density
+  volumeField/filePath = @smoke.vdb@
+  volumeField/vectorDataRoleHint = None
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/smoke/temperature field3dAsset
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Field3DAsset
+  __usdUpAxis/upAxis = Y
+  primOrigin/scenePath = /world/smoke/temperature
+  visibility/visibility = 1
+  volumeField/fieldDataType = 
+  volumeField/fieldIndex = 0
+  volumeField/fieldName = temperature
+  volumeField/fieldPurpose = 
+  volumeField/filePath = @smoke.f3d@
+  volumeField/vectorDataRoleHint = None
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+edit 0 set /world.xformOp:translate double3 (1, 2, 3)
+dirtied /world xform
+dirtied /world/procedural xform
+dirtied /world/smoke xform
+dirtied /world/smoke/density xform
+dirtied /world/smoke/temperature xform
+edit 1 set /world.xformOp:translate double3 (1, 2, 3)
+edit 2 set /world/smoke.visibility token "invisible"
+dirtied /world/smoke visibility
+dirtied /world/smoke/density visibility
+dirtied /world/smoke/temperature visibility
+edit 3 set /world/smoke.visibility token "invisible"
+edit 4 set /world/smoke.purpose token "proxy"
+dirtied /world/smoke purpose
+dirtied /world/smoke/density purpose
+dirtied /world/smoke/temperature purpose
+edit 5 set /world/smoke.purpose token "proxy"
+edit 6 set /world/smoke.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /world/smoke primvars
+dirtied /world/smoke primvars/displayColor
+dirtied /world/smoke/density primvars
+dirtied /world/smoke/temperature primvars
+edit 7 set /world/smoke.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 define /world/parity_new Mesh
+added /world/parity_new mesh
+edit 9 remove /world/smoke
+removed /world/smoke
+removed /world/smoke/density
+removed /world/smoke/temperature
+edit 10 time 2
+section final
+prim /world/parity_new mesh
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Mesh
+  __usdUpAxis/upAxis = Y
+  mesh/doubleSided = 0
+  mesh/subdivisionScheme = catmullClark
+  mesh/subdivisionTags/cornerIndices = []
+  mesh/subdivisionTags/cornerSharpnesses = []
+  mesh/subdivisionTags/creaseIndices = []
+  mesh/subdivisionTags/creaseLengths = []
+  mesh/subdivisionTags/creaseSharpnesses = []
+  mesh/subdivisionTags/faceVaryingLinearInterpolation = cornersPlus1
+  mesh/subdivisionTags/interpolateBoundary = edgeAndCorner
+  mesh/subdivisionTags/triangleSubdivisionRule = catmullClark
+  mesh/topology/faceVertexCounts = []
+  mesh/topology/faceVertexIndices = []
+  mesh/topology/holeIndices = []
+  mesh/topology/orientation = rightHanded
+  primOrigin/scenePath = /world/parity_new
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+gone /world/smoke
+gone /world/smoke/density
+gone /world/smoke/temperature
+end

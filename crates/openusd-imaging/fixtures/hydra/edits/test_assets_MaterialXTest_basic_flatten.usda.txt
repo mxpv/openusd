@@ -1,0 +1,13 @@
+set /sphere.xformOp:translate double3 (1, 2, 3)
+set /sphere.xformOp:translate double3 (1, 2, 3)
+set /sphere.visibility token "invisible"
+set /sphere.visibility token "invisible"
+set /sphere.purpose token "proxy"
+set /sphere.purpose token "proxy"
+set /sphere.primvars:displayColor color3f[] [(1, 0, 0)]
+set /sphere.primvars:displayColor color3f[] [(1, 0, 0)]
+set /MaterialX/Materials/USD_Plastic/ND_UsdPreviewSurface_surfaceshader.inputs:clearcoat float 0.5
+set /MaterialX/Materials/USD_Plastic/ND_UsdPreviewSurface_surfaceshader.inputs:clearcoat float 0.5
+define /MaterialX/parity_new Mesh
+remove /sphere
+time 2

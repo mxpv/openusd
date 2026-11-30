@@ -1,0 +1,10 @@
+#usda 1.0
+def Xform "world"
+{
+    def Xform "elem" (
+        payload = @./element.usda@
+    )
+    {
+        float3[] extentsHint = [(0, 0, 0), (2, 2, 2)]
+    }
+}

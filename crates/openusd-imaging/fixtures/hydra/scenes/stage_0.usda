@@ -1,0 +1,10 @@
+#usda 1.0
+def Xform "world"
+{
+    def Mesh "geo"
+    {
+    }
+    def Points "pts"
+    {
+    }
+}

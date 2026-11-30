@@ -1,0 +1,23 @@
+section static
+prim / 
+prim /Ball sphere
+edit 0 set /Ball.xformOp:translate double3 (1, 2, 3)
+dirtied /Ball xform
+edit 1 set /Ball.xformOp:translate double3 (1, 2, 3)
+edit 2 set /Ball.visibility token "invisible"
+dirtied /Ball visibility
+edit 3 set /Ball.visibility token "invisible"
+edit 4 set /Ball.purpose token "proxy"
+dirtied /Ball purpose
+edit 5 set /Ball.purpose token "proxy"
+edit 6 set /Ball.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /Ball primvars
+dirtied /Ball primvars/displayColor
+edit 7 set /Ball.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 define /Ball/parity_new Mesh
+added /Ball/parity_new mesh
+edit 9 remove /Ball
+removed /Ball
+removed /Ball/parity_new
+edit 10 time 2
+end

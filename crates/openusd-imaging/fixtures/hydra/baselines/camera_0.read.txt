@@ -1,0 +1,94 @@
+section static
+prim / 
+  __usdUpAxis/upAxis = Y
+  sceneGlobals/endTimeCode = 0
+  sceneGlobals/startTimeCode = 0
+  sceneGlobals/timeCodesPerSecond = 24
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /ortho camera
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Camera
+  __usdUpAxis/upAxis = Y
+  camera/clippingPlanes = []
+  camera/clippingRange = (1, 1000000)
+  camera/exposure = 0
+  camera/exposure:fStop = 1
+  camera/exposure:iso = 100
+  camera/exposure:responsivity = 1
+  camera/exposure:time = 1
+  camera/fStop = 0
+  camera/focalLength = 5
+  camera/focusDistance = 0
+  camera/horizontalAperture = 10
+  camera/horizontalApertureOffset = 0
+  camera/projection = orthographic
+  camera/shutter:close = 0
+  camera/shutter:open = 0
+  camera/stereoRole = mono
+  camera/verticalAperture = 1.52908
+  camera/verticalApertureOffset = 0
+  primOrigin/scenePath = /ortho
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /persp camera
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Camera
+  __usdUpAxis/upAxis = Y
+  camera/clippingPlanes = [(0, 0, 1, 5)]
+  camera/clippingRange = (0.1, 1000)
+  camera/exposure = 1
+  camera/exposure:fStop = 2
+  camera/exposure:iso = 200
+  camera/exposure:responsivity = 1
+  camera/exposure:time = 0.5
+  camera/fStop = 2.8
+  camera/focalLength = 5
+  camera/focusDistance = 300
+  camera/horizontalAperture = 3.6000001
+  camera/horizontalApertureOffset = 0.2
+  camera/projection = perspective
+  camera/shutter:close = 0.25
+  camera/shutter:open = -0.25
+  camera/stereoRole = mono
+  camera/verticalAperture = 2.4
+  camera/verticalApertureOffset = 0
+  primOrigin/scenePath = /persp
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+edit 0 set /persp.xformOp:translate double3 (1, 2, 3)
+dirtied /persp xform
+edit 1 set /persp.xformOp:translate double3 (1, 2, 3)
+edit 2 define /persp/parity_new Mesh
+added /persp/parity_new mesh
+edit 3 time 2
+section final
+prim /persp/parity_new mesh
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Mesh
+  __usdUpAxis/upAxis = Y
+  mesh/doubleSided = 0
+  mesh/subdivisionScheme = catmullClark
+  mesh/subdivisionTags/cornerIndices = []
+  mesh/subdivisionTags/cornerSharpnesses = []
+  mesh/subdivisionTags/creaseIndices = []
+  mesh/subdivisionTags/creaseLengths = []
+  mesh/subdivisionTags/creaseSharpnesses = []
+  mesh/subdivisionTags/faceVaryingLinearInterpolation = cornersPlus1
+  mesh/subdivisionTags/interpolateBoundary = edgeAndCorner
+  mesh/subdivisionTags/triangleSubdivisionRule = catmullClark
+  mesh/topology/faceVertexCounts = []
+  mesh/topology/faceVertexIndices = []
+  mesh/topology/holeIndices = []
+  mesh/topology/orientation = rightHanded
+  primOrigin/scenePath = /persp/parity_new
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+end

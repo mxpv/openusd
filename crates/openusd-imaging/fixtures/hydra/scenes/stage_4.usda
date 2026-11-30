@@ -1,0 +1,18 @@
+#usda 1.0
+def Xform "world"
+{
+    def Mesh "off" (
+        active = false
+    )
+    {
+    }
+}
+class Xform "_class"
+{
+}
+over "undefined"
+{
+    def Mesh "pebble"
+    {
+    }
+}

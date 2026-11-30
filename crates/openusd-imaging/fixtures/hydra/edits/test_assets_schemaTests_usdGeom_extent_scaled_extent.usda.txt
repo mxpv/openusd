@@ -1,0 +1,10 @@
+set /World/tooBig.xformOp:translate double3 (1, 2, 3)
+set /World/tooSmall.visibility token "invisible"
+set /World/tooSmall.visibility token "invisible"
+set /World/tooSmall.purpose token "proxy"
+set /World/tooSmall.purpose token "proxy"
+set /World/tooSmall.primvars:displayColor color3f[] [(1, 0, 0)]
+set /World/tooSmall.primvars:displayColor color3f[] [(1, 0, 0)]
+define /World/parity_new Mesh
+remove /World/tooBig
+time 2

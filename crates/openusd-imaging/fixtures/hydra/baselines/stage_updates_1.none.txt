@@ -1,0 +1,26 @@
+section static
+prim / 
+prim /src 
+prim /src/extra mesh
+prim /world 
+prim /world/asset 
+prim /world/asset/geo mesh
+edit 0 set /src.xformOp:translate double3 (1, 2, 3)
+dirtied /src xform
+edit 1 set /src.xformOp:translate double3 (1, 2, 3)
+edit 2 set /src/extra.visibility token "invisible"
+dirtied /src/extra visibility
+edit 3 set /src/extra.visibility token "invisible"
+edit 4 set /src/extra.purpose token "proxy"
+dirtied /src/extra purpose
+edit 5 set /src/extra.purpose token "proxy"
+edit 6 set /src/extra.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /src/extra primvars
+dirtied /src/extra primvars/displayColor
+edit 7 set /src/extra.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 define /src/parity_new Mesh
+added /src/parity_new mesh
+edit 9 remove /world/asset/geo
+removed /world/asset/geo
+edit 10 time 2
+end

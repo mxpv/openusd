@@ -1,0 +1,4 @@
+set /m/s.inputs:roughness float 0.5
+set /m/s.inputs:roughness float 0.5
+define /m/parity_new Mesh
+time 2

@@ -1,0 +1,48 @@
+section static
+prim / 
+prim /TextureTransformTest 
+prim /TextureTransformTest/All mesh
+prim /TextureTransformTest/All___Correct mesh
+prim /TextureTransformTest/Materials 
+prim /TextureTransformTest/Materials/All_53140 material
+prim /TextureTransformTest/Materials/Correct_53142 material
+prim /TextureTransformTest/Materials/Error_53144 material
+prim /TextureTransformTest/Materials/Not_Supported_53146 material
+prim /TextureTransformTest/Materials/Offset_UV_53150 material
+prim /TextureTransformTest/Materials/Offset_U_53148 material
+prim /TextureTransformTest/Materials/Offset_V_53152 material
+prim /TextureTransformTest/Materials/Rotation_53154 material
+prim /TextureTransformTest/Materials/Scale_53156 material
+prim /TextureTransformTest/Offset_U mesh
+prim /TextureTransformTest/Offset_UV mesh
+prim /TextureTransformTest/Offset_V mesh
+prim /TextureTransformTest/Rotation mesh
+prim /TextureTransformTest/Rotation___Correct mesh
+prim /TextureTransformTest/Rotation___Error mesh
+prim /TextureTransformTest/Rotation___Not_Supported mesh
+prim /TextureTransformTest/Scale mesh
+prim /TextureTransformTest/Scale___Correct mesh
+prim /TextureTransformTest/Scale___Not_Supported mesh
+edit 0 set /TextureTransformTest.xformOp:translate double3 (1, 2, 3)
+dirtied /TextureTransformTest xform
+edit 1 set /TextureTransformTest.xformOp:translate double3 (1, 2, 3)
+edit 2 set /TextureTransformTest/Offset_U.visibility token "invisible"
+dirtied /TextureTransformTest/Offset_U visibility
+edit 3 set /TextureTransformTest/Offset_U.visibility token "invisible"
+edit 4 set /TextureTransformTest/Offset_U.purpose token "proxy"
+dirtied /TextureTransformTest/Offset_U purpose
+edit 5 set /TextureTransformTest/Offset_U.purpose token "proxy"
+edit 6 set /TextureTransformTest/Offset_U.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /TextureTransformTest/Offset_U primvars
+dirtied /TextureTransformTest/Offset_U primvars/displayColor
+edit 7 set /TextureTransformTest/Offset_U.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 set /TextureTransformTest/Materials/Offset_U_53148/PreviewSurface.inputs:clearcoat float 0.5
+dirtied /TextureTransformTest/Materials/Offset_U_53148 material//nodes/PreviewSurface material//terminals/surface material/__all/nodes/PreviewSurface
+edit 9 targets /TextureTransformTest/Offset_U.material:binding /TextureTransformTest/Materials/Offset_V_53152
+dirtied /TextureTransformTest/Offset_U materialBindings
+edit 10 define /TextureTransformTest/parity_new Mesh
+added /TextureTransformTest/parity_new mesh
+edit 11 remove /TextureTransformTest/All___Correct
+removed /TextureTransformTest/All___Correct
+edit 12 time 2
+end

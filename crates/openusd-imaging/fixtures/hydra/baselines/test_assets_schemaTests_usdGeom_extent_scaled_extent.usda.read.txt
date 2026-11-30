@@ -1,0 +1,33 @@
+section static
+prim / 
+  #7:494981f1cfd1a22e
+prim /World 
+  #8:0e4c301b4b54db5b
+prim /World/tooBig mesh
+  #32:6395a13ccc4661f5
+prim /World/tooSmall mesh
+  #27:0ab954dc596d431f
+edit 0 set /World/tooBig.xformOp:translate double3 (1, 2, 3)
+dirtied /World/tooBig xform
+edit 1 set /World/tooSmall.visibility token "invisible"
+dirtied /World/tooSmall visibility
+edit 2 set /World/tooSmall.visibility token "invisible"
+edit 3 set /World/tooSmall.purpose token "proxy"
+dirtied /World/tooSmall purpose
+edit 4 set /World/tooSmall.purpose token "proxy"
+edit 5 set /World/tooSmall.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /World/tooSmall primvars
+dirtied /World/tooSmall primvars/displayColor
+edit 6 set /World/tooSmall.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 7 define /World/parity_new Mesh
+added /World/parity_new mesh
+edit 8 remove /World/tooBig
+removed /World/tooBig
+edit 9 time 2
+section final
+prim /World/parity_new mesh
+  #22:01428cc4317d382f
+prim /World/tooSmall mesh
+  #32:1a2d21c298ce5d81
+gone /World/tooBig
+end

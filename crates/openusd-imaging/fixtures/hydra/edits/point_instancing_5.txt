@@ -1,0 +1,13 @@
+set /staghorn.xformOp:translate double3 (1, 2, 3)
+set /staghorn.xformOp:translate double3 (1, 2, 3)
+set /staghorn/geo.visibility token "invisible"
+set /staghorn/geo.visibility token "invisible"
+set /staghorn/geo.purpose token "proxy"
+set /staghorn/geo.purpose token "proxy"
+set /staghorn/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+set /staghorn/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+set /world/coral.positions point3f[] [(1.0, 0.0, 0.0), (2.0, 0.0, 0.0), (4.0, 0.0, 0.0)]
+define /staghorn/parity_new Mesh
+instanceable /world/coral/Prototypes/staghorn false
+remove /world/rocks/Prototypes/hidden
+time 2

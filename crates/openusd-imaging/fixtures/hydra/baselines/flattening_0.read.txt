@@ -1,0 +1,327 @@
+section static
+prim / 
+  __usdUpAxis/upAxis = Y
+  sceneGlobals/endTimeCode = 0
+  sceneGlobals/startTimeCode = 0
+  sceneGlobals/timeCodesPerSecond = 24
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /a 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Xform
+  __usdUpAxis/upAxis = Y
+  geomXformVectors/pivot = (0, 0, 0)
+  geomXformVectors/rotation = (0, 0, 0)
+  geomXformVectors/rotationOrder = RotationOrderXYZ
+  geomXformVectors/scale = (1, 1, 1)
+  geomXformVectors/translation = (1, 0, 0)
+  primOrigin/scenePath = /a
+  primvars/perVertex/interpolation = vertex
+  primvars/perVertex/primvarValue = [1, 2]
+  primvars/tint/interpolation = constant
+  primvars/tint/primvarValue = [(1, 0, 0)]
+  primvars/tint/role = color
+  purpose/inheritable = 1
+  purpose/purpose = proxy
+  visibility/visibility = 0
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (1, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /a/b mesh
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Mesh
+  __usdUpAxis/upAxis = Y
+  geomXformVectors/pivot = (0, 0, 0)
+  geomXformVectors/rotation = (0, 0, 0)
+  geomXformVectors/rotationOrder = RotationOrderXYZ
+  geomXformVectors/scale = (1, 1, 1)
+  geomXformVectors/translation = (0, 2, 0)
+  mesh/doubleSided = 0
+  mesh/subdivisionScheme = catmullClark
+  mesh/subdivisionTags/cornerIndices = []
+  mesh/subdivisionTags/cornerSharpnesses = []
+  mesh/subdivisionTags/creaseIndices = []
+  mesh/subdivisionTags/creaseLengths = []
+  mesh/subdivisionTags/creaseSharpnesses = []
+  mesh/subdivisionTags/faceVaryingLinearInterpolation = cornersPlus1
+  mesh/subdivisionTags/interpolateBoundary = edgeAndCorner
+  mesh/subdivisionTags/triangleSubdivisionRule = catmullClark
+  mesh/topology/faceVertexCounts = []
+  mesh/topology/faceVertexIndices = []
+  mesh/topology/holeIndices = []
+  mesh/topology/orientation = rightHanded
+  primOrigin/scenePath = /a/b
+  primvars/tint/interpolation = constant
+  primvars/tint/primvarValue = [(1, 0, 0)]
+  primvars/tint/role = color
+  purpose/inheritable = 1
+  purpose/purpose = proxy
+  visibility/visibility = 0
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (1, 2, 0, 1) )
+  xform/resetXformStack = 1
+prim /a/plain 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Xform
+  __usdUpAxis/upAxis = Y
+  primOrigin/scenePath = /a/plain
+  primvars/tint/interpolation = constant
+  primvars/tint/primvarValue = [(1, 0, 0)]
+  primvars/tint/role = color
+  purpose/inheritable = 1
+  purpose/purpose = proxy
+  visibility/visibility = 0
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (1, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /a/plain/deep mesh
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Mesh
+  __usdUpAxis/upAxis = Y
+  mesh/doubleSided = 0
+  mesh/subdivisionScheme = catmullClark
+  mesh/subdivisionTags/cornerIndices = []
+  mesh/subdivisionTags/cornerSharpnesses = []
+  mesh/subdivisionTags/creaseIndices = []
+  mesh/subdivisionTags/creaseLengths = []
+  mesh/subdivisionTags/creaseSharpnesses = []
+  mesh/subdivisionTags/faceVaryingLinearInterpolation = cornersPlus1
+  mesh/subdivisionTags/interpolateBoundary = edgeAndCorner
+  mesh/subdivisionTags/triangleSubdivisionRule = catmullClark
+  mesh/topology/faceVertexCounts = []
+  mesh/topology/faceVertexIndices = []
+  mesh/topology/holeIndices = []
+  mesh/topology/orientation = rightHanded
+  primOrigin/scenePath = /a/plain/deep
+  primvars/tint/interpolation = constant
+  primvars/tint/primvarValue = [(1, 0, 0)]
+  primvars/tint/role = color
+  purpose/inheritable = 1
+  purpose/purpose = proxy
+  visibility/visibility = 0
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (1, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /a/reset 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Xform
+  __usdUpAxis/upAxis = Y
+  geomXformVectors/pivot = (0, 0, 0)
+  geomXformVectors/rotation = (0, 0, 0)
+  geomXformVectors/rotationOrder = RotationOrderXYZ
+  geomXformVectors/scale = (1, 1, 1)
+  geomXformVectors/translation = (0, 0, 7)
+  primOrigin/scenePath = /a/reset
+  primvars/tint/interpolation = constant
+  primvars/tint/primvarValue = [(1, 0, 0)]
+  primvars/tint/role = color
+  purpose/inheritable = 1
+  purpose/purpose = proxy
+  visibility/visibility = 0
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 7, 1) )
+  xform/resetXformStack = 1
+prim /moving 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Xform
+  __usdUpAxis/upAxis = Y
+  geomXformVectors/pivot = (0, 0, 0)
+  geomXformVectors/rotation = (0, 0, 0)
+  geomXformVectors/rotationOrder = RotationOrderXYZ
+  geomXformVectors/scale = (1, 1, 1)
+  geomXformVectors/translation = (0, 0, 0)
+  primOrigin/scenePath = /moving
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /moving/child mesh
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Mesh
+  __usdUpAxis/upAxis = Y
+  mesh/doubleSided = 0
+  mesh/subdivisionScheme = catmullClark
+  mesh/subdivisionTags/cornerIndices = []
+  mesh/subdivisionTags/cornerSharpnesses = []
+  mesh/subdivisionTags/creaseIndices = []
+  mesh/subdivisionTags/creaseLengths = []
+  mesh/subdivisionTags/creaseSharpnesses = []
+  mesh/subdivisionTags/faceVaryingLinearInterpolation = cornersPlus1
+  mesh/subdivisionTags/interpolateBoundary = edgeAndCorner
+  mesh/subdivisionTags/triangleSubdivisionRule = catmullClark
+  mesh/topology/faceVertexCounts = []
+  mesh/topology/faceVertexIndices = []
+  mesh/topology/holeIndices = []
+  mesh/topology/orientation = rightHanded
+  primOrigin/scenePath = /moving/child
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+edit 0 set /a.xformOp:translate double3 (1, 2, 3)
+dirtied /a xform
+dirtied /a/b xform
+dirtied /a/plain xform
+dirtied /a/plain/deep xform
+dirtied /a/reset xform
+edit 1 set /a/b.visibility token "invisible"
+dirtied /a/b visibility
+edit 2 set /a/b.visibility token "invisible"
+edit 3 set /a/b.purpose token "proxy"
+dirtied /a/b purpose
+edit 4 set /a/b.purpose token "proxy"
+edit 5 set /a/b.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /a/b primvars
+dirtied /a/b primvars/displayColor
+edit 6 set /a/b.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 7 define /a/parity_new Mesh
+added /a/parity_new mesh
+edit 8 remove /moving/child
+removed /moving/child
+edit 9 time 2
+dirtied /moving xform
+section final
+prim /a 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Xform
+  __usdUpAxis/upAxis = Y
+  geomXformVectors/pivot = (0, 0, 0)
+  geomXformVectors/rotation = (0, 0, 0)
+  geomXformVectors/rotationOrder = RotationOrderXYZ
+  geomXformVectors/scale = (1, 1, 1)
+  geomXformVectors/translation = (1, 2, 3)
+  primOrigin/scenePath = /a
+  primvars/perVertex/interpolation = vertex
+  primvars/perVertex/primvarValue = [1, 2]
+  primvars/tint/interpolation = constant
+  primvars/tint/primvarValue = [(1, 0, 0)]
+  primvars/tint/role = color
+  purpose/inheritable = 1
+  purpose/purpose = proxy
+  visibility/visibility = 0
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (1, 2, 3, 1) )
+  xform/resetXformStack = 1
+prim /a/b mesh
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Mesh
+  __usdUpAxis/upAxis = Y
+  geomXformVectors/pivot = (0, 0, 0)
+  geomXformVectors/rotation = (0, 0, 0)
+  geomXformVectors/rotationOrder = RotationOrderXYZ
+  geomXformVectors/scale = (1, 1, 1)
+  geomXformVectors/translation = (0, 2, 0)
+  mesh/doubleSided = 0
+  mesh/subdivisionScheme = catmullClark
+  mesh/subdivisionTags/cornerIndices = []
+  mesh/subdivisionTags/cornerSharpnesses = []
+  mesh/subdivisionTags/creaseIndices = []
+  mesh/subdivisionTags/creaseLengths = []
+  mesh/subdivisionTags/creaseSharpnesses = []
+  mesh/subdivisionTags/faceVaryingLinearInterpolation = cornersPlus1
+  mesh/subdivisionTags/interpolateBoundary = edgeAndCorner
+  mesh/subdivisionTags/triangleSubdivisionRule = catmullClark
+  mesh/topology/faceVertexCounts = []
+  mesh/topology/faceVertexIndices = []
+  mesh/topology/holeIndices = []
+  mesh/topology/orientation = rightHanded
+  primOrigin/scenePath = /a/b
+  primvars/displayColor/interpolation = constant
+  primvars/displayColor/primvarValue = [(1, 0, 0)]
+  primvars/displayColor/role = color
+  primvars/tint/interpolation = constant
+  primvars/tint/primvarValue = [(1, 0, 0)]
+  primvars/tint/role = color
+  purpose/inheritable = 1
+  purpose/purpose = proxy
+  visibility/visibility = 0
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (1, 4, 3, 1) )
+  xform/resetXformStack = 1
+prim /a/parity_new mesh
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Mesh
+  __usdUpAxis/upAxis = Y
+  mesh/doubleSided = 0
+  mesh/subdivisionScheme = catmullClark
+  mesh/subdivisionTags/cornerIndices = []
+  mesh/subdivisionTags/cornerSharpnesses = []
+  mesh/subdivisionTags/creaseIndices = []
+  mesh/subdivisionTags/creaseLengths = []
+  mesh/subdivisionTags/creaseSharpnesses = []
+  mesh/subdivisionTags/faceVaryingLinearInterpolation = cornersPlus1
+  mesh/subdivisionTags/interpolateBoundary = edgeAndCorner
+  mesh/subdivisionTags/triangleSubdivisionRule = catmullClark
+  mesh/topology/faceVertexCounts = []
+  mesh/topology/faceVertexIndices = []
+  mesh/topology/holeIndices = []
+  mesh/topology/orientation = rightHanded
+  primOrigin/scenePath = /a/parity_new
+  primvars/tint/interpolation = constant
+  primvars/tint/primvarValue = [(1, 0, 0)]
+  primvars/tint/role = color
+  purpose/inheritable = 1
+  purpose/purpose = proxy
+  visibility/visibility = 0
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (1, 2, 3, 1) )
+  xform/resetXformStack = 1
+prim /a/plain 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Xform
+  __usdUpAxis/upAxis = Y
+  primOrigin/scenePath = /a/plain
+  primvars/tint/interpolation = constant
+  primvars/tint/primvarValue = [(1, 0, 0)]
+  primvars/tint/role = color
+  purpose/inheritable = 1
+  purpose/purpose = proxy
+  visibility/visibility = 0
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (1, 2, 3, 1) )
+  xform/resetXformStack = 1
+prim /a/plain/deep mesh
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Mesh
+  __usdUpAxis/upAxis = Y
+  mesh/doubleSided = 0
+  mesh/subdivisionScheme = catmullClark
+  mesh/subdivisionTags/cornerIndices = []
+  mesh/subdivisionTags/cornerSharpnesses = []
+  mesh/subdivisionTags/creaseIndices = []
+  mesh/subdivisionTags/creaseLengths = []
+  mesh/subdivisionTags/creaseSharpnesses = []
+  mesh/subdivisionTags/faceVaryingLinearInterpolation = cornersPlus1
+  mesh/subdivisionTags/interpolateBoundary = edgeAndCorner
+  mesh/subdivisionTags/triangleSubdivisionRule = catmullClark
+  mesh/topology/faceVertexCounts = []
+  mesh/topology/faceVertexIndices = []
+  mesh/topology/holeIndices = []
+  mesh/topology/orientation = rightHanded
+  primOrigin/scenePath = /a/plain/deep
+  primvars/tint/interpolation = constant
+  primvars/tint/primvarValue = [(1, 0, 0)]
+  primvars/tint/role = color
+  purpose/inheritable = 1
+  purpose/purpose = proxy
+  visibility/visibility = 0
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (1, 2, 3, 1) )
+  xform/resetXformStack = 1
+prim /moving 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Xform
+  __usdUpAxis/upAxis = Y
+  geomXformVectors/pivot = (0, 0, 0)
+  geomXformVectors/rotation = (0, 0, 0)
+  geomXformVectors/rotationOrder = RotationOrderXYZ
+  geomXformVectors/scale = (1, 1, 1)
+  geomXformVectors/translation = (1, 0, 0)
+  primOrigin/scenePath = /moving
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (1, 0, 0, 1) )
+  xform/resetXformStack = 1
+gone /moving/child
+end

@@ -1,0 +1,11 @@
+set /group.xformOp:translate double3 (1, 2, 3)
+set /group.xformOp:translate double3 (1, 2, 3)
+set /group/geo.visibility token "invisible"
+set /group/geo.visibility token "invisible"
+set /group/geo.purpose token "proxy"
+set /group/geo.purpose token "proxy"
+set /group/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+set /group/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+define /group/parity_new Mesh
+remove /group/geo
+time 2

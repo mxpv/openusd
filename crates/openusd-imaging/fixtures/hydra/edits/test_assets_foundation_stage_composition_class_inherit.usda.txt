@@ -1,0 +1,9 @@
+set /World/cubeWithSetColor.xformOp:translate double3 (1, 2, 3)
+set /World/cubeWithoutSetColor.visibility token "invisible"
+set /World/cubeWithoutSetColor.visibility token "invisible"
+set /World/cubeWithoutSetColor.purpose token "proxy"
+set /World/cubeWithoutSetColor.purpose token "proxy"
+set /World/cubeWithoutSetColor.primvars:displayColor color3f[] [(1, 0, 0)]
+define /World/parity_new Mesh
+remove /World/cubeWithSetColor
+time 2

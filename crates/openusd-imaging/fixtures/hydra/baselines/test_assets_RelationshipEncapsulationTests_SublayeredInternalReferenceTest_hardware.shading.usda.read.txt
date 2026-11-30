@@ -1,0 +1,22 @@
+section static
+prim / 
+  #7:7a2d08782cfef9c9
+prim /Prototypes 
+  #8:4a0c0bf14db2d99a
+prim /Prototypes/bolt 
+  #9:846d8e664156727c
+prim /Prototypes/bolt/bolt 
+  #13:1fba474d48129ac1
+prim /Prototypes/washer 
+  #9:360548dad10d1683
+prim /Prototypes/washer/washer 
+  #13:227bbfa27ec8a50b
+prim /World 
+  #8:71490f28980dac2d
+prim /World/Looks 
+  #9:9f07c6e4bbf82a5f
+prim /World/Looks/metal material
+  #51:30701c18ab662128
+edit 0 time 2
+section final
+end

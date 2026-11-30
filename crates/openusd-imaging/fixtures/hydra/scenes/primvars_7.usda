@@ -1,0 +1,5 @@
+#usda 1.0
+over "clip"
+{
+    float[] primvars:early.timeSamples = { 1: [1] }
+}

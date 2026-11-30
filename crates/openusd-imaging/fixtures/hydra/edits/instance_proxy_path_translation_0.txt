@@ -1,0 +1,13 @@
+set /asset.xformOp:translate double3 (1, 2, 3)
+set /asset.xformOp:translate double3 (1, 2, 3)
+set /asset/geo.visibility token "invisible"
+set /asset/geo.visibility token "invisible"
+set /asset/geo.purpose token "proxy"
+set /asset/geo.purpose token "proxy"
+set /asset/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+set /asset/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+targets /world/mesh.material:binding /asset/Looks/red
+define /asset/parity_new Mesh
+instanceable /world/inst false
+remove /world/plain
+time 2

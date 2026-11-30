@@ -1,0 +1,7 @@
+#usda 1.0
+over "clip"
+{
+    float[] primvars:early
+    float[] primvars:late
+    float[] primvars:never
+}

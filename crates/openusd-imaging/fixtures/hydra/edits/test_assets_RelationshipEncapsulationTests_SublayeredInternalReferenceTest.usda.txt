@@ -1,0 +1,15 @@
+set /World/bolt_01.xformOp:translate double3 (1, 2, 3)
+set /World/bolt_01/bolt.visibility token "invisible"
+set /World/bolt_01/bolt.visibility token "invisible"
+set /World/bolt_01/bolt.purpose token "proxy"
+set /World/bolt_01/bolt.purpose token "proxy"
+set /World/bolt_01/bolt.primvars:displayColor color3f[] [(1, 0, 0)]
+set /World/bolt_01/bolt.primvars:displayColor color3f[] [(1, 0, 0)]
+set /World/Looks/metal/Shader.inputs:clearcoat float 0.5
+targets /World/bolt_01/bolt.material:binding /Environment/Looks/Floor
+set /Environment/Lights/SphereLight.inputs:intensity float 2.5
+targets /Environment/Lights/SphereLight.collection:lightLink:includes /World/bolt_01/bolt
+set /Environment/Lights/SphereLight.collection:lightLink:includeRoot bool false
+set /Environment/Lights/SphereLight.collection:lightLink:includeRoot bool false
+define /World/parity_new Mesh
+time 2

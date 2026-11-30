@@ -1,0 +1,16 @@
+#usda 1.0
+def Mesh "geo"
+{
+    point3f[] points = [(0, 0, 0)]
+    point3f[] primvars:points = [(9, 9, 9)]
+    float[] primvars:weight = [1] (
+        interpolation = "constant"
+    )
+    int[] primvars:ids = [1] (
+        interpolation = "constant"
+    )
+}
+def BasisCurves "hair"
+{
+    float[] widths = [0.1]
+}

@@ -1,0 +1,214 @@
+section static
+prim / 
+  __usdUpAxis/upAxis = Y
+  sceneGlobals/endTimeCode = 0
+  sceneGlobals/startTimeCode = 0
+  sceneGlobals/timeCodesPerSecond = 24
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Xform
+  __usdUpAxis/upAxis = Y
+  primOrigin/scenePath = /world
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/base particleField
+  __usdPrimInfo/apiSchemas = [ParticleFieldPositionAttributeAPI, ParticleFieldPositionBaseAPI]
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = ParticleField
+  __usdUpAxis/upAxis = Y
+  primOrigin/scenePath = /world/base
+  primvars/positions/interpolation = vertex
+  primvars/positions/primvarValue = [(1, 2, 3)]
+  primvars/positions/role = point
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/both particleField
+  __usdPrimInfo/apiSchemas = [ParticleFieldPositionAttributeAPI, ParticleFieldPositionBaseAPI, Particl ... #340:da68e0732133172f
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = ParticleField3DGaussianSplat
+  __usdUpAxis/upAxis = Y
+  primOrigin/scenePath = /world/both
+  primvars/opacities/interpolation = vertex
+  primvars/opacities/primvarValue = [0.25]
+  primvars/opacities/role = 
+  primvars/positions/interpolation = vertex
+  primvars/positions/primvarValue = [(0, 1, 2)]
+  primvars/positions/role = point
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/empty particleField
+  __usdPrimInfo/apiSchemas = [ParticleFieldPositionAttributeAPI, ParticleFieldPositionBaseAPI, Particl ... #340:da68e0732133172f
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = ParticleField3DGaussianSplat
+  __usdUpAxis/upAxis = Y
+  primOrigin/scenePath = /world/empty
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/floatOnly particleField
+  __usdPrimInfo/apiSchemas = [ParticleFieldPositionAttributeAPI, ParticleFieldPositionBaseAPI, Particl ... #340:da68e0732133172f
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = ParticleField3DGaussianSplat
+  __usdUpAxis/upAxis = Y
+  primOrigin/scenePath = /world/floatOnly
+  primvars/opacities/interpolation = vertex
+  primvars/opacities/primvarValue = [0.5, 0.75]
+  primvars/opacities/role = 
+  primvars/orientations/interpolation = vertex
+  primvars/orientations/primvarValue = [(1, 0, 0, 0), (0.5, 0.5, 0.5, 0.5)]
+  primvars/orientations/role = 
+  primvars/positions/interpolation = vertex
+  primvars/positions/primvarValue = [(0, 1, 2), (-0.5, 0.25, 4)]
+  primvars/positions/role = point
+  primvars/radiance:sphericalHarmonicsCoefficients/interpolation = vertex
+  primvars/radiance:sphericalHarmonicsCoefficients/primvarValue = [(0.25, 0.5, 1), (1, 0.5, 0.25)]
+  primvars/radiance:sphericalHarmonicsCoefficients/role = 
+  primvars/radiance:sphericalHarmonicsDegree/interpolation = constant
+  primvars/radiance:sphericalHarmonicsDegree/primvarValue = 0
+  primvars/radiance:sphericalHarmonicsDegree/role = 
+  primvars/scales/interpolation = vertex
+  primvars/scales/primvarValue = [(0.125, 0.25, 0.5), (1, 2, 0.0625)]
+  primvars/scales/role = 
+  primvars/userWeight/interpolation = constant
+  primvars/userWeight/primvarValue = 2
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/halfOnly particleField
+  __usdPrimInfo/apiSchemas = [ParticleFieldPositionAttributeAPI, ParticleFieldPositionBaseAPI, Particl ... #340:da68e0732133172f
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = ParticleField3DGaussianSplat
+  __usdUpAxis/upAxis = Y
+  primOrigin/scenePath = /world/halfOnly
+  primvars/opacities/interpolation = vertex
+  primvars/opacities/primvarValue = [0.5, 0.75]
+  primvars/opacities/role = 
+  primvars/orientations/interpolation = vertex
+  primvars/orientations/primvarValue = [(1, 0, 0, 0), (0.5, 0.5, 0.5, 0.5)]
+  primvars/orientations/role = 
+  primvars/positions/interpolation = vertex
+  primvars/positions/primvarValue = [(0, 1, 2), (-0.5, 0.25, 4)]
+  primvars/positions/role = point
+  primvars/radiance:sphericalHarmonicsCoefficients/interpolation = vertex
+  primvars/radiance:sphericalHarmonicsCoefficients/primvarValue = [(0.25, 0.5, 1), (1, 0.5, 0.25)]
+  primvars/radiance:sphericalHarmonicsCoefficients/role = 
+  primvars/scales/interpolation = vertex
+  primvars/scales/primvarValue = [(0.125, 0.25, 0.5), (1, 2, 0.0625)]
+  primvars/scales/role = 
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/moving particleField
+  __usdPrimInfo/apiSchemas = [ParticleFieldPositionAttributeAPI, ParticleFieldPositionBaseAPI, Particl ... #340:da68e0732133172f
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = ParticleField3DGaussianSplat
+  __usdUpAxis/upAxis = Y
+  primOrigin/scenePath = /world/moving
+  primvars/opacities/interpolation = vertex
+  primvars/opacities/primvarValue = [1]
+  primvars/opacities/role = 
+  primvars/positions/interpolation = vertex
+  primvars/positions/primvarValue = [(0, 0, 0)]
+  primvars/positions/role = point
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+edit 0 set /world.xformOp:translate double3 (1, 2, 3)
+dirtied /world xform
+dirtied /world/base xform
+dirtied /world/both xform
+dirtied /world/empty xform
+dirtied /world/floatOnly xform
+dirtied /world/halfOnly xform
+dirtied /world/moving xform
+edit 1 set /world.xformOp:translate double3 (1, 2, 3)
+edit 2 set /world/floatOnly.visibility token "invisible"
+dirtied /world/floatOnly visibility
+edit 3 set /world/floatOnly.visibility token "invisible"
+edit 4 set /world/floatOnly.purpose token "proxy"
+dirtied /world/floatOnly purpose
+edit 5 set /world/floatOnly.purpose token "proxy"
+edit 6 set /world/floatOnly.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /world/floatOnly primvars
+dirtied /world/floatOnly primvars/displayColor
+edit 7 set /world/floatOnly.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 define /world/parity_new Mesh
+added /world/parity_new mesh
+edit 9 remove /world/moving
+removed /world/moving
+edit 10 time 2
+dirtied /world/moving primvars/positions/primvarValue
+section final
+prim /world/floatOnly particleField
+  __usdPrimInfo/apiSchemas = [ParticleFieldPositionAttributeAPI, ParticleFieldPositionBaseAPI, Particl ... #340:da68e0732133172f
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = ParticleField3DGaussianSplat
+  __usdUpAxis/upAxis = Y
+  primOrigin/scenePath = /world/floatOnly
+  primvars/displayColor/interpolation = constant
+  primvars/displayColor/primvarValue = [(1, 0, 0)]
+  primvars/displayColor/role = color
+  primvars/opacities/interpolation = vertex
+  primvars/opacities/primvarValue = [0.5, 0.75]
+  primvars/opacities/role = 
+  primvars/orientations/interpolation = vertex
+  primvars/orientations/primvarValue = [(1, 0, 0, 0), (0.5, 0.5, 0.5, 0.5)]
+  primvars/orientations/role = 
+  primvars/positions/interpolation = vertex
+  primvars/positions/primvarValue = [(0, 1, 2), (-0.5, 0.25, 4)]
+  primvars/positions/role = point
+  primvars/radiance:sphericalHarmonicsCoefficients/interpolation = vertex
+  primvars/radiance:sphericalHarmonicsCoefficients/primvarValue = [(0.25, 0.5, 1), (1, 0.5, 0.25)]
+  primvars/radiance:sphericalHarmonicsCoefficients/role = 
+  primvars/radiance:sphericalHarmonicsDegree/interpolation = constant
+  primvars/radiance:sphericalHarmonicsDegree/primvarValue = 0
+  primvars/radiance:sphericalHarmonicsDegree/role = 
+  primvars/scales/interpolation = vertex
+  primvars/scales/primvarValue = [(0.125, 0.25, 0.5), (1, 2, 0.0625)]
+  primvars/scales/role = 
+  primvars/userWeight/interpolation = constant
+  primvars/userWeight/primvarValue = 2
+  purpose/inheritable = 1
+  purpose/purpose = proxy
+  visibility/visibility = 0
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/parity_new mesh
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Mesh
+  __usdUpAxis/upAxis = Y
+  mesh/doubleSided = 0
+  mesh/subdivisionScheme = catmullClark
+  mesh/subdivisionTags/cornerIndices = []
+  mesh/subdivisionTags/cornerSharpnesses = []
+  mesh/subdivisionTags/creaseIndices = []
+  mesh/subdivisionTags/creaseLengths = []
+  mesh/subdivisionTags/creaseSharpnesses = []
+  mesh/subdivisionTags/faceVaryingLinearInterpolation = cornersPlus1
+  mesh/subdivisionTags/interpolateBoundary = edgeAndCorner
+  mesh/subdivisionTags/triangleSubdivisionRule = catmullClark
+  mesh/topology/faceVertexCounts = []
+  mesh/topology/faceVertexIndices = []
+  mesh/topology/holeIndices = []
+  mesh/topology/orientation = rightHanded
+  primOrigin/scenePath = /world/parity_new
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+gone /world/moving
+end

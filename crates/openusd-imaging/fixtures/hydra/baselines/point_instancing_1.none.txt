@@ -1,0 +1,36 @@
+section static
+prim / 
+prim /world 
+prim /world/a 
+prim /world/b 
+prim /world/scatter instancer
+prim /world/scatter/proto 
+prim /world/scatter/proto/ForInstancerad10eba5b2d19a4d mesh
+edit 0 set /world.xformOp:translate double3 (1, 2, 3)
+dirtied /world xform
+edit 1 set /world.xformOp:translate double3 (1, 2, 3)
+edit 2 set /world/scatter/proto.visibility token "invisible"
+dirtied /world/scatter/proto visibility
+dirtied /world/scatter/proto/ForInstancerad10eba5b2d19a4d visibility
+edit 3 set /world/scatter/proto.visibility token "invisible"
+edit 4 set /world/scatter/proto.purpose token "proxy"
+dirtied /world/scatter/proto purpose
+dirtied /world/scatter/proto/ForInstancerad10eba5b2d19a4d purpose
+edit 5 set /world/scatter/proto.purpose token "proxy"
+edit 6 set /world/scatter/proto.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /world/scatter/proto primvars
+dirtied /world/scatter/proto primvars/displayColor
+dirtied /world/scatter/proto/ForInstancerad10eba5b2d19a4d primvars
+dirtied /world/scatter/proto/ForInstancerad10eba5b2d19a4d primvars/displayColor
+edit 7 set /world/scatter/proto.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 set /world/scatter.positions point3f[] [(1.0, 0.0, 0.0), (1.0, 0.0, 0.0)]
+dirtied /world/scatter primvars/hydra:instanceTranslations
+edit 9 define /world/parity_new Mesh
+added /world/parity_new mesh
+edit 10 remove /world/scatter/proto
+added /world/scatter/proto 
+added /world/scatter/proto/ForInstancerad10eba5b2d19a4d 
+removed /world/scatter/proto
+removed /world/scatter/proto/ForInstancerad10eba5b2d19a4d
+edit 11 time 2
+end

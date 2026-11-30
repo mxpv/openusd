@@ -1,0 +1,27 @@
+#usda 1.0
+def Xform "world"
+{
+    def SphereLight "key"
+    {
+        rel light:filters = </world/blocker>
+    }
+    def LightFilter "blocker"
+    {
+        token lightFilter:shaderId = "Blocker"
+        token ri:lightFilter:shaderId = "PxrBlockerLightFilter"
+        float inputs:density = 0.5
+        rel collection:filterLink:includes = </world/a>
+        bool collection:filterLink:includeRoot = 0
+
+        def Shader "ramp"
+        {
+            float inputs:offset = 1
+        }
+    }
+    def PluginLightFilter "plugin"
+    {
+    }
+    def Mesh "a"
+    {
+    }
+}

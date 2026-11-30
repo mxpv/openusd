@@ -1,0 +1,44 @@
+section static
+prim / 
+  #7:91fc5b0e9b10e084
+prim /AnimatedCube 
+  #11:ac2baefeb10df124
+prim /AnimatedCube/Geom 
+  #10:283e2301c416b502
+prim /AnimatedCube/Geom/AnimatedCube mesh
+  #42:e327ce54e0aadcba
+prim /AnimatedCube/Materials 
+  #10:24d6930debdd1ade
+prim /AnimatedCube/Materials/AnimatedCube material
+  #76:42ce73859338b32b
+edit 0 set /AnimatedCube.xformOp:translate double3 (1, 2, 3)
+dirtied /AnimatedCube xform
+dirtied /AnimatedCube/Geom xform
+dirtied /AnimatedCube/Geom/AnimatedCube xform
+dirtied /AnimatedCube/Materials xform
+dirtied /AnimatedCube/Materials/AnimatedCube xform
+edit 1 set /AnimatedCube.xformOp:translate double3 (1, 2, 3)
+edit 2 set /AnimatedCube/Geom/AnimatedCube.visibility token "invisible"
+dirtied /AnimatedCube/Geom/AnimatedCube visibility
+edit 3 set /AnimatedCube/Geom/AnimatedCube.visibility token "invisible"
+edit 4 set /AnimatedCube/Geom/AnimatedCube.purpose token "proxy"
+dirtied /AnimatedCube/Geom/AnimatedCube purpose
+edit 5 set /AnimatedCube/Geom/AnimatedCube.purpose token "proxy"
+edit 6 set /AnimatedCube/Geom/AnimatedCube.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /AnimatedCube/Geom/AnimatedCube primvars
+dirtied /AnimatedCube/Geom/AnimatedCube primvars/displayColor
+edit 7 set /AnimatedCube/Geom/AnimatedCube.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 set /AnimatedCube/Materials/AnimatedCube/surfaceShader.inputs:diffuseColor color3f (0.5, 0.25, 0.125)
+dirtied /AnimatedCube/Materials/AnimatedCube material//nodes/surfaceShader material//terminals/surface material/__all/nodes/surfaceShader
+edit 9 set /AnimatedCube/Materials/AnimatedCube/surfaceShader.inputs:diffuseColor color3f (0.5, 0.25, 0.125)
+edit 10 define /AnimatedCube/parity_new Mesh
+added /AnimatedCube/parity_new mesh
+edit 11 remove /AnimatedCube/Geom/AnimatedCube
+removed /AnimatedCube/Geom/AnimatedCube
+edit 12 time 2
+dirtied /AnimatedCube/Geom/AnimatedCube xform
+section final
+prim /AnimatedCube/parity_new mesh
+  #24:9b6e670cb250512f
+gone /AnimatedCube/Geom/AnimatedCube
+end

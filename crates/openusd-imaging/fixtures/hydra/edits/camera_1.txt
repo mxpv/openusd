@@ -1,0 +1,4 @@
+set /cam.xformOp:translate double3 (1, 2, 3)
+set /cam.xformOp:translate double3 (1, 2, 3)
+define /cam/parity_new Mesh
+time 2

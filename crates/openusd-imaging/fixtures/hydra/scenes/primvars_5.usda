@@ -1,0 +1,26 @@
+#usda 1.0
+def Xform "world" (
+    prepend apiSchemas = ["ColorSpaceDefinitionAPI:studio"]
+)
+{
+    uniform token colorSpaceDefinition:studio:name = "studio"
+
+    def Mesh "geo" (
+        prepend apiSchemas = ["ColorSpaceAPI"]
+    )
+    {
+        uniform token colorSpace:name = "studio"
+        color3f[] primvars:displayColor = [(1, 0, 0)] (
+            interpolation = "constant"
+        )
+    }
+    def Mesh "odd" (
+        prepend apiSchemas = ["ColorSpaceAPI"]
+    )
+    {
+        uniform token colorSpace:name = "nowhere"
+        color3f[] primvars:displayColor = [(1, 0, 0)] (
+            interpolation = "constant"
+        )
+    }
+}

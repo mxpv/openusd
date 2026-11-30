@@ -1,0 +1,102 @@
+section static
+prim / 
+  #7:494981f1cfd1a22e
+prim /TextureTransformTest 
+  #13:605f0512910b888b
+prim /TextureTransformTest/All mesh
+  #43:9ddc18b930ff038c
+prim /TextureTransformTest/All___Correct mesh
+  #43:7fcb782ca187f043
+prim /TextureTransformTest/Materials 
+  #8:ad9880832e40e4ee
+prim /TextureTransformTest/Materials/All_53140 material
+  #136:bf8f68ad2d44598d
+prim /TextureTransformTest/Materials/Correct_53142 material
+  #118:bf480c651948d6f7
+prim /TextureTransformTest/Materials/Error_53144 material
+  #118:fb54739bd4d9b9eb
+prim /TextureTransformTest/Materials/Not_Supported_53146 material
+  #118:3fb100ebb702c9f1
+prim /TextureTransformTest/Materials/Offset_UV_53150 material
+  #136:420ae5dd15623bd6
+prim /TextureTransformTest/Materials/Offset_U_53148 material
+  #136:aa00cd432d75288f
+prim /TextureTransformTest/Materials/Offset_V_53152 material
+  #136:21b8f3c39e94abbb
+prim /TextureTransformTest/Materials/Rotation_53154 material
+  #136:e4f82ba2d6e53e91
+prim /TextureTransformTest/Materials/Scale_53156 material
+  #136:cee619ea70a4d085
+prim /TextureTransformTest/Offset_U mesh
+  #43:402b15cada11d0c3
+prim /TextureTransformTest/Offset_UV mesh
+  #43:a19447bf88d1d58e
+prim /TextureTransformTest/Offset_V mesh
+  #43:f5456d6e283481ef
+prim /TextureTransformTest/Rotation mesh
+  #43:ff00a3c473fd95c4
+prim /TextureTransformTest/Rotation___Correct mesh
+  #43:d4d5ca84eca0ebd7
+prim /TextureTransformTest/Rotation___Error mesh
+  #43:c316fdcbbf8b08ce
+prim /TextureTransformTest/Rotation___Not_Supported mesh
+  #43:e33157317bc4199f
+prim /TextureTransformTest/Scale mesh
+  #43:437c0b02c76b72a7
+prim /TextureTransformTest/Scale___Correct mesh
+  #43:5fa421a1718e3a67
+prim /TextureTransformTest/Scale___Not_Supported mesh
+  #43:3df01581cc10fa33
+edit 0 set /TextureTransformTest.xformOp:translate double3 (1, 2, 3)
+dirtied /TextureTransformTest xform
+dirtied /TextureTransformTest/All xform
+dirtied /TextureTransformTest/All___Correct xform
+dirtied /TextureTransformTest/Materials xform
+dirtied /TextureTransformTest/Materials/All_53140 xform
+dirtied /TextureTransformTest/Materials/Correct_53142 xform
+dirtied /TextureTransformTest/Materials/Error_53144 xform
+dirtied /TextureTransformTest/Materials/Not_Supported_53146 xform
+dirtied /TextureTransformTest/Materials/Offset_UV_53150 xform
+dirtied /TextureTransformTest/Materials/Offset_U_53148 xform
+dirtied /TextureTransformTest/Materials/Offset_V_53152 xform
+dirtied /TextureTransformTest/Materials/Rotation_53154 xform
+dirtied /TextureTransformTest/Materials/Scale_53156 xform
+dirtied /TextureTransformTest/Offset_U xform
+dirtied /TextureTransformTest/Offset_UV xform
+dirtied /TextureTransformTest/Offset_V xform
+dirtied /TextureTransformTest/Rotation xform
+dirtied /TextureTransformTest/Rotation___Correct xform
+dirtied /TextureTransformTest/Rotation___Error xform
+dirtied /TextureTransformTest/Rotation___Not_Supported xform
+dirtied /TextureTransformTest/Scale xform
+dirtied /TextureTransformTest/Scale___Correct xform
+dirtied /TextureTransformTest/Scale___Not_Supported xform
+edit 1 set /TextureTransformTest.xformOp:translate double3 (1, 2, 3)
+edit 2 set /TextureTransformTest/Offset_U.visibility token "invisible"
+dirtied /TextureTransformTest/Offset_U visibility
+edit 3 set /TextureTransformTest/Offset_U.visibility token "invisible"
+edit 4 set /TextureTransformTest/Offset_U.purpose token "proxy"
+dirtied /TextureTransformTest/Offset_U purpose
+edit 5 set /TextureTransformTest/Offset_U.purpose token "proxy"
+edit 6 set /TextureTransformTest/Offset_U.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /TextureTransformTest/Offset_U primvars
+dirtied /TextureTransformTest/Offset_U primvars/displayColor
+edit 7 set /TextureTransformTest/Offset_U.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 set /TextureTransformTest/Materials/Offset_U_53148/PreviewSurface.inputs:clearcoat float 0.5
+dirtied /TextureTransformTest/Materials/Offset_U_53148 material//nodes/PreviewSurface material//terminals/surface material/__all/nodes/PreviewSurface
+edit 9 targets /TextureTransformTest/Offset_U.material:binding /TextureTransformTest/Materials/Offset_V_53152
+dirtied /TextureTransformTest/Offset_U materialBindings
+edit 10 define /TextureTransformTest/parity_new Mesh
+added /TextureTransformTest/parity_new mesh
+edit 11 remove /TextureTransformTest/All___Correct
+removed /TextureTransformTest/All___Correct
+edit 12 time 2
+section final
+prim /TextureTransformTest/Materials/Offset_U_53148 material
+  #136:de7cc727bbb65073
+prim /TextureTransformTest/Offset_U mesh
+  #48:1c43e63196fa344d
+prim /TextureTransformTest/parity_new mesh
+  #22:4658e8a323fc5cf1
+gone /TextureTransformTest/All___Correct
+end

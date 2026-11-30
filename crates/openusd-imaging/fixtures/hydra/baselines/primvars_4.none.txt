@@ -1,0 +1,23 @@
+section static
+prim / 
+prim /dots points
+edit 0 set /dots.xformOp:translate double3 (1, 2, 3)
+dirtied /dots xform
+edit 1 set /dots.xformOp:translate double3 (1, 2, 3)
+edit 2 set /dots.visibility token "invisible"
+dirtied /dots visibility
+edit 3 set /dots.visibility token "invisible"
+edit 4 set /dots.purpose token "proxy"
+dirtied /dots purpose
+edit 5 set /dots.purpose token "proxy"
+edit 6 set /dots.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /dots primvars
+dirtied /dots primvars/displayColor
+edit 7 set /dots.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 define /dots/parity_new Mesh
+added /dots/parity_new mesh
+edit 9 remove /dots
+removed /dots
+removed /dots/parity_new
+edit 10 time 2
+end

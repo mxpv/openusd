@@ -1,0 +1,83 @@
+section static
+prim / 
+  __usdUpAxis/upAxis = Y
+  sceneGlobals/endTimeCode = 0
+  sceneGlobals/startTimeCode = 0
+  sceneGlobals/timeCodesPerSecond = 24
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /m material
+  __usdPrimInfo/apiSchemas = [MaterialBindingAPI]
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Material
+  __usdUpAxis/upAxis = Y
+  material//config/mtlx:version = 1.38
+  material//interface/parameterOrder = []
+  material//interface/parameters/gain/displayGroup = 
+  material//interface/parameters/gain/displayName = 
+  material//interface/parameters/tint/displayGroup = Look
+  material//interface/parameters/tint/displayName = Tint
+  material//interface/parameters/tint/mappings/[0]/inputName = diffuseColor
+  material//interface/parameters/tint/mappings/[0]/nodePath = surface
+  material//nodes/surface/nodeIdentifier = UsdPreviewSurface
+  material//nodes/surface/parameters/diffuseColor/colorSpace = 
+  material//nodes/surface/parameters/diffuseColor/typeName = color3f
+  material//nodes/surface/parameters/diffuseColor/value = (1, 0, 0)
+  material//nodes/surface/parameters/roughness/typeName = float
+  material//nodes/surface/parameters/roughness/value = 0.4
+  material//terminals/surface/upstreamNodeOutputName = surface
+  material//terminals/surface/upstreamNodePath = surface
+  material/__all/config/mtlx:version = 1.38
+  material/__all/interface/parameterOrder = []
+  material/__all/interface/parameters/gain/displayGroup = 
+  material/__all/interface/parameters/gain/displayName = 
+  material/__all/interface/parameters/tint/displayGroup = Look
+  material/__all/interface/parameters/tint/displayName = Tint
+  material/__all/interface/parameters/tint/mappings/[0]/inputName = diffuseColor
+  material/__all/interface/parameters/tint/mappings/[0]/nodePath = surface
+  material/__all/nodes/loose/nodeIdentifier = 
+  material/__all/nodes/loose/nodeTypeInfo/glslfx:sourceAsset = @loose.glslfx@
+  material/__all/nodes/loose/nodeTypeInfo/implementationSource = sourceAsset
+  material/__all/nodes/loose/nodeTypeInfo/sdrMetadata = {}
+  material/__all/nodes/loose/parameters/x/typeName = float
+  material/__all/nodes/loose/parameters/x/value = 1
+  material/__all/nodes/surface/nodeIdentifier = UsdPreviewSurface
+  material/__all/nodes/surface/parameters/diffuseColor/colorSpace = 
+  material/__all/nodes/surface/parameters/diffuseColor/typeName = color3f
+  material/__all/nodes/surface/parameters/diffuseColor/value = (1, 0, 0)
+  material/__all/nodes/surface/parameters/roughness/typeName = float
+  material/__all/nodes/surface/parameters/roughness/value = 0.4
+  material/__all/terminals/mtlx:surface/upstreamNodeOutputName = surface
+  material/__all/terminals/mtlx:surface/upstreamNodePath = surface
+  material/__all/terminals/surface/upstreamNodeOutputName = surface
+  material/__all/terminals/surface/upstreamNodePath = surface
+  material/mtlx/config/mtlx:version = 1.38
+  material/mtlx/interface/parameterOrder = []
+  material/mtlx/interface/parameters/gain/displayGroup = 
+  material/mtlx/interface/parameters/gain/displayName = 
+  material/mtlx/interface/parameters/tint/displayGroup = Look
+  material/mtlx/interface/parameters/tint/displayName = Tint
+  material/mtlx/interface/parameters/tint/mappings/[0]/inputName = diffuseColor
+  material/mtlx/interface/parameters/tint/mappings/[0]/nodePath = surface
+  material/mtlx/nodes/surface/nodeIdentifier = UsdPreviewSurface
+  material/mtlx/nodes/surface/parameters/diffuseColor/colorSpace = 
+  material/mtlx/nodes/surface/parameters/diffuseColor/typeName = color3f
+  material/mtlx/nodes/surface/parameters/diffuseColor/value = (1, 0, 0)
+  material/mtlx/nodes/surface/parameters/roughness/typeName = float
+  material/mtlx/nodes/surface/parameters/roughness/value = 0.4
+  material/mtlx/terminals/surface/upstreamNodeOutputName = surface
+  material/mtlx/terminals/surface/upstreamNodePath = surface
+  primOrigin/scenePath = /m
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+edit 0 set /m/surface.inputs:diffuseColor color3f (0.5, 0.25, 0.125)
+dirtied /m material//nodes/surface material//terminals/surface material/__all/nodes/surface material/mtlx/nodes/surface material/mtlx/terminals/surface
+edit 1 set /m/surface.inputs:diffuseColor color3f (0.5, 0.25, 0.125)
+edit 2 define /m/parity_new Mesh
+added /m/parity_new mesh
+edit 3 time 2
+section final
+end

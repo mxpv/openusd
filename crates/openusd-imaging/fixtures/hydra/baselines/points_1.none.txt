@@ -1,0 +1,72 @@
+section static
+proto /__Prototype[/b] /a
+prim / 
+prim /UsdNiPropagatedPrototypes 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/b]} 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/b]}/__Prototype[/b] 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/b]}/__Prototype[/b]/UsdNiInstancer instancer
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/b]}/__Prototype[/b]/UsdNiInstancer/UsdNiPrototype 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/b]}/__Prototype[/b]/UsdNiInstancer/UsdNiPrototype/spray points
+prim /a 
+prim /asset 
+prim /asset/spray points
+prim /b 
+prim /scatter instancer
+prim /scatter/protos 
+prim /scatter/protos/dust 
+prim /scatter/protos/dust/ForInstancerd0468f97ba6894da points
+edit 0 set /asset.xformOp:translate double3 (1, 2, 3)
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/b]}/__Prototype[/b]/UsdNiInstancer primvars/hydra:instanceTransforms/primvarValue
+dirtied /a xform
+dirtied /asset xform
+dirtied /b xform
+proto /__Prototype[/b] /a
+edit 1 set /asset.xformOp:translate double3 (1, 2, 3)
+proto /__Prototype[/b] /a
+edit 2 set /asset/spray.visibility token "invisible"
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/b]}/__Prototype[/b]/UsdNiInstancer/UsdNiPrototype/spray visibility
+dirtied /asset/spray visibility
+proto /__Prototype[/b] /a
+edit 3 set /asset/spray.visibility token "invisible"
+proto /__Prototype[/b] /a
+edit 4 set /asset/spray.purpose token "proxy"
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/b]}/__Prototype[/b]/UsdNiInstancer/UsdNiPrototype/spray purpose
+dirtied /asset/spray purpose
+proto /__Prototype[/b] /a
+edit 5 set /asset/spray.purpose token "proxy"
+proto /__Prototype[/b] /a
+edit 6 set /asset/spray.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/b]}/__Prototype[/b]/UsdNiInstancer/UsdNiPrototype/spray primvars
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/b]}/__Prototype[/b]/UsdNiInstancer/UsdNiPrototype/spray primvars/displayColor
+dirtied /asset/spray primvars
+dirtied /asset/spray primvars/displayColor
+proto /__Prototype[/b] /a
+edit 7 set /asset/spray.primvars:displayColor color3f[] [(1, 0, 0)]
+proto /__Prototype[/b] /a
+edit 8 set /scatter.positions point3f[] [(1.0, 0.0, 0.0), (1.0, 0.0, 0.0)]
+dirtied /scatter primvars/hydra:instanceTranslations
+proto /__Prototype[/b] /a
+edit 9 define /asset/parity_new Mesh
+added /UsdNiPropagatedPrototypes/Group{__Prototype[/b]}/__Prototype[/b]/UsdNiInstancer/UsdNiPrototype/parity_new mesh
+added /asset/parity_new mesh
+proto /__Prototype[/b] /a
+edit 10 instanceable /a false
+added /UsdNiPropagatedPrototypes/Group{__Prototype[/b]}/__Prototype[/b]/UsdNiInstancer/UsdNiPrototype 
+added /UsdNiPropagatedPrototypes/Group{__Prototype[/b]}/__Prototype[/b]/UsdNiInstancer/UsdNiPrototype/parity_new mesh
+added /UsdNiPropagatedPrototypes/Group{__Prototype[/b]}/__Prototype[/b]/UsdNiInstancer/UsdNiPrototype/spray points
+added /a 
+added /a/parity_new mesh
+added /a/spray points
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/b]}/__Prototype[/b]/UsdNiInstancer instanceCategories
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/b]}/__Prototype[/b]/UsdNiInstancer instancerTopology/instanceIndices primvars
+removed /a
+proto /__Prototype[/b] /b
+edit 11 remove /scatter/protos/dust
+added /scatter/protos/dust 
+added /scatter/protos/dust/ForInstancerd0468f97ba6894da 
+removed /scatter/protos/dust
+removed /scatter/protos/dust/ForInstancerd0468f97ba6894da
+proto /__Prototype[/b] /b
+edit 12 time 2
+proto /__Prototype[/b] /b
+end

@@ -1,0 +1,11 @@
+#usda 1.0
+def Scope "Render"
+{
+    def RenderSettings "settings" {}
+    def RenderProduct "product" {}
+    def RenderVar "color" {}
+}
+def RenderPass "pass" {}
+def Shader "stray" {}
+def NodeGraph "graph" {}
+def Material "mat" {}

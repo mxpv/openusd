@@ -10,9 +10,10 @@ told which prims were added, removed and dirtied, as C++ Hydra's scene
 indices and UsdImaging build them over a USD stage. Prim paths, schema and
 token names, data layout and dirty locators follow OpenUSD 26.08.
 
-The crate is being filled in, along the C++ libraries: Hydra's core (`hd`)
-is here; Hydra's filters, the `hdsi` filters and UsdImaging's stage scene
-index follow. See [issue #200](https://github.com/mxpv/openusd/issues/200).
+The crate is being filled in, along the C++ libraries: Hydra's core and
+filters (`hd`), the `hdsi` filters, and UsdImaging's stage scene index,
+filters and chain (`usd_imaging`) are here. See
+[issue #200](https://github.com/mxpv/openusd/issues/200).
 
 ## What it has
 
@@ -41,8 +42,32 @@ index follow. See [issue #200](https://github.com/mxpv/openusd/issues/200).
 | `HdsiLegacyDisplayStyleOverrideSceneIndex` | `hdsi::LegacyDisplayStyleOverrideSceneIndex` | |
 | `UsdImagingStageSceneIndex` | `usd_imaging::StageSceneIndex` | Edits queued until `apply_pending_updates`; the stage's load set and population mask are read, never changed. Remaining — a direct edit of a referenced layer also dirties a stage prim spelled as its paths |
 | `UsdImagingPrimAdapter`, the adapter manager | `usd_imaging::adapter::{Adapter, AdapterRegistry}` | A prim's adapters in C++'s order: keyless, its type's (or the prim data), then each applied API schema's. Remaining — imaging subprims; a property change that repopulates |
-| Data on every prim | `usd_imaging::{xform, primvars, imageable, prim_info, prim_origin, globals}` | Transform and `geomXformVectors`, primvars, visibility, purpose, extent, `extentsHint`, `__usdPrimInfo`, `primOrigin`; the root's `sceneGlobals` and `__usdUpAxis`. Remaining — `model`; `primOrigin`'s path as an `OriginPath` |
-| Geometry adapters | `usd_imaging::{mesh, curves, nurbs_patch, implicit, geom_subset}` | Mesh, basis and NURBS curves, NURBS patches, points, the implicit shapes and geometry subsets. Remaining — tetrahedral meshes. Cameras, materials, lights, volumes, render prims and point instancers follow |
+| Data on every prim | `usd_imaging::{xform, primvars, imageable, model, prim_info, prim_origin, globals}` | Transform and `geomXformVectors`, primvars, visibility, purpose, extent, `extentsHint`, `model`, `__usdPrimInfo`, `primOrigin`; the root's `sceneGlobals` and `__usdUpAxis`. Remaining — `primOrigin`'s path as an `OriginPath` |
+| Geometry adapters | `usd_imaging::{mesh, curves, nurbs_patch, implicit, geom_subset}` | Mesh, basis and NURBS curves, NURBS patches, points, the implicit shapes and geometry subsets. Remaining — tetrahedral meshes |
+| `UsdImagingCameraAdapter` | `usd_imaging::camera` | |
+| `UsdImagingMaterialAdapter`, `UsdImagingMaterialBindingAPIAdapter` | `usd_imaging::{material, material_binding}` | The material network in each render context and `__all`; a material represents its shaders and node graphs |
+| Light adapters, `UsdImagingLightAPIAdapter`, `UsdImagingLightFilterAdapter` | `usd_imaging::light` | A light filter represents its shaders |
+| `UsdImagingCollectionAPIAdapter`, `UsdImagingCoordSysAPIAdapter` | `usd_imaging::{collection, coord_sys}` | One per applied instance; a rule-based collection's membership as one path expression |
+| Render settings, product, var and pass adapters | `usd_imaging::render` | `__usdRenderSettings`, `__usdRenderProduct`, `__usdRenderVar`, and `renderPass` |
+| `UsdImagingVolumeAdapter`, the field asset adapters | `usd_imaging::volume` | |
+| `UsdImagingParticleFieldAdapter` | `usd_imaging::particle_field` | A field's float or `half` attributes as its primvars |
+| `UsdImagingGeomModelAPIAdapter` | `usd_imaging::model` | `geomModel` |
+| `UsdImagingPointInstancerAdapter` | `usd_imaging::point_instancer` | `instancerTopology`, and the instance data as primvars |
+| `UsdImagingFlattenedDataSourceProviders` | `usd_imaging::flattened_data_source_providers` | Hydra's, with material bindings, `geomModel`, `model` and `__usdUpAxis` |
+| `UsdImagingNiPrototypePropagatingSceneIndex` | `usd_imaging::native_instancing::NativeInstancingSceneIndex` | Instances aggregated by prototype and their bindings; prototypes under `UsdNiPropagatedPrototypes` |
+| `UsdImagingPiPrototypePropagatingSceneIndex` | `usd_imaging::point_instancing::PointInstancingSceneIndex` | Prototypes copied under `ForInstancer<hash>` |
+| `UsdImagingRerootingContainerDataSource` | `usd_imaging::rerooting` | |
+| `UsdImaging_InstanceProxyPathTranslationSceneIndex` | `usd_imaging::instance_proxy_path_translation::InstanceProxyPathTranslationSceneIndex` | |
+| `UsdImagingDrawModeSceneIndex`, `UsdImagingUnloadedDrawModeSceneIndex` | `usd_imaging::{draw_mode, unloaded_draw_mode}` | Origin, bounds and cards stand-ins |
+| `UsdImagingExtentResolvingSceneIndex` | `usd_imaging::extent_resolving::ExtentResolvingSceneIndex` | |
+| `UsdImagingMaterialBindingsResolvingSceneIndex` | `usd_imaging::material_bindings_resolving::MaterialBindingResolvingSceneIndex` | |
+| `UsdImagingRenderSettingsFlatteningSceneIndex` | `usd_imaging::render_settings_flattening::RenderSettingsFlatteningSceneIndex` | |
+| `UsdImagingCreateSceneIndices` | `usd_imaging::chain::{standard, standard_with}` | The scene indices UsdImaging stacks over a stage scene index, in its order |
+
+`tests/hydra_parity.rs` compares the standard chain with C++ UsdImaging
+and Hydra over this crate's test scenes and `usd-wg-assets`, before and
+after a script of edits; [`fixtures/hydra`](fixtures/hydra) has the
+baselines and the differences that remain are listed in the test.
 
 A scene index and its data sources stay on the thread that owns the index.
 The values they hand out are openusd values, which can cross threads.

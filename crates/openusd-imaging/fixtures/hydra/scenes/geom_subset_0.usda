@@ -1,0 +1,20 @@
+#usda 1.0
+def Mesh "geo"
+{
+    int[] faceVertexCounts = [3, 3]
+    int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+    def GeomSubset "top" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        uniform token elementType = "face"
+        uniform token familyName = "materialBind"
+        int[] indices = [1]
+        rel material:binding = </looks/red>
+    }
+    def GeomSubset "edges"
+    {
+        uniform token elementType = "edge"
+        int[] indices = [0, 1]
+    }
+}

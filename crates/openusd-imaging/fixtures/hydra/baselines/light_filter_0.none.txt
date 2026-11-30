@@ -1,0 +1,38 @@
+section static
+prim / 
+prim /world 
+prim /world/a mesh
+prim /world/blocker lightFilter
+prim /world/key sphereLight
+prim /world/plugin lightFilter
+edit 0 set /world.xformOp:translate double3 (1, 2, 3)
+dirtied /world xform
+edit 1 set /world.xformOp:translate double3 (1, 2, 3)
+edit 2 set /world/a.visibility token "invisible"
+dirtied /world/a visibility
+edit 3 set /world/a.visibility token "invisible"
+edit 4 set /world/a.purpose token "proxy"
+dirtied /world/a purpose
+edit 5 set /world/a.purpose token "proxy"
+edit 6 set /world/a.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /world/a primvars
+dirtied /world/a primvars/displayColor
+edit 7 set /world/a.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 set /world/blocker/ramp.inputs:offset float 0.5
+dirtied /world/blocker material
+edit 9 set /world/key.inputs:intensity float 2.5
+dirtied /world/key light material
+edit 10 set /world/key.inputs:intensity float 2.5
+edit 11 targets /world/key.collection:lightLink:includes /world/a
+dirtied /world/key collections/lightLink
+edit 12 set /world/key.collection:lightLink:includeRoot bool false
+dirtied /world/a categories
+dirtied /world/key collections/lightLink
+dirtied /world/key light/lightLink
+edit 13 set /world/key.collection:lightLink:includeRoot bool false
+edit 14 define /world/parity_new Mesh
+added /world/parity_new mesh
+edit 15 remove /world/a
+removed /world/a
+edit 16 time 2
+end

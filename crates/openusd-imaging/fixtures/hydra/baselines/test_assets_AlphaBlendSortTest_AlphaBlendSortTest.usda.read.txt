@@ -1,0 +1,65 @@
+section static
+prim / 
+  #7:04df98d559aaf4b1
+prim /Materials 
+  #8:2130ef3cb1fa2043
+prim /Materials/Material_5 material
+  #92:bebe9b4052389f54
+prim /Materials/Material_6 material
+  #92:05611a447bbf61a1
+prim /StageRoot 
+  #8:e636762d048bb76b
+prim /StageRoot/GameObject_19 
+  #13:e02cee06830f511a
+prim /StageRoot/GameObject_19/Shadows_20 
+  #13:90bd5845c91c9bcd
+prim /StageRoot/GameObject_19/Shadows_20/Shadow1_23 
+  #17:401f726a20a2c7ca
+prim /StageRoot/GameObject_19/Shadows_20/Shadow1_23/Geometry mesh
+  #33:48b4b0627d6e1a5b
+prim /StageRoot/GameObject_19/Shadows_20/Shadow2_24 
+  #17:df2590b4754de301
+prim /StageRoot/GameObject_19/Shadows_20/Shadow2_24/Geometry mesh
+  #33:2cb257d61c20b3b3
+prim /StageRoot/GameObject_19/Shadows_20/Shadow3_22 
+  #17:01d025b769a467ba
+prim /StageRoot/GameObject_19/Shadows_20/Shadow3_22/Geometry mesh
+  #33:f03681cabbfb1527
+edit 0 set /StageRoot.xformOp:translate double3 (1, 2, 3)
+dirtied /StageRoot xform
+dirtied /StageRoot/GameObject_19 xform
+dirtied /StageRoot/GameObject_19/Shadows_20 xform
+dirtied /StageRoot/GameObject_19/Shadows_20/Shadow1_23 xform
+dirtied /StageRoot/GameObject_19/Shadows_20/Shadow1_23/Geometry xform
+dirtied /StageRoot/GameObject_19/Shadows_20/Shadow2_24 xform
+dirtied /StageRoot/GameObject_19/Shadows_20/Shadow2_24/Geometry xform
+dirtied /StageRoot/GameObject_19/Shadows_20/Shadow3_22 xform
+dirtied /StageRoot/GameObject_19/Shadows_20/Shadow3_22/Geometry xform
+edit 1 set /StageRoot.xformOp:translate double3 (1, 2, 3)
+edit 2 set /StageRoot/GameObject_19/Shadows_20/Shadow1_23/Geometry.visibility token "invisible"
+dirtied /StageRoot/GameObject_19/Shadows_20/Shadow1_23/Geometry visibility
+edit 3 set /StageRoot/GameObject_19/Shadows_20/Shadow1_23/Geometry.visibility token "invisible"
+edit 4 set /StageRoot/GameObject_19/Shadows_20/Shadow1_23/Geometry.purpose token "proxy"
+dirtied /StageRoot/GameObject_19/Shadows_20/Shadow1_23/Geometry purpose
+edit 5 set /StageRoot/GameObject_19/Shadows_20/Shadow1_23/Geometry.purpose token "proxy"
+edit 6 set /StageRoot/GameObject_19/Shadows_20/Shadow1_23/Geometry.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /StageRoot/GameObject_19/Shadows_20/Shadow1_23/Geometry primvars
+dirtied /StageRoot/GameObject_19/Shadows_20/Shadow1_23/Geometry primvars/displayColor
+edit 7 set /StageRoot/GameObject_19/Shadows_20/Shadow1_23/Geometry.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 set /Materials/Material_5/PreviewSurface.inputs:diffuseColor color3f (0.5, 0.25, 0.125)
+dirtied /Materials/Material_5 material//nodes/PreviewSurface material//terminals/surface material/__all/nodes/PreviewSurface
+edit 9 set /Materials/Material_5/PreviewSurface.inputs:diffuseColor color3f (0.5, 0.25, 0.125)
+edit 10 targets /StageRoot/GameObject_19/Shadows_20/Shadow1_23.material:binding /Materials/Material_6
+dirtied /StageRoot/GameObject_19/Shadows_20/Shadow1_23 materialBindings
+dirtied /StageRoot/GameObject_19/Shadows_20/Shadow1_23/Geometry materialBindings
+edit 11 define /StageRoot/parity_new Mesh
+added /StageRoot/parity_new mesh
+edit 12 time 2
+section final
+prim /StageRoot/GameObject_19/Shadows_20/Shadow1_23 
+  #17:db772d496af6e278
+prim /StageRoot/GameObject_19/Shadows_20/Shadow1_23/Geometry mesh
+  #38:ddac082d8cbcfb5f
+prim /StageRoot/parity_new mesh
+  #22:8c6b5bbf79a90765
+end

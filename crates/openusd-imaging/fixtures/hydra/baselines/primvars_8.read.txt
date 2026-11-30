@@ -1,0 +1,23 @@
+section static
+prim / 
+  __usdUpAxis/upAxis = Y
+  sceneGlobals/endTimeCode = 0
+  sceneGlobals/startTimeCode = 0
+  sceneGlobals/timeCodesPerSecond = 24
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /clip 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = over
+  __usdPrimInfo/typeName = 
+  __usdUpAxis/upAxis = Y
+  primOrigin/scenePath = /clip
+  primvars/late/interpolation = constant
+  primvars/late/primvarValue = [2]
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+edit 0 time 2
+section final
+end

@@ -1,0 +1,57 @@
+section static
+prim / 
+  __usdUpAxis/upAxis = Y
+  sceneGlobals/endTimeCode = 0
+  sceneGlobals/startTimeCode = 0
+  sceneGlobals/timeCodesPerSecond = 24
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /lib 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Scope
+  __usdUpAxis/upAxis = Y
+  primOrigin/scenePath = /lib
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /lib/tex 
+  __usdUpAxis/upAxis = Y
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /m material
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Material
+  __usdUpAxis/upAxis = Y
+  material//interface/parameterOrder = []
+  material//nodes//lib/tex/nodeIdentifier = UsdUVTexture
+  material//nodes/surface/inputConnections/diffuseColor/[0]/upstreamNodeOutputName = rgb
+  material//nodes/surface/inputConnections/diffuseColor/[0]/upstreamNodePath = /lib/tex
+  material//nodes/surface/nodeIdentifier = UsdPreviewSurface
+  material//nodes/surface/parameters/roughness/typeName = float
+  material//nodes/surface/parameters/roughness/value = 0.4
+  material//terminals/surface/upstreamNodeOutputName = surface
+  material//terminals/surface/upstreamNodePath = surface
+  material/__all/interface/parameterOrder = []
+  material/__all/nodes/surface/inputConnections/diffuseColor/[0]/upstreamNodeOutputName = rgb
+  material/__all/nodes/surface/inputConnections/diffuseColor/[0]/upstreamNodePath = /lib/tex
+  material/__all/nodes/surface/nodeIdentifier = UsdPreviewSurface
+  material/__all/nodes/surface/parameters/roughness/typeName = float
+  material/__all/nodes/surface/parameters/roughness/value = 0.4
+  material/__all/terminals/surface/upstreamNodeOutputName = surface
+  material/__all/terminals/surface/upstreamNodePath = surface
+  primOrigin/scenePath = /m
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+edit 0 set /m/surface.inputs:diffuseColor color3f (0.5, 0.25, 0.125)
+dirtied /m material//nodes/surface material//terminals/surface material/__all/nodes/surface
+edit 1 set /m/surface.inputs:diffuseColor color3f (0.5, 0.25, 0.125)
+edit 2 define /m/parity_new Mesh
+added /m/parity_new mesh
+edit 3 time 2
+section final
+end

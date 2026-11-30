@@ -1,0 +1,12 @@
+set /BoxAnimated/Geom/node_0.xformOp:translate double3 (1, 2, 3)
+set /BoxAnimated/Geom/node_3.visibility token "invisible"
+set /BoxAnimated/Geom/node_3.visibility token "invisible"
+set /BoxAnimated/Geom/node_3.purpose token "proxy"
+set /BoxAnimated/Geom/node_3.purpose token "proxy"
+set /BoxAnimated/Geom/node_3.primvars:displayColor color3f[] [(1, 0, 0)]
+set /BoxAnimated/Geom/node_3.primvars:displayColor color3f[] [(1, 0, 0)]
+set /BoxAnimated/Materials/inner/surfaceShader.inputs:diffuseColor color3f (0.5, 0.25, 0.125)
+targets /BoxAnimated/Geom/node_3.material:binding /BoxAnimated/Materials/inner
+define /BoxAnimated/parity_new Mesh
+remove /BoxAnimated/Geom/node_0/node_1/node_2
+time 2

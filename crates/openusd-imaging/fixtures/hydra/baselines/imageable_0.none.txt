@@ -1,0 +1,25 @@
+section static
+prim / 
+prim /world 
+prim /world/default mesh
+prim /world/hidden mesh
+prim /world/plain mesh
+prim /world/proxy mesh
+prim /world/shown mesh
+edit 0 set /world.xformOp:translate double3 (1, 2, 3)
+dirtied /world xform
+edit 1 set /world.xformOp:translate double3 (1, 2, 3)
+edit 2 set /world/hidden.visibility token "invisible"
+edit 3 set /world/hidden.purpose token "proxy"
+dirtied /world/hidden purpose
+edit 4 set /world/hidden.purpose token "proxy"
+edit 5 set /world/hidden.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /world/hidden primvars
+dirtied /world/hidden primvars/displayColor
+edit 6 set /world/hidden.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 7 define /world/parity_new Mesh
+added /world/parity_new mesh
+edit 8 remove /world/default
+removed /world/default
+edit 9 time 2
+end

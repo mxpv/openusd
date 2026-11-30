@@ -1,0 +1,36 @@
+section static
+prim / 
+prim /Materials 
+prim /Materials/Material_5 material
+prim /Materials/Material_6 material
+prim /StageRoot 
+prim /StageRoot/GameObject_19 
+prim /StageRoot/GameObject_19/Shadows_20 
+prim /StageRoot/GameObject_19/Shadows_20/Shadow1_23 
+prim /StageRoot/GameObject_19/Shadows_20/Shadow1_23/Geometry mesh
+prim /StageRoot/GameObject_19/Shadows_20/Shadow2_24 
+prim /StageRoot/GameObject_19/Shadows_20/Shadow2_24/Geometry mesh
+prim /StageRoot/GameObject_19/Shadows_20/Shadow3_22 
+prim /StageRoot/GameObject_19/Shadows_20/Shadow3_22/Geometry mesh
+edit 0 set /StageRoot.xformOp:translate double3 (1, 2, 3)
+dirtied /StageRoot xform
+edit 1 set /StageRoot.xformOp:translate double3 (1, 2, 3)
+edit 2 set /StageRoot/GameObject_19/Shadows_20/Shadow1_23/Geometry.visibility token "invisible"
+dirtied /StageRoot/GameObject_19/Shadows_20/Shadow1_23/Geometry visibility
+edit 3 set /StageRoot/GameObject_19/Shadows_20/Shadow1_23/Geometry.visibility token "invisible"
+edit 4 set /StageRoot/GameObject_19/Shadows_20/Shadow1_23/Geometry.purpose token "proxy"
+dirtied /StageRoot/GameObject_19/Shadows_20/Shadow1_23/Geometry purpose
+edit 5 set /StageRoot/GameObject_19/Shadows_20/Shadow1_23/Geometry.purpose token "proxy"
+edit 6 set /StageRoot/GameObject_19/Shadows_20/Shadow1_23/Geometry.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /StageRoot/GameObject_19/Shadows_20/Shadow1_23/Geometry primvars
+dirtied /StageRoot/GameObject_19/Shadows_20/Shadow1_23/Geometry primvars/displayColor
+edit 7 set /StageRoot/GameObject_19/Shadows_20/Shadow1_23/Geometry.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 set /Materials/Material_5/PreviewSurface.inputs:diffuseColor color3f (0.5, 0.25, 0.125)
+dirtied /Materials/Material_5 material//nodes/PreviewSurface material//terminals/surface material/__all/nodes/PreviewSurface
+edit 9 set /Materials/Material_5/PreviewSurface.inputs:diffuseColor color3f (0.5, 0.25, 0.125)
+edit 10 targets /StageRoot/GameObject_19/Shadows_20/Shadow1_23.material:binding /Materials/Material_6
+dirtied /StageRoot/GameObject_19/Shadows_20/Shadow1_23 materialBindings
+edit 11 define /StageRoot/parity_new Mesh
+added /StageRoot/parity_new mesh
+edit 12 time 2
+end

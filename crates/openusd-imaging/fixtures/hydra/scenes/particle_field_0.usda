@@ -1,0 +1,49 @@
+#usda 1.0
+def Xform "world"
+{
+    def ParticleField3DGaussianSplat "floatOnly"
+    {
+        point3f[] positions = [(0, 1, 2), (-0.5, 0.25, 4)]
+        quatf[] orientations = [(1, 0, 0, 0), (0.5, 0.5, 0.5, 0.5)]
+        float3[] scales = [(0.125, 0.25, 0.5), (1, 2, 0.0625)]
+        float[] opacities = [0.5, 0.75]
+        uniform int radiance:sphericalHarmonicsDegree = 0
+        float3[] radiance:sphericalHarmonicsCoefficients = [(0.25, 0.5, 1), (1, 0.5, 0.25)] (
+            colorSpace = "lin_rec709_scene"
+            elementSize = 1
+        )
+        float primvars:userWeight = 2
+    }
+    def ParticleField3DGaussianSplat "halfOnly"
+    {
+        point3h[] positionsh = [(0, 1, 2), (-0.5, 0.25, 4)]
+        quath[] orientationsh = [(1, 0, 0, 0), (0.5, 0.5, 0.5, 0.5)]
+        half3[] scalesh = [(0.125, 0.25, 0.5), (1, 2, 0.0625)]
+        half[] opacitiesh = [0.5, 0.75]
+        half3[] radiance:sphericalHarmonicsCoefficientsh = [(0.25, 0.5, 1), (1, 0.5, 0.25)]
+    }
+    def ParticleField3DGaussianSplat "both"
+    {
+        point3f[] positions = [(0, 1, 2)]
+        point3h[] positionsh = [(8, 9, 10)]
+        float[] opacities = []
+        half[] opacitiesh = [0.25]
+    }
+    def ParticleField3DGaussianSplat "empty"
+    {
+    }
+    def ParticleField "base" (
+        prepend apiSchemas = ["ParticleFieldPositionAttributeAPI"]
+    )
+    {
+        point3h[] positionsh = [(1, 2, 3)]
+    }
+    def ParticleField3DGaussianSplat "moving"
+    {
+        point3f[] positions.timeSamples = {
+            1: [(0, 0, 0)],
+            2: [(0, 0, 1)],
+        }
+        float[] opacities = [1]
+    }
+}

@@ -1,0 +1,12 @@
+section static
+prim / 
+prim /Prototypes 
+prim /Prototypes/bolt 
+prim /Prototypes/bolt/bolt 
+prim /Prototypes/washer 
+prim /Prototypes/washer/washer 
+prim /World 
+prim /World/Looks 
+prim /World/Looks/metal material
+edit 0 time 2
+end

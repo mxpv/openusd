@@ -1,0 +1,39 @@
+section static
+prim / 
+  #7:1e2fff603196b653
+prim /World 
+  #18:2d197f3841fcc71f
+prim /World/Geometry 
+  #11:82a648be48186514
+prim /World/Geometry/bolt mesh
+  #43:16681ff83e74e7bb
+prim /World/Looks 
+  #11:0d3fd3936c48eede
+prim /World/Looks/metal material
+  #85:c8430c583e8efdc8
+edit 0 set /World/Geometry/bolt.xformOp:translate double3 (1, 2, 3)
+dirtied /World/Geometry/bolt xform
+edit 1 set /World/Geometry/bolt.visibility token "invisible"
+dirtied /World/Geometry/bolt visibility
+edit 2 set /World/Geometry/bolt.visibility token "invisible"
+edit 3 set /World/Geometry/bolt.purpose token "proxy"
+dirtied /World/Geometry/bolt purpose
+edit 4 set /World/Geometry/bolt.purpose token "proxy"
+edit 5 set /World/Geometry/bolt.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /World/Geometry/bolt primvars
+dirtied /World/Geometry/bolt primvars/displayColor
+edit 6 set /World/Geometry/bolt.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 7 set /World/Looks/metal/Shader.inputs:clearcoat float 0.5
+dirtied /World/Looks/metal material//nodes/Shader material//terminals/displacement material//terminals/surface material/__all/nodes/Shader
+edit 8 define /World/parity_new Mesh
+added /World/parity_new mesh
+edit 9 remove /World/Geometry/bolt
+removed /World/Geometry/bolt
+edit 10 time 2
+section final
+prim /World/Looks/metal material
+  #85:31ea69d1d418fc1c
+prim /World/parity_new mesh
+  #25:a3872e9ec25c8795
+gone /World/Geometry/bolt
+end

@@ -1,0 +1,13 @@
+set /Roughness.xformOp:translate double3 (1, 2, 3)
+set /Roughness.xformOp:translate double3 (1, 2, 3)
+set /Roughness/Tex/Tex000/Mesh.visibility token "invisible"
+set /Roughness/Tex/Tex000/Mesh.visibility token "invisible"
+set /Roughness/Tex/Tex000/Mesh.purpose token "proxy"
+set /Roughness/Tex/Tex000/Mesh.purpose token "proxy"
+set /Roughness/Tex/Tex000/Mesh.primvars:displayColor color3f[] [(1, 0, 0)]
+set /Roughness/Tex/Tex000/Mesh.primvars:displayColor color3f[] [(1, 0, 0)]
+set /Roughness/Materials/Tex000/Principled_BSDF.inputs:clearcoat float 0.5
+targets /Roughness/Tex/Tex000/Mesh.material:binding /Roughness/Materials/Tex033
+define /Roughness/parity_new Mesh
+remove /Roughness/Const/Const066/Mesh_005
+time 2

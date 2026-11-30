@@ -1,0 +1,46 @@
+section static
+prim / 
+  #7:494981f1cfd1a22e
+prim /World 
+  #8:0e4c301b4b54db5b
+prim /World/A 
+  #13:1b3fc16bdbf33ce4
+prim /World/A/B 
+  #8:0f94bc63e1a57d7e
+prim /World/A/B/C 
+  #13:03c7c327500ed0c1
+prim /World/A/B/C/D cube
+  #9:3191f5da5513b419
+prim /World/axis 
+  #8:e0490d10377075a1
+prim /World/axis/X cube
+  #17:6397cc94f4a718d7
+prim /World/axis/Y cube
+  #17:7cbc160cf478e720
+prim /World/axis/Z cube
+  #17:1b17313b68497df9
+prim /World/cube cube
+  #14:b8e761fd90ac1bad
+edit 0 set /World/axis/X.xformOp:translate double3 (1, 2, 3)
+dirtied /World/axis/X xform
+edit 1 set /World/axis/X.visibility token "invisible"
+dirtied /World/axis/X visibility
+edit 2 set /World/axis/X.visibility token "invisible"
+edit 3 set /World/axis/X.purpose token "proxy"
+dirtied /World/axis/X purpose
+edit 4 set /World/axis/X.purpose token "proxy"
+edit 5 set /World/axis/X.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /World/axis/X primvars
+dirtied /World/axis/X primvars/displayColor
+edit 6 define /World/parity_new Mesh
+added /World/parity_new mesh
+edit 7 remove /World/cube
+removed /World/cube
+edit 8 time 2
+section final
+prim /World/axis/X cube
+  #19:3501b3172c965a62
+prim /World/parity_new mesh
+  #22:01428cc4317d382f
+gone /World/cube
+end

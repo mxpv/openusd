@@ -1,0 +1,49 @@
+section static
+prim / 
+prim /Looks 
+prim /Looks/blue material
+prim /Looks/red material
+prim /Render 
+prim /Render/beauty renderProduct
+prim /Render/color renderVar
+prim /Render/settings renderSettings
+prim /world 
+prim /world/ball sphere
+prim /world/cam camera
+prim /world/geo mesh
+prim /world/hair basisCurves
+prim /world/hidden 
+prim /world/hidden/inner mesh
+prim /world/key sphereLight
+prim /world/smoke volume
+prim /world/smoke/density openvdbAsset
+edit 0 set /world.xformOp:translate double3 (1, 2, 3)
+dirtied /world xform
+edit 1 set /world/hidden/inner.visibility token "invisible"
+dirtied /world/hidden/inner visibility
+edit 2 set /world/hidden/inner.visibility token "invisible"
+edit 3 set /world/hidden/inner.purpose token "proxy"
+dirtied /world/hidden/inner purpose
+edit 4 set /world/hidden/inner.purpose token "proxy"
+edit 5 set /world/hidden/inner.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /world/hidden/inner primvars
+dirtied /world/hidden/inner primvars/displayColor
+edit 6 set /world/hidden/inner.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 7 targets /world.material:binding /Looks/blue
+dirtied /world materialBindings
+edit 8 set /world/key.inputs:intensity float 2.5
+dirtied /world/key light material
+edit 9 targets /world/key.collection:lightLink:includes /world/hidden/inner
+dirtied /world/key collections/lightLink
+edit 10 set /world/key.collection:lightLink:includeRoot bool false
+dirtied /world/hidden/inner categories
+dirtied /world/key collections/lightLink
+dirtied /world/key light/lightLink
+edit 11 set /world/key.collection:lightLink:includeRoot bool false
+edit 12 define /world/parity_new Mesh
+added /world/parity_new mesh
+edit 13 remove /world/smoke
+removed /world/smoke
+removed /world/smoke/density
+edit 14 time 2
+end

@@ -1,0 +1,82 @@
+section static
+proto /__Prototype[/world/inst] /world/inst
+prim / 
+prim /Looks 
+prim /Looks/blue material
+prim /UsdNiPropagatedPrototypes 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/world/inst]} 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/world/inst]}/__Prototype[/world/inst] 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/world/inst]}/__Prototype[/world/inst]/UsdNiInstancer instancer
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/world/inst]}/__Prototype[/world/inst]/UsdNiInstancer/UsdNiPrototype 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/world/inst]}/__Prototype[/world/inst]/UsdNiInstancer/UsdNiPrototype/Looks 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/world/inst]}/__Prototype[/world/inst]/UsdNiInstancer/UsdNiPrototype/Looks/red material
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/world/inst]}/__Prototype[/world/inst]/UsdNiInstancer/UsdNiPrototype/geo mesh
+prim /asset 
+prim /asset/Looks 
+prim /asset/Looks/red material
+prim /asset/geo mesh
+prim /world 
+prim /world/inst 
+prim /world/mesh mesh
+prim /world/plain mesh
+edit 0 set /asset.xformOp:translate double3 (1, 2, 3)
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/world/inst]}/__Prototype[/world/inst]/UsdNiInstancer primvars/hydra:instanceTransforms/primvarValue
+dirtied /asset xform
+dirtied /world/inst xform
+proto /__Prototype[/world/inst] /world/inst
+edit 1 set /asset.xformOp:translate double3 (1, 2, 3)
+proto /__Prototype[/world/inst] /world/inst
+edit 2 set /asset/geo.visibility token "invisible"
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/world/inst]}/__Prototype[/world/inst]/UsdNiInstancer/UsdNiPrototype/geo visibility
+dirtied /asset/geo visibility
+proto /__Prototype[/world/inst] /world/inst
+edit 3 set /asset/geo.visibility token "invisible"
+proto /__Prototype[/world/inst] /world/inst
+edit 4 set /asset/geo.purpose token "proxy"
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/world/inst]}/__Prototype[/world/inst]/UsdNiInstancer/UsdNiPrototype/geo purpose
+dirtied /asset/geo purpose
+proto /__Prototype[/world/inst] /world/inst
+edit 5 set /asset/geo.purpose token "proxy"
+proto /__Prototype[/world/inst] /world/inst
+edit 6 set /asset/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/world/inst]}/__Prototype[/world/inst]/UsdNiInstancer/UsdNiPrototype/geo primvars
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/world/inst]}/__Prototype[/world/inst]/UsdNiInstancer/UsdNiPrototype/geo primvars/displayColor
+dirtied /asset/geo primvars
+dirtied /asset/geo primvars/displayColor
+proto /__Prototype[/world/inst] /world/inst
+edit 7 set /asset/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+proto /__Prototype[/world/inst] /world/inst
+edit 8 targets /world/mesh.material:binding /asset/Looks/red
+dirtied /world/mesh materialBindings
+proto /__Prototype[/world/inst] /world/inst
+edit 9 define /asset/parity_new Mesh
+added /UsdNiPropagatedPrototypes/Group{__Prototype[/world/inst]}/__Prototype[/world/inst]/UsdNiInstancer/UsdNiPrototype/parity_new mesh
+added /asset/parity_new mesh
+proto /__Prototype[/world/inst] /world/inst
+edit 10 instanceable /world/inst false
+added /UsdNiPropagatedPrototypes/Group{__Prototype[/world/inst]} 
+added /UsdNiPropagatedPrototypes/Group{__Prototype[/world/inst]}/__Prototype[/world/inst] 
+added /UsdNiPropagatedPrototypes/Group{__Prototype[/world/inst]}/__Prototype[/world/inst]/UsdNiInstancer 
+added /UsdNiPropagatedPrototypes/Group{__Prototype[/world/inst]}/__Prototype[/world/inst]/UsdNiInstancer/UsdNiPrototype 
+added /world/inst 
+added /world/inst/Looks 
+added /world/inst/Looks/red material
+added /world/inst/geo mesh
+added /world/inst/parity_new mesh
+removed /UsdNiPropagatedPrototypes/Group{__Prototype[/world/inst]}
+removed /UsdNiPropagatedPrototypes/Group{__Prototype[/world/inst]}/__Prototype[/world/inst]
+removed /UsdNiPropagatedPrototypes/Group{__Prototype[/world/inst]}/__Prototype[/world/inst]/UsdNiInstancer
+removed /UsdNiPropagatedPrototypes/Group{__Prototype[/world/inst]}/__Prototype[/world/inst]/UsdNiInstancer/UsdNiPrototype
+removed /UsdNiPropagatedPrototypes/Group{__Prototype[/world/inst]}/__Prototype[/world/inst]/UsdNiInstancer/UsdNiPrototype/Looks
+removed /UsdNiPropagatedPrototypes/Group{__Prototype[/world/inst]}/__Prototype[/world/inst]/UsdNiInstancer/UsdNiPrototype/Looks/red
+removed /UsdNiPropagatedPrototypes/Group{__Prototype[/world/inst]}/__Prototype[/world/inst]/UsdNiInstancer/UsdNiPrototype/geo
+removed /UsdNiPropagatedPrototypes/Group{__Prototype[/world/inst]}/__Prototype[/world/inst]/UsdNiInstancer/UsdNiPrototype/parity_new
+removed /__Prototype[/world/inst]/Looks
+removed /__Prototype[/world/inst]/Looks/red
+removed /__Prototype[/world/inst]/geo
+removed /__Prototype[/world/inst]/parity_new
+removed /world/inst
+edit 11 remove /world/plain
+removed /world/plain
+edit 12 time 2
+end

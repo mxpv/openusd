@@ -1,0 +1,35 @@
+section static
+prim / 
+prim /scatter instancer
+prim /scatter/a 
+prim /scatter/a/ForInstancerd0468f97ba6894da mesh
+prim /scatter/b 
+prim /scatter/b/ForInstancerd0468f97ba6894da mesh
+edit 0 set /scatter.xformOp:translate double3 (1, 2, 3)
+dirtied /scatter xform
+edit 1 set /scatter.xformOp:translate double3 (1, 2, 3)
+edit 2 set /scatter/a.visibility token "invisible"
+dirtied /scatter/a visibility
+dirtied /scatter/a/ForInstancerd0468f97ba6894da visibility
+edit 3 set /scatter/a.visibility token "invisible"
+edit 4 set /scatter/a.purpose token "proxy"
+dirtied /scatter/a purpose
+dirtied /scatter/a/ForInstancerd0468f97ba6894da purpose
+edit 5 set /scatter/a.purpose token "proxy"
+edit 6 set /scatter/a.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /scatter/a primvars
+dirtied /scatter/a primvars/displayColor
+dirtied /scatter/a/ForInstancerd0468f97ba6894da primvars
+dirtied /scatter/a/ForInstancerd0468f97ba6894da primvars/displayColor
+edit 7 set /scatter/a.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 set /scatter.positions point3f[] [(1.0, 0.0, 0.0), (1.0, 0.0, 0.0)]
+dirtied /scatter primvars/hydra:instanceTranslations
+edit 9 define /scatter/parity_new Mesh
+added /scatter/parity_new 
+edit 10 remove /scatter/b
+added /scatter/b 
+added /scatter/b/ForInstancerd0468f97ba6894da 
+removed /scatter/b
+removed /scatter/b/ForInstancerd0468f97ba6894da
+edit 11 time 2
+end

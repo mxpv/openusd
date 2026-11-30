@@ -1,0 +1,166 @@
+section static
+prim / 
+  __usdUpAxis/upAxis = Y
+  sceneGlobals/endTimeCode = 0
+  sceneGlobals/startTimeCode = 0
+  sceneGlobals/timeCodesPerSecond = 24
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /loose 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = over
+  __usdPrimInfo/typeName = 
+  __usdUpAxis/upAxis = Y
+  primOrigin/scenePath = /loose
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/kind = group
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Xform
+  __usdUpAxis/upAxis = Y
+  primOrigin/scenePath = /world
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/dome domeLight
+  __usdPrimInfo/apiSchemas = [LightAPI, CollectionAPI:lightLink, CollectionAPI:shadowLink, ShapingAPI]
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = DomeLight_1
+  __usdUpAxis/upAxis = Y
+  collections/lightLink/membershipExpression = ~//*.*
+  collections/shadowLink/membershipExpression = ~//*.*
+  light/domeOffset = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  light/filters = []
+  light/isLight = 1
+  light/lightLink = 
+  light/materialSyncMode = noMaterialResponse
+  light/portals = []
+  light/shadowLink = 
+  material//interface/parameterOrder = []
+  material//nodes//world/dome/nodeIdentifier = DomeLight
+  material//terminals/light/upstreamNodeOutputName = light
+  material//terminals/light/upstreamNodePath = /world/dome
+  material/__all/interface/parameterOrder = []
+  material/__all/nodes//world/dome/nodeIdentifier = DomeLight
+  material/__all/terminals/light/upstreamNodeOutputName = light
+  material/__all/terminals/light/upstreamNodePath = /world/dome
+  primOrigin/scenePath = /world/dome
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/moving 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Xform
+  __usdUpAxis/upAxis = Y
+  geomXformVectors/pivot = (0, 0, 0)
+  geomXformVectors/rotation = (0, 0, 0)
+  geomXformVectors/rotationOrder = RotationOrderXYZ
+  geomXformVectors/scale = (1, 1, 1)
+  geomXformVectors/translation = (0, 0, 0)
+  primOrigin/scenePath = /world/moving
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/still 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Xform
+  __usdUpAxis/upAxis = Y
+  geomXformVectors/pivot = (0, 0, 0)
+  geomXformVectors/rotation = (0, 0, 0)
+  geomXformVectors/rotationOrder = RotationOrderXYZ
+  geomXformVectors/scale = (1, 1, 1)
+  geomXformVectors/translation = (1, 0, 0)
+  primOrigin/scenePath = /world/still
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (1, 0, 0, 1) )
+  xform/resetXformStack = 1
+edit 0 set /world/moving.xformOp:translate double3 (1, 2, 3)
+dirtied /world/moving xform
+edit 1 set /world/dome.inputs:intensity float 2.5
+dirtied /world/dome light material
+edit 2 set /world/dome.inputs:intensity float 2.5
+edit 3 define /world/parity_new Mesh
+added /world/parity_new mesh
+edit 4 time 2
+dirtied /world/moving xform
+section final
+prim /world/dome domeLight
+  __usdPrimInfo/apiSchemas = [LightAPI, CollectionAPI:lightLink, CollectionAPI:shadowLink, ShapingAPI]
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = DomeLight_1
+  __usdUpAxis/upAxis = Y
+  collections/lightLink/membershipExpression = ~//*.*
+  collections/shadowLink/membershipExpression = ~//*.*
+  light/domeOffset = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  light/filters = []
+  light/isLight = 1
+  light/lightLink = 
+  light/materialSyncMode = noMaterialResponse
+  light/portals = []
+  light/shadowLink = 
+  material//interface/parameterOrder = []
+  material//interface/parameters/intensity/displayGroup = Basic
+  material//interface/parameters/intensity/displayName = Intensity
+  material//nodes//world/dome/nodeIdentifier = DomeLight
+  material//nodes//world/dome/parameters/intensity/typeName = float
+  material//nodes//world/dome/parameters/intensity/value = 2.5
+  material//terminals/light/upstreamNodeOutputName = light
+  material//terminals/light/upstreamNodePath = /world/dome
+  material/__all/interface/parameterOrder = []
+  material/__all/interface/parameters/intensity/displayGroup = Basic
+  material/__all/interface/parameters/intensity/displayName = Intensity
+  material/__all/nodes//world/dome/nodeIdentifier = DomeLight
+  material/__all/nodes//world/dome/parameters/intensity/typeName = float
+  material/__all/nodes//world/dome/parameters/intensity/value = 2.5
+  material/__all/terminals/light/upstreamNodeOutputName = light
+  material/__all/terminals/light/upstreamNodePath = /world/dome
+  primOrigin/scenePath = /world/dome
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/moving 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Xform
+  __usdUpAxis/upAxis = Y
+  geomXformVectors/pivot = (0, 0, 0)
+  geomXformVectors/rotation = (0, 0, 0)
+  geomXformVectors/rotationOrder = RotationOrderXYZ
+  geomXformVectors/scale = (1, 1, 1)
+  geomXformVectors/translation = (1, 0, 0)
+  primOrigin/scenePath = /world/moving
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (1, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /world/parity_new mesh
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Mesh
+  __usdUpAxis/upAxis = Y
+  mesh/doubleSided = 0
+  mesh/subdivisionScheme = catmullClark
+  mesh/subdivisionTags/cornerIndices = []
+  mesh/subdivisionTags/cornerSharpnesses = []
+  mesh/subdivisionTags/creaseIndices = []
+  mesh/subdivisionTags/creaseLengths = []
+  mesh/subdivisionTags/creaseSharpnesses = []
+  mesh/subdivisionTags/faceVaryingLinearInterpolation = cornersPlus1
+  mesh/subdivisionTags/interpolateBoundary = edgeAndCorner
+  mesh/subdivisionTags/triangleSubdivisionRule = catmullClark
+  mesh/topology/faceVertexCounts = []
+  mesh/topology/faceVertexIndices = []
+  mesh/topology/holeIndices = []
+  mesh/topology/orientation = rightHanded
+  primOrigin/scenePath = /world/parity_new
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+end

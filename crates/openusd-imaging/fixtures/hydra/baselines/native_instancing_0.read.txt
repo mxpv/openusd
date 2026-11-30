@@ -1,0 +1,126 @@
+section static
+prim / 
+  __usdUpAxis/upAxis = Y
+  sceneGlobals/endTimeCode = 0
+  sceneGlobals/startTimeCode = 0
+  sceneGlobals/timeCodesPerSecond = 24
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /building 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Xform
+  __usdUpAxis/upAxis = Y
+  primOrigin/scenePath = /building
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /building/w0 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Xform
+  __usdUpAxis/upAxis = Y
+  geomXformVectors/pivot = (0, 0, 0)
+  geomXformVectors/rotation = (0, 0, 0)
+  geomXformVectors/rotationOrder = RotationOrderXYZ
+  geomXformVectors/scale = (1, 1, 1)
+  geomXformVectors/translation = (1, 0, 0)
+  primOrigin/scenePath = /building/w0
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (1, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /building/w1 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Xform
+  __usdUpAxis/upAxis = Y
+  geomXformVectors/pivot = (0, 0, 0)
+  geomXformVectors/rotation = (0, 0, 0)
+  geomXformVectors/rotationOrder = RotationOrderXYZ
+  geomXformVectors/scale = (1, 1, 1)
+  geomXformVectors/translation = (2, 0, 0)
+  primOrigin/scenePath = /building/w1
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (2, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /building/walls mesh
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Mesh
+  __usdUpAxis/upAxis = Y
+  mesh/doubleSided = 0
+  mesh/subdivisionScheme = catmullClark
+  mesh/subdivisionTags/cornerIndices = []
+  mesh/subdivisionTags/cornerSharpnesses = []
+  mesh/subdivisionTags/creaseIndices = []
+  mesh/subdivisionTags/creaseLengths = []
+  mesh/subdivisionTags/creaseSharpnesses = []
+  mesh/subdivisionTags/faceVaryingLinearInterpolation = cornersPlus1
+  mesh/subdivisionTags/interpolateBoundary = edgeAndCorner
+  mesh/subdivisionTags/triangleSubdivisionRule = catmullClark
+  mesh/topology/faceVertexCounts = []
+  mesh/topology/faceVertexIndices = []
+  mesh/topology/holeIndices = []
+  mesh/topology/orientation = rightHanded
+  primOrigin/scenePath = /building/walls
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+edit 0 set /building/w0.xformOp:translate double3 (1, 2, 3)
+dirtied /building/w0 xform
+edit 1 set /building/walls.visibility token "invisible"
+dirtied /building/walls visibility
+edit 2 set /building/walls.visibility token "invisible"
+edit 3 set /building/walls.purpose token "proxy"
+dirtied /building/walls purpose
+edit 4 set /building/walls.purpose token "proxy"
+edit 5 set /building/walls.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /building/walls primvars
+dirtied /building/walls primvars/displayColor
+edit 6 set /building/walls.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 7 define /building/parity_new Mesh
+added /building/parity_new mesh
+edit 8 remove /building/walls
+removed /building/walls
+edit 9 time 2
+section final
+prim /building/parity_new mesh
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Mesh
+  __usdUpAxis/upAxis = Y
+  mesh/doubleSided = 0
+  mesh/subdivisionScheme = catmullClark
+  mesh/subdivisionTags/cornerIndices = []
+  mesh/subdivisionTags/cornerSharpnesses = []
+  mesh/subdivisionTags/creaseIndices = []
+  mesh/subdivisionTags/creaseLengths = []
+  mesh/subdivisionTags/creaseSharpnesses = []
+  mesh/subdivisionTags/faceVaryingLinearInterpolation = cornersPlus1
+  mesh/subdivisionTags/interpolateBoundary = edgeAndCorner
+  mesh/subdivisionTags/triangleSubdivisionRule = catmullClark
+  mesh/topology/faceVertexCounts = []
+  mesh/topology/faceVertexIndices = []
+  mesh/topology/holeIndices = []
+  mesh/topology/orientation = rightHanded
+  primOrigin/scenePath = /building/parity_new
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /building/w0 
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Xform
+  __usdUpAxis/upAxis = Y
+  geomXformVectors/pivot = (0, 0, 0)
+  geomXformVectors/rotation = (0, 0, 0)
+  geomXformVectors/rotationOrder = RotationOrderXYZ
+  geomXformVectors/scale = (1, 1, 1)
+  geomXformVectors/translation = (1, 2, 3)
+  primOrigin/scenePath = /building/w0
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (1, 2, 3, 1) )
+  xform/resetXformStack = 1
+gone /building/walls
+end

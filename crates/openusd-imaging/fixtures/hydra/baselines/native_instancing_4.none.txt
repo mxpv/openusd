@@ -1,0 +1,59 @@
+section static
+proto /__Prototype[/asset/i1] /asset/i0
+prim / 
+prim /UsdNiPropagatedPrototypes 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]} 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1] 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer instancer
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer/UsdNiPrototype 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer/UsdNiPrototype/geo mesh
+prim /asset 
+prim /asset/i0 
+prim /asset/i1 
+prim /rock 
+prim /rock/geo mesh
+edit 0 set /asset.xformOp:translate double3 (1, 2, 3)
+dirtied /asset xform
+proto /__Prototype[/asset/i1] /asset/i0
+edit 1 set /asset.xformOp:translate double3 (1, 2, 3)
+proto /__Prototype[/asset/i1] /asset/i0
+edit 2 set /rock/geo.visibility token "invisible"
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer/UsdNiPrototype/geo visibility
+dirtied /rock/geo visibility
+proto /__Prototype[/asset/i1] /asset/i0
+edit 3 set /rock/geo.visibility token "invisible"
+proto /__Prototype[/asset/i1] /asset/i0
+edit 4 set /rock/geo.purpose token "proxy"
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer/UsdNiPrototype/geo purpose
+dirtied /rock/geo purpose
+proto /__Prototype[/asset/i1] /asset/i0
+edit 5 set /rock/geo.purpose token "proxy"
+proto /__Prototype[/asset/i1] /asset/i0
+edit 6 set /rock/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer/UsdNiPrototype/geo primvars
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer/UsdNiPrototype/geo primvars/displayColor
+dirtied /rock/geo primvars
+dirtied /rock/geo primvars/displayColor
+proto /__Prototype[/asset/i1] /asset/i0
+edit 7 set /rock/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+proto /__Prototype[/asset/i1] /asset/i0
+edit 8 define /asset/parity_new Mesh
+added /asset/parity_new mesh
+proto /__Prototype[/asset/i1] /asset/i0
+edit 9 instanceable /asset/i0 false
+added /UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer/UsdNiPrototype 
+added /UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer/UsdNiPrototype/geo mesh
+added /asset/i0 
+added /asset/i0/geo mesh
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer instanceCategories
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer instancerTopology/instanceIndices primvars
+removed /asset/i0
+proto /__Prototype[/asset/i1] /asset/i1
+edit 10 remove /rock/geo
+removed /UsdNiPropagatedPrototypes/Group{__Prototype[/asset/i1]}/__Prototype[/asset/i1]/UsdNiInstancer/UsdNiPrototype/geo
+removed /asset/i0/geo
+removed /rock/geo
+proto /__Prototype[/asset/i1] /asset/i1
+edit 11 time 2
+proto /__Prototype[/asset/i1] /asset/i1
+end

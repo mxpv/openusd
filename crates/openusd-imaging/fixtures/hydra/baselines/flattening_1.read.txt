@@ -1,0 +1,151 @@
+section static
+prim / 
+  __usdUpAxis/upAxis = Z
+  sceneGlobals/endTimeCode = 0
+  sceneGlobals/startTimeCode = 0
+  sceneGlobals/timeCodesPerSecond = 24
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /asset 
+  __usdPrimInfo/apiSchemas = [GeomModelAPI]
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/kind = component
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Xform
+  __usdUpAxis/upAxis = Z
+  geomModel/applyDrawMode = 1
+  geomModel/cardGeometry = cross
+  geomModel/cardTextureXNeg = @@
+  geomModel/cardTextureXPos = @@
+  geomModel/cardTextureYNeg = @@
+  geomModel/cardTextureYPos = @@
+  geomModel/cardTextureZNeg = @@
+  geomModel/cardTextureZPos = @@
+  geomModel/cardVisibility = inherited
+  geomModel/drawMode = bounds
+  geomModel/drawModeColor = (0.18, 0.18, 0.18)
+  model/assetName = asset
+  model/modelPath = /asset
+  primOrigin/scenePath = /asset
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /asset/part 
+  __usdPrimInfo/apiSchemas = [GeomModelAPI]
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Xform
+  __usdUpAxis/upAxis = Z
+  geomModel/applyDrawMode = 0
+  geomModel/cardGeometry = box
+  geomModel/cardTextureXNeg = @@
+  geomModel/cardTextureXPos = @@
+  geomModel/cardTextureYNeg = @@
+  geomModel/cardTextureYPos = @@
+  geomModel/cardTextureZNeg = @@
+  geomModel/cardTextureZPos = @@
+  geomModel/cardVisibility = inherited
+  geomModel/drawMode = bounds
+  geomModel/drawModeColor = (0.18, 0.18, 0.18)
+  model/assetName = asset
+  model/modelPath = /asset
+  primOrigin/scenePath = /asset/part
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /asset/part/geo mesh
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Mesh
+  __usdUpAxis/upAxis = Z
+  geomModel/applyDrawMode = 0
+  geomModel/cardGeometry = box
+  geomModel/cardTextureXNeg = @@
+  geomModel/cardTextureXPos = @@
+  geomModel/cardTextureYNeg = @@
+  geomModel/cardTextureYPos = @@
+  geomModel/cardTextureZNeg = @@
+  geomModel/cardTextureZPos = @@
+  geomModel/cardVisibility = inherited
+  geomModel/drawMode = bounds
+  geomModel/drawModeColor = (0.18, 0.18, 0.18)
+  mesh/doubleSided = 0
+  mesh/subdivisionScheme = catmullClark
+  mesh/subdivisionTags/cornerIndices = []
+  mesh/subdivisionTags/cornerSharpnesses = []
+  mesh/subdivisionTags/creaseIndices = []
+  mesh/subdivisionTags/creaseLengths = []
+  mesh/subdivisionTags/creaseSharpnesses = []
+  mesh/subdivisionTags/faceVaryingLinearInterpolation = cornersPlus1
+  mesh/subdivisionTags/interpolateBoundary = edgeAndCorner
+  mesh/subdivisionTags/triangleSubdivisionRule = catmullClark
+  mesh/topology/faceVertexCounts = []
+  mesh/topology/faceVertexIndices = []
+  mesh/topology/holeIndices = []
+  mesh/topology/orientation = rightHanded
+  model/assetName = asset
+  model/modelPath = /asset
+  primOrigin/scenePath = /asset/part/geo
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+edit 0 set /asset.xformOp:translate double3 (1, 2, 3)
+dirtied /asset xform
+dirtied /asset/part xform
+dirtied /asset/part/geo xform
+edit 1 set /asset.xformOp:translate double3 (1, 2, 3)
+edit 2 set /asset/part/geo.visibility token "invisible"
+dirtied /asset/part/geo visibility
+edit 3 set /asset/part/geo.visibility token "invisible"
+edit 4 set /asset/part/geo.purpose token "proxy"
+dirtied /asset/part/geo purpose
+edit 5 set /asset/part/geo.purpose token "proxy"
+edit 6 set /asset/part/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /asset/part/geo primvars
+dirtied /asset/part/geo primvars/displayColor
+edit 7 set /asset/part/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 define /asset/parity_new Mesh
+added /asset/parity_new mesh
+edit 9 remove /asset/part/geo
+removed /asset/part/geo
+edit 10 time 2
+section final
+prim /asset/parity_new mesh
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Mesh
+  __usdUpAxis/upAxis = Z
+  geomModel/applyDrawMode = 1
+  geomModel/cardGeometry = cross
+  geomModel/cardTextureXNeg = @@
+  geomModel/cardTextureXPos = @@
+  geomModel/cardTextureYNeg = @@
+  geomModel/cardTextureYPos = @@
+  geomModel/cardTextureZNeg = @@
+  geomModel/cardTextureZPos = @@
+  geomModel/cardVisibility = inherited
+  geomModel/drawMode = bounds
+  geomModel/drawModeColor = (0.18, 0.18, 0.18)
+  mesh/doubleSided = 0
+  mesh/subdivisionScheme = catmullClark
+  mesh/subdivisionTags/cornerIndices = []
+  mesh/subdivisionTags/cornerSharpnesses = []
+  mesh/subdivisionTags/creaseIndices = []
+  mesh/subdivisionTags/creaseLengths = []
+  mesh/subdivisionTags/creaseSharpnesses = []
+  mesh/subdivisionTags/faceVaryingLinearInterpolation = cornersPlus1
+  mesh/subdivisionTags/interpolateBoundary = edgeAndCorner
+  mesh/subdivisionTags/triangleSubdivisionRule = catmullClark
+  mesh/topology/faceVertexCounts = []
+  mesh/topology/faceVertexIndices = []
+  mesh/topology/holeIndices = []
+  mesh/topology/orientation = rightHanded
+  model/assetName = asset
+  model/modelPath = /asset
+  primOrigin/scenePath = /asset/parity_new
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+gone /asset/part/geo
+end

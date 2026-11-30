@@ -1,0 +1,64 @@
+section static
+prim / 
+  __usdUpAxis/upAxis = Y
+  sceneGlobals/endTimeCode = 0
+  sceneGlobals/startTimeCode = 0
+  sceneGlobals/timeCodesPerSecond = 24
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /patch nurbsPatch
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = NurbsPatch
+  __usdUpAxis/upAxis = Y
+  nurbsPatch/doubleSided = 1
+  nurbsPatch/orientation = leftHanded
+  nurbsPatch/trimCurve/counts = [1]
+  nurbsPatch/trimCurve/knots = [0, 0, 1, 2, 3, 4, 4]
+  nurbsPatch/trimCurve/orders = [2]
+  nurbsPatch/trimCurve/points = [(0.2, 0.2, 1), (0.8, 0.2, 1), (0.8, 0.8, 1), (0.2, 0.8, 1), (0.2, 0.2, 1)]
+  nurbsPatch/trimCurve/ranges = [(0, 4)]
+  nurbsPatch/trimCurve/vertexCounts = [5]
+  nurbsPatch/uForm = periodic
+  nurbsPatch/uKnots = [0, 0, 0, 0, 1, 1, 1, 1]
+  nurbsPatch/uOrder = 4
+  nurbsPatch/uRange = (0, 1)
+  nurbsPatch/uVertexCount = 4
+  nurbsPatch/vForm = closed
+  nurbsPatch/vKnots = [0, 0, 0, 0, 1, 1, 1, 1]
+  nurbsPatch/vOrder = 4
+  nurbsPatch/vRange = (0, 1)
+  nurbsPatch/vVertexCount = 4
+  primOrigin/scenePath = /patch
+  primvars/pointWeights/interpolation = vertex
+  primvars/pointWeights/primvarValue = [1, 1, 1, 1, 1, 0.5, 0.5, 1, 1, 0.5, 0.5, 1, 1, 1, 1, 1]
+  primvars/pointWeights/role = 
+  primvars/points/interpolation = vertex
+  primvars/points/primvarValue = [(0, 0, 0), (1, 0, 0), (2, 0, 0), (3, 0, 0), (0, 1, 0), (1, 1, 1), (2 ... #207:cda801d155a2867b
+  primvars/points/role = point
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+edit 0 set /patch.xformOp:translate double3 (1, 2, 3)
+dirtied /patch xform
+edit 1 set /patch.xformOp:translate double3 (1, 2, 3)
+edit 2 set /patch.visibility token "invisible"
+dirtied /patch visibility
+edit 3 set /patch.visibility token "invisible"
+edit 4 set /patch.purpose token "proxy"
+dirtied /patch purpose
+edit 5 set /patch.purpose token "proxy"
+edit 6 set /patch.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /patch primvars
+dirtied /patch primvars/displayColor
+edit 7 set /patch.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 define /patch/parity_new Mesh
+added /patch/parity_new mesh
+edit 9 remove /patch
+removed /patch
+removed /patch/parity_new
+edit 10 time 2
+section final
+gone /patch
+end

@@ -1,0 +1,9 @@
+set /World/axis/X.xformOp:translate double3 (1, 2, 3)
+set /World/axis/X.visibility token "invisible"
+set /World/axis/X.visibility token "invisible"
+set /World/axis/X.purpose token "proxy"
+set /World/axis/X.purpose token "proxy"
+set /World/axis/X.primvars:displayColor color3f[] [(1, 0, 0)]
+define /World/parity_new Mesh
+remove /World/mesh
+time 2

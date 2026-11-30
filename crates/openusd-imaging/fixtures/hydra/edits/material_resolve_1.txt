@@ -1,0 +1,12 @@
+set /world.xformOp:translate double3 (1, 2, 3)
+set /world.xformOp:translate double3 (1, 2, 3)
+set /world/geo.visibility token "invisible"
+set /world/geo.visibility token "invisible"
+set /world/geo.purpose token "proxy"
+set /world/geo.purpose token "proxy"
+set /world/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+set /world/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+targets /world.material:binding /Looks/chrome
+define /world/parity_new Mesh
+remove /world/geo
+time 2

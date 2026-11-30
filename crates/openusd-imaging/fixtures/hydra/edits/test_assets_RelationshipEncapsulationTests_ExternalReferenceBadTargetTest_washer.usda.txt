@@ -1,0 +1,12 @@
+set /World.xformOp:translate double3 (1, 2, 3)
+set /World.xformOp:translate double3 (1, 2, 3)
+set /World/Geometry/washer.visibility token "invisible"
+set /World/Geometry/washer.visibility token "invisible"
+set /World/Geometry/washer.purpose token "proxy"
+set /World/Geometry/washer.purpose token "proxy"
+set /World/Geometry/washer.primvars:displayColor color3f[] [(1, 0, 0)]
+set /World/Geometry/washer.primvars:displayColor color3f[] [(1, 0, 0)]
+set /World/Looks/metal/Shader.inputs:clearcoat float 0.5
+define /World/parity_new Mesh
+remove /World/Geometry/washer
+time 2

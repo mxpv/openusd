@@ -1,0 +1,30 @@
+section static
+prim / 
+  #7:494981f1cfd1a22e
+prim /Geometry 
+  #8:100fdc22d2187a71
+prim /Geometry/Geometry mesh
+  #30:0d6d129c39a72069
+edit 0 set /Geometry/Geometry.xformOp:translate double3 (1, 2, 3)
+dirtied /Geometry/Geometry xform
+edit 1 set /Geometry/Geometry.xformOp:translate double3 (1, 2, 3)
+edit 2 set /Geometry/Geometry.visibility token "invisible"
+dirtied /Geometry/Geometry visibility
+edit 3 set /Geometry/Geometry.visibility token "invisible"
+edit 4 set /Geometry/Geometry.purpose token "proxy"
+dirtied /Geometry/Geometry purpose
+edit 5 set /Geometry/Geometry.purpose token "proxy"
+edit 6 set /Geometry/Geometry.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /Geometry/Geometry primvars
+dirtied /Geometry/Geometry primvars/displayColor
+edit 7 set /Geometry/Geometry.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 define /Geometry/parity_new Mesh
+added /Geometry/parity_new mesh
+edit 9 remove /Geometry/Geometry
+removed /Geometry/Geometry
+edit 10 time 2
+section final
+prim /Geometry/parity_new mesh
+  #22:a28d8053f851e639
+gone /Geometry/Geometry
+end

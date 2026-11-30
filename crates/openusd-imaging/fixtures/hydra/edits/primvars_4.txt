@@ -1,0 +1,11 @@
+set /dots.xformOp:translate double3 (1, 2, 3)
+set /dots.xformOp:translate double3 (1, 2, 3)
+set /dots.visibility token "invisible"
+set /dots.visibility token "invisible"
+set /dots.purpose token "proxy"
+set /dots.purpose token "proxy"
+set /dots.primvars:displayColor color3f[] [(1, 0, 0)]
+set /dots.primvars:displayColor color3f[] [(1, 0, 0)]
+define /dots/parity_new Mesh
+remove /dots
+time 2

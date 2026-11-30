@@ -1,0 +1,20 @@
+#usda 1.0
+def Points "particles"
+{
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (2, 0, 0)]
+    float[] widths = [0.1, 0.2, 0.3] (
+        interpolation = "varying"
+    )
+    normal3f[] normals = [(0, 1, 0), (0, 1, 0), (0, 1, 0)]
+    vector3f[] velocities = [(1, 0, 0), (1, 0, 0), (1, 0, 0)]
+    int64[] ids = [7, 8, 9]
+    color3f[] primvars:displayColor = [(1, 0, 0)] (
+        interpolation = "constant"
+    )
+    float[] primvars:age = [1, 2, 3] (
+        interpolation = "vertex"
+    )
+}
+def Points "bare"
+{
+}

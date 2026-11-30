@@ -1,0 +1,11 @@
+set /Cube.xformOp:translate double3 (1, 2, 3)
+set /Cube.xformOp:translate double3 (1, 2, 3)
+set /Cube.visibility token "invisible"
+set /Cube.visibility token "invisible"
+set /Cube.purpose token "proxy"
+set /Cube.purpose token "proxy"
+set /Cube.primvars:displayColor color3f[] [(1, 0, 0)]
+set /Cube.primvars:displayColor color3f[] [(1, 0, 0)]
+define /Cube/parity_new Mesh
+remove /Cube
+time 2

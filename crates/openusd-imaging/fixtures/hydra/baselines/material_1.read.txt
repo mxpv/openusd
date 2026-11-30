@@ -1,0 +1,46 @@
+section static
+prim / 
+  __usdUpAxis/upAxis = Y
+  sceneGlobals/endTimeCode = 0
+  sceneGlobals/startTimeCode = 0
+  sceneGlobals/timeCodesPerSecond = 24
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /m material
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Material
+  __usdUpAxis/upAxis = Y
+  material//interface/parameterOrder = []
+  material//nodes/a/nodeIdentifier = ND_constant_float
+  material//nodes/b/nodeIdentifier = ND_constant_float
+  material//nodes/sum/inputConnections/in/[0]/upstreamNodeOutputName = out
+  material//nodes/sum/inputConnections/in/[0]/upstreamNodePath = a
+  material//nodes/sum/inputConnections/in/[1]/upstreamNodeOutputName = out
+  material//nodes/sum/inputConnections/in/[1]/upstreamNodePath = b
+  material//nodes/sum/nodeIdentifier = ND_add_float
+  material//terminals/surface/upstreamNodeOutputName = out
+  material//terminals/surface/upstreamNodePath = sum
+  material/__all/interface/parameterOrder = []
+  material/__all/nodes/a/nodeIdentifier = ND_constant_float
+  material/__all/nodes/b/nodeIdentifier = ND_constant_float
+  material/__all/nodes/sum/inputConnections/in/[0]/upstreamNodeOutputName = out
+  material/__all/nodes/sum/inputConnections/in/[0]/upstreamNodePath = a
+  material/__all/nodes/sum/inputConnections/in/[1]/upstreamNodeOutputName = out
+  material/__all/nodes/sum/inputConnections/in/[1]/upstreamNodePath = b
+  material/__all/nodes/sum/nodeIdentifier = ND_add_float
+  material/__all/terminals/surface/upstreamNodeOutputName = out
+  material/__all/terminals/surface/upstreamNodePath = sum
+  primOrigin/scenePath = /m
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+edit 0 set /m/sum.inputs:in float 0.5
+dirtied /m material//nodes/sum material//terminals/surface material/__all/nodes/sum
+edit 1 set /m/sum.inputs:in float 0.5
+edit 2 define /m/parity_new Mesh
+added /m/parity_new mesh
+edit 3 time 2
+section final
+end

@@ -1,0 +1,17 @@
+section static
+prim / 
+prim /world 
+prim /world/a 
+prim /world/a/b 
+prim /world/a/c 
+prim /world/key sphereLight
+edit 0 set /world.xformOp:translate double3 (1, 2, 3)
+dirtied /world xform
+edit 1 set /world.xformOp:translate double3 (1, 2, 3)
+edit 2 set /world/key.inputs:intensity float 2.5
+dirtied /world/key light material
+edit 3 set /world/key.inputs:intensity float 2.5
+edit 4 define /world/parity_new Mesh
+added /world/parity_new mesh
+edit 5 time 2
+end

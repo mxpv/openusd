@@ -1,0 +1,17 @@
+#usda 1.0
+def Xform "set" (
+    kind = "assembly"
+    prepend apiSchemas = ["GeomModelAPI"]
+)
+{
+    uniform token model:drawMode = "origin"
+    def Xform "chair" (
+        kind = "component"
+        prepend apiSchemas = ["GeomModelAPI"]
+    )
+    {
+        def Mesh "geo"
+        {
+        }
+    }
+}

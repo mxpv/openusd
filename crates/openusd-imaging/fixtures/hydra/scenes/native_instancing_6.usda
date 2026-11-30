@@ -1,0 +1,27 @@
+#usda 1.0
+def Xform "tree"
+{
+    def Mesh "geo"
+    {
+    }
+}
+def Xform "world"
+{
+    def Xform "t0" (
+        instanceable = true
+        references = </tree>
+    )
+    {
+    }
+    def Xform "t1" (
+        instanceable = true
+        references = </tree>
+    )
+    {
+    }
+    def Xform "a" (
+        payload = @./rocks.usda@
+    )
+    {
+    }
+}

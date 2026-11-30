@@ -1,0 +1,77 @@
+section static
+prim / 
+  #7:494981f1cfd1a22e
+prim /NormalsTextureBiasAndScale 
+  #8:5c9f4a2d5ce3edaa
+prim /NormalsTextureBiasAndScale/Camera camera
+  #33:1c952533d1cb4e28
+prim /NormalsTextureBiasAndScale/Geom 
+  #13:d4224cecc25fff5c
+prim /NormalsTextureBiasAndScale/Geom/RNormals mesh
+  #40:ab7e0a2e92ac7420
+prim /NormalsTextureBiasAndScale/Geom/RNormalsReversedX0BiasZ mesh
+  #40:623ddc8117031edf
+prim /NormalsTextureBiasAndScale/Geom/RNormalsReversedY mesh
+  #40:363c9c8b3dac5c1b
+prim /NormalsTextureBiasAndScale/Lights 
+  #8:e458300c4f5540ec
+prim /NormalsTextureBiasAndScale/Lights/AngledLight distantLight
+  #30:29d246a2c16d3c83
+prim /NormalsTextureBiasAndScale/Lights/LightFromAbove distantLight
+  #30:bf784a1343594852
+prim /NormalsTextureBiasAndScale/Lights/LightFromLeft distantLight
+  #30:a1c5fda3efab345d
+prim /NormalsTextureBiasAndScale/Lights/LightFromRight distantLight
+  #30:e51d94bdfab38091
+prim /NormalsTextureBiasAndScale/Looks 
+  #9:cd119ea03d26bd8a
+prim /NormalsTextureBiasAndScale/Looks/RNormals material
+  #80:de594c516687bda1
+prim /NormalsTextureBiasAndScale/Looks/RNormalsReversedX0BiasZ material
+  #80:7346953c41686404
+prim /NormalsTextureBiasAndScale/Looks/RNormalsReversedY material
+  #80:2bdc1301ca0c0258
+edit 0 set /NormalsTextureBiasAndScale/Camera.xformOp:translate double3 (1, 2, 3)
+dirtied /NormalsTextureBiasAndScale/Camera xform
+edit 1 set /NormalsTextureBiasAndScale/Geom/RNormals.visibility token "invisible"
+dirtied /NormalsTextureBiasAndScale/Geom/RNormals visibility
+edit 2 set /NormalsTextureBiasAndScale/Geom/RNormals.visibility token "invisible"
+edit 3 set /NormalsTextureBiasAndScale/Geom/RNormals.purpose token "proxy"
+dirtied /NormalsTextureBiasAndScale/Geom/RNormals purpose
+edit 4 set /NormalsTextureBiasAndScale/Geom/RNormals.purpose token "proxy"
+edit 5 set /NormalsTextureBiasAndScale/Geom/RNormals.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /NormalsTextureBiasAndScale/Geom/RNormals primvars
+dirtied /NormalsTextureBiasAndScale/Geom/RNormals primvars/displayColor
+edit 6 set /NormalsTextureBiasAndScale/Geom/RNormals.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 7 set /NormalsTextureBiasAndScale/Looks/RNormals/PreviewSurface.inputs:diffuseColor color3f (0.5, 0.25, 0.125)
+dirtied /NormalsTextureBiasAndScale/Looks/RNormals material//nodes/PreviewSurface material//terminals/surface material/__all/nodes/PreviewSurface
+edit 8 targets /NormalsTextureBiasAndScale/Geom/RNormals.material:binding /NormalsTextureBiasAndScale/Looks/RNormalsReversedX0BiasZ
+dirtied /NormalsTextureBiasAndScale/Geom/RNormals materialBindings
+edit 9 set /NormalsTextureBiasAndScale/Lights/AngledLight.inputs:intensity float 2.5
+dirtied /NormalsTextureBiasAndScale/Lights/AngledLight light material
+edit 10 set /NormalsTextureBiasAndScale/Lights/AngledLight.inputs:intensity float 2.5
+edit 11 targets /NormalsTextureBiasAndScale/Lights/AngledLight.collection:lightLink:includes /NormalsTextureBiasAndScale/Geom/RNormals
+dirtied /NormalsTextureBiasAndScale/Lights/AngledLight collections/lightLink
+edit 12 set /NormalsTextureBiasAndScale/Lights/AngledLight.collection:lightLink:includeRoot bool false
+dirtied /NormalsTextureBiasAndScale/Geom/RNormals categories
+dirtied /NormalsTextureBiasAndScale/Lights/AngledLight collections/lightLink
+dirtied /NormalsTextureBiasAndScale/Lights/AngledLight light/lightLink
+edit 13 set /NormalsTextureBiasAndScale/Lights/AngledLight.collection:lightLink:includeRoot bool false
+edit 14 define /NormalsTextureBiasAndScale/parity_new Mesh
+added /NormalsTextureBiasAndScale/parity_new mesh
+edit 15 remove /NormalsTextureBiasAndScale/Geom/RNormalsReversedY
+removed /NormalsTextureBiasAndScale/Geom/RNormalsReversedY
+edit 16 time 2
+section final
+prim /NormalsTextureBiasAndScale/Camera camera
+  #33:c9131cf43abe9c10
+prim /NormalsTextureBiasAndScale/Geom/RNormals mesh
+  #46:8f3a16ae92b2589b
+prim /NormalsTextureBiasAndScale/Lights/AngledLight distantLight
+  #38:55be56309b9ddc4e
+prim /NormalsTextureBiasAndScale/Looks/RNormals material
+  #80:bae89a4fe5947941
+prim /NormalsTextureBiasAndScale/parity_new mesh
+  #22:e703cbe214754934
+gone /NormalsTextureBiasAndScale/Geom/RNormalsReversedY
+end

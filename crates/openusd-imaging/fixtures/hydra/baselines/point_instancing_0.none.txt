@@ -1,0 +1,37 @@
+section static
+prim / 
+prim /world 
+prim /world/scatter instancer
+prim /world/scatter/protos 
+prim /world/scatter/protos/flat 
+prim /world/scatter/protos/flat/ForInstancerad10eba5b2d19a4d mesh
+prim /world/scatter/protos/round 
+prim /world/scatter/protos/round/ForInstancerad10eba5b2d19a4d 
+prim /world/scatter/protos/round/ForInstancerad10eba5b2d19a4d/geo mesh
+prim /world/scatter/protos/round/geo 
+prim /world/scatter/protos/unused 
+edit 0 set /world/scatter/protos/round.xformOp:translate double3 (1, 2, 3)
+dirtied /world/scatter/protos/round xform
+dirtied /world/scatter/protos/round/ForInstancerad10eba5b2d19a4d xform
+edit 1 set /world/scatter/protos/round/geo.visibility token "invisible"
+dirtied /world/scatter/protos/round/ForInstancerad10eba5b2d19a4d/geo visibility
+dirtied /world/scatter/protos/round/geo visibility
+edit 2 set /world/scatter/protos/round/geo.visibility token "invisible"
+edit 3 set /world/scatter/protos/round/geo.purpose token "proxy"
+dirtied /world/scatter/protos/round/ForInstancerad10eba5b2d19a4d/geo purpose
+dirtied /world/scatter/protos/round/geo purpose
+edit 4 set /world/scatter/protos/round/geo.purpose token "proxy"
+edit 5 set /world/scatter/protos/round/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /world/scatter/protos/round/ForInstancerad10eba5b2d19a4d/geo primvars
+dirtied /world/scatter/protos/round/ForInstancerad10eba5b2d19a4d/geo primvars/displayColor
+dirtied /world/scatter/protos/round/geo primvars
+dirtied /world/scatter/protos/round/geo primvars/displayColor
+edit 6 set /world/scatter/protos/round/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 7 set /world/scatter.positions point3f[] [(1.0, 0.0, 0.0), (1.0, 0.0, 0.0), (2.0, 0.0, 0.0)]
+dirtied /world/scatter primvars/hydra:instanceTranslations
+edit 8 define /world/parity_new Mesh
+added /world/parity_new mesh
+edit 9 remove /world/scatter/protos/unused
+removed /world/scatter/protos/unused
+edit 10 time 2
+end

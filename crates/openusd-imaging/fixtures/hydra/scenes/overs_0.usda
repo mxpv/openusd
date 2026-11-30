@@ -1,0 +1,37 @@
+#usda 1.0
+def Xform "asset"
+{
+    def Mesh "geo"
+    {
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+    }
+}
+over "Prototypes"
+{
+    def Mesh "pebble"
+    {
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+    }
+    def Material "stone"
+    {
+    }
+    def Xform "tree" (
+        instanceable = true
+        references = </asset>
+    )
+    {
+    }
+}
+def Xform "world"
+{
+    def PointInstancer "scatter"
+    {
+        rel prototypes = [</Prototypes/pebble>]
+        int[] protoIndices = [0, 0]
+        point3f[] positions = [(0, 0, 0), (1, 0, 0)]
+    }
+}

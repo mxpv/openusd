@@ -1,0 +1,11 @@
+set /World/Geometry/bolt.xformOp:translate double3 (1, 2, 3)
+set /World/Geometry/bolt.visibility token "invisible"
+set /World/Geometry/bolt.visibility token "invisible"
+set /World/Geometry/bolt.purpose token "proxy"
+set /World/Geometry/bolt.purpose token "proxy"
+set /World/Geometry/bolt.primvars:displayColor color3f[] [(1, 0, 0)]
+set /World/Geometry/bolt.primvars:displayColor color3f[] [(1, 0, 0)]
+set /World/Looks/metal/Shader.inputs:clearcoat float 0.5
+define /World/parity_new Mesh
+remove /World/Geometry/bolt
+time 2

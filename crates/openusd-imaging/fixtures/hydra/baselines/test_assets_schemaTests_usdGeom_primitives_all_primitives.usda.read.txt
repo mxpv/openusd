@@ -1,0 +1,39 @@
+section static
+prim / 
+  #7:494981f1cfd1a22e
+prim /World 
+  #8:0e4c301b4b54db5b
+prim /World/Capsule capsule
+  #18:3d35ea5d59c15ceb
+prim /World/Cone cone
+  #18:70e67f3c02a5725e
+prim /World/Cube cube
+  #16:c521f49748ffbc94
+prim /World/Cylinder cylinder
+  #18:81a391bf7a8fd7db
+prim /World/Sphere sphere
+  #16:91afabc2e891e842
+edit 0 set /World/Capsule.xformOp:translate double3 (1, 2, 3)
+dirtied /World/Capsule xform
+edit 1 set /World/Capsule.visibility token "invisible"
+dirtied /World/Capsule visibility
+edit 2 set /World/Capsule.visibility token "invisible"
+edit 3 set /World/Capsule.purpose token "proxy"
+dirtied /World/Capsule purpose
+edit 4 set /World/Capsule.purpose token "proxy"
+edit 5 set /World/Capsule.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /World/Capsule primvars
+dirtied /World/Capsule primvars/displayColor
+edit 6 set /World/Capsule.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 7 define /World/parity_new Mesh
+added /World/parity_new mesh
+edit 8 remove /World/Sphere
+removed /World/Sphere
+edit 9 time 2
+section final
+prim /World/Capsule capsule
+  #23:56003c86300aab11
+prim /World/parity_new mesh
+  #22:01428cc4317d382f
+gone /World/Sphere
+end

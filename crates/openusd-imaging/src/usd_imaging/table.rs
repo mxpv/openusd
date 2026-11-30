@@ -113,7 +113,7 @@ impl Adapter for TableAdapter {
 
 /// The locators a change to the USD attribute `attribute` dirties, for a
 /// schema whose table is `members` at `base`.
-fn invalidate(base: &Locator, members: &[Member], attribute: &str) -> LocatorSet {
+pub(crate) fn invalidate(base: &Locator, members: &[Member], attribute: &str) -> LocatorSet {
     let mut locators = LocatorSet::new();
     for member in members {
         match member {

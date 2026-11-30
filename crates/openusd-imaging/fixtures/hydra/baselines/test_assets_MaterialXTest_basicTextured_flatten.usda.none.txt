@@ -1,0 +1,39 @@
+section static
+prim / 
+prim /MaterialX 
+prim /MaterialX/Materials 
+prim /MaterialX/Materials/Tiled_Brass material
+prim /MaterialX/Materials/USD_Plastic material
+prim /MaterialX/NodeGraphs 
+prim /MaterialX/NodeGraphs/NG_brass1 
+prim /MaterialX/NodeGraphs/NG_brass1/image_color 
+prim /MaterialX/NodeGraphs/NG_brass1/image_roughness 
+prim /MaterialX/Shaders 
+prim /MaterialX/Shaders/ND_UsdPreviewSurface_surfaceshader 
+prim /MaterialX/Shaders/ND_standard_surface_surfaceshader 
+prim /Teapot 
+prim /Teapot/teapot_MeshShape mesh
+edit 0 set /Teapot.xformOp:translate double3 (1, 2, 3)
+dirtied /Teapot xform
+edit 1 set /Teapot.xformOp:translate double3 (1, 2, 3)
+edit 2 set /Teapot/teapot_MeshShape.visibility token "invisible"
+dirtied /Teapot/teapot_MeshShape visibility
+edit 3 set /Teapot/teapot_MeshShape.visibility token "invisible"
+edit 4 set /Teapot/teapot_MeshShape.purpose token "proxy"
+dirtied /Teapot/teapot_MeshShape purpose
+edit 5 set /Teapot/teapot_MeshShape.purpose token "proxy"
+edit 6 set /Teapot/teapot_MeshShape.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /Teapot/teapot_MeshShape primvars
+dirtied /Teapot/teapot_MeshShape primvars/displayColor
+edit 7 set /Teapot/teapot_MeshShape.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 set /MaterialX/Materials/USD_Plastic/ND_UsdPreviewSurface_surfaceshader.inputs:clearcoat float 0.5
+dirtied /MaterialX/Materials/USD_Plastic material/__all/nodes/ND_UsdPreviewSurface_surfaceshader material/mtlx/nodes/ND_UsdPreviewSurface_surfaceshader material/mtlx/terminals/surface
+edit 9 set /MaterialX/Materials/USD_Plastic/ND_UsdPreviewSurface_surfaceshader.inputs:clearcoat float 0.5
+edit 10 targets /Teapot/teapot_MeshShape.material:binding /MaterialX/Materials/USD_Plastic
+dirtied /Teapot/teapot_MeshShape materialBindings
+edit 11 define /MaterialX/parity_new Mesh
+added /MaterialX/parity_new mesh
+edit 12 remove /Teapot/teapot_MeshShape
+removed /Teapot/teapot_MeshShape
+edit 13 time 2
+end

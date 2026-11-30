@@ -1,0 +1,84 @@
+section static
+prim / 
+  #7:494981f1cfd1a22e
+prim /AlphaBlendModeTest 
+  #13:8d26758db0ff95ba
+prim /AlphaBlendModeTest/Bed mesh
+  #43:a60146bc474a0979
+prim /AlphaBlendModeTest/DecalBlend mesh
+  #43:53bff4444a93f859
+prim /AlphaBlendModeTest/DecalOpaque mesh
+  #43:1f4ad45e36052d53
+prim /AlphaBlendModeTest/GreenArrows mesh
+  #43:8f89439286c3df9f
+prim /AlphaBlendModeTest/Materials 
+  #8:e712c53a8bec906a
+prim /AlphaBlendModeTest/Materials/Mat_Bed__165602 material
+  #190:657c419adee8ef57
+prim /AlphaBlendModeTest/Materials/Mat_Blend__165610 material
+  #118:55986b9e1dc0013e
+prim /AlphaBlendModeTest/Materials/Mat_Cutoff_25__165618 material
+  #118:58ee0ab89ddc0636
+prim /AlphaBlendModeTest/Materials/Mat_Cutoff_75__165626 material
+  #118:68e1693d43411db6
+prim /AlphaBlendModeTest/Materials/Mat_Cutoff_Default__165634 material
+  #118:4646010b9de34068
+prim /AlphaBlendModeTest/Materials/Mat_Opaque__165642 material
+  #118:0c40a2e5b713771b
+prim /AlphaBlendModeTest/TestBlend mesh
+  #43:60088ef919b339c2
+prim /AlphaBlendModeTest/TestCutoff25 mesh
+  #43:d9e2ad056531df03
+prim /AlphaBlendModeTest/TestCutoff75 mesh
+  #43:238f7b59006bafb6
+prim /AlphaBlendModeTest/TestCutoffDefault mesh
+  #43:7e61bdf6468003fe
+prim /AlphaBlendModeTest/TestOpaque mesh
+  #43:a595d345b374894f
+edit 0 set /AlphaBlendModeTest.xformOp:translate double3 (1, 2, 3)
+dirtied /AlphaBlendModeTest xform
+dirtied /AlphaBlendModeTest/Bed xform
+dirtied /AlphaBlendModeTest/DecalBlend xform
+dirtied /AlphaBlendModeTest/DecalOpaque xform
+dirtied /AlphaBlendModeTest/GreenArrows xform
+dirtied /AlphaBlendModeTest/Materials xform
+dirtied /AlphaBlendModeTest/Materials/Mat_Bed__165602 xform
+dirtied /AlphaBlendModeTest/Materials/Mat_Blend__165610 xform
+dirtied /AlphaBlendModeTest/Materials/Mat_Cutoff_25__165618 xform
+dirtied /AlphaBlendModeTest/Materials/Mat_Cutoff_75__165626 xform
+dirtied /AlphaBlendModeTest/Materials/Mat_Cutoff_Default__165634 xform
+dirtied /AlphaBlendModeTest/Materials/Mat_Opaque__165642 xform
+dirtied /AlphaBlendModeTest/TestBlend xform
+dirtied /AlphaBlendModeTest/TestCutoff25 xform
+dirtied /AlphaBlendModeTest/TestCutoff75 xform
+dirtied /AlphaBlendModeTest/TestCutoffDefault xform
+dirtied /AlphaBlendModeTest/TestOpaque xform
+edit 1 set /AlphaBlendModeTest.xformOp:translate double3 (1, 2, 3)
+edit 2 set /AlphaBlendModeTest/GreenArrows.visibility token "invisible"
+dirtied /AlphaBlendModeTest/GreenArrows visibility
+edit 3 set /AlphaBlendModeTest/GreenArrows.visibility token "invisible"
+edit 4 set /AlphaBlendModeTest/GreenArrows.purpose token "proxy"
+dirtied /AlphaBlendModeTest/GreenArrows purpose
+edit 5 set /AlphaBlendModeTest/GreenArrows.purpose token "proxy"
+edit 6 set /AlphaBlendModeTest/GreenArrows.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /AlphaBlendModeTest/GreenArrows primvars
+dirtied /AlphaBlendModeTest/GreenArrows primvars/displayColor
+edit 7 set /AlphaBlendModeTest/GreenArrows.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 set /AlphaBlendModeTest/Materials/Mat_Opaque__165642/PreviewSurface.inputs:clearcoat float 0.5
+dirtied /AlphaBlendModeTest/Materials/Mat_Opaque__165642 material//nodes/PreviewSurface material//terminals/surface material/__all/nodes/PreviewSurface
+edit 9 targets /AlphaBlendModeTest/GreenArrows.material:binding /AlphaBlendModeTest/Materials/Mat_Blend__165610
+dirtied /AlphaBlendModeTest/GreenArrows materialBindings
+edit 10 define /AlphaBlendModeTest/parity_new Mesh
+added /AlphaBlendModeTest/parity_new mesh
+edit 11 remove /AlphaBlendModeTest/Bed
+removed /AlphaBlendModeTest/Bed
+edit 12 time 2
+section final
+prim /AlphaBlendModeTest/GreenArrows mesh
+  #48:9efe19e1474731bb
+prim /AlphaBlendModeTest/Materials/Mat_Opaque__165642 material
+  #118:c9e541ce33fdbe37
+prim /AlphaBlendModeTest/parity_new mesh
+  #22:a33259ba0d8d4d7f
+gone /AlphaBlendModeTest/Bed
+end

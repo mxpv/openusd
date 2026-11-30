@@ -1,0 +1,10 @@
+section static
+prim / 
+prim /chair 
+edit 0 set /chair.xformOp:translate double3 (1, 2, 3)
+dirtied /chair xform
+edit 1 set /chair.xformOp:translate double3 (1, 2, 3)
+edit 2 define /chair/parity_new Mesh
+added /chair/parity_new mesh
+edit 3 time 2
+end

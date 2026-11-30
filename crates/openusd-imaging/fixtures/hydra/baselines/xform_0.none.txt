@@ -1,0 +1,12 @@
+section static
+prim / 
+prim /bare 
+prim /cancelled 
+prim /moving 
+prim /trs 
+prim /trs/reset 
+edit 0 set /trs.xformOp:translate double3 (1, 2, 3)
+edit 1 define /trs/parity_new Mesh
+added /trs/parity_new mesh
+edit 2 time 2
+end

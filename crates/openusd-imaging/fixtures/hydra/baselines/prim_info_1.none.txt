@@ -1,0 +1,37 @@
+section static
+proto /__Prototype[/instance] /instance
+prim / 
+prim /UsdNiPropagatedPrototypes 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/instance]} 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/instance]}/__Prototype[/instance] 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/instance]}/__Prototype[/instance]/UsdNiInstancer instancer
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/instance]}/__Prototype[/instance]/UsdNiInstancer/UsdNiPrototype 
+prim /asset 
+prim /instance 
+edit 0 set /asset.xformOp:translate double3 (1, 2, 3)
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/instance]}/__Prototype[/instance]/UsdNiInstancer primvars/hydra:instanceTransforms/primvarValue
+dirtied /asset xform
+dirtied /instance xform
+proto /__Prototype[/instance] /instance
+edit 1 set /asset.xformOp:translate double3 (1, 2, 3)
+proto /__Prototype[/instance] /instance
+edit 2 define /asset/parity_new Mesh
+added /UsdNiPropagatedPrototypes/Group{__Prototype[/instance]}/__Prototype[/instance]/UsdNiInstancer/UsdNiPrototype/parity_new mesh
+added /asset/parity_new mesh
+proto /__Prototype[/instance] /instance
+edit 3 instanceable /instance false
+added /UsdNiPropagatedPrototypes/Group{__Prototype[/instance]} 
+added /UsdNiPropagatedPrototypes/Group{__Prototype[/instance]}/__Prototype[/instance] 
+added /UsdNiPropagatedPrototypes/Group{__Prototype[/instance]}/__Prototype[/instance]/UsdNiInstancer 
+added /UsdNiPropagatedPrototypes/Group{__Prototype[/instance]}/__Prototype[/instance]/UsdNiInstancer/UsdNiPrototype 
+added /instance 
+added /instance/parity_new mesh
+removed /UsdNiPropagatedPrototypes/Group{__Prototype[/instance]}
+removed /UsdNiPropagatedPrototypes/Group{__Prototype[/instance]}/__Prototype[/instance]
+removed /UsdNiPropagatedPrototypes/Group{__Prototype[/instance]}/__Prototype[/instance]/UsdNiInstancer
+removed /UsdNiPropagatedPrototypes/Group{__Prototype[/instance]}/__Prototype[/instance]/UsdNiInstancer/UsdNiPrototype
+removed /UsdNiPropagatedPrototypes/Group{__Prototype[/instance]}/__Prototype[/instance]/UsdNiInstancer/UsdNiPrototype/parity_new
+removed /__Prototype[/instance]/parity_new
+removed /instance
+edit 4 time 2
+end

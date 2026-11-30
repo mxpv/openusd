@@ -1,0 +1,11 @@
+set /AnimatedTriangle.xformOp:translate double3 (1, 2, 3)
+set /AnimatedTriangle.xformOp:translate double3 (1, 2, 3)
+set /AnimatedTriangle/Geom/node_0.visibility token "invisible"
+set /AnimatedTriangle/Geom/node_0.visibility token "invisible"
+set /AnimatedTriangle/Geom/node_0.purpose token "proxy"
+set /AnimatedTriangle/Geom/node_0.purpose token "proxy"
+set /AnimatedTriangle/Geom/node_0.primvars:displayColor color3f[] [(1, 0, 0)]
+set /AnimatedTriangle/Geom/node_0.primvars:displayColor color3f[] [(1, 0, 0)]
+define /AnimatedTriangle/parity_new Mesh
+remove /AnimatedTriangle/Geom/node_0
+time 2

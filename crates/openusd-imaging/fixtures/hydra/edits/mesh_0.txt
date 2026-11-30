@@ -1,0 +1,11 @@
+set /quad.xformOp:translate double3 (1, 2, 3)
+set /quad.xformOp:translate double3 (1, 2, 3)
+set /quad.visibility token "invisible"
+set /quad.visibility token "invisible"
+set /quad.purpose token "proxy"
+set /quad.purpose token "proxy"
+set /quad.primvars:displayColor color3f[] [(1, 0, 0)]
+set /quad.primvars:displayColor color3f[] [(1, 0, 0)]
+define /quad/parity_new Mesh
+remove /creased
+time 2

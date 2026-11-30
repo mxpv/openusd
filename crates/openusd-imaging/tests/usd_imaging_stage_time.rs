@@ -105,14 +105,22 @@ fn sample_times_edge() {
 }
 
 #[test]
-fn resync_forgets_subtree() {
+fn resync_keeps_flags() {
     let (_dir, index) = setup();
     let _ = value_source(&index, "/world/moving");
     index.stage().unwrap().remove_prim("/world/moving").unwrap();
     index.apply_pending_updates();
     let recorder = RecordingObserver::on(index.as_ref());
-    index.set_time(TimeCode::new(2.0));
-    assert!(recorder.take().is_empty(), "a removed prim is no longer time-varying");
+    // As `UsdImagingStageSceneIndex`, which forgets its time-varying flags
+    // only for a new stage.
+    index.set_time(TimeCode::new(3.0));
+    assert_eq!(
+        recorder.take(),
+        [Notice::Dirtied(Dirtied {
+            path: p("/world/moving"),
+            locators: LocatorSet::from(Locator::new(["primvars", "anim", "primvarValue"])),
+        })]
+    );
 }
 
 #[test]
@@ -124,4 +132,54 @@ fn replace_resets_time() {
     let (_other_dir, other) = stage(SCENE);
     index.set_stage(other);
     assert!(index.time().is_earliest());
+}
+
+const SAMPLED_TOPOLOGY: &str = r#"#usda 1.0
+def PointInstancer "scatter"
+{
+    rel prototypes = [</scatter/a>, </scatter/b>]
+    int[] protoIndices.timeSamples = {
+        0: [0, 1],
+        10: [1, 1],
+    }
+    point3f[] positions = [(0, 0, 0), (1, 0, 0)]
+    def Mesh "a"
+    {
+    }
+    def Mesh "b"
+    {
+    }
+}
+"#;
+
+/// The instance indices per prototype of `/scatter`.
+fn instance_indices(index: &StageSceneIndex) -> Vec<Value> {
+    let data = index.prim(&common::p("/scatter")).data.unwrap();
+    let indices = locate(&data, &Locator::parse("instancerTopology/instanceIndices")).unwrap();
+    let indices = indices.as_vector().unwrap();
+    (0..indices.len())
+        .map(|i| indices.get(i).unwrap().value().unwrap())
+        .collect()
+}
+
+#[test]
+fn new_index_time_zero() {
+    let (_dir, usd) = stage(SAMPLED_TOPOLOGY);
+    let index = StageSceneIndex::new();
+    index.set_stage(usd);
+    assert_eq!(index.time(), TimeCode::new(0.0));
+    assert_eq!(
+        instance_indices(&index),
+        [Value::IntVec(vec![0]), Value::IntVec(vec![1])],
+        "the samples at frame 0, not the (absent) default"
+    );
+    let recorder = RecordingObserver::on(index.as_ref());
+    index.set_time(TimeCode::new(0.0));
+    assert!(recorder.take().is_empty(), "already at time 0");
+    index.set_time(TimeCode::new(10.0));
+    assert!(!recorder.take().is_empty());
+    assert_eq!(
+        instance_indices(&index),
+        [Value::IntVec(vec![]), Value::IntVec(vec![0, 1])]
+    );
 }

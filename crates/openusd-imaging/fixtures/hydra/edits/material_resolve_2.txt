@@ -1,0 +1,5 @@
+set /world.xformOp:translate double3 (1, 2, 3)
+set /world.xformOp:translate double3 (1, 2, 3)
+targets /world.material:binding /Looks/chrome
+define /world/parity_new Mesh
+time 2

@@ -1,0 +1,10 @@
+set /World/animatedCube.xformOp:translate double3 (1, 2, 3)
+set /World/animatedCube.visibility token "invisible"
+set /World/animatedCube.visibility token "invisible"
+set /World/animatedCube.purpose token "proxy"
+set /World/animatedCube.purpose token "proxy"
+set /World/animatedCube.primvars:displayColor color3f[] [(1, 0, 0)]
+set /World/animatedCube.primvars:displayColor color3f[] [(1, 0, 0)]
+define /World/parity_new Mesh
+remove /World/animatedCube
+time 2

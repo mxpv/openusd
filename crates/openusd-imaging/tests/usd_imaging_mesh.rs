@@ -165,3 +165,28 @@ fn topology_edit_dirties() {
     assert!(dirtied.locators.contains(&Locator::parse("mesh/topology")));
     assert!(!dirtied.locators.intersects(&Locator::parse("mesh/subdivisionScheme")));
 }
+
+#[test]
+fn mistyped_value_reads_empty() {
+    let (_dir, usd) = stage(
+        r#"#usda 1.0
+def Mesh "m"
+{
+    color3d[] normals = [(0, 0, 1)]
+    double3[] points = [(0, 0, 0)]
+}
+"#,
+    );
+    let index = StageSceneIndex::new();
+    index.set_stage(usd);
+    let data = index.prim(&p("/m")).data.unwrap();
+    // As `UsdAttributeQuery::Get<VtVec3fArray>` fails on another type: the
+    // schema's type, empty.
+    for primvar in ["normals", "points"] {
+        assert_eq!(
+            locate(&data, &Locator::new(["primvars", primvar, "primvarValue"])).and_then(|d| d.value()),
+            Some(Value::Vec3fVec(vec![])),
+            "{primvar}"
+        );
+    }
+}

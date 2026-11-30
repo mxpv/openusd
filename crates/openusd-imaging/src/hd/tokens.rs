@@ -177,6 +177,13 @@ pub mod render {
     pub const ASPECT_RATIO_CONFORM_POLICY: &str = "aspectRatioConformPolicy";
     pub const APERTURE_SIZE: &str = "apertureSize";
     pub const DATA_WINDOW_NDC: &str = "dataWindowNDC";
+
+    pub const PASS_TYPE: &str = "passType";
+    pub const RENDER_PASS: &str = "renderPass";
+    pub const RENDER_SOURCE: &str = "renderSource";
+    pub const DATA_TYPE: &str = "dataType";
+    pub const SOURCE_NAME: &str = "sourceName";
+    pub const SOURCE_TYPE: &str = "sourceType";
 }
 
 /// `HdDataSourceLocatorSentinelTokens`: locator elements that stand for
@@ -206,6 +213,12 @@ pub mod light {
     pub const SHADOW_LINK: &str = "shadowLink";
     pub const FILTER_LINK: &str = "filterLink";
     pub const LIGHT_FILTER_LINK: &str = "lightFilterLink";
+
+    pub const DOME_OFFSET: &str = "domeOffset";
+    pub const FILTERS: &str = "filters";
+    pub const IS_LIGHT: &str = "isLight";
+    pub const MATERIAL_SYNC_MODE: &str = "materialSyncMode";
+    pub const PORTALS: &str = "portals";
 }
 
 /// `HdInstancerTopologySchemaTokens` and `HdInstancedBySchemaTokens`.
@@ -225,6 +238,10 @@ pub mod instancing {
     pub const INSTANCE_ROTATIONS: &str = "hydra:instanceRotations";
     pub const INSTANCE_SCALES: &str = "hydra:instanceScales";
     pub const INSTANCE_TRANSLATIONS: &str = "hydra:instanceTranslations";
+    pub const INSTANCE: &str = "instance";
+    pub const INSTANCER: &str = "instancer";
+    pub const INSTANCE_INDEX: &str = "instanceIndex";
+    pub const PROTOTYPE_INDEX: &str = "prototypeIndex";
 }
 
 /// `HdSceneGlobalsSchemaTokens`.
@@ -253,6 +270,7 @@ pub mod display_style {
     pub const SHADING_STYLE: &str = "shadingStyle";
     pub const REPR_SELECTOR: &str = "reprSelector";
     pub const CULL_STYLE: &str = "cullStyle";
+    pub const BACK: &str = "back";
 }
 
 /// `HdMaterialBindingsSchemaTokens` and `HdMaterialBindingSchemaTokens`.
@@ -277,6 +295,9 @@ pub mod curves {
     pub const ORDER: &str = "order";
     pub const KNOTS: &str = "knots";
     pub const RANGES: &str = "ranges";
+    pub const BEZIER: &str = "bezier";
+    pub const LINEAR: &str = "linear";
+    pub const SEGMENTED: &str = "segmented";
 }
 
 /// `HdNurbsPatchSchemaTokens` and `HdNurbsPatchTrimCurveSchemaTokens`.
@@ -337,4 +358,54 @@ pub mod prim_origin {
 /// `HdMaterialSchemaTokens`.
 pub mod material {
     pub const MATERIAL: &str = "material";
+
+    pub const ALL: &str = "__all";
+    pub const COLOR_SPACE: &str = "colorSpace";
+    pub const CONFIG: &str = "config";
+    pub const DISPLACEMENT: &str = "displacement";
+    pub const DISPLAY_GROUP: &str = "displayGroup";
+    pub const DISPLAY_NAME: &str = "displayName";
+    pub const INPUT_CONNECTIONS: &str = "inputConnections";
+    pub const INPUT_NAME: &str = "inputName";
+    pub const INTERFACE: &str = "interface";
+    pub const LIGHT: &str = "light";
+    pub const LIGHT_FILTER: &str = "lightFilter";
+    pub const MAPPINGS: &str = "mappings";
+    pub const NODES: &str = "nodes";
+    pub const NODE_IDENTIFIER: &str = "nodeIdentifier";
+    pub const NODE_PATH: &str = "nodePath";
+    pub const NODE_TYPE_INFO: &str = "nodeTypeInfo";
+    pub const PARAMETERS: &str = "parameters";
+    pub const PARAMETER_ORDER: &str = "parameterOrder";
+    pub const RENDER_CONTEXT_NODE_IDENTIFIERS: &str = "renderContextNodeIdentifiers";
+    pub const SURFACE: &str = "surface";
+    pub const TERMINALS: &str = "terminals";
+    pub const TYPE_NAME: &str = "typeName";
+    pub const UNIVERSAL: &str = "";
+    pub const UPSTREAM_NODE_OUTPUT_NAME: &str = "upstreamNodeOutputName";
+    pub const UPSTREAM_NODE_PATH: &str = "upstreamNodePath";
+    pub const VALUE: &str = "value";
+    pub const VOLUME: &str = "volume";
+}
+
+/// `HdCameraSchemaTokens`.
+pub mod camera {
+    pub const CAMERA: &str = "camera";
+    pub const LINEAR_EXPOSURE_SCALE: &str = "linearExposureScale";
+}
+
+/// `HdVolumeFieldBindingSchemaTokens` and `HdVolumeFieldSchemaTokens`.
+pub mod volume {
+    pub const FIELD_DATA_TYPE: &str = "fieldDataType";
+    pub const FIELD_INDEX: &str = "fieldIndex";
+    pub const FIELD_NAME: &str = "fieldName";
+    pub const FILE_PATH: &str = "filePath";
+    pub const VECTOR_DATA_ROLE_HINT: &str = "vectorDataRoleHint";
+    pub const VOLUME_FIELD: &str = "volumeField";
+    pub const VOLUME_FIELD_BINDING: &str = "volumeFieldBinding";
+}
+
+/// `HdBuiltinMaterialSchemaTokens` (`builtinMaterial`).
+pub mod builtin_material {
+    pub const BUILTIN_MATERIAL: &str = "builtinMaterial";
 }

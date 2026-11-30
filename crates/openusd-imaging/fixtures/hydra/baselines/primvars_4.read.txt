@@ -1,0 +1,46 @@
+section static
+prim / 
+  __usdUpAxis/upAxis = Y
+  sceneGlobals/endTimeCode = 0
+  sceneGlobals/startTimeCode = 0
+  sceneGlobals/timeCodesPerSecond = 24
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /dots points
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = Points
+  __usdUpAxis/upAxis = Y
+  primOrigin/scenePath = /dots
+  primvars/points/interpolation = vertex
+  primvars/points/primvarValue = [(0, 0, 0), (1, 0, 0)]
+  primvars/points/role = point
+  primvars/widths/interpolation = vertex
+  primvars/widths/primvarValue = [0.5, 0.25]
+  primvars/widths/role = 
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+edit 0 set /dots.xformOp:translate double3 (1, 2, 3)
+dirtied /dots xform
+edit 1 set /dots.xformOp:translate double3 (1, 2, 3)
+edit 2 set /dots.visibility token "invisible"
+dirtied /dots visibility
+edit 3 set /dots.visibility token "invisible"
+edit 4 set /dots.purpose token "proxy"
+dirtied /dots purpose
+edit 5 set /dots.purpose token "proxy"
+edit 6 set /dots.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /dots primvars
+dirtied /dots primvars/displayColor
+edit 7 set /dots.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 define /dots/parity_new Mesh
+added /dots/parity_new mesh
+edit 9 remove /dots
+removed /dots
+removed /dots/parity_new
+edit 10 time 2
+section final
+gone /dots
+end

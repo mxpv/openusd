@@ -1,0 +1,26 @@
+#usda 1.0
+def Xform "world"
+{
+    def Camera "cam"
+    {
+        float focalLength = 35
+    }
+    def Xform "i0" (
+        instanceable = true
+        references = </rock>
+    )
+    {
+    }
+    def Xform "i1" (
+        instanceable = true
+        references = </rock>
+    )
+    {
+    }
+}
+def Xform "rock"
+{
+    def Mesh "geo"
+    {
+    }
+}

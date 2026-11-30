@@ -1,0 +1,28 @@
+section static
+prim / 
+prim /World 
+prim /World/Geometry 
+prim /World/Geometry/washer mesh
+prim /World/Looks 
+prim /World/Looks/metal material
+edit 0 set /World.xformOp:translate double3 (1, 2, 3)
+dirtied /World xform
+edit 1 set /World.xformOp:translate double3 (1, 2, 3)
+edit 2 set /World/Geometry/washer.visibility token "invisible"
+dirtied /World/Geometry/washer visibility
+edit 3 set /World/Geometry/washer.visibility token "invisible"
+edit 4 set /World/Geometry/washer.purpose token "proxy"
+dirtied /World/Geometry/washer purpose
+edit 5 set /World/Geometry/washer.purpose token "proxy"
+edit 6 set /World/Geometry/washer.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /World/Geometry/washer primvars
+dirtied /World/Geometry/washer primvars/displayColor
+edit 7 set /World/Geometry/washer.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 set /World/Looks/metal/Shader.inputs:clearcoat float 0.5
+dirtied /World/Looks/metal material//nodes/Shader material//terminals/displacement material//terminals/surface material/__all/nodes/Shader
+edit 9 define /World/parity_new Mesh
+added /World/parity_new mesh
+edit 10 remove /World/Geometry/washer
+removed /World/Geometry/washer
+edit 11 time 2
+end

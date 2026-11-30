@@ -1,0 +1,27 @@
+section static
+prim / 
+prim /a 
+prim /a/b mesh
+prim /a/plain 
+prim /a/plain/deep mesh
+prim /a/reset 
+prim /moving 
+prim /moving/child mesh
+edit 0 set /a.xformOp:translate double3 (1, 2, 3)
+dirtied /a xform
+edit 1 set /a/b.visibility token "invisible"
+dirtied /a/b visibility
+edit 2 set /a/b.visibility token "invisible"
+edit 3 set /a/b.purpose token "proxy"
+dirtied /a/b purpose
+edit 4 set /a/b.purpose token "proxy"
+edit 5 set /a/b.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /a/b primvars
+dirtied /a/b primvars/displayColor
+edit 6 set /a/b.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 7 define /a/parity_new Mesh
+added /a/parity_new mesh
+edit 8 remove /moving/child
+removed /moving/child
+edit 9 time 2
+end

@@ -1,0 +1,25 @@
+#usda 1.0
+(
+    upAxis = "Z"
+)
+def Xform "asset" (
+    kind = "component"
+    assetInfo = {
+        string name = "asset"
+    }
+    prepend apiSchemas = ["GeomModelAPI"]
+)
+{
+    uniform token model:drawMode = "bounds"
+    uniform token model:cardGeometry = "cross"
+
+    def Xform "part" (
+        prepend apiSchemas = ["GeomModelAPI"]
+    )
+    {
+        uniform token model:cardGeometry = "box"
+        def Mesh "geo"
+        {
+        }
+    }
+}

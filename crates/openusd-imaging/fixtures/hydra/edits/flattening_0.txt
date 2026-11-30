@@ -1,0 +1,10 @@
+set /a.xformOp:translate double3 (1, 2, 3)
+set /a/b.visibility token "invisible"
+set /a/b.visibility token "invisible"
+set /a/b.purpose token "proxy"
+set /a/b.purpose token "proxy"
+set /a/b.primvars:displayColor color3f[] [(1, 0, 0)]
+set /a/b.primvars:displayColor color3f[] [(1, 0, 0)]
+define /a/parity_new Mesh
+remove /moving/child
+time 2

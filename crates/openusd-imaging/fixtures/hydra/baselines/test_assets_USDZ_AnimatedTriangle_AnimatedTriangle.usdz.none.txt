@@ -1,0 +1,26 @@
+section static
+prim / 
+prim /AnimatedTriangle 
+prim /AnimatedTriangle/Geom 
+prim /AnimatedTriangle/Geom/node_0 mesh
+prim /AnimatedTriangle/Materials 
+prim /AnimatedTriangle/Materials/defaultMaterial material
+edit 0 set /AnimatedTriangle.xformOp:translate double3 (1, 2, 3)
+dirtied /AnimatedTriangle xform
+edit 1 set /AnimatedTriangle.xformOp:translate double3 (1, 2, 3)
+edit 2 set /AnimatedTriangle/Geom/node_0.visibility token "invisible"
+dirtied /AnimatedTriangle/Geom/node_0 visibility
+edit 3 set /AnimatedTriangle/Geom/node_0.visibility token "invisible"
+edit 4 set /AnimatedTriangle/Geom/node_0.purpose token "proxy"
+dirtied /AnimatedTriangle/Geom/node_0 purpose
+edit 5 set /AnimatedTriangle/Geom/node_0.purpose token "proxy"
+edit 6 set /AnimatedTriangle/Geom/node_0.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /AnimatedTriangle/Geom/node_0 primvars
+dirtied /AnimatedTriangle/Geom/node_0 primvars/displayColor
+edit 7 set /AnimatedTriangle/Geom/node_0.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 define /AnimatedTriangle/parity_new Mesh
+added /AnimatedTriangle/parity_new mesh
+edit 9 remove /AnimatedTriangle/Geom/node_0
+removed /AnimatedTriangle/Geom/node_0
+edit 10 time 2
+end

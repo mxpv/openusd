@@ -1,0 +1,47 @@
+section static
+prim / 
+  __usdUpAxis/upAxis = Y
+  sceneGlobals/endTimeCode = 0
+  sceneGlobals/startTimeCode = 0
+  sceneGlobals/timeCodesPerSecond = 24
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+prim /hair basisCurves
+  __usdPrimInfo/isLoaded = 1
+  __usdPrimInfo/specifier = def
+  __usdPrimInfo/typeName = BasisCurves
+  __usdUpAxis/upAxis = Y
+  basisCurves/topology/basis = bezier
+  basisCurves/topology/curveVertexCounts = [2]
+  basisCurves/topology/type = cubic
+  basisCurves/topology/wrap = nonperiodic
+  primOrigin/scenePath = /hair
+  primvars/points/interpolation = vertex
+  primvars/points/primvarValue = [(0, 0, 0), (0, 1, 0)]
+  primvars/points/role = point
+  visibility/visibility = 1
+  xform/matrix = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+  xform/resetXformStack = 1
+edit 0 set /hair.xformOp:translate double3 (1, 2, 3)
+dirtied /hair xform
+edit 1 set /hair.xformOp:translate double3 (1, 2, 3)
+edit 2 set /hair.visibility token "invisible"
+dirtied /hair visibility
+edit 3 set /hair.visibility token "invisible"
+edit 4 set /hair.purpose token "proxy"
+dirtied /hair purpose
+edit 5 set /hair.purpose token "proxy"
+edit 6 set /hair.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /hair primvars
+dirtied /hair primvars/displayColor
+edit 7 set /hair.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 define /hair/parity_new Mesh
+added /hair/parity_new mesh
+edit 9 remove /hair
+removed /hair
+removed /hair/parity_new
+edit 10 time 2
+section final
+gone /hair
+end

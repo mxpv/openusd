@@ -1,0 +1,24 @@
+section static
+prim / 
+prim /set 
+prim /set/chair 
+prim /set/chair/geo mesh
+edit 0 set /set.xformOp:translate double3 (1, 2, 3)
+dirtied /set xform
+edit 1 set /set.xformOp:translate double3 (1, 2, 3)
+edit 2 set /set/chair/geo.visibility token "invisible"
+dirtied /set/chair/geo visibility
+edit 3 set /set/chair/geo.visibility token "invisible"
+edit 4 set /set/chair/geo.purpose token "proxy"
+dirtied /set/chair/geo purpose
+edit 5 set /set/chair/geo.purpose token "proxy"
+edit 6 set /set/chair/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /set/chair/geo primvars
+dirtied /set/chair/geo primvars/displayColor
+edit 7 set /set/chair/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 define /set/parity_new Mesh
+added /set/parity_new mesh
+edit 9 remove /set/chair/geo
+removed /set/chair/geo
+edit 10 time 2
+end

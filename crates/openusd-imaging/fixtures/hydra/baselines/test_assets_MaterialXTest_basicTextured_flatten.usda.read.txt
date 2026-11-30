@@ -1,0 +1,60 @@
+section static
+prim / 
+  #7:494981f1cfd1a22e
+prim /MaterialX 
+  #8:1c135e9b2c4ba464
+prim /MaterialX/Materials 
+  #8:0421822ead73828f
+prim /MaterialX/Materials/Tiled_Brass material
+  #406:f8f9758c35b1591b
+prim /MaterialX/Materials/USD_Plastic material
+  #142:5cb77b03ce2adfa8
+prim /MaterialX/NodeGraphs 
+  #8:763447852c91bf7c
+prim /MaterialX/NodeGraphs/NG_brass1 
+  #4:4f71dacfe19a0dd1
+prim /MaterialX/NodeGraphs/NG_brass1/image_color 
+  #4:4f71dacfe19a0dd1
+prim /MaterialX/NodeGraphs/NG_brass1/image_roughness 
+  #4:4f71dacfe19a0dd1
+prim /MaterialX/Shaders 
+  #8:84bf1c5e0dc8b0bb
+prim /MaterialX/Shaders/ND_UsdPreviewSurface_surfaceshader 
+  #4:4f71dacfe19a0dd1
+prim /MaterialX/Shaders/ND_standard_surface_surfaceshader 
+  #4:4f71dacfe19a0dd1
+prim /Teapot 
+  #9:f319aea6a3536227
+prim /Teapot/teapot_MeshShape mesh
+  #37:6e5340230f1d4b68
+edit 0 set /Teapot.xformOp:translate double3 (1, 2, 3)
+dirtied /Teapot xform
+dirtied /Teapot/teapot_MeshShape xform
+edit 1 set /Teapot.xformOp:translate double3 (1, 2, 3)
+edit 2 set /Teapot/teapot_MeshShape.visibility token "invisible"
+dirtied /Teapot/teapot_MeshShape visibility
+edit 3 set /Teapot/teapot_MeshShape.visibility token "invisible"
+edit 4 set /Teapot/teapot_MeshShape.purpose token "proxy"
+dirtied /Teapot/teapot_MeshShape purpose
+edit 5 set /Teapot/teapot_MeshShape.purpose token "proxy"
+edit 6 set /Teapot/teapot_MeshShape.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /Teapot/teapot_MeshShape primvars
+dirtied /Teapot/teapot_MeshShape primvars/displayColor
+edit 7 set /Teapot/teapot_MeshShape.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 set /MaterialX/Materials/USD_Plastic/ND_UsdPreviewSurface_surfaceshader.inputs:clearcoat float 0.5
+dirtied /MaterialX/Materials/USD_Plastic material/__all/nodes/ND_UsdPreviewSurface_surfaceshader material/mtlx/nodes/ND_UsdPreviewSurface_surfaceshader material/mtlx/terminals/surface
+edit 9 set /MaterialX/Materials/USD_Plastic/ND_UsdPreviewSurface_surfaceshader.inputs:clearcoat float 0.5
+edit 10 targets /Teapot/teapot_MeshShape.material:binding /MaterialX/Materials/USD_Plastic
+dirtied /Teapot/teapot_MeshShape materialBindings
+edit 11 define /MaterialX/parity_new Mesh
+added /MaterialX/parity_new mesh
+edit 12 remove /Teapot/teapot_MeshShape
+removed /Teapot/teapot_MeshShape
+edit 13 time 2
+section final
+prim /MaterialX/Materials/USD_Plastic material
+  #146:9db0dd907a012010
+prim /MaterialX/parity_new mesh
+  #22:9db1b34dc735d3ce
+gone /Teapot/teapot_MeshShape
+end

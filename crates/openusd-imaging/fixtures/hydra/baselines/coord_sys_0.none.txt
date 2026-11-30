@@ -1,0 +1,25 @@
+section static
+prim / 
+prim /World 
+prim /World/Other 
+prim /World/Space 
+prim /World/legacy mesh
+prim /World/model mesh
+prim /World/model/leaf mesh
+edit 0 set /World/Space.xformOp:translate double3 (1, 2, 3)
+edit 1 set /World/model.visibility token "invisible"
+dirtied /World/model visibility
+edit 2 set /World/model.visibility token "invisible"
+edit 3 set /World/model.purpose token "proxy"
+dirtied /World/model purpose
+edit 4 set /World/model.purpose token "proxy"
+edit 5 set /World/model.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /World/model primvars
+dirtied /World/model primvars/displayColor
+edit 6 set /World/model.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 7 define /World/parity_new Mesh
+added /World/parity_new mesh
+edit 8 remove /World/legacy
+removed /World/legacy
+edit 9 time 2
+end

@@ -1,0 +1,11 @@
+set /bare.xformOp:translate double3 (1, 2, 3)
+set /bare.xformOp:translate double3 (1, 2, 3)
+set /bare.visibility token "invisible"
+set /bare.visibility token "invisible"
+set /bare.purpose token "proxy"
+set /bare.purpose token "proxy"
+set /bare.primvars:displayColor color3f[] [(1, 0, 0)]
+set /bare.primvars:displayColor color3f[] [(1, 0, 0)]
+define /bare/parity_new Mesh
+remove /bare
+time 2

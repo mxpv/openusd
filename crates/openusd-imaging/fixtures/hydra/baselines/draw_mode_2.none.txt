@@ -1,0 +1,72 @@
+section static
+proto /__Prototype[/set/b] /set/a
+prim / 
+prim /UsdNiPropagatedPrototypes 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/set/b]} 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/set/b]}/__Prototype[/set/b] 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/set/b]}/__Prototype[/set/b]/UsdNiInstancer instancer
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/set/b]}/__Prototype[/set/b]/UsdNiInstancer/UsdNiPrototype 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/set/b]}/__Prototype[/set/b]/UsdNiInstancer/UsdNiPrototype/chair 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/set/b]}/__Prototype[/set/b]/UsdNiInstancer/UsdNiPrototype/chair/geo mesh
+prim /asset 
+prim /asset/chair 
+prim /asset/chair/geo mesh
+prim /set 
+prim /set/a 
+prim /set/b 
+edit 0 set /asset.xformOp:translate double3 (1, 2, 3)
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/set/b]}/__Prototype[/set/b]/UsdNiInstancer primvars/hydra:instanceTransforms/primvarValue
+dirtied /asset xform
+dirtied /set/a xform
+dirtied /set/b xform
+proto /__Prototype[/set/b] /set/a
+edit 1 set /asset.xformOp:translate double3 (1, 2, 3)
+proto /__Prototype[/set/b] /set/a
+edit 2 set /asset/chair/geo.visibility token "invisible"
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/set/b]}/__Prototype[/set/b]/UsdNiInstancer/UsdNiPrototype/chair/geo visibility
+dirtied /asset/chair/geo visibility
+proto /__Prototype[/set/b] /set/a
+edit 3 set /asset/chair/geo.visibility token "invisible"
+proto /__Prototype[/set/b] /set/a
+edit 4 set /asset/chair/geo.purpose token "proxy"
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/set/b]}/__Prototype[/set/b]/UsdNiInstancer/UsdNiPrototype/chair/geo purpose
+dirtied /asset/chair/geo purpose
+proto /__Prototype[/set/b] /set/a
+edit 5 set /asset/chair/geo.purpose token "proxy"
+proto /__Prototype[/set/b] /set/a
+edit 6 set /asset/chair/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/set/b]}/__Prototype[/set/b]/UsdNiInstancer/UsdNiPrototype/chair/geo primvars
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/set/b]}/__Prototype[/set/b]/UsdNiInstancer/UsdNiPrototype/chair/geo primvars/displayColor
+dirtied /asset/chair/geo primvars
+dirtied /asset/chair/geo primvars/displayColor
+proto /__Prototype[/set/b] /set/a
+edit 7 set /asset/chair/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+proto /__Prototype[/set/b] /set/a
+edit 8 define /asset/parity_new Mesh
+added /UsdNiPropagatedPrototypes/Group{__Prototype[/set/b]}/__Prototype[/set/b]/UsdNiInstancer/UsdNiPrototype/parity_new mesh
+added /asset/parity_new mesh
+proto /__Prototype[/set/b] /set/a
+edit 9 instanceable /set/a false
+added /UsdNiPropagatedPrototypes/Group{__Prototype[/set/b]}/__Prototype[/set/b]/UsdNiInstancer/UsdNiPrototype 
+added /UsdNiPropagatedPrototypes/Group{__Prototype[/set/b]}/__Prototype[/set/b]/UsdNiInstancer/UsdNiPrototype/chair 
+added /UsdNiPropagatedPrototypes/Group{__Prototype[/set/b]}/__Prototype[/set/b]/UsdNiInstancer/UsdNiPrototype/chair/geo mesh
+added /UsdNiPropagatedPrototypes/Group{__Prototype[/set/b]}/__Prototype[/set/b]/UsdNiInstancer/UsdNiPrototype/parity_new mesh
+added /set/a 
+added /set/a/chair 
+added /set/a/chair/geo mesh
+added /set/a/parity_new mesh
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/set/b]}/__Prototype[/set/b]/UsdNiInstancer instanceCategories
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/set/b]}/__Prototype[/set/b]/UsdNiInstancer instancerTopology/instanceIndices primvars
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/set/b]}/__Prototype[/set/b]/UsdNiInstancer/UsdNiPrototype/chair __usdUpAxis coordSysBinding geomModel materialBindings model primvars purpose skelBinding visibility xform
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/set/b]}/__Prototype[/set/b]/UsdNiInstancer/UsdNiPrototype/chair/geo __usdUpAxis coordSysBinding geomModel materialBindings model primvars purpose skelBinding visibility xform
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/set/b]}/__Prototype[/set/b]/UsdNiInstancer/UsdNiPrototype/parity_new __usdUpAxis coordSysBinding geomModel materialBindings model primvars purpose skelBinding visibility xform
+removed /set/a
+proto /__Prototype[/set/b] /set/b
+edit 10 remove /asset/chair/geo
+removed /UsdNiPropagatedPrototypes/Group{__Prototype[/set/b]}/__Prototype[/set/b]/UsdNiInstancer/UsdNiPrototype/chair/geo
+removed /asset/chair/geo
+removed /set/a/chair/geo
+proto /__Prototype[/set/b] /set/b
+edit 11 time 2
+proto /__Prototype[/set/b] /set/b
+end

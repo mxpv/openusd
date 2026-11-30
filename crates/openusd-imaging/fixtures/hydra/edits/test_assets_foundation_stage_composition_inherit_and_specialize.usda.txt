@@ -1,0 +1,9 @@
+set /World/cubeScene/specializes.xformOp:translate double3 (1, 2, 3)
+set /World/cubeScene/source.visibility token "invisible"
+set /World/cubeScene/source.visibility token "invisible"
+set /World/cubeScene/source.purpose token "proxy"
+set /World/cubeScene/source.purpose token "proxy"
+set /World/cubeScene/source.primvars:displayColor color3f[] [(1, 0, 0)]
+define /World/parity_new Mesh
+remove /World/cubeSceneReferenced/source
+time 2

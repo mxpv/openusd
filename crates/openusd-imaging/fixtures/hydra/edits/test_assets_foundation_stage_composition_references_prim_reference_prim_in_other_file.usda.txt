@@ -1,0 +1,11 @@
+set /World/Cube_with_reference.xformOp:translate double3 (1, 2, 3)
+set /World/Cube_with_reference.xformOp:translate double3 (1, 2, 3)
+set /World/Cube_with_reference.visibility token "invisible"
+set /World/Cube_with_reference.visibility token "invisible"
+set /World/Cube_with_reference.purpose token "proxy"
+set /World/Cube_with_reference.purpose token "proxy"
+set /World/Cube_with_reference.primvars:displayColor color3f[] [(1, 0, 0)]
+set /World/Cube_with_reference.primvars:displayColor color3f[] [(1, 0, 0)]
+define /World/parity_new Mesh
+remove /World/Cube_with_reference
+time 2

@@ -1,0 +1,63 @@
+section static
+proto /__Prototype[/world/t1] /world/t0
+prim / 
+prim /UsdNiPropagatedPrototypes 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/world/t1]} 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/world/t1]}/__Prototype[/world/t1] 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/world/t1]}/__Prototype[/world/t1]/UsdNiInstancer instancer
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/world/t1]}/__Prototype[/world/t1]/UsdNiInstancer/UsdNiPrototype 
+prim /UsdNiPropagatedPrototypes/Group{__Prototype[/world/t1]}/__Prototype[/world/t1]/UsdNiInstancer/UsdNiPrototype/geo mesh
+prim /tree 
+prim /tree/geo mesh
+prim /world 
+prim /world/a 
+prim /world/t0 
+prim /world/t1 
+edit 0 set /tree.xformOp:translate double3 (1, 2, 3)
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/world/t1]}/__Prototype[/world/t1]/UsdNiInstancer primvars/hydra:instanceTransforms/primvarValue
+dirtied /tree xform
+dirtied /world/t0 xform
+dirtied /world/t1 xform
+proto /__Prototype[/world/t1] /world/t0
+edit 1 set /tree.xformOp:translate double3 (1, 2, 3)
+proto /__Prototype[/world/t1] /world/t0
+edit 2 set /tree/geo.visibility token "invisible"
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/world/t1]}/__Prototype[/world/t1]/UsdNiInstancer/UsdNiPrototype/geo visibility
+dirtied /tree/geo visibility
+proto /__Prototype[/world/t1] /world/t0
+edit 3 set /tree/geo.visibility token "invisible"
+proto /__Prototype[/world/t1] /world/t0
+edit 4 set /tree/geo.purpose token "proxy"
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/world/t1]}/__Prototype[/world/t1]/UsdNiInstancer/UsdNiPrototype/geo purpose
+dirtied /tree/geo purpose
+proto /__Prototype[/world/t1] /world/t0
+edit 5 set /tree/geo.purpose token "proxy"
+proto /__Prototype[/world/t1] /world/t0
+edit 6 set /tree/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/world/t1]}/__Prototype[/world/t1]/UsdNiInstancer/UsdNiPrototype/geo primvars
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/world/t1]}/__Prototype[/world/t1]/UsdNiInstancer/UsdNiPrototype/geo primvars/displayColor
+dirtied /tree/geo primvars
+dirtied /tree/geo primvars/displayColor
+proto /__Prototype[/world/t1] /world/t0
+edit 7 set /tree/geo.primvars:displayColor color3f[] [(1, 0, 0)]
+proto /__Prototype[/world/t1] /world/t0
+edit 8 define /tree/parity_new Mesh
+added /UsdNiPropagatedPrototypes/Group{__Prototype[/world/t1]}/__Prototype[/world/t1]/UsdNiInstancer/UsdNiPrototype/parity_new mesh
+added /tree/parity_new mesh
+proto /__Prototype[/world/t1] /world/t0
+edit 9 instanceable /world/t0 false
+added /world/t0 
+added /world/t0/geo mesh
+added /world/t0/parity_new mesh
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/world/t1]}/__Prototype[/world/t1]/UsdNiInstancer instanceCategories
+dirtied /UsdNiPropagatedPrototypes/Group{__Prototype[/world/t1]}/__Prototype[/world/t1]/UsdNiInstancer instancerTopology/instanceIndices primvars
+removed /world/t0
+proto /__Prototype[/world/t1] /world/t1
+edit 10 remove /tree/geo
+removed /UsdNiPropagatedPrototypes/Group{__Prototype[/world/t1]}/__Prototype[/world/t1]/UsdNiInstancer/UsdNiPrototype/geo
+removed /tree/geo
+removed /world/t0/geo
+proto /__Prototype[/world/t1] /world/t1
+edit 11 time 2
+proto /__Prototype[/world/t1] /world/t1
+end

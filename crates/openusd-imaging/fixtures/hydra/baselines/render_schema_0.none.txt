@@ -1,0 +1,8 @@
+section static
+prim / 
+prim /Render 
+prim /Render/settings renderSettings
+edit 0 define /Render/parity_new Mesh
+added /Render/parity_new mesh
+edit 1 time 2
+end

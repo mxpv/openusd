@@ -1,0 +1,20 @@
+section static
+prim / 
+prim /bare points
+prim /particles points
+edit 0 set /particles.xformOp:translate double3 (1, 2, 3)
+dirtied /particles xform
+edit 1 set /particles.xformOp:translate double3 (1, 2, 3)
+edit 2 set /particles.visibility token "invisible"
+dirtied /particles visibility
+edit 3 set /particles.visibility token "invisible"
+edit 4 set /particles.purpose token "proxy"
+dirtied /particles purpose
+edit 5 set /particles.purpose token "proxy"
+edit 6 set /particles.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 7 define /particles/parity_new Mesh
+added /particles/parity_new mesh
+edit 8 remove /bare
+removed /bare
+edit 9 time 2
+end

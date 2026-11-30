@@ -1,0 +1,24 @@
+section static
+prim / 
+prim /World 
+prim /World/cube cube
+prim /World/invalid_payload 
+edit 0 set /World/cube.xformOp:translate double3 (1, 2, 3)
+dirtied /World/cube xform
+edit 1 set /World/cube.xformOp:translate double3 (1, 2, 3)
+edit 2 set /World/cube.visibility token "invisible"
+dirtied /World/cube visibility
+edit 3 set /World/cube.visibility token "invisible"
+edit 4 set /World/cube.purpose token "proxy"
+dirtied /World/cube purpose
+edit 5 set /World/cube.purpose token "proxy"
+edit 6 set /World/cube.primvars:displayColor color3f[] [(1, 0, 0)]
+dirtied /World/cube primvars
+dirtied /World/cube primvars/displayColor
+edit 7 set /World/cube.primvars:displayColor color3f[] [(1, 0, 0)]
+edit 8 define /World/parity_new Mesh
+added /World/parity_new mesh
+edit 9 remove /World/cube
+removed /World/cube
+edit 10 time 2
+end

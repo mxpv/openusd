@@ -1,0 +1,13 @@
+set /asset.xformOp:translate double3 (1, 2, 3)
+set /asset.xformOp:translate double3 (1, 2, 3)
+set /asset/spray.visibility token "invisible"
+set /asset/spray.visibility token "invisible"
+set /asset/spray.purpose token "proxy"
+set /asset/spray.purpose token "proxy"
+set /asset/spray.primvars:displayColor color3f[] [(1, 0, 0)]
+set /asset/spray.primvars:displayColor color3f[] [(1, 0, 0)]
+set /scatter.positions point3f[] [(1.0, 0.0, 0.0), (1.0, 0.0, 0.0)]
+define /asset/parity_new Mesh
+instanceable /a false
+remove /scatter/protos/dust
+time 2
