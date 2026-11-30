@@ -403,6 +403,21 @@ impl Path {
         self.path.ends_with('}')
     }
 
+    /// Returns the set and selection of the `{set=sel}` that ends this path,
+    /// the selection empty for a variant-set path (`/Prim{set=}`), or `None`
+    /// when the path ends in anything else. Mirrors C++
+    /// `SdfPath::GetVariantSelection`. Reads only the end of the text.
+    ///
+    /// ```text
+    /// "/A{v=x}"   -> Some(("v", "x"))
+    /// "/A{v=}"    -> Some(("v", ""))
+    /// "/A{v=x}B"  -> None
+    /// ```
+    pub fn variant_selection(&self) -> Option<(&str, &str)> {
+        let body = self.path.strip_suffix('}')?;
+        body[body.rfind('{')? + 1..].split_once('=')
+    }
+
     /// Returns `true` if this path names a prim.
     ///
     /// Mirrors C++ `SdfPath::IsPrimPath`: true for an absolute or relative prim

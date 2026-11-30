@@ -1233,6 +1233,72 @@ mod tests {
         assert!(cl.entries()[0].1.is_child_bookkeeping());
     }
 
+    /// Appending to a child list records what writing the longer list does,
+    /// over a base list, an absent one, an erased one, a list the overlay
+    /// already holds, a permuted one and a created spec's.
+    #[test]
+    fn push_child_as_set() {
+        let names = |names: &[&str]| Value::TokenVec(names.iter().map(|n| tf::Token::from(*n)).collect());
+        let children = ChildrenKey::PrimChildren.as_str();
+        let mut base = Data::rooted();
+        for path in ["/P", "/Q", "/R", "/S"] {
+            base.create_spec(p(path), SpecType::Prim);
+        }
+        base.set_field(&p("/P"), children, names(&["a"]));
+        base.set_field(&p("/R"), children, names(&["r"]));
+        base.set_field(&p("/S"), children, names(&["x", "y"]));
+        type Write = (&'static str, &'static [&'static str], &'static str);
+        // Each write appends the last name to the path's list.
+        let author = |cow: &mut CowData<Data>, push: bool| {
+            cow.erase_field(&p("/R"), children);
+            cow.set_field(&p("/S"), children, names(&["y", "x"]));
+            cow.create_spec(p("/N"), SpecType::Prim);
+            let writes: [Write; 7] = [
+                ("/P", &["a", "b"], "b"),
+                ("/P", &["a", "b", "c"], "c"),
+                ("/Q", &["q"], "q"),
+                ("/R", &["s"], "s"),
+                ("/S", &["y", "x", "z"], "z"),
+                ("/N", &["n"], "n"),
+                ("/N", &["n", "m"], "m"),
+            ];
+            for (path, list, name) in writes {
+                if push {
+                    cow.push_child(&p(path), children, tf::Token::from(name))
+                        .expect("pushes");
+                } else {
+                    cow.set_field(&p(path), children, names(list));
+                }
+            }
+            cow.set_field(&p("/N"), "kind", Value::token("group"));
+        };
+        let record = |push: bool| {
+            let mut cow = CowData::new(base.clone());
+            author(&mut cow, push);
+            let mut entries: Vec<String> = ChangeList::from_overlay(&cow)
+                .entries()
+                .iter()
+                .map(|entry| format!("{entry:?}"))
+                .collect();
+            entries.sort();
+            cow.commit();
+            let lists: Vec<_> = ["/P", "/Q", "/R", "/S", "/N"]
+                .into_iter()
+                .map(|path| {
+                    cow.base()
+                        .try_field(&p(path), children)
+                        .expect("decodes")
+                        .map(|value| value.into_owned())
+                })
+                .collect();
+            (entries, lists)
+        };
+        let (pushed, pushed_lists) = record(true);
+        let (set, set_lists) = record(false);
+        assert_eq!(pushed, set);
+        assert_eq!(pushed_lists, set_lists);
+    }
+
     /// A child list permuted, or any `primOrder` / `propertyOrder` change
     /// including its removal by a spec replacement, raises the reorder flag
     /// (C++ `Sdf_ChangeManager::DidChangeField`). A child list that grows, or

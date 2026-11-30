@@ -1,7 +1,7 @@
 //! Namespace-aware spec copying, the Rust port of C++ `SdfCopySpec`
 //! (`pxr/usd/sdf/copyUtils.h`).
 //!
-//! The recursion walks only the namespace-children fields this backend
+//! The copy walks only the namespace-children fields this backend
 //! materializes as separate specs — `primChildren`, `propertyChildren`, and the
 //! variant scaffolding (`variantSetChildren` / `variantChildren`). Relationship
 //! targets and attribute connections live as list-op fields, not child specs, so
@@ -9,6 +9,8 @@
 //! (same-layer) reference or payload has its prim path remapped too; an external
 //! one carries its prim path in the *referenced* layer's namespace and is left
 //! untouched.
+
+use std::vec;
 
 use crate::tf;
 use crate::{sdf, vt};
@@ -102,7 +104,7 @@ pub fn copy_spec_within(
 /// returns a [`CopyChildren`] (recurse all, skip, or recurse a renamed subset).
 /// The structural children fields (`primChildren` / `propertyChildren` /
 /// `variantSetChildren` / `variantChildren`) are never offered to
-/// `should_copy_value` — the recursion rebuilds them through the typed spec
+/// `should_copy_value` — the copy rebuilds them through the typed spec
 /// constructors. Unlike [`copy_spec`], this does not erase the destination
 /// first.
 ///
@@ -152,7 +154,7 @@ pub fn should_copy_value(args: CopyValueArgs<'_>, src_root: &sdf::Path, dst_root
 
 /// The default children policy, a direct callback: recurse into every child
 /// under its own name. A pure root remap re-roots child *paths* through the
-/// recursion, so the child *names* are unchanged.
+/// walk, so the child *names* are unchanged.
 pub fn should_copy_children(_args: CopyChildrenArgs<'_>) -> CopyChildren {
     CopyChildren::All
 }
@@ -206,10 +208,10 @@ pub struct CopyChildrenArgs<'a> {
     pub dst_path: &'a sdf::Path,
 }
 
-/// The recursive worker behind [`copy_spec_with`]. Holds the source and
-/// destination plus the two policies, so the recursion threads only the
-/// `(src_path, dst_path)` pair and the generic policy types `V` / `C` stay fixed
-/// — one monomorphized copy per [`copy_spec_with`] call, no dynamic dispatch.
+/// The worker behind [`copy_spec_with`]. Holds the source and destination
+/// plus the two policies, so the walk threads only the `(src_path, dst_path)`
+/// pairs and the generic policy types `V` / `C` stay fixed — one monomorphized
+/// copy per [`copy_spec_with`] call, no dynamic dispatch.
 struct CopyOp<'a, V, C> {
     src: &'a dyn sdf::AbstractData,
     dst: &'a mut dyn sdf::AbstractData,
@@ -217,18 +219,106 @@ struct CopyOp<'a, V, C> {
     children_policy: C,
 }
 
+/// One step of the depth-first walk [`CopyOp::copy_into`] keeps on a stack.
+enum Step {
+    /// Copy the spec at the source path to the destination path, then walk
+    /// its children.
+    Spec(sdf::Path, sdf::Path),
+    /// Walk the children of the spec copied from `src` to `dst`: the rest of
+    /// `siblings`, the `(source name, destination name)` children of one
+    /// child-name field, then those of each field in `keys` in turn.
+    Children {
+        src: sdf::Path,
+        dst: sdf::Path,
+        siblings: Option<(sdf::ChildrenKey, vec::IntoIter<(tf::Token, tf::Token)>)>,
+        keys: &'static [sdf::ChildrenKey],
+    },
+}
+
 impl<V, C> CopyOp<'_, V, C>
 where
     V: FnMut(CopyValueArgs<'_>) -> CopyValue,
     C: FnMut(CopyChildrenArgs<'_>) -> CopyChildren,
 {
-    /// Copy the spec at `src_path` (and its namespace descendants) to `dst_path`.
+    /// Copy the spec at `src_path` (and its namespace descendants) to
+    /// `dst_path`, depth first: each spec, then the children of each of its
+    /// child fields in turn, every child's subtree before its next sibling. A
+    /// work stack holds the walk (C++ `SdfCopySpec` keeps a queue), so a deep
+    /// namespace does not exhaust the thread's stack.
     fn copy_into(&mut self, src_path: &sdf::Path, dst_path: &sdf::Path) -> Result<(), sdf::AuthoringError> {
+        let mut stack = vec![Step::Spec(src_path.clone(), dst_path.clone())];
+        while let Some(step) = stack.pop() {
+            match step {
+                Step::Spec(src, dst) => {
+                    if let Some(spec_type) = self.copy_fields(&src, &dst)? {
+                        let keys = child_fields(spec_type);
+                        stack.push(Step::Children {
+                            src,
+                            dst,
+                            siblings: None,
+                            keys,
+                        });
+                    }
+                }
+                Step::Children {
+                    src,
+                    dst,
+                    siblings: Some((key, mut siblings)),
+                    keys,
+                } => {
+                    let Some((src_name, dst_name)) = siblings.next() else {
+                        stack.push(Step::Children {
+                            src,
+                            dst,
+                            siblings: None,
+                            keys,
+                        });
+                        continue;
+                    };
+                    let child_src = join_child(&src, key, &src_name)?;
+                    let child_dst = join_child(&dst, key, &dst_name)?;
+                    stack.push(Step::Children {
+                        src,
+                        dst,
+                        siblings: Some((key, siblings)),
+                        keys,
+                    });
+                    stack.push(Step::Spec(child_src, child_dst));
+                }
+                Step::Children {
+                    src,
+                    dst,
+                    siblings: None,
+                    keys,
+                } => {
+                    let Some((&key, keys)) = keys.split_first() else {
+                        continue;
+                    };
+                    let siblings = self.children(&src, &dst, key)?.into_iter();
+                    stack.push(Step::Children {
+                        src,
+                        dst,
+                        siblings: Some((key, siblings)),
+                        keys,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Copy the spec at `src_path` to `dst_path`, its children aside, and
+    /// answer its type, or `None` when the source holds no copyable spec there.
+    fn copy_fields(
+        &mut self,
+        src_path: &sdf::Path,
+        dst_path: &sdf::Path,
+    ) -> Result<Option<sdf::SpecType>, sdf::AuthoringError> {
         let Some(spec_type) = self.src.spec_type(src_path) else {
-            return Ok(());
+            return Ok(None);
         };
         if !is_copyable(spec_type) {
-            return Ok(());
+            return Ok(None);
         }
         // An upsert: a destination spec of the same kind keeps its state and
         // takes the copied fields over its own.
@@ -257,48 +347,33 @@ where
                 CopyValue::Replace(value) => self.dst.set_field(dst_path, field, value),
             }
         }
-
-        for &key in child_fields(spec_type) {
-            let names = read_child_names(self.src, src_path, key)?;
-            if names.is_empty() {
-                continue;
-            }
-            let args = CopyChildrenArgs {
-                children_field: key,
-                children: &names,
-                src_path,
-                dst_path,
-            };
-            match (self.children_policy)(args) {
-                CopyChildren::Skip => {}
-                CopyChildren::All => {
-                    for name in &names {
-                        self.copy_child(src_path, dst_path, key, name, name)?;
-                    }
-                }
-                CopyChildren::Map(mapping) => {
-                    for (src_name, dst_name) in &mapping {
-                        self.copy_child(src_path, dst_path, key, src_name, dst_name)?;
-                    }
-                }
-            }
-        }
-        Ok(())
+        Ok(Some(spec_type))
     }
 
-    /// Copy one child: join the source and destination names onto their parents
-    /// through `key`, then recurse.
-    fn copy_child(
+    /// The `(source name, destination name)` children of the `key` field to
+    /// copy from `src_path` to `dst_path`, in order, as the children policy
+    /// chooses them.
+    fn children(
         &mut self,
         src_path: &sdf::Path,
         dst_path: &sdf::Path,
         key: sdf::ChildrenKey,
-        src_name: &str,
-        dst_name: &str,
-    ) -> Result<(), sdf::AuthoringError> {
-        let child_src = join_child(src_path, key, src_name)?;
-        let child_dst = join_child(dst_path, key, dst_name)?;
-        self.copy_into(&child_src, &child_dst)
+    ) -> Result<Vec<(tf::Token, tf::Token)>, sdf::AuthoringError> {
+        let names = read_child_names(self.src, src_path, key)?;
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let args = CopyChildrenArgs {
+            children_field: key,
+            children: &names,
+            src_path,
+            dst_path,
+        };
+        Ok(match (self.children_policy)(args) {
+            CopyChildren::Skip => Vec::new(),
+            CopyChildren::All => names.into_iter().map(|name| (name.clone(), name)).collect(),
+            CopyChildren::Map(mapping) => mapping,
+        })
     }
 }
 
@@ -581,7 +656,7 @@ fn read_child_names(
     })
 }
 
-/// `true` for the structural children fields the recursion rebuilds, so the
+/// `true` for the structural children fields the copy rebuilds, so the
 /// value policy never sees them. Also the crate's shared test for "is this
 /// field child-name bookkeeping rather than an authored opinion".
 pub(crate) fn is_children_field(field: &str) -> bool {
@@ -755,6 +830,55 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// Specs are copied depth first, each child's subtree before its next
+    /// sibling and the prim children before the properties.
+    #[test]
+    fn copy_depth_first() {
+        let mut src = Data::rooted();
+        for prim in ["/A/X/Z", "/A/Y"] {
+            sdf::PrimSpecMut::new(&mut src, path(prim).unwrap(), sdf::Specifier::Def, "").unwrap();
+        }
+        for attr in ["/A.a", "/A/X.b"] {
+            sdf::AttributeSpecMut::new(&mut src, path(attr).unwrap(), "float", sdf::Variability::Varying, false)
+                .unwrap();
+        }
+        let mut seen: Vec<String> = Vec::new();
+        let mut dst = Data::rooted();
+        copy_spec_with(
+            &src,
+            &path("/A").unwrap(),
+            &mut dst,
+            &path("/B").unwrap(),
+            |args| {
+                if seen.last().is_none_or(|last| last != args.src_path.as_str()) {
+                    seen.push(args.src_path.as_str().to_owned());
+                }
+                CopyValue::Copy
+            },
+            should_copy_children,
+        )
+        .unwrap();
+        assert_eq!(seen, ["/A", "/A/X", "/A/X/Z", "/A/X.b", "/A/Y", "/A.a"]);
+    }
+
+    /// A chain deeper than the thread's stack would hold frames for copies
+    /// whole.
+    #[test]
+    fn copy_deep_chain() {
+        const DEPTH: usize = 3_000;
+        let mut src = Data::rooted();
+        let mut leaf = path("/A").unwrap();
+        for depth in 1..DEPTH {
+            leaf = leaf.append_child(format!("D{depth}")).unwrap();
+        }
+        sdf::PrimSpecMut::new(&mut src, leaf.clone(), sdf::Specifier::Def, "").unwrap();
+        let mut dst = Data::rooted();
+        assert!(copy_spec(&src, &path("/A").unwrap(), &mut dst, &path("/B").unwrap()).unwrap());
+        assert_eq!(dst.len(), DEPTH + 1);
+        let copied = leaf.replace_prefix(&path("/A").unwrap(), &path("/B").unwrap()).unwrap();
+        assert_eq!(dst.spec_type(&copied), Some(SpecType::Prim));
     }
 
     #[test]

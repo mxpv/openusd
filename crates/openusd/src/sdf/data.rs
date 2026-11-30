@@ -181,6 +181,24 @@ pub trait AbstractData: Send + Sync {
     // backends agree and the typed-view mutators stop re-implementing the fold.
     fn set_field(&mut self, path: &Path, field: &str, value: Value);
 
+    /// Appends `name` to the token list `field` on the spec at `path`, as a
+    /// [`set_field`](Self::set_field) of the longer list would (C++
+    /// `SdfLayer::_PrimPushChild`). A field that is absent, or holds anything
+    /// but a token list, becomes the list of `name` alone. The spec must
+    /// already exist.
+    ///
+    /// The default reads the list, appends and writes it back. A backend that
+    /// holds the list appends to it in place.
+    fn push_child(&mut self, path: &Path, field: &str, name: tf::Token) -> Result<(), DataError> {
+        let mut names = match self.try_field(path, field)?.map(Cow::into_owned) {
+            Some(Value::TokenVec(names)) => names,
+            _ => Vec::new(),
+        };
+        names.push(name);
+        self.set_field(path, field, Value::TokenVec(names));
+        Ok(())
+    }
+
     /// Removes `field` from the spec at `path`. Mirrors C++
     /// `SdfAbstractData::EraseField`. No-op if the spec or field is absent.
     fn erase_field(&mut self, path: &Path, field: &str);
@@ -382,6 +400,14 @@ impl AbstractData for Data {
         }
     }
 
+    fn push_child(&mut self, path: &Path, field: &str, name: tf::Token) -> Result<(), DataError> {
+        match self.specs.get_mut(path) {
+            Some(spec) => push_token(spec, field, name),
+            None => debug_assert!(false, "push_child on absent spec at {path}"),
+        }
+        Ok(())
+    }
+
     fn erase_field(&mut self, path: &Path, field: &str) {
         if let Some(spec) = self.specs.get_mut(path) {
             spec.remove(field);
@@ -456,6 +482,10 @@ impl<T: AbstractData + ?Sized> AbstractData for Box<T> {
 
     fn set_field(&mut self, path: &Path, field: &str, value: Value) {
         (**self).set_field(path, field, value);
+    }
+
+    fn push_child(&mut self, path: &Path, field: &str, name: tf::Token) -> Result<(), DataError> {
+        (**self).push_child(path, field, name)
     }
 
     fn erase_field(&mut self, path: &Path, field: &str) {
@@ -541,6 +571,13 @@ impl<T: AbstractData + Clone> AbstractData for Arc<T> {
         if self.has_spec(path) {
             Arc::make_mut(self).set_field(path, field, value);
         }
+    }
+
+    fn push_child(&mut self, path: &Path, field: &str, name: tf::Token) -> Result<(), DataError> {
+        if self.has_spec(path) {
+            Arc::make_mut(self).push_child(path, field, name)?;
+        }
+        Ok(())
     }
 
     fn erase_field(&mut self, path: &Path, field: &str) {
@@ -972,6 +1009,69 @@ impl<T: AbstractData> AbstractData for CowData<T> {
         }
     }
 
+    /// Appends in place to a list the overlay stages; a list the base holds is
+    /// copied into the overlay once, on the first append. An append changes
+    /// the list it extends, and never permutes it.
+    fn push_child(&mut self, path: &Path, field: &str, name: tf::Token) -> Result<(), DataError> {
+        if !self.overlay.contains_key(path) {
+            if !self.base.has_spec(path) {
+                debug_assert!(false, "push_child on absent spec at {path}");
+                return Ok(());
+            }
+            // The base list is read before the patch is staged, so a list that
+            // fails to decode leaves the overlay as it was.
+            let mut names = match self.base.try_field(path, field)?.map(Cow::into_owned) {
+                Some(Value::TokenVec(names)) => names,
+                _ => Vec::new(),
+            };
+            names.push(name);
+            let patch = Patch::Edited {
+                set: vec![(field.to_owned(), Value::TokenVec(names))],
+                erased: HashSet::new(),
+                changed: HashSet::new(),
+                reordered: HashSet::new(),
+            };
+            self.overlay.insert(path.clone(), patch);
+            return Ok(());
+        }
+        match self.overlay.get_mut(path).expect("entry ensured above") {
+            Patch::Created { spec, changed } => {
+                if !changed.contains(field) && spec.contains(field) {
+                    changed.insert(field.to_owned());
+                }
+                push_token(spec, field, name);
+            }
+            Patch::Edited {
+                set, erased, changed, ..
+            } => {
+                if let Some((_, value)) = set.iter_mut().find(|(f, _)| f == field) {
+                    if !changed.contains(field) {
+                        changed.insert(field.to_owned());
+                    }
+                    if let Value::TokenVec(names) = value {
+                        names.push(name);
+                    } else {
+                        *value = Value::TokenVec(vec![name]);
+                    }
+                } else {
+                    let held = if erased.remove(field) {
+                        None
+                    } else {
+                        self.base.try_field(path, field)?
+                    };
+                    let mut names = match held.map(Cow::into_owned) {
+                        Some(Value::TokenVec(names)) => names,
+                        _ => Vec::new(),
+                    };
+                    names.push(name);
+                    set.push((field.to_owned(), Value::TokenVec(names)));
+                }
+            }
+            Patch::Tombstone { .. } => debug_assert!(false, "push_child on erased spec at {path}"),
+        }
+        Ok(())
+    }
+
     fn erase_field(&mut self, path: &Path, field: &str) {
         // Whether the base holds the field decides if the erase must outlive as a
         // tombstone; read it before borrowing the overlay mutably.
@@ -1019,6 +1119,15 @@ enum Staged<'a> {
     Overlay(Option<&'a Value>),
     /// The overlay leaves the field to the base.
     Base,
+}
+
+/// Appends `name` to the token list `field` of `spec`, which becomes the list
+/// of `name` alone where it holds none.
+fn push_token(spec: &mut SpecData, field: &str, name: tf::Token) {
+    match spec.get_mut(field) {
+        Some(Value::TokenVec(names)) => names.push(name),
+        _ => spec.add(field, Value::TokenVec(vec![name])),
+    }
 }
 
 /// The [`AbstractData::field_mask`] of `fields`, given which one a spec

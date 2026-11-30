@@ -862,7 +862,7 @@ fn write_spec(
     let graph = stage.layer_view()?;
     // Leaf first: a spec the layer or the overlay already holds has every
     // spec above it.
-    for (site, kind) in sdf::prim_chain(&spec_path)?.rev() {
+    for (site, kind) in sdf::prim_chain(&spec_path)? {
         if kind == sdf::SpecType::VariantSet {
             continue;
         }
