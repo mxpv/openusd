@@ -127,6 +127,17 @@ pub struct LightLinkingSceneIndex {
     observers: Observers,
 }
 
+impl crate::hd::scene_index_plugin::RendererFilter {
+    /// Light linking ([`LightLinkingSceneIndex`]) at phase 4, `AtStart`, as
+    /// hdPrman and arnold-usd register it.
+    pub fn light_linking() -> Self {
+        Self::new(4, crate::hd::scene_index_plugin::InsertionOrder::AtStart, |input| {
+            let index: SceneIndexHandle = LightLinkingSceneIndex::new(input);
+            index
+        })
+    }
+}
+
 impl LightLinkingSceneIndex {
     /// A light linking index over `input`, with Hydra's prim types.
     pub fn new(input: SceneIndexHandle) -> Rc<Self> {

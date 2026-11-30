@@ -100,6 +100,26 @@ pub struct SceneGlobalsSceneIndex {
     observers: Observers,
 }
 
+impl crate::hd::scene_index_plugin::RendererFilter {
+    /// The scene globals a host sets ([`SceneGlobalsSceneIndex`]) at phase 0,
+    /// `AtStart`, as `UsdImagingGLEngine` registers it for every renderer
+    /// ("insert earlier so downstream scene indices can query and be
+    /// notified of changes"). `on_built` receives the built index, for the
+    /// host to drive, as the engine keeps it.
+    pub fn scene_globals(on_built: impl Fn(Rc<SceneGlobalsSceneIndex>) + 'static) -> Self {
+        Self::new(
+            0,
+            crate::hd::scene_index_plugin::InsertionOrder::AtStart,
+            move |input| {
+                let index = SceneGlobalsSceneIndex::new(input);
+                on_built(index.clone());
+                let index: SceneIndexHandle = index;
+                index
+            },
+        )
+    }
+}
+
 impl SceneGlobalsSceneIndex {
     /// A scene globals index over `input`, every field unset.
     pub fn new(input: SceneIndexHandle) -> Rc<Self> {
