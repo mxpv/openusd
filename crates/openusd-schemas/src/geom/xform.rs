@@ -675,7 +675,7 @@ mod tests {
             [0.0, 10.0, 0.0],
             RotationOrder::YXZ,
         );
-        let commits = crate::tests::commits(&stage);
+        let (commits, _sink) = crate::tests::commits(&stage);
         api.set_xform_vectors(&authored, None)?;
         assert_eq!(commits.get(), 1, "the ops, their order and the values are one edit");
         assert_eq!(
@@ -744,7 +744,7 @@ mod tests {
         );
 
         // Setting a vector again authors only its value.
-        let commits = crate::tests::commits(&stage);
+        let (commits, _sink) = crate::tests::commits(&stage);
         api.set_translate(gf::vec3d(5.0, 6.0, 7.0), None)?;
         assert_eq!(commits.get(), 1);
         assert_eq!(api.xform_vectors(None)?.translation, gf::vec3d(5.0, 6.0, 7.0));
@@ -759,7 +759,7 @@ mod tests {
         add(&x, XformOpKind::RotateXYZ, Some("spin"), gf::vec3f(1.0, 2.0, 3.0))?;
         assert!(api.is_compatible()?);
 
-        let commits = crate::tests::commits(&stage);
+        let (commits, _sink) = crate::tests::commits(&stage);
         api.create_xform_ops(None, &[CommonXformOp::Rotate])?;
         assert_eq!(commits.get(), 0);
 
@@ -776,7 +776,7 @@ mod tests {
     fn create_ops_once() -> Result {
         let stage = crate::tests::stage("anon.usda")?;
         let (x, api) = xform(&stage, "/X")?;
-        let commits = crate::tests::commits(&stage);
+        let (commits, _sink) = crate::tests::commits(&stage);
 
         let ops = api.create_xform_ops(None, &[CommonXformOp::Pivot, CommonXformOp::Scale])?;
         assert_eq!(commits.get(), 1);

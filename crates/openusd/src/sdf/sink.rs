@@ -1,9 +1,9 @@
-//! The generic sink registry shared by every change-sink tier.
+//! The generic sink registry shared by the change-observer registries.
 //!
-//! [`Set`] is the add / remove / iterate machinery behind both the
-//! layer-tier [`LayerSink`](super::LayerSink)s and the stage-tier sinks, keyed
-//! by an [`Id`] that is tagged with the sink kind so an id minted for one
-//! registry cannot remove a sink in another.
+//! [`Set`] is the add / remove / iterate machinery behind the layer-tier
+//! [`LayerSink`](super::LayerSink)s, a layer's subscribers and a stage's
+//! transaction observers, keyed by an [`Id`] that is tagged with the sink
+//! kind so an id minted for one registry cannot remove a sink in another.
 
 use std::fmt;
 use std::marker::PhantomData;
@@ -26,8 +26,8 @@ impl Error {
 /// by [`Set::add`] and passed to [`Set::remove`].
 ///
 /// Tagged by the sink kind `K` (the registry's trait-object type), so a
-/// `Id<dyn LayerSink>` and an `Id<dyn StageSink>` are distinct types: an
-/// id from one tier cannot be passed to the other's `remove`.
+/// `Id<dyn LayerSink>` and an id for another sink trait are distinct types:
+/// an id from one registry cannot be passed to another's `remove`.
 pub struct Id<K: ?Sized> {
     raw: u64,
     _kind: PhantomData<fn() -> K>,
@@ -65,13 +65,14 @@ impl<K: ?Sized> fmt::Debug for Id<K> {
 }
 
 /// An ordered set of installed sinks keyed by an [`Id`] — the add / remove /
-/// iterate machinery shared by the layer-tier and stage-tier sink registries.
-/// Generic over the (unsized) sink trait object type `T`, so the same logic
-/// backs both `Set<dyn LayerSink>` and the stage's sink list.
+/// iterate machinery shared by the change-observer registries. Generic over
+/// the (unsized) sink trait object type `T`, so the same logic backs
+/// `Set<dyn LayerSink>` and the others.
 ///
-/// Mutation takes `&mut self`; each tier supplies its own interior mutability
-/// where it installs sinks through a shared handle (the stage wraps this in a
-/// `RefCell`, a layer owns it directly behind `&mut Layer`). Sinks are held by
+/// Mutation takes `&mut self`; each registry supplies its own interior
+/// mutability where it installs sinks through a shared handle (the stage
+/// wraps its observers in a `RefCell`, a layer owns its sinks directly
+/// behind `&mut Layer`). Sinks are held by
 /// `Rc`: a [`snapshot`](Self::snapshot) taken at a commit notifies them after
 /// the borrow that reached the set is released.
 pub struct Set<T: ?Sized> {

@@ -488,7 +488,7 @@ mod tests {
         assert_eq!(curves.widths_interpolation()?, Interpolation::Vertex);
 
         curves.create_widths_attr()?.set(vec![1.0_f32])?;
-        let commits = crate::tests::commits(&stage);
+        let (commits, _sink) = crate::tests::commits(&stage);
         curves.set_normals_interpolation(Interpolation::Uniform)?;
         curves.set_widths_interpolation(Interpolation::Constant)?;
         assert_eq!(commits.get(), 2);

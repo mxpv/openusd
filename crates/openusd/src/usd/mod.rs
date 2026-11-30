@@ -67,7 +67,7 @@ pub use schema_registry::{
 };
 pub use sink::{
     CommittedChange, EntryId, Interests, ObjectChanges, ObjectCoverage, PathChange, PendingChange, Provenance,
-    Resynced, StageSink, StageSinkId,
+    Resynced, StageSink, Subscription,
 };
 pub use stage::{
     ComposedStatus, EditContext, EditTarget, EditTargetArc, InitialLoadSet, LoadPolicy, PrimPredicate, PrimStatus,

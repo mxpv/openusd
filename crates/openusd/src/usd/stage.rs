@@ -58,7 +58,7 @@ use super::composition::{self, PendingEdit, StageComposition};
 
 use super::authoring::{Operation, PlanStamp, PlanState, PrimOp};
 use super::interp::{self, InterpolationType};
-use super::sink::{Interests, PendingChange, Provenance, ReplayId, ResyncPaths, StageSink, StageSinkId, TxnObserver};
+use super::sink::{Interests, PendingChange, Provenance, ReplayId, ResyncPaths, StageSink, Subscription, TxnObserver};
 use super::{PrimTypeId, PrimTypeInfo, SchemaRegistry, Schematics, StagePopulationMask};
 
 bitflags! {
@@ -992,22 +992,23 @@ pub struct StageInner {
     /// cross-stage guard, both without recomputing.
     layer_stack_id: pcp::LayerStackIdentifier,
     /// Installed stage-tier change sinks (C++ `UsdNotice` registrations,
-    /// generalized), fanned out after each recompose and on lifecycle changes.
-    /// Empty by default, so the no-sink path allocates nothing extra.
+    /// generalized), in installation order, fanned out after each recompose
+    /// and on lifecycle changes. Empty by default, so the no-sink path
+    /// allocates nothing extra.
     ///
     /// Held under a shared borrow for the duration of a fan-out, so a sink may
-    /// re-author the stage, but must not add or remove sinks from within a
-    /// callback: that would borrow the set mutably while the fan-out holds it
-    /// shared, and panic.
-    sinks: RefCell<sdf::sink::Set<dyn StageSink>>,
+    /// re-author the stage, and may end any sink's [`Subscription`], which
+    /// marks it inactive at once; a sink stays in the list, hearing nothing,
+    /// until the stage reaps it at a boundary ([`Stage::reap_sinks`]).
+    sinks: RefCell<Vec<Installed>>,
     /// The id of the last group [`Stage::grouped`] opened.
     groups: Cell<u64>,
-    /// What each installed sink asked for ([`StageSink::interests`]), asked
-    /// once, when it was installed.
-    sink_interests: RefCell<Vec<(StageSinkId, Interests)>>,
-    /// The union of [`sink_interests`](Self::sink_interests): what the stage
-    /// builds for its sinks.
-    interests: Cell<Interests>,
+    /// How many active sinks there are, and how many ask for each part of a
+    /// notice ([`StageSink::interests`]).
+    listeners: Cell<Listeners>,
+    /// Whether the sink set changed since the stage last caught up with it:
+    /// a sink to reap, or prototype completion to switch.
+    sinks_changed: Cell<bool>,
     /// The internal observers of transaction outcomes (see
     /// [`TxnObserver`]).
     observers: RefCell<sdf::sink::Set<dyn TxnObserver>>,
@@ -1032,6 +1033,43 @@ pub struct StageInner {
     /// the stage reports where its layers author neither (C++
     /// `UsdColorConfigFallbacks`).
     color_config_fallbacks: ColorConfigFallbacks,
+}
+
+/// A sink installed on a stage ([`Stage::add_sink`]).
+struct Installed {
+    /// Whether the sink's [`Subscription`] still lives, shared with it.
+    active: Rc<Cell<bool>>,
+    /// The sink.
+    sink: Box<dyn StageSink>,
+}
+
+/// How many active sinks a stage has, and how many of them ask for each part
+/// of a notice ([`StageSink::interests`]).
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Listeners {
+    /// The active sinks.
+    sinks: usize,
+    /// The active sinks asking for [`Interests::OBJECTS`].
+    objects: usize,
+    /// The active sinks asking for [`Interests::PROTOTYPES`]: the stage
+    /// completes prototypes while there is one.
+    prototypes: usize,
+}
+
+impl Listeners {
+    /// Counts a sink asking for `interests` joining.
+    fn join(&mut self, interests: Interests) {
+        self.sinks += 1;
+        self.objects += usize::from(interests.contains(Interests::OBJECTS));
+        self.prototypes += usize::from(interests.contains(Interests::PROTOTYPES));
+    }
+
+    /// Counts a sink asking for `interests` leaving.
+    pub(super) fn leave(&mut self, interests: Interests) {
+        self.sinks -= 1;
+        self.objects -= usize::from(interests.contains(Interests::OBJECTS));
+        self.prototypes -= usize::from(interests.contains(Interests::PROTOTYPES));
+    }
 }
 
 /// The site's color configuration fallbacks a [`StageBuilder`] gives its
@@ -1169,15 +1207,15 @@ impl composition::CompositionHooks for Stage {
     }
 
     fn wants_notice(&self) -> bool {
-        !self.sinks.borrow().is_empty() || !self.observers.borrow().is_empty()
+        self.listeners.get().sinks > 0 || !self.observers.borrow().is_empty()
     }
 
     fn wants_objects(&self) -> bool {
-        self.interests.get().contains(Interests::OBJECTS)
+        self.listeners.get().objects > 0
     }
 
     fn delivers(&self) -> bool {
-        !self.sinks.borrow().is_empty()
+        self.listeners.get().sinks > 0
     }
 
     fn notify(&self, notice: composition::CompositionNotice) {
@@ -1237,6 +1275,34 @@ impl composition::CompositionHooks for Stage {
         }
         layers
     }
+
+    fn match_interests(&self) {
+        // Completion switches whenever no composition operation is
+        // part-way, which a fan-out is not: a later sink's read composes
+        // only what it asks for.
+        if self.sinks_changed.get() && self.composition.is_idle() {
+            self.composition.set_complete(self.listeners.get().prototypes > 0);
+        }
+    }
+
+    fn reap_sinks(&self) {
+        self.match_interests();
+        if !self.sinks_changed.get() || !self.composition.at_sink_boundary() {
+            return;
+        }
+        let Ok(mut sinks) = self.sinks.try_borrow_mut() else {
+            return;
+        };
+        let ended: Vec<Installed> = sinks.extract_if(.., |installed| !installed.active.get()).collect();
+        drop(sinks);
+        self.sinks_changed.set(false);
+        if self.listeners.get().sinks == 0 {
+            self.composition.forget_discovered();
+        }
+        // The ended sinks drop last, with no borrow held: dropping one runs
+        // user code, which may call the stage.
+        drop(ended);
+    }
 }
 
 impl Stage {
@@ -1278,14 +1344,18 @@ impl Stage {
         self.composition.settle(self)
     }
 
-    /// Calls `deliver` with each sink in turn, until one poisons the stage:
-    /// a poisoned stage delivers nothing more.
+    /// Calls `deliver` with each active sink in turn, until one poisons the
+    /// stage: a poisoned stage delivers nothing more. A sink whose
+    /// subscription ends during the fan-out, its own or an earlier sink's
+    /// doing, is skipped from then on.
     fn each_sink(&self, mut deliver: impl FnMut(&dyn StageSink)) {
-        for sink in self.sinks.borrow().iter() {
+        for installed in self.sinks.borrow().iter() {
             if self.composition.is_poisoned() {
                 return;
             }
-            deliver(sink);
+            if installed.active.get() {
+                deliver(&*installed.sink);
+            }
         }
     }
 }
@@ -1939,7 +2009,7 @@ impl Stage {
             changed = *current != target;
             target
         });
-        if changed && !thread::panicking() && !self.sinks.borrow().is_empty() {
+        if changed && !thread::panicking() && self.listeners.get().sinks > 0 {
             self.composition.announce(composition::StageNotice::EditTarget, self);
         }
     }
@@ -2253,26 +2323,26 @@ impl Stage {
     }
 
     /// Install a [`StageSink`] (C++ `TfNotice::Register`, generalized) and
-    /// return its [`StageSinkId`] for a later [`remove_sink`](Self::remove_sink).
-    /// The sink stays installed until removed or the stage drops. A bare
+    /// return its [`Subscription`], which keeps it installed: the sink stays
+    /// until the subscription drops, or until the stage drops. A bare
     /// `Fn(&Stage, &CommittedChange)` closure is a sink, so this takes either a
     /// full sink type or a closure observer.
     ///
     /// Sinks observe each recompose ([`after_commit`](StageSink::after_commit))
     /// and lifecycle changes, fired after composition is invalidated and the
-    /// stage borrows are released, so a sink may read or re-author the stage — but
-    /// must not add or remove sinks from within a callback. A sink that retains
-    /// stage access should capture a [`WeakStage`] from
-    /// [`downgrade`](Self::downgrade), not a [`Stage`] clone (which would leak the
-    /// stage through a reference cycle). To observe a single layer's edits
-    /// regardless of composition, install an [`sdf::LayerSink`] on the layer
-    /// instead.
+    /// stage borrows are released, so a sink may read or re-author the stage,
+    /// and end any sink's subscription, but not install a sink from within a
+    /// callback. A sink that retains stage access should capture a
+    /// [`WeakStage`] from [`downgrade`](Self::downgrade), not a [`Stage`]
+    /// clone (which would leak the stage through a reference cycle). To
+    /// observe a single layer's edits regardless of composition, install an
+    /// [`sdf::LayerSink`] on the layer instead.
     ///
     /// Fails with [`sdf::LayerError::Busy`], installing nothing, where what
     /// is pending cannot be delivered to the sinks already installed first
     /// ([`flush`](Self::flush)): inside an edit of a layer on the stage's
-    /// registry, or from user code composition runs.
-    pub fn add_sink<S: StageSink + 'static>(&self, sink: S) -> Result<StageSinkId> {
+    /// registry, from user code composition runs, or from a sink's callback.
+    pub fn add_sink<S: StageSink + 'static>(&self, sink: S) -> Result<Subscription> {
         // Any edit already committed (e.g. a direct commit through a `layer`
         // handle awaiting drain), and what reads found, go to the current set
         // before this sink joins, so a sink only ever observes what happened
@@ -2281,59 +2351,40 @@ impl Stage {
         // sink joins.
         let interests = sink.interests();
         self.flush_sinks()?;
+        let active = Rc::new(Cell::new(true));
+        let installed = Installed {
+            active: Rc::clone(&active),
+            sink: Box::new(sink),
+        };
+        self.sinks
+            .try_borrow_mut()
+            .map_err(|_| sdf::LayerError::Busy)?
+            .push(installed);
         self.composition.listen();
-        let id = self.sinks.borrow_mut().add(Rc::new(sink));
-        self.sink_interests.borrow_mut().push((id, interests));
-        self.set_interests();
-        // Composes the subtrees a change resyncs whole while a sink asks for
-        // every prototype they hold.
-        if interests.contains(Interests::PROTOTYPES) {
-            self.composition.set_complete(true);
-        }
-        Ok(id)
+        self.count_sinks(|listeners| listeners.join(interests));
+        Ok(Subscription::new(self.downgrade(), active, interests))
     }
 
-    /// Remove the sink with the given [`StageSinkId`]; the inverse of
-    /// [`add_sink`](Self::add_sink). A no-op if it was already removed.
-    ///
-    /// Fails with [`sdf::LayerError::Busy`], removing nothing, where what is
-    /// pending cannot be delivered to the sink first, as
-    /// [`add_sink`](Self::add_sink) does.
-    pub fn remove_sink(&self, id: StageSinkId) -> Result<()> {
-        if !self.sinks.borrow().contains(id) {
-            return Ok(());
-        }
-        // Any already-committed edit, and what reads found, go to the full
-        // set, including this sink, before it leaves, so it sees everything
-        // that happened while it was installed.
-        self.flush_sinks()?;
-        let mut sinks = self.sinks.borrow_mut();
-        sinks.remove(id);
-        self.sink_interests.borrow_mut().retain(|(held, _)| *held != id);
-        self.set_interests();
-        self.composition
-            .set_complete(self.interests.get().contains(Interests::PROTOTYPES));
-        if sinks.is_empty() {
-            self.composition.forget_discovered();
-        }
-        Ok(())
-    }
-
-    /// Records what the installed sinks ask for together
-    /// ([`interests`](StageInner::interests)).
-    fn set_interests(&self) {
-        let interests = self
-            .sink_interests
-            .borrow()
-            .iter()
-            .fold(Interests::empty(), |all, (_, interests)| all | *interests);
-        self.interests.set(interests);
+    /// Updates the counts of [`listeners`](StageInner::listeners) with
+    /// `update`, then catches up with the changed sink set if the stage is
+    /// at a boundary ([`reap_sinks`](composition::CompositionHooks::reap_sinks)).
+    pub(super) fn count_sinks(&self, update: impl FnOnce(&mut Listeners)) {
+        let mut listeners = self.listeners.get();
+        update(&mut listeners);
+        self.listeners.set(listeners);
+        self.sinks_changed.set(true);
+        composition::CompositionHooks::reap_sinks(self);
     }
 
     /// Delivers what is pending to the installed sinks before the set
     /// changes ([`flush`](Self::flush)). A poisoned stage delivers nothing,
-    /// so its set changes freely.
-    fn flush_sinks(&self) -> Result<()> {
+    /// so its set changes freely. Fails with [`sdf::LayerError::Busy`] where
+    /// `flush` does, and from a sink's callback, whose fan-out would deliver
+    /// what is pending only after the set changed.
+    pub(super) fn flush_sinks(&self) -> Result<()> {
+        if self.sinks.try_borrow_mut().is_err() {
+            return Err(sdf::LayerError::Busy.into());
+        }
         if self.composition.is_poisoned() {
             return Ok(());
         }
@@ -2956,8 +3007,7 @@ impl Stage {
         mapping: Option<&pcp::MapFunction>,
     ) {
         let observers = self.observers.borrow().snapshot();
-        let sinks = self.sinks.borrow();
-        if sinks.is_empty() && observers.is_empty() {
+        if self.listeners.get().sinks == 0 && observers.is_empty() {
             return;
         }
         let pending = PendingChange {
@@ -2974,7 +3024,6 @@ impl Stage {
         for observer in observers {
             observer.capture(self, &pending, layer);
         }
-        drop(sinks);
         self.each_sink(|sink| sink.before_commit(self, &pending));
     }
 
@@ -3808,7 +3857,7 @@ impl Stage {
     /// interpolated values may have moved anywhere; the current mode tells
     /// them nothing.
     pub fn set_interpolation(&self, mode: InterpolationType) {
-        if self.interpolation.replace(mode) != mode && !self.sinks.borrow().is_empty() {
+        if self.interpolation.replace(mode) != mode && self.listeners.get().sinks > 0 {
             let root = ResyncPaths::from_subtrees(vec![sdf::Path::abs_root()]);
             self.composition
                 .announce(composition::StageNotice::Recomposed(root), self);
@@ -5559,8 +5608,8 @@ impl StageBuilder {
             layer_stack_id,
             sinks: RefCell::default(),
             groups: Cell::new(0),
-            sink_interests: RefCell::default(),
-            interests: Cell::new(Interests::empty()),
+            listeners: Cell::default(),
+            sinks_changed: Cell::new(false),
             observers: RefCell::default(),
             edit_attribution: TxnTable::default(),
             editor: sdf::EditorId::next(),
@@ -5622,14 +5671,11 @@ pub(crate) mod tests {
         }
     }
 
-    /// The numbers of [`StageSink`]s and transaction observers installed on
+    /// The numbers of active [`StageSink`]s and of transaction observers on
     /// `stage`, for tests asserting a wrapper's recorders are installed and
     /// later removed.
     pub(crate) fn recorder_counts(stage: &Stage) -> (usize, usize) {
-        (
-            stage.sinks.borrow().iter().count(),
-            stage.observers.borrow().iter().count(),
-        )
+        (stage.listeners.get().sinks, stage.observers.borrow().iter().count())
     }
 
     /// A stage over `files`, each a path relative to a fresh directory and its
@@ -7874,7 +7920,7 @@ def \"Sub\" {}
         assert!(stage.prim("/P/C")?.is_valid()?);
         assert_eq!(stage.layer_count(), 2);
         let during = Rc::new(Cell::new(None));
-        stage.add_sink(Unloader {
+        let _sink = stage.add_sink(Unloader {
             during: Rc::clone(&during),
         })?;
 
@@ -7903,7 +7949,7 @@ def \"Sub\" {}
         let registry = sdf::LayerRegistry::default();
         let stage = Stage::builder().registry(registry.clone()).open(&root)?;
         assert!(stage.prim("/P/C")?.is_valid()?);
-        stage.add_sink(Unloader)?;
+        let _sink = stage.add_sink(Unloader)?;
 
         let unwound = panic::catch_unwind(AssertUnwindSafe(|| stage.define_prim("/T")));
         assert!(unwound.is_err());
@@ -8244,7 +8290,7 @@ def "M" (
             let _context = stage.edit_context(EditTarget::for_layer(root_layer))?;
             assert_eq!(stage.layer_count(), 2, "the target the context restores stays");
         }
-        stage.remove_sink(sink)?;
+        sink.detach().map_err(|(_, error)| error)?;
         stage.edit_layer(&payload, |e| {
             sdf::PrimSpec::new(e.data_mut(), "/M/After", sdf::Specifier::Def, "")?;
             Ok(())
@@ -8694,24 +8740,24 @@ def "P" (payload = @./clip.usda@</M>) {}
 
     /// A stage over [`clip_fixture`] in `dir` whose clip a read found
     /// missing, with a [`Recomposed`] sink installed, after the clip's file
-    /// appears; returns the stage and what the sink heard.
-    fn clip_missing(dir: &FsPath) -> Result<(Stage, Heard)> {
+    /// appears; returns the stage, what the sink heard and its subscription.
+    fn clip_missing(dir: &FsPath) -> Result<(Stage, Heard, Subscription)> {
         let stage = Stage::open(&clip_fixture(dir, "late.usda")?)?;
         let heard = Rc::new(RefCell::new(Vec::new()));
-        stage.add_sink(Recomposed(Rc::clone(&heard)))?;
+        let sink = stage.add_sink(Recomposed(Rc::clone(&heard)))?;
         assert_eq!(clip_x(&stage)?, None);
         fs::copy(dir.join("clip.usda"), dir.join("late.usda"))?;
-        Ok((stage, heard))
+        Ok((stage, heard, sink))
     }
 
     /// A flush delivers what a read found, with no edit to drain.
     #[test]
     fn flush_delivers_discovery() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let (stage, heard) = clip_missing(dir.path())?;
+        let (stage, heard, _sink) = clip_missing(dir.path())?;
         let commits = Rc::new(Cell::new(0));
         let counted = Rc::clone(&commits);
-        stage.add_sink(move |_: &Stage, _: &usd::CommittedChange<'_>| counted.set(counted.get() + 1))?;
+        let _sink = stage.add_sink(move |_: &Stage, _: &usd::CommittedChange<'_>| counted.set(counted.get() + 1))?;
         assert_eq!(clip_x(&stage)?, Some(5.0));
         assert!(heard.borrow().is_empty());
 
@@ -8747,7 +8793,7 @@ def "P" (payload = @./clip.usda@</M>) {}
         let stage = Stage::open(&root)?;
         assert!(stage.prim("/P")?.is_valid()?);
         let heard = Rc::new(RefCell::new(Vec::new()));
-        stage.add_sink(Order(Rc::clone(&heard)))?;
+        let _sink = stage.add_sink(Order(Rc::clone(&heard)))?;
         assert_eq!(clip_x(&stage)?, None);
         fs::copy(dir.path().join("clip.usda"), dir.path().join("late.usda"))?;
         assert_eq!(clip_x(&stage)?, Some(5.0));
@@ -8762,7 +8808,7 @@ def "P" (payload = @./clip.usda@</M>) {}
     #[test]
     fn flush_busy_in_edit() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let (stage, heard) = clip_missing(dir.path())?;
+        let (stage, heard, _sink) = clip_missing(dir.path())?;
         assert_eq!(clip_x(&stage)?, Some(5.0));
         let handle = stage.root_layer();
 
@@ -8786,36 +8832,33 @@ def "P" (payload = @./clip.usda@</M>) {}
     }
 
     /// Where what reads found cannot be delivered — inside an edit of the
-    /// stage's layers — neither adding nor removing a sink changes the set: a
-    /// new sink would hear what predates it, and a leaving one would miss what
-    /// it was installed for.
+    /// stage's layers — neither adding a sink nor detaching one changes the
+    /// set: a new sink would hear what predates it, and a leaving one would
+    /// miss what it was installed for. Detaching hands the subscription back.
     #[test]
     fn sink_busy_in_edit() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let (stage, first) = clip_missing(dir.path())?;
+        let (stage, first, _sink) = clip_missing(dir.path())?;
         let second: Heard = Rc::default();
-        let id = stage.add_sink(Recomposed(Rc::clone(&second)))?;
+        let sink = stage.add_sink(Recomposed(Rc::clone(&second)))?;
         assert_eq!(clip_x(&stage)?, Some(5.0));
         let handle = stage.root_layer();
 
         let third: Heard = Rc::default();
-        let in_edit = sdf::layer_store::tests::inside_edit(&handle, || {
-            is_busy(&stage.add_sink(Recomposed(Rc::clone(&third)))) && is_busy(&stage.remove_sink(id))
+        let (added, detached) = sdf::layer_store::tests::inside_edit(&handle, || {
+            (is_busy(&stage.add_sink(Recomposed(Rc::clone(&third)))), sink.detach())
         });
-        assert!(in_edit, "an edit holds the layers too");
+        assert!(added, "an edit holds the layers too");
+        let (sink, error) = detached.expect_err("the stage is busy");
+        assert!(is_busy::<()>(&Err(error)));
 
         stage.flush()?;
         let heard = [vec![sdf::path("/A")?]];
         assert_eq!(*first.borrow(), heard);
         assert_eq!(*second.borrow(), heard, "the sink stayed installed");
         assert!(third.borrow().is_empty(), "the sink was never installed");
-        stage.remove_sink(id)?;
-        stage.remove_sink(id)?;
-        let removed = sdf::layer_store::tests::inside_edit(&handle, || stage.remove_sink(id));
-        assert!(
-            removed.is_ok(),
-            "removing an id no longer installed needs nothing delivered: {removed:?}"
-        );
+        sink.detach().map_err(|(_, error)| error)?;
+        assert_eq!(Rc::strong_count(&second), 1, "the detached sink is gone");
         Ok(())
     }
 
@@ -8824,11 +8867,11 @@ def "P" (payload = @./clip.usda@</M>) {}
     #[test]
     fn add_sink_flushes() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let (stage, first) = clip_missing(dir.path())?;
+        let (stage, first, _sink) = clip_missing(dir.path())?;
         assert_eq!(clip_x(&stage)?, Some(5.0));
 
         let second = Rc::new(RefCell::new(Vec::new()));
-        stage.add_sink(Recomposed(Rc::clone(&second)))?;
+        let _second = stage.add_sink(Recomposed(Rc::clone(&second)))?;
         assert_eq!(*first.borrow(), [vec![sdf::path("/A")?]], "adding a sink flushes");
         assert!(second.borrow().is_empty(), "the new sink hears nothing older");
         stage.flush()?;
@@ -8842,7 +8885,7 @@ def "P" (payload = @./clip.usda@</M>) {}
     #[test]
     fn clip_recovery_reported() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let (stage, heard) = clip_missing(dir.path())?;
+        let (stage, heard, _sink) = clip_missing(dir.path())?;
         assert_eq!(clip_x(&stage)?, Some(5.0));
         assert!(heard.borrow().is_empty(), "a read delivers nothing");
         stage.process_pending();
@@ -8879,7 +8922,7 @@ def "P" (payload = @./clip.usda@</M>) {}
         assert_eq!(clip_x(&stage)?, None);
         fs::copy(dir.path().join("clip.usda"), dir.path().join("late.usda"))?;
         let heard = Rc::new(RefCell::new(Vec::new()));
-        stage.add_sink(Commits(Rc::clone(&heard)))?;
+        let _sink = stage.add_sink(Commits(Rc::clone(&heard)))?;
 
         stage.edit_layer(&layer_named(&stage, "ref.usda"), |e| {
             e.pseudo_root_mut().unwrap().set_sublayers(["./late.usda"]);
@@ -9195,7 +9238,7 @@ def "P" (payload = @./clip.usda@</M>) {}
         assert!(b.prim("/A")?.is_valid()?);
         let resynced = Rc::new(RefCell::new(Vec::new()));
         let sink = Rc::clone(&resynced);
-        b.add_sink(move |_: &Stage, change: &usd::CommittedChange<'_>| {
+        let _sink = b.add_sink(move |_: &Stage, change: &usd::CommittedChange<'_>| {
             sink.borrow_mut().extend(change.resynced.iter().cloned());
         })?;
         sdf::layer::tests::append(FsPath::new(&root), "def \"Added\" {}\n")?;
@@ -9282,7 +9325,7 @@ def "P" (payload = @./clip.usda@</M>) {}
         assert!(stage.prim("/P/C")?.is_valid()?);
         let seen = Rc::new(RefCell::new(Vec::new()));
         let sink = Rc::clone(&seen);
-        stage.add_sink(move |_: &Stage, change: &usd::CommittedChange<'_>| {
+        let _sink = stage.add_sink(move |_: &Stage, change: &usd::CommittedChange<'_>| {
             let direct = matches!(change.provenance, usd::Provenance::DirectLayerEdit);
             let added = change.resynced.iter().any(|path| path.as_str() == "/X");
             sink.borrow_mut().push((direct, added));
@@ -9343,7 +9386,7 @@ def "P" (payload = @./clip.usda@</M>) {}
         let stage = Stage::open(&root)?;
         assert!(!stage.prim("/Sub")?.is_valid()?);
         let retried = Rc::new(RefCell::new(Vec::new()));
-        stage.add_sink(Retried(Rc::clone(&retried)))?;
+        let _sink = stage.add_sink(Retried(Rc::clone(&retried)))?;
         fs::write(dir.path().join("sub.usda"), "#usda 1.0\ndef \"Sub\" {}\n")?;
         stage.reload()?;
         assert!(
@@ -9421,7 +9464,7 @@ def "P" (payload = @./clip.usda@</M>) {}
         });
         let during = Rc::new(Cell::new(None));
         let late = Rc::new(Cell::new(false));
-        stage.add_sink(DropOnTarget {
+        let _sink = stage.add_sink(DropOnTarget {
             handle: RefCell::new(registry.adopt(extra).ok()),
             read: Rc::clone(&read),
             during: Rc::clone(&during),
@@ -9517,7 +9560,7 @@ def "P" (payload = @./clip.usda@</M>) {}
         let stage = Stage::open(&root)?;
         let weak = layer_named(&stage, "sub.usda");
         let log = Rc::new(RefCell::new(Vec::new()));
-        stage.add_sink(Log(Rc::clone(&log)))?;
+        let _sink = stage.add_sink(Log(Rc::clone(&log)))?;
         stage.mute_layer(weak.as_str());
         assert!(!stage.prim("/Sub")?.is_valid()?, "composed while muted");
         assert_eq!(stage.layer_count(), 1);
@@ -9738,8 +9781,8 @@ def "P" (payload = @./clip.usda@</M>) {}
         let a = Stage::builder().registry(registry.clone()).open(&path)?;
         let b = Stage::builder().registry(registry).open(&path)?;
         let (seen_a, seen_b) = (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Vec::new())));
-        a.add_sink(Own(Rc::clone(&seen_a)))?;
-        b.add_sink(Own(Rc::clone(&seen_b)))?;
+        let _sink = a.add_sink(Own(Rc::clone(&seen_a)))?;
+        let _sink = b.add_sink(Own(Rc::clone(&seen_b)))?;
         assert!(!b.prim("/A/B")?.is_valid()?);
 
         a.define_prim("/A/B")?;
@@ -10418,7 +10461,7 @@ def "P" (payload = @./clip.usda@</M>) {}
         let stage = Stage::builder().make_stage(vec![root, target], 0, pcp::Diagnostics::default());
 
         let seen: Rc<Cell<Option<&'static str>>> = Rc::new(Cell::new(None));
-        {
+        let _sink = {
             let seen = seen.clone();
             stage.add_sink(move |_: &Stage, change: &crate::usd::CommittedChange<'_>| {
                 seen.set(Some(match change.provenance {
@@ -10426,8 +10469,8 @@ def "P" (payload = @./clip.usda@</M>) {}
                     Provenance::EditTarget(_) => "target",
                     Provenance::DirectLayerEdit => "direct",
                 }));
-            })?;
-        }
+            })?
+        };
 
         stage.define_prim("/Q")?;
         assert_eq!(seen.get(), Some("local"), "a local stage edit reports LocalStack");
@@ -10511,7 +10554,7 @@ def "P" (payload = @./clip.usda@</M>) {}
             pcp::Diagnostics::default(),
         );
         let aborted = Rc::new(RefCell::new(Vec::new()));
-        stage.add_sink(Log {
+        let _sink = stage.add_sink(Log {
             seen: Cell::new(0),
             aborted: Rc::clone(&aborted),
         })?;
@@ -10552,7 +10595,7 @@ def "P" (payload = @./clip.usda@</M>) {}
             0,
             pcp::Diagnostics::default(),
         );
-        {
+        let _sink = {
             let nested = stage.clone();
             let fired = Cell::new(false);
             stage.add_sink(move |_: &Stage, _: &usd::CommittedChange<'_>| {
@@ -10560,10 +10603,10 @@ def "P" (payload = @./clip.usda@</M>) {}
                     nested.define_prim("/A").expect("the nested edit");
                     nested.mute_layer("weak.usda");
                 }
-            })?;
-        }
+            })?
+        };
         let log = Rc::new(RefCell::new(Vec::new()));
-        stage.add_sink(Log(Rc::clone(&log)))?;
+        let _sink = stage.add_sink(Log(Rc::clone(&log)))?;
         stage.define_prim("/World")?;
         assert_eq!(*log.borrow(), ["commit /World", "commit /A", "mute weak.usda"]);
         Ok(())
@@ -10584,10 +10627,10 @@ def "P" (payload = @./clip.usda@</M>) {}
             pcp::Diagnostics::default(),
         );
         let events = Rc::new(Cell::new(0));
-        {
+        let _sink = {
             let events = events.clone();
-            stage.add_sink(move |_: &Stage, _: &usd::CommittedChange<'_>| events.set(events.get() + 1))?;
-        }
+            stage.add_sink(move |_: &Stage, _: &usd::CommittedChange<'_>| events.set(events.get() + 1))?
+        };
         let seen = Rc::new(Cell::new(None));
         let layer = stage.layer("root.usda")?.expect("root layer");
         let sink = {
@@ -10854,10 +10897,10 @@ def "P" (payload = @./clip.usda@</M>) {}
             pcp::Diagnostics::default(),
         );
         let events = Rc::new(Cell::new(0));
-        {
+        let _sink = {
             let events = events.clone();
-            stage.add_sink(move |_: &Stage, _: &usd::CommittedChange<'_>| events.set(events.get() + 1))?;
-        }
+            stage.add_sink(move |_: &Stage, _: &usd::CommittedChange<'_>| events.set(events.get() + 1))?
+        };
         let layer = stage.layer("root.usda")?.expect("root layer");
         let nested = layer.clone();
         let fired = Rc::new(Cell::new(false));
@@ -11076,17 +11119,19 @@ def "P" (payload = @./clip.usda@</M>) {}
     /// The paths each committed change resyncs, in delivery order.
     type Resyncs = Rc<RefCell<Vec<Vec<String>>>>;
 
-    /// The [`Resyncs`] a sink added to `stage` records.
-    fn record_resyncs(stage: &Stage) -> Resyncs {
+    /// The [`Resyncs`] a sink added to `stage` records, while the returned
+    /// subscription lives.
+    fn record_resyncs(stage: &Stage) -> (Resyncs, Subscription) {
         let resyncs = Rc::new(RefCell::new(Vec::new()));
-        let sink = Rc::clone(&resyncs);
-        stage
+        let recorded = Rc::clone(&resyncs);
+        let sink = stage
             .add_sink(move |_: &Stage, change: &usd::CommittedChange<'_>| {
-                sink.borrow_mut()
+                recorded
+                    .borrow_mut()
                     .push(change.resynced.iter().map(ToString::to_string).collect());
             })
             .unwrap();
-        resyncs
+        (resyncs, sink)
     }
 
     /// A root prim, and the sublayer the drain tests add.
@@ -11104,7 +11149,7 @@ def "P" (payload = @./clip.usda@</M>) {}
         let stage = hooked_stage(dir.path(), REFERENCED, &[("a.usda", TARGET)], "a.usda")?;
         let root = stage.root_layer();
         set_hook(move || define_raw(&root, "/Late"));
-        let resyncs = record_resyncs(&stage);
+        let (resyncs, _sink) = record_resyncs(&stage);
 
         assert!(stage.prim("/P/Inner")?.is_valid()?);
         assert!(
@@ -11156,7 +11201,7 @@ def \"I\" (references = </Lib/Q>) {{}}
             }
         }
         let heard = Rc::new(RefCell::new(Vec::new()));
-        stage.add_sink(Recomposed(Rc::clone(&heard)))?;
+        let _sink = stage.add_sink(Recomposed(Rc::clone(&heard)))?;
 
         assert!(stage.prim("/P/Inner")?.is_valid()?);
         stage.flush()?;
@@ -11248,7 +11293,7 @@ def \"I\" (references = </Lib/Q>) {{}}
         let layer = stage.root_layer();
         set_hook(move || instance_raw(&layer, "/T"));
         let events = Rc::new(RefCell::new(Vec::new()));
-        stage.add_sink(Events(Rc::clone(&events), true))?;
+        let _sink = stage.add_sink(Events(Rc::clone(&events), true))?;
 
         stage.load("/W", usd::LoadPolicy::WithDescendants)?;
         stage.flush()?;
@@ -11295,7 +11340,7 @@ def \"I\" (references = </Lib/Q>) {{}}
                 .expect("the layer is free");
         });
         let events = Rc::new(RefCell::new(Vec::new()));
-        stage.add_sink(Events(Rc::clone(&events), true))?;
+        let _sink = stage.add_sink(Events(Rc::clone(&events), true))?;
 
         stage.load("/W", usd::LoadPolicy::WithDescendants)?;
         stage.flush()?;
@@ -11342,7 +11387,7 @@ def \"I\" (references = </Lib/Q>) {{}}
                 .expect("the layer is free");
         });
         let events = Rc::new(RefCell::new(Vec::new()));
-        stage.add_sink(Events(Rc::clone(&events), true))?;
+        let _sink = stage.add_sink(Events(Rc::clone(&events), true))?;
 
         stage.load("/W", usd::LoadPolicy::WithDescendants)?;
         stage.flush()?;
@@ -11382,7 +11427,7 @@ def \"I\" (references = </Lib/Q>) {{}}
             "r.usda",
         )?;
         let events = Rc::new(RefCell::new(Vec::new()));
-        stage.add_sink(Events(Rc::clone(&events), true))?;
+        let _sink = stage.add_sink(Events(Rc::clone(&events), true))?;
         let layer = stage.root_layer();
         set_hook(move || {
             instance_raw(&layer, "/W/A");
@@ -11410,7 +11455,7 @@ def \"I\" (references = </Lib/Q>) {{}}
         let root = "#usda 1.0\ndef \"W\" (payload = @w.usda@) {}\n";
         let stage = payload_stage(dir.path(), root)?;
         let events = Rc::new(RefCell::new(Vec::new()));
-        stage.add_sink(Events(Rc::clone(&events), true))?;
+        let _sink = stage.add_sink(Events(Rc::clone(&events), true))?;
         let layer = stage.root_layer();
         define_raw(&layer, "/X");
         define_raw(&layer, "/Y");
@@ -11443,7 +11488,7 @@ def \"I\" (references = </Lib/Q>) {{}}
         )?;
         let layer = stage.root_layer();
         let events = Rc::new(RefCell::new(Vec::new()));
-        stage.add_sink(Events(Rc::clone(&events), true))?;
+        let _sink = stage.add_sink(Events(Rc::clone(&events), true))?;
         set_hook(move || instance_raw(&layer, "/W/B"));
         stage.prim("/W")?.references().add(sdf::Reference {
             asset_path: "w.usda".into(),
@@ -11474,7 +11519,7 @@ def \"I\" (references = </Lib/Q>) {{}}
         let root = "#usda 1.0\ndef \"W\" (payload = @w.usda@) {}\n";
         let stage = payload_stage(dir.path(), root)?;
         let events = Rc::new(RefCell::new(Vec::new()));
-        stage.add_sink(Events(Rc::clone(&events), true))?;
+        let _sink = stage.add_sink(Events(Rc::clone(&events), true))?;
 
         let loadable = stage.find_loadable("/")?;
         assert!(loadable.contains(&sdf::path("/W")?), "{loadable:?}");
@@ -11510,7 +11555,7 @@ def \"I\" (references = </Lib/Q>) {{}}
             instance_raw(&layer, "/T");
         });
         let events = Rc::new(RefCell::new(Vec::new()));
-        stage.add_sink(Events(Rc::clone(&events), true))?;
+        let _sink = stage.add_sink(Events(Rc::clone(&events), true))?;
         assert!(!ran.get(), "nothing has composed /W");
 
         stage.load("/W/A", usd::LoadPolicy::WithDescendants)?;
@@ -11536,7 +11581,7 @@ def \"I\" (
 ";
         let stage = payload_stage(dir.path(), root)?;
         let events = Rc::new(RefCell::new(Vec::new()));
-        stage.add_sink(Events(Rc::clone(&events), true))?;
+        let _sink = stage.add_sink(Events(Rc::clone(&events), true))?;
         stage.load("/I/Body", usd::LoadPolicy::WithDescendants)?;
         stage.flush()?;
         let prototype = stage.prim("/I")?.prototype()?.expect("/I is an instance");
@@ -11577,7 +11622,7 @@ def \"I\" (
             .load(InitialLoadSet::LoadNone)
             .open(&dir.path().join("root.usda").to_string_lossy())?;
         let events = Rc::new(RefCell::new(Vec::new()));
-        stage.add_sink(Events(Rc::clone(&events), true))?;
+        let _sink = stage.add_sink(Events(Rc::clone(&events), true))?;
         // The read leaves the walk of `/A`'s prototype, which demands
         // `b.usda`, for the next settlement.
         assert!(stage.prim("/A")?.prototype()?.is_some());
@@ -11598,7 +11643,7 @@ def \"I\" (
         let stage = hooked_stage(dir.path(), NESTED, &[], "none.usda")?;
         let heard: Rc<RefCell<Vec<sdf::Path>>> = Rc::default();
         let log = Rc::clone(&heard);
-        stage.add_sink(move |_: &Stage, change: &usd::CommittedChange<'_>| {
+        let _sink = stage.add_sink(move |_: &Stage, change: &usd::CommittedChange<'_>| {
             let paths = change.resynced.iter().chain(change.changed_info_only);
             log.borrow_mut().extend(paths.cloned());
         })?;
@@ -11652,7 +11697,7 @@ def \"I\" (
                 .expect("the layer is free");
         });
         let events = Rc::new(RefCell::new(Vec::new()));
-        stage.add_sink(Events(Rc::clone(&events), false))?;
+        let _sink = stage.add_sink(Events(Rc::clone(&events), false))?;
         assert!(stage.prim("/T/Inner")?.prototype()?.is_some());
         stage.flush()?;
         let outer = stage.prim("/T")?.prototype()?.expect("/T is an instance");
@@ -11680,7 +11725,7 @@ def \"I\" (
         let root = "#usda 1.0\ndef \"A\" (\n    instanceable = true\n    references = @lib.usda@</P>\n) {}\n";
         let stage = payload_stage(dir.path(), root)?;
         let heard: Rc<RefCell<Vec<sdf::Path>>> = Rc::default();
-        stage.add_sink(Muting(Rc::clone(&heard)))?;
+        let _sink = stage.add_sink(Muting(Rc::clone(&heard)))?;
         stage.find_loadable("/A")?;
         stage.flush()?;
         assert_eq!(stage.cache().prototypes().len(), 1);
@@ -11714,9 +11759,9 @@ def \"I\" (
         let dir = tempfile::tempdir()?;
         let stage = hooked_stage(dir.path(), NESTED, &[], "none.usda")?;
         let asked = Rc::new(Cell::new(0));
-        stage.add_sink(Reading(stage.downgrade(), Rc::clone(&asked)))?;
+        let _reading = stage.add_sink(Reading(stage.downgrade(), Rc::clone(&asked)))?;
         let other = stage.add_sink(Events(Rc::default(), true))?;
-        stage.remove_sink(other)?;
+        drop(other);
         assert_eq!(asked.get(), 1);
         Ok(())
     }
@@ -11738,10 +11783,10 @@ def \"I\" (
         }
         let stage = Stage::builder().in_memory("anon.usda")?;
         let heard = Rc::new(RefCell::new(Vec::new()));
-        stage.add_sink(Records(Rc::clone(&heard)))?;
+        let _sink = stage.add_sink(Records(Rc::clone(&heard)))?;
         stage.define_prim("/A")?;
         assert_eq!(*heard.borrow(), [(1, 0)]);
-        stage.add_sink(|_: &Stage, _: &usd::CommittedChange<'_>| {})?;
+        let _sink = stage.add_sink(|_: &Stage, _: &usd::CommittedChange<'_>| {})?;
         stage.define_prim("/B")?;
         assert_eq!(*heard.borrow(), [(1, 0), (1, 1)]);
         Ok(())
@@ -11758,7 +11803,7 @@ def \"I\" (
         let dir = tempfile::tempdir()?;
         let stage = hooked_stage(dir.path(), NESTED, &[], "none.usda")?;
         let events = Rc::new(RefCell::new(Vec::new()));
-        stage.add_sink(Events(Rc::clone(&events), true))?;
+        let _sink = stage.add_sink(Events(Rc::clone(&events), true))?;
         let outer = stage.prim("/A")?.prototype()?.expect("/A is an instance");
         let layer = stage.root_layer();
         {
@@ -11785,7 +11830,7 @@ def \"I\" (
         let dir = tempfile::tempdir()?;
         let stage = hooked_stage(dir.path(), NESTED, &[], "none.usda")?;
         let events = Rc::new(RefCell::new(Vec::new()));
-        stage.add_sink(Events(Rc::clone(&events), true))?;
+        let _sink = stage.add_sink(Events(Rc::clone(&events), true))?;
         stage.find_loadable("/A")?;
         stage.flush()?;
         assert_eq!(
@@ -11825,7 +11870,7 @@ def \"B\" (references = @lib.usda@</P>) {}
 ";
         let stage = payload_stage(dir.path(), root)?;
         let events = Rc::new(RefCell::new(Vec::new()));
-        stage.add_sink(Events(Rc::clone(&events), true))?;
+        let _sink = stage.add_sink(Events(Rc::clone(&events), true))?;
         stage.find_loadable("/A")?;
         stage.flush()?;
         // A spec beneath the instance retires its prototype, and settling
@@ -11859,7 +11904,7 @@ def \"B\" (references = @lib.usda@</P>) {}
             assert!(load.is_err(), "a load inside a read panics");
         });
         let events = Rc::new(RefCell::new(Vec::new()));
-        stage.add_sink(Events(Rc::clone(&events), true))?;
+        let _sink = stage.add_sink(Events(Rc::clone(&events), true))?;
         assert!(stage.prim("/W")?.is_valid()?);
         assert!(!stage.composition.is_poisoned());
         stage.flush()?;
@@ -11934,7 +11979,7 @@ def \"B\" (references = @lib.usda@</P>) {}
         let root = stage.root_layer();
         let late = root.clone();
         set_hook(move || define_raw(&late, "/C"));
-        let resyncs = record_resyncs(&stage);
+        let (resyncs, _sink) = record_resyncs(&stage);
 
         // A: a sublayer whose load commits C. B: a prim, queued behind A.
         // Both queue while the stage's layers are borrowed, and one drain
@@ -12589,7 +12634,7 @@ def \"B\" (references = @lib.usda@</P>) {}
             on_threads(threads, || {
                 let stage = Stage::builder().session_layer(session.as_str()).open(&root)?;
                 let heard = Rc::new(RefCell::new(Vec::new()));
-                stage.add_sink(Notices(complete, Rc::clone(&heard)))?;
+                let _sink = stage.add_sink(Notices(complete, Rc::clone(&heard)))?;
                 let state = |stage: &Stage| -> Result<String> {
                     let x = stage.attribute("/A.x")?.get_at::<f64>(usd::TimeCode::new(0.0))?;
                     Ok(format!("{:?} {x:?}", composed(stage, PrimPredicate::DEFAULT)?))
@@ -13460,7 +13505,7 @@ def \"P\" (references = @lib.usda@</L>) {
                 }
             },
         )?;
-        let resyncs = record_resyncs(&stage);
+        let (resyncs, _sink) = record_resyncs(&stage);
         let root = stage.root_layer();
         {
             let _layers = stage.layers();
@@ -13522,7 +13567,7 @@ def \"P\" (references = @lib.usda@</L>) {
         let dir = tempfile::tempdir()?;
         let stage = hooked_stage(dir.path(), PLAIN, &[SUBLAYER], "b.usda")?;
         set_hook(|| panic!("the resolver failed"));
-        let resyncs = record_resyncs(&stage);
+        let (resyncs, _sink) = record_resyncs(&stage);
         let root = stage.root_layer();
         {
             let _layers = stage.layers();
@@ -13680,7 +13725,7 @@ def \"P\" (references = @lib.usda@</L>) {
         let dir = tempfile::tempdir()?;
         let (stage, _, root) = poisoned_stage(dir.path())?;
         let heard = Rc::new(Cell::new(0));
-        stage.add_sink(Heard(Rc::clone(&heard)))?;
+        let _sink = stage.add_sink(Heard(Rc::clone(&heard)))?;
 
         define_raw(&root, "/Late");
         assert_eq!(heard.get(), 0);
@@ -13755,7 +13800,7 @@ def \"P\" (references = @lib.usda@</L>) {
         )?;
         let delivered = Rc::new(Cell::new(0));
         let count = Rc::clone(&delivered);
-        stage.add_sink(move |stage: &Stage, _: &usd::CommittedChange<'_>| {
+        let _sink = stage.add_sink(move |stage: &Stage, _: &usd::CommittedChange<'_>| {
             count.set(count.get() + 1);
             armed.store(true, Ordering::Relaxed);
             let read = panic::catch_unwind(AssertUnwindSafe(|| {
@@ -13765,7 +13810,7 @@ def \"P\" (references = @lib.usda@</L>) {
         })?;
         let after = Rc::new(Cell::new(0));
         let later = Rc::clone(&after);
-        stage.add_sink(move |_: &Stage, _: &usd::CommittedChange<'_>| later.set(later.get() + 1))?;
+        let _sink = stage.add_sink(move |_: &Stage, _: &usd::CommittedChange<'_>| later.set(later.get() + 1))?;
         let root = stage.root_layer();
         {
             let _layers = stage.layers();
@@ -13780,6 +13825,240 @@ def \"P\" (references = @lib.usda@</L>) {
             0,
             "nor is the first, to the sinks after the one that poisoned"
         );
+        Ok(())
+    }
+
+    /// What each [`Ending`] sink heard, and when it was let go, in order.
+    type Endings = Rc<RefCell<Vec<String>>>;
+
+    /// The slot holding a sink's [`Subscription`].
+    type Slot = Rc<RefCell<Option<Subscription>>>;
+
+    /// A sink that logs each notice it hears, and its own drop, to `log`,
+    /// and ends the subscription in `end` from its `before_commit` (with
+    /// `before`) or its `after_commit`.
+    struct Ending {
+        name: &'static str,
+        log: Endings,
+        end: Slot,
+        before: bool,
+    }
+
+    impl Ending {
+        /// Logs `event`, then ends the subscription in `end` when `ends`.
+        fn hear(&self, event: &str, ends: bool) {
+            self.log.borrow_mut().push(format!("{} {event}", self.name));
+            if ends {
+                drop(self.end.take());
+            }
+        }
+    }
+
+    impl StageSink for Ending {
+        fn before_commit(&self, _: &Stage, _: &PendingChange<'_>) {
+            self.hear("before", self.before);
+        }
+        fn after_commit(&self, _: &Stage, _: &usd::CommittedChange<'_>) {
+            self.hear("after", !self.before);
+        }
+    }
+
+    impl Drop for Ending {
+        fn drop(&mut self) {
+            self.log.borrow_mut().push(format!("{} dropped", self.name));
+        }
+    }
+
+    /// Installs an [`Ending`] sink named `name` on `stage`, ending the
+    /// subscription in `end`, or its own; returns the slot holding its own.
+    fn ending(stage: &Stage, name: &'static str, log: &Endings, end: Option<&Slot>, before: bool) -> Result<Slot> {
+        let slot = Slot::default();
+        let sink = stage.add_sink(Ending {
+            name,
+            log: Rc::clone(log),
+            end: Rc::clone(end.unwrap_or(&slot)),
+            before,
+        })?;
+        slot.replace(Some(sink));
+        Ok(slot)
+    }
+
+    /// A sink that ends its own subscription hears nothing more, and is
+    /// let go once the delivery it ended in is over.
+    #[test]
+    fn sink_ends_itself() -> Result<()> {
+        let stage = Stage::builder().in_memory("anon.usda")?;
+        let log = Endings::default();
+        let _slot = ending(&stage, "a", &log, None, false)?;
+        stage.define_prim("/A")?;
+        assert_eq!(*log.borrow(), ["a before", "a after", "a dropped"]);
+        stage.define_prim("/B")?;
+        assert_eq!(log.borrow().len(), 3, "the ended sink hears nothing more");
+        assert_eq!(recorder_counts(&stage).0, 0);
+        Ok(())
+    }
+
+    /// A sink that ends a later sink's subscription, from `after_commit` or
+    /// `before_commit`, keeps it from hearing the rest of the notice under
+    /// way.
+    #[test]
+    fn sink_ends_later() -> Result<()> {
+        for before in [false, true] {
+            let stage = Stage::builder().in_memory("anon.usda")?;
+            let log = Endings::default();
+            let later = Slot::default();
+            let _first = ending(&stage, "a", &log, Some(&later), before)?;
+            later.replace(ending(&stage, "b", &log, None, false)?.take());
+            stage.define_prim("/A")?;
+            let heard: &[&str] = match before {
+                true => &["a before", "a after", "b dropped"],
+                false => &["a before", "b before", "a after", "b dropped"],
+            };
+            assert_eq!(*log.borrow(), heard, "before: {before}");
+            stage.define_prim("/B")?;
+            assert_eq!(log.borrow()[heard.len()..], ["a before", "a after"], "before: {before}");
+        }
+        Ok(())
+    }
+
+    /// A subscription dropped inside an edit of the stage's layers ends at
+    /// once, so its sink hears nothing of the edit, but the sink itself is
+    /// let go only once the edit is over.
+    #[test]
+    fn sink_ends_in_edit() -> Result<()> {
+        let stage = Stage::builder().in_memory("anon.usda")?;
+        let log = Endings::default();
+        let slot = ending(&stage, "a", &log, None, false)?;
+        stage.root_layer().edit(|e| {
+            sdf::PrimSpec::new(e.data_mut(), "/A", sdf::Specifier::Def, "")?;
+            drop(slot.take());
+            assert_eq!(recorder_counts(&stage).0, 0, "the subscription ended");
+            assert!(log.borrow().is_empty(), "the sink is kept until the edit ends");
+            Ok(())
+        })?;
+        stage.process_pending();
+        assert_eq!(*log.borrow(), ["a dropped"]);
+        Ok(())
+    }
+
+    /// A library prototype, and `/W` holding an instance of it.
+    const HOLDER: &str = "def \"Lib\"\n{\n    def \"m\" {}\n}\ndef \"W\"\n{\n    def \"I\" (\n        instanceable = true\n        references = </Lib>\n    ) {}\n}\n";
+
+    /// Resyncs [`HOLDER`]'s `/W`, which nothing has read, by authoring its
+    /// `active` opinion, returning how many prototypes the stage registered.
+    fn resync_holder(stage: &Stage) -> Result<usize> {
+        assert!(stage.cache().prototypes().is_empty(), "nothing read /W/I");
+        stage.root_layer().edit(|e| {
+            e.data_mut()
+                .set_field(&sdf::path("/W")?, "active", vt::Value::Bool(true));
+            Ok(())
+        })?;
+        stage.process_pending();
+        Ok(stage.cache().prototypes().len())
+    }
+
+    /// [`resync_holder`] on a stage over [`HOLDER`] with an ordinary sink and
+    /// `asked` sinks asking for every prototype, the first `dropped` of
+    /// them dropped first; returns what it registered and whether the
+    /// ordinary sink heard the resync.
+    fn completed(asked: usize, dropped: usize) -> Result<(usize, bool)> {
+        let (_dir, stage) = scene(&[("root.usda", HOLDER)])?;
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let _ordinary = stage.add_sink(Events(Rc::clone(&heard), false))?;
+        let mut asking = (0..asked)
+            .map(|_| stage.add_sink(Events(Rc::default(), true)))
+            .collect::<Result<Vec<_>>>()?;
+        asking.drain(..dropped);
+        let registered = resync_holder(&stage)?;
+        assert!(stage.prim("/W/I")?.prototype()?.is_some(), "a read composes it");
+        Ok((registered, !heard.borrow().is_empty()))
+    }
+
+    /// A resync composes its subtree whole for the prototypes it holds only
+    /// while a sink asks for them: once the last one's subscription ends,
+    /// settling composes only what is read, though an ordinary sink stays.
+    #[test]
+    fn completion_ends_with_last() -> Result<()> {
+        assert_eq!(completed(1, 0)?, (1, true), "the walk registered /W/I");
+        assert_eq!(completed(2, 1)?, (1, true), "a requester remains");
+        assert_eq!(completed(1, 1)?, (0, true), "nothing composed /W/I");
+        Ok(())
+    }
+
+    /// The last subscription asking for every prototype, ended from another
+    /// sink's delivery, ends the completion at once.
+    #[test]
+    fn completion_ends_in_delivery() -> Result<()> {
+        let (_dir, stage) = scene(&[("root.usda", HOLDER)])?;
+        let last = Slot::default();
+        let ending = Rc::clone(&last);
+        let _ends = stage.add_sink(move |stage: &Stage, _: &usd::CommittedChange<'_>| {
+            drop(ending.take());
+            assert!(!stage.cache().is_complete(), "completion ended at once");
+        })?;
+        last.replace(Some(stage.add_sink(Events(Rc::default(), true))?));
+        assert!(stage.cache().is_complete());
+        stage.define_prim("/Other")?;
+        assert!(last.borrow().is_none());
+        assert_eq!(resync_holder(&stage)?, 0, "nothing composed /W/I");
+        Ok(())
+    }
+
+    /// The last subscription asking for every prototype, ended from a
+    /// sink's `before_commit`, ends the completion for the edit under way,
+    /// made through the stage or through a layer handle.
+    #[test]
+    fn completion_ends_before_commit() -> Result<()> {
+        for direct in [false, true] {
+            let (_dir, stage) = scene(&[("root.usda", HOLDER)])?;
+            let last = Slot::default();
+            let log = Endings::default();
+            let _ending = ending(&stage, "a", &log, Some(&last), true)?;
+            last.replace(Some(stage.add_sink(Events(Rc::default(), true))?));
+            let registered = if direct {
+                resync_holder(&stage)?
+            } else {
+                stage.prim("/W")?.set_active(true)?;
+                stage.cache().prototypes().len()
+            };
+            assert!(last.borrow().is_none());
+            assert_eq!(registered, 0, "nothing composed /W/I, direct: {direct}");
+        }
+        Ok(())
+    }
+
+    /// On a poisoned stage, which delivers nothing, a subscription ends at
+    /// once, dropped or detached, and its sink goes with it.
+    #[test]
+    fn poisoned_stage_detaches() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let armed = Arc::new(AtomicBool::new(false));
+        let trigger = Arc::clone(&armed);
+        let stage = resolving_stage(
+            dir.path(),
+            REFERENCED,
+            &[("a.usda", TARGET)],
+            |_| {},
+            move |asset_path| {
+                if trigger.load(Ordering::Relaxed) && asset_path == "a.usda" {
+                    panic!("the resolver failed");
+                }
+            },
+        )?;
+        let log = Endings::default();
+        let first = ending(&stage, "a", &log, None, false)?;
+        let second = ending(&stage, "b", &log, None, false)?;
+        armed.store(true, Ordering::Relaxed);
+        let read = panic::catch_unwind(AssertUnwindSafe(|| {
+            let _ = stage.prim("/P/Inner").expect("a prim path").is_valid();
+        }));
+        assert!(read.is_err(), "the read's resolver panicked");
+        assert!(stage.composition.is_poisoned());
+        let first = first.take().expect("installed");
+        first.detach().map_err(|(_, error)| error)?;
+        drop(second.take());
+        assert_eq!(*log.borrow(), ["a dropped", "b dropped"]);
+        assert_eq!(recorder_counts(&stage).0, 0);
         Ok(())
     }
 

@@ -172,6 +172,19 @@ pub(super) trait CompositionHooks {
         let _ = layers;
     }
 
+    /// Switches prototype completion
+    /// ([`set_complete`](StageComposition::set_complete)) to what the
+    /// stage's active sinks ask for, where it changed since and no
+    /// operation is part-way. Called as a drain starts, so a subscription
+    /// that ended while its edits were made stops what only it asked for
+    /// before they settle.
+    fn match_interests(&self) {}
+
+    /// Lets go of the sinks whose subscriptions ended, where the stage is at
+    /// a boundary that allows it, after [`match_interests`](Self::match_interests).
+    /// Called at the end of each drain.
+    fn reap_sinks(&self) {}
+
     /// The layers of the stage's edit target and of the targets its open
     /// edit contexts will restore, which a layer reclamation keeps.
     fn edit_target_layers(&self) -> Vec<TargetLayer> {
@@ -749,6 +762,7 @@ impl StageComposition {
             self.outbox.take();
             self.discovered.take();
             self.deferred.take();
+            hooks.reap_sinks();
             return;
         }
         // A mutation's scope delivers nothing, so a read inside it with
@@ -757,6 +771,7 @@ impl StageComposition {
             // Reclamation a panic kept a delivery's drain from finishing
             // finishes at the next call.
             self.reclaim_deferred(hooks);
+            hooks.reap_sinks();
             return;
         }
         // A layer freed while the drain or a delivery runs drops at the end,
@@ -776,8 +791,10 @@ impl StageComposition {
             }
         }
         // The outermost drain ends at a boundary: the layers a mutation
-        // inside its delivery left go now.
+        // inside its delivery left go now, and the sinks whose
+        // subscriptions ended in it.
         self.reclaim_deferred(hooks);
+        hooks.reap_sinks();
     }
 
     /// Makes the reclamation skipped away from a boundary, unless a drain
@@ -840,6 +857,26 @@ impl StageComposition {
         !self.delivering.get() && !self.reclaims_held.get() && self.sweepable()
     }
 
+    /// Whether no composition operation is part-way: no drain reconciles,
+    /// no mutation or layer load runs, no registration scope is open, and
+    /// nothing borrows the composition. A delivery is not an operation: its
+    /// sinks' reads start their own.
+    pub(super) fn is_idle(&self) -> bool {
+        !self.quiet.get()
+            && !self.reconciling.get()
+            && !self.loading.get()
+            && !self.layers.is_borrowed()
+            && !self.cache.is_borrowed()
+            && self.scopes.borrow().is_empty()
+    }
+
+    /// Whether the stage's sink set may change now: the composition is
+    /// [idle](Self::is_idle), no delivery runs and no edit holds the layers'
+    /// store.
+    pub(super) fn at_sink_boundary(&self) -> bool {
+        self.is_idle() && !self.delivering.get() && self.store.ensure_writable().is_ok()
+    }
+
     /// Whether stacks may be swept now: no layer load is part-way through,
     /// nothing borrows the composition or holds the layers' store, and the
     /// stage is not poisoned. A drain sweeps between its phases, so one
@@ -875,6 +912,7 @@ impl StageComposition {
         if self.reconciling.get() || self.loading.get() || self.layers.is_borrowed() || self.cache.is_borrowed() {
             return Err(sdf::LayerError::Busy.into());
         }
+        hooks.match_interests();
         // No layer is freed, and so no sink of one runs, while transactions
         // are applied: a freed layer's sink could commit and be reconciled
         // ahead of the snapshot.
@@ -1394,8 +1432,13 @@ impl StageComposition {
     /// the prototypes they hold ([`pcp::IndexCache::set_complete`]): on
     /// while an installed sink asks for every one
     /// ([`Interests::PROTOTYPES`](crate::usd::Interests::PROTOTYPES)).
+    /// Called while the composition is [idle](Self::is_idle), since
+    /// switching it off drops the walks queued.
     pub(super) fn set_complete(&self, complete: bool) {
-        self.cache.borrow_mut().set_complete(complete);
+        let mut cache = self.cache.borrow_mut();
+        if cache.is_complete() != complete {
+            cache.set_complete(complete);
+        }
     }
 
     /// Records `found`, what an operation outside a drain (a read, a

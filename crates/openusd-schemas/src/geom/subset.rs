@@ -1751,7 +1751,7 @@ mod tests {
         let in_family = || Subset::in_family(&mesh, Some(Face), Some("testFamily"));
 
         // A new subset's definition and properties are one commit.
-        let commits = crate::tests::commits(&stage);
+        let (commits, _sink) = crate::tests::commits(&stage);
         let subset = Subset::create(&mesh, "testSubset", Face, &[], "", None)?;
         assert_eq!(commits.get(), 1);
         assert_eq!(subset.element_type()?, Some(Face));
@@ -1769,7 +1769,7 @@ mod tests {
 
         // Creating under the same name authors on the subset that is there,
         // and the family type goes in the same edit.
-        let commits = crate::tests::commits(&stage);
+        let (commits, _sink) = crate::tests::commits(&stage);
         let partition = Some(FamilyType::Partition);
         let same = Subset::create(&mesh, "testSubset", Face, &[0, 1, 2], "testFamily", partition)?;
         assert_eq!(commits.get(), 1);
@@ -1906,7 +1906,7 @@ mod tests {
         stage.define_prim("/Mesh/taken/child")?;
 
         let partition = Some(FamilyType::Partition);
-        let commits = crate::tests::commits(&stage);
+        let (commits, _sink) = crate::tests::commits(&stage);
         assert!(Subset::create(&mesh, "taken", ElementType::Face, &[0], "bad name", partition).is_err());
         assert!(Subset::create(&mesh, "fresh", ElementType::Face, &[0], "bad name", partition).is_err());
         assert_eq!(commits.get(), 0);

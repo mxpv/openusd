@@ -839,18 +839,19 @@ pub(crate) mod tests {
         Stage::builder().schema_registry(schema_registry()).in_memory(name)
     }
 
-    /// How many edits `stage` commits from here on.
+    /// How many edits `stage` commits from here on, counted while the
+    /// returned subscription lives.
     #[allow(
         dead_code,
         reason = "which families' tests reach for it depends on the features enabled"
     )]
-    pub(crate) fn commits(stage: &Stage) -> Rc<Cell<usize>> {
+    pub(crate) fn commits(stage: &Stage) -> (Rc<Cell<usize>>, usd::Subscription) {
         let commits = Rc::new(Cell::new(0));
         let counted = commits.clone();
-        stage
+        let sink = stage
             .add_sink(move |_stage: &Stage, _change: &usd::CommittedChange<'_>| counted.set(counted.get() + 1))
             .unwrap();
-        commits
+        (commits, sink)
     }
 
     /// A stage opened from `usda` text written to a fresh directory, carrying

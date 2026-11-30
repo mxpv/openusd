@@ -247,7 +247,7 @@ mod tests {
         for time in [None, Some(usd::TimeCode::new(1.0))] {
             let stage = stage("anon.usda")?;
             let prim = Camera::define(&stage, "/camera")?;
-            let commits = commits(&stage);
+            let (commits, _sink) = commits(&stage);
             prim.set_from_camera(&camera, time)?;
             assert_eq!(commits.get(), 1, "one edit authors the whole camera");
             assert_eq!(prim.camera_at(time)?, camera);
@@ -313,7 +313,7 @@ mod tests {
         let (_dir, stage) = layered(&[("strong.usda", ordered), ("weak.usda", CAMERA)])?;
         let weak = target_layer(&stage, "weak.usda")?;
         let before = layer_text(&stage, &weak);
-        let commits = commits(&stage);
+        let (commits, _sink) = commits(&stage);
 
         let prim = Camera::get(&stage, "/camera")?.expect("Camera");
         let error = prim.set_from_camera(&busy_camera(), None).expect_err("shadowed");
@@ -331,7 +331,7 @@ mod tests {
         let prim = Camera::define(&stage, "/Flat/camera")?;
         let root = stage.root_layer().identifier().to_string();
         let before = layer_text(&stage, &root);
-        let commits = commits(&stage);
+        let (commits, _sink) = commits(&stage);
 
         let error = prim.set_from_camera(&busy_camera(), None).expect_err("singular");
         let SchemaError::SingularParentTransform { prim } = &error else {
@@ -350,7 +350,7 @@ mod tests {
         let (_dir, stage) = from_usda("#usda 1.0\ndef Camera \"camera\"\n{\n    custom rel fStop\n}\n")?;
         let root = stage.root_layer().identifier().to_string();
         let before = layer_text(&stage, &root);
-        let commits = commits(&stage);
+        let (commits, _sink) = commits(&stage);
 
         let prim = Camera::get(&stage, "/camera")?.expect("Camera");
         prim.set_from_camera(&busy_camera(), None)

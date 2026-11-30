@@ -67,11 +67,12 @@ struct Notices {
 }
 
 /// Installs a sink recording all three channels, so a test can pin what an
-/// `expressionVariables` edit publishes as well as what it invalidates.
-fn capture_notices(stage: &usd::Stage) -> Rc<RefCell<Notices>> {
+/// `expressionVariables` edit publishes as well as what it invalidates. The
+/// sink records while the returned subscription lives.
+fn capture_notices(stage: &usd::Stage) -> (Rc<RefCell<Notices>>, usd::Subscription) {
     let notices = Rc::new(RefCell::new(Notices::default()));
     let sink = notices.clone();
-    stage
+    let subscription = stage
         .add_sink(move |_stage: &usd::Stage, change: &usd::CommittedChange<'_>| {
             let mut n = sink.borrow_mut();
             n.resynced.extend(change.resynced.iter().cloned());
@@ -80,7 +81,7 @@ fn capture_notices(stage: &usd::Stage) -> Rc<RefCell<Notices>> {
                 .extend(change.asset_paths_resynced.iter().cloned());
         })
         .unwrap();
-    notices
+    (notices, subscription)
 }
 
 /// Parses each of `paths`, for comparing a captured channel against literals.
@@ -129,7 +130,7 @@ fn type_kind_resync() -> Result<()> {
     stage.define_prim("/Foo/Child")?;
     let _ = stage.prim("/Foo")?.type_name()?;
     let foo = revision(&stage, "/Foo");
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
 
     stage.prim("/Foo")?.set_type_name("Scope")?;
     stage.prim("/Foo")?.set_kind("component")?;
@@ -156,7 +157,7 @@ fn fallback_types_resync() -> Result<()> {
     )?;
     let stage = usd::Stage::open(root.to_str().expect("utf-8 temp path"))?;
     let _ = stage.prim("/A")?.type_name()?;
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
 
     let mut fallbacks = vt::Dictionary::new();
     fallbacks.insert("Light".into(), vt::Value::token_vec(["Scope"]));
@@ -559,7 +560,7 @@ fn set_target_default_prim(stage: &usd::Stage, name: &str) -> Result<()> {
 fn default_prim_resync_notice() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let stage = open_default_prim_fixture(&dir, Some("Source"))?;
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     let empty = revision(&stage, "/Empty");
     let explicit = revision(&stage, "/Explicit");
 
@@ -588,7 +589,7 @@ fn default_prim_resync_notice() -> Result<()> {
 fn absent_default_notice() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let stage = open_default_prim_fixture(&dir, None)?;
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     assert_eq!(
         stage.attribute("/Empty.y")?.get::<f64>()?,
         None,
@@ -640,7 +641,7 @@ def "Other" {
         "no default to resolve"
     );
     assert_eq!(stage.attribute("/Other.o")?.get::<f64>()?, Some(3.0));
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
 
     stage.set_default_prim("Source")?;
 
@@ -666,7 +667,7 @@ fn respelling_info_only_notice() -> Result<()> {
     let stage = open_default_prim_fixture(&dir, Some("Source"))?;
     let count = stage.indexed_count();
     let builds = stage.tally().builds;
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
 
     set_target_default_prim(&stage, "/Source")?;
 
@@ -727,7 +728,7 @@ def "Other" {
 fn unused_var_keeps_index() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let stage = open_variant_fixture(&dir)?;
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     let user = revision(&stage, "/User");
     let other = revision(&stage, "/Other");
     assert!(user.is_some() && other.is_some());
@@ -771,7 +772,7 @@ fn unused_var_keeps_index() -> Result<()> {
 fn used_var_drops_user() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let stage = open_variant_fixture(&dir)?;
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     let user = revision(&stage, "/User");
     let other = revision(&stage, "/Other");
 
@@ -842,7 +843,7 @@ def "B" {
     let stage = usd::Stage::open(root.to_str().unwrap())?;
     assert_eq!(stage.attribute("/A.x")?.get::<f64>()?, Some(1.0), "W=a at open");
     assert_eq!(stage.attribute("/Other.o")?.get::<f64>()?, Some(3.0));
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     let other = revision(&stage, "/Other");
 
     stage.set_expression_variables(HashMap::from([("W".to_string(), vt::Value::String("b".to_string()))]))?;
@@ -916,7 +917,7 @@ def "P" {
     let p = revision(&stage, "/P");
     let other = revision(&stage, "/Other");
 
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     let target_id = identifier_by_leaf(&stage, "t.usda");
     stage
         .layer(&target_id)?
@@ -1016,7 +1017,7 @@ def "O" {
         "V=x reaches the referenced stack's `${{V}}` reference"
     );
     assert_eq!(stage.attribute("/Other.o")?.get::<f64>()?, Some(3.0));
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     let p = revision(&stage, "/P");
     let other = revision(&stage, "/Other");
 
@@ -1255,7 +1256,7 @@ fn clip_edit_is_inert() -> Result<()> {
     let stage = open_clip_fixture(&dir)?;
     let count = stage.indexed_count();
     let builds = stage.tally().builds;
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
 
     // Re-point the schedule at the other clip: the metadata is still there, so
     // only what it holds changed.
@@ -1279,7 +1280,7 @@ fn clip_edit_is_inert() -> Result<()> {
 fn clip_removal_resyncs_subtree() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let stage = open_clip_fixture(&dir)?;
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
 
     stage.prim("/Model")?.clear_metadata(sdf::FieldKey::Clips.as_str())?;
 
@@ -1313,7 +1314,7 @@ fn info_change_names_referrer() {
     // Compose the referrer so the dependency map records what it reads.
     assert_eq!(stage.attribute("/Ref.x").unwrap().get::<f64>().unwrap(), None);
 
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     stage
         .attribute("/Source.x")
         .unwrap()
@@ -1345,7 +1346,7 @@ fn relocated_resync_notice() -> Result<()> {
     // the source site registered; nothing is registered for a prim never built.
     assert!(stage.prim("/Ref/Moved")?.is_valid()?);
 
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     // `active` is a significant field, so this goes through the significant
     // tier rather than being reported as an info change. The edit targets the
     // referenced layer, where the prim is actually authored.
@@ -1384,7 +1385,7 @@ fn relocated_info_notice() -> Result<()> {
     // Warm the consumer: the dependency exists only for a cached index.
     assert_eq!(stage.attribute("/Ref/Moved.x")?.get::<f64>()?, Some(1.0));
 
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     let source = identifier_by_leaf(&stage, "source.usda");
     stage.layer(&source)?.expect("loaded").edit(|edit| {
         edit.attribute_mut(&sdf::path("/Source/Inner.x")?)
@@ -1487,7 +1488,7 @@ fn direct_edit_stage_paths() -> Result<()> {
     let sink = Rc::clone(&heard);
     let (p_v, r_v) = (sdf::path("/P.v")?, sdf::path("/R.v")?);
     let asked = r_v.clone();
-    stage.add_sink(move |_: &usd::Stage, change: &usd::CommittedChange<'_>| {
+    let _sink = stage.add_sink(move |_: &usd::Stage, change: &usd::CommittedChange<'_>| {
         assert_eq!(
             change.changed_fields(&asked).count(),
             0,
@@ -1566,11 +1567,11 @@ fn row(path: &str, coverage: Option<usd::ObjectCoverage>, contributors: &[(&str,
 }
 
 /// Installs a sink recording each notice's rows, which also checks that the
-/// derived path sets agree with them.
-fn capture_rows(stage: &usd::Stage) -> Rc<RefCell<Vec<Vec<Row>>>> {
+/// derived path sets agree with them, while the returned subscription lives.
+fn capture_rows(stage: &usd::Stage) -> (Rc<RefCell<Vec<Vec<Row>>>>, usd::Subscription) {
     let heard = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&heard);
-    stage
+    let subscription = stage
         .add_sink(move |_: &usd::Stage, change: &usd::CommittedChange<'_>| {
             let leaf = |key: &sdf::LayerKey| {
                 FsPath::new(&key.identifier)
@@ -1615,7 +1616,7 @@ fn capture_rows(stage: &usd::Stage) -> Rc<RefCell<Vec<Vec<Row>>>> {
             sink.borrow_mut().push(rows);
         })
         .unwrap();
-    heard
+    (heard, subscription)
 }
 
 /// The composed report's contract, row by row: each stage path once, with
@@ -1658,7 +1659,7 @@ fn object_rows_contract() -> Result<()> {
         stage.prim(path)?.is_valid()?;
     }
     let prototype = stage.prim("/I1")?.prototype()?.expect("an instance");
-    let heard = capture_rows(&stage);
+    let (heard, _sink) = capture_rows(&stage);
     let target = identifier_by_leaf(&stage, "t.usda");
     let sub = identifier_by_leaf(&stage, "sub.usda");
     let root_id = stage.root_layer().identifier().to_owned();

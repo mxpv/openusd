@@ -3448,7 +3448,7 @@ mod tests {
         stage.set_edit_target(target).unwrap();
 
         let seen: Rc<Cell<Option<&'static str>>> = Rc::new(Cell::new(None));
-        {
+        let _sink = {
             let seen = seen.clone();
             stage
                 .add_sink(move |_: &Stage, change: &usd::CommittedChange<'_>| {
@@ -3458,8 +3458,8 @@ mod tests {
                         usd::Provenance::DirectLayerEdit => "direct",
                     }));
                 })
-                .unwrap();
-        }
+                .unwrap()
+        };
 
         NamespaceEditor::new(&stage)
             .move_prim(path("/Ref/A").unwrap(), path("/Ref/Renamed").unwrap())

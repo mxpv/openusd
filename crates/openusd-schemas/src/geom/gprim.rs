@@ -178,7 +178,7 @@ mod tests {
         let stage = crate::tests::stage("anon.usda")?;
         let mesh = Mesh::define(&stage, "/Mesh")?;
 
-        let commits = crate::tests::commits(&stage);
+        let (commits, _sink) = crate::tests::commits(&stage);
         let color = mesh.create_display_color_primvar(None, None)?;
         assert_eq!(commits.get(), 1);
         assert!(!color.attribute().property_stack()?.is_empty());

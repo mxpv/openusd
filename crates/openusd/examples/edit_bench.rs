@@ -461,7 +461,7 @@ fn reentrant(listeners: Listeners) -> openusd::Result<()> {
     x.get::<f64>()?;
     let remaining = Rc::new(Cell::new(0));
     let left = Rc::clone(&remaining);
-    stage.add_sink(move |stage: &Stage, _: &usd::CommittedChange<'_>| {
+    let _chain = stage.add_sink(move |stage: &Stage, _: &usd::CommittedChange<'_>| {
         let n = left.get();
         if n > 0 {
             left.set(n - 1);
@@ -511,7 +511,7 @@ fn completion(listeners: Listeners) -> openusd::Result<()> {
     measure("while asked", 1, &[&stage], &heard, |queued| {
         resync_root(&stage, "Scope", queued)
     })?;
-    stage.remove_sink(complete)?;
+    complete.detach().map_err(|(_, error)| error)?;
     measure("first after it left", 1, &[&stage], &heard, |queued| {
         resync_root(&stage, "Xform", queued)
     })
@@ -714,11 +714,13 @@ impl Listeners {
     }
 }
 
-/// The listeners installed on one stage, held while the scenario runs: the
-/// undo stage, for [`Listeners::Undo`], stops recording once dropped.
+/// The listeners installed on one stage, held while the scenario runs: each
+/// stops hearing the stage once dropped.
 struct Listening {
     /// The undo stage recording each transaction, for [`Listeners::Undo`].
     _undo: Option<UndoStage>,
+    /// The subscriptions of the closure sinks.
+    _sinks: Vec<usd::Subscription>,
 }
 
 impl Listening {
@@ -730,12 +732,15 @@ impl Listening {
             Listeners::Closure => 1,
             Listeners::Four => 4,
         };
-        for _ in 0..sinks {
-            let heard = Rc::clone(heard);
-            stage.add_sink(move |_: &Stage, change: &usd::CommittedChange<'_>| heard.read(change))?;
-        }
+        let sinks = (0..sinks)
+            .map(|_| {
+                let heard = Rc::clone(heard);
+                stage.add_sink(move |_: &Stage, change: &usd::CommittedChange<'_>| heard.read(change))
+            })
+            .collect::<openusd::Result<_>>()?;
         Ok(Self {
             _undo: (listeners == Listeners::Undo).then(|| UndoStage::from(stage.clone())),
+            _sinks: sinks,
         })
     }
 }

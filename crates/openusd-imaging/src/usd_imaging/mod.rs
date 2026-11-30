@@ -62,9 +62,11 @@ pub struct StageSceneIndex {
 /// The stage an index reads, with what records its changes.
 struct Current {
     stage: usd::Stage,
-    /// The sink recording the stage's changes, `None` while the stage refuses
-    /// it (`Stage::add_sink` fails inside an edit of its layers).
-    sink: Option<usd::StageSinkId>,
+    /// The subscription of the sink recording the stage's changes into
+    /// `pending`, `None` while the stage refuses it (`Stage::add_sink` fails
+    /// inside an edit of its layers). It ends as this drops, as C++ revokes
+    /// the index's notice registration with it.
+    sink: Option<usd::Subscription>,
     pending: Rc<RefCell<Pending>>,
 }
 
@@ -126,15 +128,11 @@ impl StageSceneIndex {
         if self.current.borrow().as_ref().is_some_and(|c| c.stage == stage) {
             return;
         }
+        // Dropped with no borrow of the index held: the previous stage's
+        // sink ends at once, even inside an edit of its layers.
         let previous = self.current.borrow_mut().take();
         let had_stage = previous.is_some();
-        if let Some(previous) = previous
-            && let Some(sink) = previous.sink
-        {
-            // A stage busy with an edit keeps the sink, which holds the
-            // queue dropped here weakly and so records nothing.
-            let _ = previous.stage.remove_sink(sink);
-        }
+        drop(previous);
         self.adapters.borrow_mut().clear();
         self.cache.borrow_mut().clear();
         self.children.borrow_mut().clear();
@@ -373,6 +371,9 @@ impl StageSceneIndex {
     /// Installs the sink a busy stage refused at [`set_stage`](Self::set_stage),
     /// and since the edits made without it are unknown, queues a resync of
     /// the absolute root. Left for a later call while the stage is busy.
+    /// Installing delivers to the stage's other sinks, which may replace the
+    /// index's stage: the subscription is kept only while the stage and
+    /// queue it records for are still current.
     fn install_sink(&self) {
         let Some((stage, pending)) = self
             .current
@@ -388,10 +389,15 @@ impl StageSceneIndex {
         let Ok(sink) = stage.add_sink(Recorder(Rc::downgrade(&pending))) else {
             return;
         };
+        let mut current = self.current.borrow_mut();
+        let Some(current) = current
+            .as_mut()
+            .filter(|c| c.stage == stage && Rc::ptr_eq(&c.pending, &pending) && c.sink.is_none())
+        else {
+            return;
+        };
         pending.borrow_mut().resynced.insert(sdf::Path::abs_root());
-        if let Some(current) = self.current.borrow_mut().as_mut() {
-            current.sink = Some(sink);
-        }
+        current.sink = Some(sink);
     }
 
     /// Forgets the prims and children held at and under `root`, and the
@@ -675,19 +681,6 @@ impl StageSceneIndex {
             children.extend(stage.prototypes().ok()?);
         }
         Some(children)
-    }
-}
-
-impl Drop for StageSceneIndex {
-    /// Removes the index's sink from the stage, as C++ revokes its notice
-    /// registration with the index. A stage busy with an edit keeps the sink,
-    /// which records nothing once the index's queue is gone.
-    fn drop(&mut self) {
-        if let Some(current) = self.current.get_mut().take()
-            && let Some(sink) = current.sink
-        {
-            let _ = current.stage.remove_sink(sink);
-        }
     }
 }
 

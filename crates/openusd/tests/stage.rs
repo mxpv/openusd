@@ -200,22 +200,23 @@ struct Notices {
 
 /// Installs a sink recording every channel, for tests asserting exactly what an
 /// edit or toggle publishes.
-fn capture_notices(stage: &Stage) -> Rc<RefCell<Notices>> {
+fn capture_notices(stage: &Stage) -> (Rc<RefCell<Notices>>, usd::Subscription) {
     capture(stage, false)
 }
 
 /// Installs a sink recording every channel that asks for every prototype a
 /// resync covers ([`usd::Interests::PROTOTYPES`]).
-fn capture_complete(stage: &Stage) -> Rc<RefCell<Notices>> {
+fn capture_complete(stage: &Stage) -> (Rc<RefCell<Notices>>, usd::Subscription) {
     capture(stage, true)
 }
 
 /// Installs a sink recording every channel, asking for complete prototype
-/// notices when `complete`.
-fn capture(stage: &Stage, complete: bool) -> Rc<RefCell<Notices>> {
+/// notices when `complete`. It records while the returned subscription
+/// lives.
+fn capture(stage: &Stage, complete: bool) -> (Rc<RefCell<Notices>>, usd::Subscription) {
     let notices = Rc::new(RefCell::new(Notices::default()));
     let (commit, muting, load_rules, recomposed) = (notices.clone(), notices.clone(), notices.clone(), notices.clone());
-    stage
+    let sink = stage
         .add_sink(RecordingSink {
             recomposed: Some(Box::new(move |_stage: &Stage, resynced: Resynced<'_>| {
                 let mut n = recomposed.borrow_mut();
@@ -244,7 +245,7 @@ fn capture(stage: &Stage, complete: bool) -> Rc<RefCell<Notices>> {
             ..Default::default()
         })
         .unwrap();
-    notices
+    (notices, sink)
 }
 
 /// The stage's first prototype by path. Instancing tests ask the stage for it
@@ -1105,8 +1106,8 @@ type Heard = Rc<RefCell<Vec<(&'static str, Vec<sdf::Path>)>>>;
 
 /// Opens `root.usda` in `dir`, whose `/P` references each of the unreadable
 /// `targets`, composes `/P` so the failures are recorded, and installs a
-/// sink recording what it hears.
-fn open_broken_targets(dir: &FsPath, targets: &[&str]) -> Result<(Stage, Heard)> {
+/// sink recording what it hears, with its subscription.
+fn open_broken_targets(dir: &FsPath, targets: &[&str]) -> Result<(Stage, Heard, usd::Subscription)> {
     let references: Vec<String> = targets.iter().map(|target| format!("@{target}@")).collect();
     fs::write(
         dir.join("root.usda"),
@@ -1122,7 +1123,7 @@ fn open_broken_targets(dir: &FsPath, targets: &[&str]) -> Result<(Stage, Heard)>
     assert!(stage.prim("/P")?.is_valid()?);
     let heard: Heard = Rc::new(RefCell::new(Vec::new()));
     let (commits, retried, recomposed) = (Rc::clone(&heard), Rc::clone(&heard), Rc::clone(&heard));
-    stage.add_sink(RecordingSink {
+    let sink = stage.add_sink(RecordingSink {
         after: Some(Box::new(move |_, change| {
             commits.borrow_mut().push(("commit", change.resynced.to_vec()));
         })),
@@ -1134,7 +1135,7 @@ fn open_broken_targets(dir: &FsPath, targets: &[&str]) -> Result<(Stage, Heard)>
         })),
         ..Default::default()
     })?;
-    Ok((stage, heard))
+    Ok((stage, heard, sink))
 }
 
 /// Repairs `target` in `dir` to supply the child `name`.
@@ -1151,7 +1152,7 @@ fn repair(dir: &FsPath, target: &str, name: &str) -> Result<()> {
 #[test]
 fn unrelated_edit_skips_retry() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let (stage, heard) = open_broken_targets(dir.path(), &["target.usda"])?;
+    let (stage, heard, _sink) = open_broken_targets(dir.path(), &["target.usda"])?;
     repair(dir.path(), "target.usda", "Child")?;
 
     stage.define_prim("/Trigger")?;
@@ -1165,7 +1166,7 @@ fn unrelated_edit_skips_retry() -> Result<()> {
 #[test]
 fn retry_reports_recovery() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let (stage, heard) = open_broken_targets(dir.path(), &["a.usda", "b.usda"])?;
+    let (stage, heard, _sink) = open_broken_targets(dir.path(), &["a.usda", "b.usda"])?;
     repair(dir.path(), "a.usda", "Child")?;
 
     stage.retry_loads()?;
@@ -1197,7 +1198,7 @@ fn mute_names_other_referrers() -> Result<()> {
     assert!(stage.prim("/P")?.is_valid()? && stage.prim("/Q")?.is_valid()?);
     let heard: Heard = Rc::new(RefCell::new(Vec::new()));
     let (muted, recomposed) = (Rc::clone(&heard), Rc::clone(&heard));
-    stage.add_sink(RecordingSink {
+    let _sink = stage.add_sink(RecordingSink {
         muting: Some(Box::new(move |_, _, _, resynced| {
             muted.borrow_mut().push(("muted", resynced.subtrees.to_vec()));
         })),
@@ -1249,7 +1250,7 @@ fn busy_retry_keeps_failures() -> Result<()> {
 #[test]
 fn retry_still_broken() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let (stage, heard) = open_broken_targets(dir.path(), &["target.usda"])?;
+    let (stage, heard, _sink) = open_broken_targets(dir.path(), &["target.usda"])?;
     let errors = stage.composition_errors();
 
     stage.retry_loads()?;
@@ -1265,7 +1266,7 @@ fn retry_still_broken() -> Result<()> {
 #[test]
 fn new_reference_escapes_failure() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let (stage, heard) = open_broken_targets(dir.path(), &["target.usda"])?;
+    let (stage, heard, _sink) = open_broken_targets(dir.path(), &["target.usda"])?;
     repair(dir.path(), "target.usda", "Child")?;
     let q = stage.define_prim("/Q")?;
     heard.borrow_mut().clear();
@@ -1538,7 +1539,7 @@ def "Source" {
 
     let resynced = Rc::new(RefCell::new(Vec::new()));
     let sink = resynced.clone();
-    stage.add_sink(move |_: &Stage, change: &usd::CommittedChange<'_>| {
+    let _sink = stage.add_sink(move |_: &Stage, change: &usd::CommittedChange<'_>| {
         sink.borrow_mut().extend(change.resynced.iter().cloned());
     })?;
     stage.remove_prim("/A")?;
@@ -1613,7 +1614,7 @@ over "W"
 fn read_mint_recomposed() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let stage = two_referrers(&dir, true)?;
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     let prototype = stage.prim("/W/B")?.prototype()?.expect("/W/B is an instance");
     stage.prim("/W/A")?.set_instanceable(true)?;
     assert_eq!(notices.borrow().resynced, paths(&["/W/A"]));
@@ -1630,7 +1631,7 @@ fn new_prototype_notified() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let stage = two_referrers(&dir, false)?;
     assert!(stage.prototypes()?.is_empty());
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     stage.prim("/W/A")?.set_instanceable(true)?;
     let prototype = first_prototype(&stage)?;
     assert_eq!(notices.borrow().resynced, [sdf::path("/W/A")?, prototype.clone()]);
@@ -1649,7 +1650,7 @@ fn root_resync_names_once() -> Result<()> {
     let dir = tempfile::tempdir()?;
     fs::write(dir.path().join("empty.usda"), "#usda 1.0\n")?;
     let stage = two_referrers(&dir, true)?;
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     let prototype = stage.prim("/W/B")?.prototype()?.expect("/W/B is an instance");
     stage.root_layer().edit(|e| {
         e.pseudo_root_mut()?.set_sublayers(["empty.usda"]);
@@ -1672,7 +1673,7 @@ fn root_resync_names_once() -> Result<()> {
 fn edit_covers_read_find() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let stage = forgotten_failure(&dir, &format!("{{\n{INSTANCE_OF_T}}}\n"))?;
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     let prototype = stage.prim("/F/I")?.prototype()?.expect("/F/I is an instance");
     stage.prim("/F")?.set_active(true)?;
     assert_eq!(notices.borrow().resynced, [sdf::path("/F")?, prototype.clone()]);
@@ -1691,7 +1692,7 @@ fn sink_edits_attributed() -> Result<()> {
     let commits: Rc<RefCell<Vec<Vec<sdf::Path>>>> = Rc::default();
     let fired = Rc::new(Cell::new(false));
     let (log, once) = (commits.clone(), fired.clone());
-    stage.add_sink(RecordingSink {
+    let _sink = stage.add_sink(RecordingSink {
         after: Some(Box::new(move |stage: &Stage, change: &CommittedChange<'_>| {
             log.borrow_mut().push(change.resynced.to_vec());
             if !once.replace(true) {
@@ -1759,7 +1760,7 @@ def "B" (
             .set_field(&z, "active", vt::Value::String("nope".to_string()));
         Ok(())
     })?;
-    let notices = capture_complete(&stage);
+    let (notices, _sink) = capture_complete(&stage);
     stage.prim("/W")?.set_active(true)?;
     let outer = stage.prim("/W/A")?.prototype()?.expect("/W/A is an instance");
     let inner = stage
@@ -1810,7 +1811,7 @@ def "A" (
 ) {}
 "#,
     )?;
-    let notices = capture_complete(&stage);
+    let (notices, _sink) = capture_complete(&stage);
     let outer = stage.prim("/A")?.prototype()?.expect("/A is an instance");
     stage.define_prim("/Z")?;
     assert_eq!(notices.borrow().resynced, paths(&["/Z"]));
@@ -1866,7 +1867,7 @@ def "W"
         })
     };
     set_active(vt::Value::String("nope".to_string()))?;
-    let notices = capture_complete(&stage);
+    let (notices, _sink) = capture_complete(&stage);
     stage.prim("/W")?.set_active(true)?;
     let sibling = stage.prim("/W/B")?.prototype()?.expect("/W/B is an instance");
     assert_eq!(notices.borrow().resynced, [sdf::path("/W")?, sibling]);
@@ -1918,7 +1919,7 @@ fn retarget_names_nested() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let stage = open_text(&dir, RETARGET)?;
     let retired = stage.prim("/A")?.prototype()?.expect("/A is an instance");
-    let notices = capture_complete(&stage);
+    let (notices, _sink) = capture_complete(&stage);
     stage.prim("/A")?.references().set([sdf::Reference {
         prim_path: sdf::path("/Lib/Q")?,
         ..Default::default()
@@ -1939,7 +1940,7 @@ fn retarget_names_nested() -> Result<()> {
 fn flush_names_read_nested() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let stage = open_text(&dir, &RETARGET.replace("</Lib/P>", "</Lib/Q>"))?;
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     let outer = stage.prim("/A")?.prototype()?.expect("/A is an instance");
     stage.flush()?;
     stage.flush()?;
@@ -1978,7 +1979,7 @@ fn load_resync_names_new() -> Result<()> {
         &m,
         "#usda 1.0\n(\n    defaultPrim = \"M\"\n)\ndef \"M\"\n{\n    def \"New\" (\n        instanceable = true\n        references = @t.usda@</P/C>\n    ) {}\n}\n",
     )?;
-    let notices = capture_complete(&stage);
+    let (notices, _sink) = capture_complete(&stage);
     stage.prim("/G")?.set_instanceable(false)?;
     stage.flush()?;
     let new = stage.prim("/F/New")?.prototype()?.expect("/F/New is an instance");
@@ -2020,7 +2021,7 @@ def "W" (
 fn cold_resync_lazy() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let stage = open_text(&dir, COLD)?;
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     stage.prim("/W")?.set_active(true)?;
     assert_eq!(notices.borrow().resynced, paths(&["/W"]));
     let prototype = stage.prim("/W/A")?.prototype()?.expect("/W/A is an instance");
@@ -2036,7 +2037,7 @@ fn cold_resync_lazy() -> Result<()> {
 fn cold_resync_complete() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let stage = open_text(&dir, COLD)?;
-    let notices = capture_complete(&stage);
+    let (notices, _sink) = capture_complete(&stage);
     stage.prim("/W")?.set_active(true)?;
     let prototype = stage.prim("/W/A")?.prototype()?.expect("/W/A is an instance");
     stage.flush()?;
@@ -2071,7 +2072,7 @@ fn find_loadable_keeps_prototype() -> Result<()> {
     assert!(stage.prim("/A/Broken")?.is_valid()?);
     let errors = stage.composition_errors().len();
     assert!(errors > 0, "the missing reference is recorded");
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     let loadable = stage.find_loadable("/")?;
     assert!(loadable.contains(&sdf::path("/W")?), "{loadable:?}");
     stage.flush()?;
@@ -2131,7 +2132,7 @@ def "W"
             .set_field(&z, "active", vt::Value::String("nope".to_string()));
         Ok(())
     })?;
-    let notices = capture_complete(&stage);
+    let (notices, _sink) = capture_complete(&stage);
     stage.prim("/W")?.set_active(true)?;
     let resynced = notices.borrow().resynced.clone();
     assert_eq!(resynced.len(), 2, "{resynced:?}");
@@ -2147,7 +2148,7 @@ fn joined_prototype_quiet() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let stage = two_referrers(&dir, true)?;
     let prototype = first_prototype(&stage)?;
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     stage.prim("/W/A")?.set_instanceable(true)?;
     assert_eq!(stage.prim("/W/A")?.prototype()?, Some(prototype));
     assert_eq!(notices.borrow().resynced, paths(&["/W/A"]));
@@ -2198,7 +2199,7 @@ def "rock"
             .open(root.to_str().unwrap())?;
         let before = stage.prototypes()?;
         assert_eq!(before.len(), usize::from(existing));
-        let notices = capture_complete(&stage);
+        let (notices, _sink) = capture_complete(&stage);
         stage.load("/world/a", LoadPolicy::WithDescendants)?;
         let added: Vec<sdf::Path> = stage
             .prototypes()?
@@ -2223,7 +2224,7 @@ def "rock"
 fn read_prototype_notified() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let stage = forgotten_failure(&dir, &format!("{{\n{INSTANCE_OF_T}}}\n"))?;
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     let prototype = stage.prim("/F/I")?.prototype()?.expect("/F/I is an instance");
     stage.flush()?;
     let heard = notices.borrow().recomposed.clone();
@@ -2245,7 +2246,7 @@ fn read_prototype_notified() -> Result<()> {
 fn read_prototype_before_edit() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let stage = forgotten_failure(&dir, &format!("{{\n{INSTANCE_OF_T}}}\n"))?;
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     let prototype = stage.prim("/F/I")?.prototype()?.expect("/F/I is an instance");
     stage.define_prim("/Z")?;
     assert_eq!(notices.borrow().resynced, paths(&["/Z"]));
@@ -2273,7 +2274,7 @@ fn edit_joins_read_prototype() -> Result<()> {
         &dir,
         &format!("{{\n{INSTANCE_OF_T}}}\ndef \"Z\" (\n    instanceable = false\n    references = @t.usda@\n) {{}}\n"),
     )?;
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     let prototype = stage.prim("/F/I")?.prototype()?.expect("/F/I is an instance");
     stage.prim("/Z")?.set_instanceable(true)?;
     assert_eq!(stage.prim("/Z")?.prototype()?, Some(prototype.clone()));
@@ -2289,7 +2290,7 @@ fn edit_joins_read_prototype() -> Result<()> {
 fn missing_proxy_names_prototype() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let stage = two_referrers(&dir, true)?;
-    let notices = capture_complete(&stage);
+    let (notices, _sink) = capture_complete(&stage);
     stage.root_layer().edit(|e| {
         sdf::PrimSpec::new(e.data_mut(), "/W/B/Missing", sdf::Specifier::Over, "")?;
         Ok(())
@@ -2334,7 +2335,7 @@ over "W"
 }
 "#,
     )?;
-    let notices = capture_complete(&stage);
+    let (notices, _sink) = capture_complete(&stage);
     stage.root_layer().edit(|e| {
         sdf::PrimSpec::new(e.data_mut(), "/W/A/Body", sdf::Specifier::Over, "")?;
         Ok(())
@@ -2373,7 +2374,7 @@ class "Lib"
 "#,
     )?;
     assert!(stage.prim("/R")?.is_valid()?);
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     let x = identifier_by_leaf(&stage, "x.usda");
     stage.layer(&x)?.expect("x.usda is loaded").edit(|e| {
         sdf::PrimSpec::new(e.data_mut(), "/Other", sdf::Specifier::Def, "")?;
@@ -2401,14 +2402,14 @@ fn root_resync_names_prototypes() -> Result<()> {
         })
     };
     let stage = two_referrers(&dir, true)?;
-    let notices = capture_complete(&stage);
+    let (notices, _sink) = capture_complete(&stage);
     edit(&stage)?;
     let prototype = first_prototype(&stage)?;
     assert_eq!(notices.borrow().resynced, [sdf::path("/")?, prototype]);
 
     let stage = two_referrers(&dir, true)?;
     let prototype = first_prototype(&stage)?;
-    let notices = capture_complete(&stage);
+    let (notices, _sink) = capture_complete(&stage);
     edit(&stage)?;
     assert_eq!(notices.borrow().resynced, [sdf::path("/")?, prototype]);
     Ok(())
@@ -2452,7 +2453,7 @@ def "W"
     assert_eq!(stage.index_revision(&a), None, "nothing composed the instance");
     let session_id = stage.session_layer().expect("session layer").identifier().to_string();
     stage.set_edit_target(EditTarget::for_layer(session_id))?;
-    let notices = capture_complete(&stage);
+    let (notices, _sink) = capture_complete(&stage);
     stage.create_attribute("/W.x", sdf::ValueTypeName::DOUBLE)?;
     assert_eq!(notices.borrow().resynced, paths(&["/W.x"]));
     assert!(notices.borrow().changed_info_only.contains(&sdf::path("/W")?));
@@ -2469,7 +2470,7 @@ fn walk_drops_reported() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let stage = forgotten_failure(&dir, &format!("{{}}\ndef \"G\"\n{{\n{INSTANCE_OF_T}}}\n"))?;
     assert!(stage.prim("/G")?.is_valid()?);
-    let notices = capture_complete(&stage);
+    let (notices, _sink) = capture_complete(&stage);
     stage.prim("/G")?.set_instanceable(false)?;
     let prototype = first_prototype(&stage)?;
     assert_eq!(notices.borrow().resynced, [sdf::path("/G")?, prototype]);
@@ -3173,7 +3174,7 @@ def "Other" {
     let other = stage.index_revision(&sdf::path("/Other")?);
     assert!(other.is_some());
 
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     stage.set_expression_variables(HashMap::from([(
         "FREE".to_string(),
         vt::Value::String("y".to_string()),
@@ -3224,7 +3225,7 @@ fn sublayer_vars_no_notice() -> Result<()> {
     let before = stage.index_revision(&sdf::path("/P")?);
     assert!(before.is_some());
 
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     let sub_id = identifier_by_leaf(&stage, "sub.usda");
     stage
         .layer(&sub_id)?
@@ -3289,7 +3290,7 @@ def "P" {
     assert_eq!(evaluated(&stage)?.as_deref(), Some("./a.png"));
     assert_eq!(stage.attribute("/Other.o")?.get::<f64>()?, Some(1.0));
 
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     let target_id = identifier_by_leaf(&stage, "t.usda");
     stage.layer(&target_id)?.expect("target layer is live").edit(|e| {
         e.set_expression_variables(HashMap::from([(
@@ -3389,7 +3390,7 @@ def "Q" {
     assert_eq!(stage.attribute("/B/Inner.y")?.get::<f64>()?, Some(2.0));
     assert_eq!(stage.attribute("/A/Nested.z")?.get::<f64>()?, Some(3.0));
 
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     edit_target_vars(&stage)?;
     // Reading drains the pending edit, delivering the composed change notice.
     assert!(stage.prim("/A")?.is_valid()?);
@@ -3405,7 +3406,7 @@ def "Q" {
     let cold = Stage::open(root.to_str().unwrap())?;
     assert!(cold.prim("/A")?.is_valid()?);
     assert!(cold.prim("/B")?.is_valid()?);
-    let cold_notices = capture_notices(&cold);
+    let (cold_notices, _sink) = capture_notices(&cold);
     edit_target_vars(&cold)?;
     assert!(cold.prim("/A")?.is_valid()?);
     assert_eq!(cold_notices.borrow().asset_paths_resynced, paths(&["/A", "/B"]));
@@ -3568,7 +3569,7 @@ fn mute_exposes_selection_loads() -> Result<()> {
     let a = sdf::path("/A")?;
     let before = stage.index_revision(&a);
     assert!(before.is_some(), "reading /A.x composed its index");
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     stage.mute_layer(session_id);
     // A session mute reaches the root layer and so every cached index. It names
     // each one rather than the pseudo-root: `/` stands for the whole cache only
@@ -10203,7 +10204,7 @@ fn interpolation_resyncs_root() -> Result<()> {
     let stage = open_text(&dir, "#usda 1.0\ndef \"A\" {}\n")?;
     let heard: Heard = Rc::new(RefCell::new(Vec::new()));
     let (commits, recomposed) = (Rc::clone(&heard), Rc::clone(&heard));
-    stage.add_sink(RecordingSink {
+    let _sink = stage.add_sink(RecordingSink {
         after: Some(Box::new(move |_, change| {
             commits.borrow_mut().push(("commit", change.resynced.to_vec()));
         })),
@@ -15695,7 +15696,7 @@ def "Prim" (
     )?;
     let stage = Stage::open(root.to_str().unwrap())?;
     assert!(stage.prim("/Prim")?.is_valid()?);
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     stage.root_layer().edit(|e| {
         sdf::PrimSpec::new(e.data_mut(), "/Prim{set=sel}child", sdf::Specifier::Def, "")?;
         Ok(())
@@ -15776,7 +15777,7 @@ def \"MyPrim\" (
 fn local_variant_resync_stripped() -> Result<()> {
     let stage = in_memory_stage()?;
     stage.define_prim("/Prim")?;
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     stage.root_layer().edit(|e| {
         sdf::PrimSpec::new(
             e.data_mut(),
@@ -15927,7 +15928,7 @@ fn write_nested_instancing_scene(dir: &FsPath) -> Result<String> {
 #[test]
 fn mute_reports_prototypes() -> Result<()> {
     let (_dir, stage, outer, nested) = nested_instancing_stage()?;
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     stage.mute_layer(identifier_by_leaf(&stage, "detail.usda"));
 
     let reported = &notices.borrow().muting;
@@ -15943,7 +15944,7 @@ fn mute_reports_prototypes() -> Result<()> {
 #[test]
 fn unload_reports_prototypes() -> Result<()> {
     let (_dir, stage, outer, nested) = nested_instancing_stage()?;
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     stage.unload("/A")?;
 
     let reported = &notices.borrow().load_rules;
@@ -15960,7 +15961,7 @@ fn unload_reports_prototypes() -> Result<()> {
 #[test]
 fn vars_edit_reports_prototypes() -> Result<()> {
     let (_dir, stage, outer, nested) = nested_instancing_stage()?;
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     let model = identifier_by_leaf(&stage, "model.usda");
     stage
         .layer(&model)?
@@ -15985,7 +15986,7 @@ fn vars_edit_reports_prototypes() -> Result<()> {
 #[test]
 fn significant_edit_reports_prototypes() -> Result<()> {
     let (_dir, stage, outer, nested) = nested_instancing_stage()?;
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     stage
         .prim("/A")?
         .set_metadata(sdf::FieldKey::Instanceable.as_str(), vt::Value::Bool(false))?;
@@ -15997,18 +15998,18 @@ fn significant_edit_reports_prototypes() -> Result<()> {
     Ok(())
 }
 
-/// After `remove_sink`, no further changes are delivered.
+/// Once its subscription detaches, a sink hears no further changes.
 #[test]
 fn unset_stops_delivery() -> Result<()> {
     let stage = in_memory_stage()?;
     let count = Rc::new(Cell::new(0u32));
-    let id = {
+    let sink = {
         let count = count.clone();
         stage.add_sink(move |_: &Stage, _: &CommittedChange<'_>| count.set(count.get() + 1))?
     };
     stage.define_prim("/A")?;
     assert_eq!(count.get(), 1);
-    stage.remove_sink(id)?;
+    sink.detach().map_err(|(_, error)| error)?;
     stage.define_prim("/B")?;
     assert_eq!(count.get(), 1);
     Ok(())
@@ -16070,10 +16071,10 @@ fn namespace_edit_fires_sink() -> Result<()> {
     let stage = in_memory_stage()?;
     stage.define_prim("/A/B")?;
     let after = Rc::new(Cell::new(0u32));
-    {
+    let _sink = {
         let after = after.clone();
-        stage.add_sink(move |_: &Stage, _: &CommittedChange<'_>| after.set(after.get() + 1))?;
-    }
+        stage.add_sink(move |_: &Stage, _: &CommittedChange<'_>| after.set(after.get() + 1))?
+    };
     let mut editor = usd::NamespaceEditor::new(&stage);
     editor.delete_prim("/A/B").unwrap();
     // A dry run proves the batch applies but commits nothing — no sink fires.
@@ -16135,10 +16136,10 @@ fn sink_handle_edit_fires() -> Result<()> {
     let stage = in_memory_stage()?;
     let prim = stage.define_prim("/World")?;
     let count = Rc::new(Cell::new(0u32));
-    {
+    let _sink = {
         let count = count.clone();
-        stage.add_sink(move |_: &Stage, _: &CommittedChange<'_>| count.set(count.get() + 1))?;
-    }
+        stage.add_sink(move |_: &Stage, _: &CommittedChange<'_>| count.set(count.get() + 1))?
+    };
     prim.set_type_name("Xform")?;
     assert_eq!(count.get(), 1, "a handle edit reaches the stage's sink");
     Ok(())
@@ -16151,10 +16152,10 @@ fn sink_only_sees_edits_after_install() -> Result<()> {
     let stage = in_memory_stage()?;
     stage.define_prim("/Before")?;
     let count = Rc::new(Cell::new(0u32));
-    {
+    let _sink = {
         let count = count.clone();
-        stage.add_sink(move |_: &Stage, _: &CommittedChange<'_>| count.set(count.get() + 1))?;
-    }
+        stage.add_sink(move |_: &Stage, _: &CommittedChange<'_>| count.set(count.get() + 1))?
+    };
     stage.define_prim("/After")?;
     assert_eq!(count.get(), 1, "only the post-install edit is observed");
     Ok(())
@@ -16384,7 +16385,7 @@ fn remove_prim_drops_spec() -> Result<()> {
     let stage = in_memory_stage()?;
     stage.define_prim("/A/B")?;
     assert!(stage.prim("/A/B")?.is_valid()?);
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     assert!(stage.remove_prim("/A/B")?);
     assert!(!stage.prim("/A/B")?.is_valid()?);
     assert!(!child_names(&stage, "/A")?.contains(&"B".to_string()));
@@ -16467,7 +16468,7 @@ def "A" {
     let stage = Stage::open(root.to_str().unwrap())?;
     assert_eq!(stage.attribute("/A/B.x")?.get::<f64>()?, Some(1.0));
 
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     stage.create_attribute("/A/B.x", "double")?;
     assert!(stage.prim("/A")?.is_valid()?);
 
@@ -16491,7 +16492,7 @@ fn over_through_reference_info() -> Result<()> {
     })?;
     assert!(stage.prim("/World/Inst/Geo")?.is_valid()?);
 
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     stage.create_attribute("/World/Inst/Geo.x", "double")?;
 
     let notices = notices.borrow();
@@ -16538,8 +16539,9 @@ fn set_stamps_then_writes() -> Result<()> {
 type Notified = Rc<RefCell<Vec<(Vec<sdf::Path>, Vec<sdf::Path>)>>>;
 
 /// A stage with `/world.r` targeting `/asset` and `/world.c` connected to
-/// `/asset.out`, with a sink recording what each `after_commit` reports.
-fn listed_properties() -> Result<(Stage, Notified)> {
+/// `/asset.out`, with a sink recording what each `after_commit` reports and
+/// its subscription.
+fn listed_properties() -> Result<(Stage, Notified, usd::Subscription)> {
     let stage = Stage::builder().in_memory("anon.usda")?;
     stage.define_prim("/asset")?;
     stage.create_attribute("/asset.out", "float")?;
@@ -16550,7 +16552,7 @@ fn listed_properties() -> Result<(Stage, Notified)> {
         .set_connections(["/asset.out"])?;
     let heard = Rc::new(RefCell::new(Vec::new()));
     let recorder = heard.clone();
-    stage.add_sink(RecordingSink {
+    let sink = stage.add_sink(RecordingSink {
         after: Some(Box::new(move |_stage, change| {
             recorder
                 .borrow_mut()
@@ -16558,7 +16560,7 @@ fn listed_properties() -> Result<(Stage, Notified)> {
         })),
         ..Default::default()
     })?;
-    Ok((stage, heard))
+    Ok((stage, heard, sink))
 }
 
 /// Setting a relationship's targets, or an attribute's connections, to the
@@ -16567,7 +16569,7 @@ fn listed_properties() -> Result<(Stage, Notified)> {
 /// records no undo step and no replay edit.
 #[test]
 fn same_list_notified() -> Result<()> {
-    let (stage, heard) = listed_properties()?;
+    let (stage, heard, _sink) = listed_properties()?;
     let replay = usd::ReplayStage::from(stage.clone());
     let undo = usd::UndoStage::from(stage.clone());
 
@@ -16594,7 +16596,7 @@ fn same_list_notified() -> Result<()> {
 /// changes it.
 #[test]
 fn same_empty_list_quiet() -> Result<()> {
-    let (stage, heard) = listed_properties()?;
+    let (stage, heard, _sink) = listed_properties()?;
     stage.relationship("/world.r")?.set_targets(Vec::<sdf::Path>::new())?;
     heard.borrow_mut().clear();
     stage.relationship("/world.r")?.set_targets(Vec::<sdf::Path>::new())?;
@@ -16607,7 +16609,7 @@ fn same_empty_list_quiet() -> Result<()> {
 /// sends nothing.
 #[test]
 fn refused_list_kept() -> Result<()> {
-    let (stage, heard) = listed_properties()?;
+    let (stage, heard, _sink) = listed_properties()?;
     assert!(stage.relationship("/world.r")?.set_targets(["/asset", ""]).is_err());
     assert!(stage.attribute("/world.c")?.set_connections([""]).is_err());
     assert_eq!(stage.relationship("/world.r")?.targets()?, paths(&["/asset"]));
@@ -16629,7 +16631,7 @@ fn restored_rate_info_only() -> Result<()> {
     )?;
     let stage = Stage::open(root.to_str().unwrap())?;
     assert!(stage.prim("/World")?.is_valid()?);
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     let layer = stage.root_layer().identifier().to_string();
     let rate = sdf::FieldKey::TimeCodesPerSecond.as_str();
     stage.edit_layer(&layer, |edit| {
@@ -16655,7 +16657,7 @@ fn restored_fps_names_rate() -> Result<()> {
     let stage = Stage::open(root.to_str().unwrap())?;
     let fields = Rc::new(RefCell::new(Vec::new()));
     let recorder = fields.clone();
-    stage.add_sink(RecordingSink {
+    let _sink = stage.add_sink(RecordingSink {
         after: Some(Box::new(move |_stage, change| {
             let root = sdf::Path::abs_root();
             let mut names: Vec<String> = change.changed_fields(&root).map(|f| f.to_string()).collect();
@@ -16689,7 +16691,7 @@ fn restored_fps_names_rate() -> Result<()> {
 fn restored_relocates_info_only() -> Result<()> {
     let stage = Stage::builder().in_memory("anon.usda")?;
     stage.define_prim("/A")?;
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     let layer = stage.root_layer().identifier().to_string();
     stage.edit_layer(&layer, |edit| {
         edit.set_relocates(vec![(sdf::path("/A")?, sdf::path("/B")?)])?;
@@ -16730,7 +16732,7 @@ fn restored_variant_set_resyncs() -> Result<()> {
     assert!(stage.prim("/P")?.is_valid()?);
     let heard = Rc::new(RefCell::new(Vec::new()));
     let recorder = heard.clone();
-    stage.add_sink(RecordingSink {
+    let _sink = stage.add_sink(RecordingSink {
         after: Some(Box::new(move |_stage, change| {
             let p = sdf::Path::new("/P").expect("path");
             let fields: Vec<String> = change.changed_fields(&p).map(|f| f.to_string()).collect();
@@ -16763,7 +16765,7 @@ fn rename_resyncs_names() -> Result<()> {
         stage.define_prim(path)?;
     }
     assert!(stage.prim("/B")?.is_valid()?);
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     let mut editor = usd::NamespaceEditor::new(&stage);
     editor.move_prim("/B", "/B2")?;
     editor.apply()?;
@@ -16780,7 +16782,7 @@ fn variant_set_added_resyncs() -> Result<()> {
     let stage = Stage::builder().in_memory("anon.usda")?;
     stage.define_prim("/P")?;
     assert!(stage.prim("/P")?.is_valid()?);
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     let layer = stage.root_layer().identifier().to_string();
     stage.edit_layer(&layer, |edit| {
         edit.prim_mut("/P")?.expect("/P").add_variant_set("v")?;
@@ -16811,7 +16813,7 @@ fn removed_property_history() -> Result<()> {
     })?;
     let fields = Rc::new(RefCell::new(Vec::new()));
     let recorder = fields.clone();
-    stage.add_sink(RecordingSink {
+    let _sink = stage.add_sink(RecordingSink {
         after: Some(Box::new(move |_stage, change| {
             let named = |path: &str| {
                 let path = sdf::Path::new(path).expect("path");
@@ -16868,7 +16870,7 @@ fn restored_sublayers_info_only() -> Result<()> {
     fs::write(dir.path().join("empty.usda"), "#usda 1.0\n")?;
     let stage = Stage::open(root.to_str().unwrap())?;
     fs::write(dir.path().join("late.usda"), "#usda 1.0\ndef \"Late\"\n{\n}\n")?;
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     let layer = stage.root_layer().identifier().to_string();
     stage.edit_layer(&layer, |edit| {
         edit.pseudo_root_mut()?.set_sublayers(["./late.usda", "./empty.usda"]);
@@ -16885,7 +16887,7 @@ fn restored_sublayers_info_only() -> Result<()> {
     // Inserted and removed, which resizes the offsets list and puts it back.
     let fields = Rc::new(RefCell::new(Vec::new()));
     let recorder = fields.clone();
-    stage.add_sink(RecordingSink {
+    let _sink = stage.add_sink(RecordingSink {
         after: Some(Box::new(move |_stage, change| {
             let mut names: Vec<String> = change
                 .changed_fields(&sdf::Path::abs_root())
@@ -16921,7 +16923,7 @@ fn first_sublayer_round_trip() -> Result<()> {
     fs::write(dir.path().join("empty.usda"), "#usda 1.0\n")?;
     let stage = Stage::open(root.to_str().unwrap())?;
     assert!(stage.prim("/World")?.is_valid()?);
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     let layer = stage.root_layer().identifier().to_string();
     stage.edit_layer(&layer, |edit| {
         let mut root = edit.pseudo_root_mut()?;
@@ -16952,7 +16954,7 @@ fn created_restored_named() -> Result<()> {
     let stage = Stage::builder().in_memory("anon.usda")?;
     let fields = Rc::new(RefCell::new(Vec::new()));
     let recorder = fields.clone();
-    stage.add_sink(RecordingSink {
+    let _sink = stage.add_sink(RecordingSink {
         after: Some(Box::new(move |_stage, change| {
             let p = sdf::Path::new("/P").expect("path");
             recorder
@@ -17051,7 +17053,7 @@ fn over_under_instance_info() -> Result<()> {
     assert!(stage.prim(&prototype.append_child("Geo")?)?.is_valid()?);
     let session_id = stage.session_layer().expect("session layer").identifier().to_string();
     stage.set_edit_target(EditTarget::for_layer(session_id))?;
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     stage.create_attribute("/Asset/Geo.x", sdf::ValueTypeName::DOUBLE)?;
     let geo = prototype.append_child("Geo")?;
     let resynced = notices.borrow().resynced.clone();
@@ -17088,7 +17090,7 @@ fn instance_override_keeps_prototype() -> Result<()> {
     }
     let session_id = stage.session_layer().expect("session layer").identifier().to_string();
     stage.set_edit_target(EditTarget::for_layer(session_id))?;
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     stage.attribute("/I0.size")?.set(2.0)?;
     assert_eq!(notices.borrow().resynced, paths(&["/I0.size"]));
     assert_eq!(stage.prim("/I0")?.prototype()?, Some(prototype));
@@ -17109,7 +17111,7 @@ fn set_rechecks_proxy() -> Result<()> {
     })?;
     let once = Rc::new(Cell::new(false));
     let fired = once.clone();
-    stage.add_sink(RecordingSink {
+    let _sink = stage.add_sink(RecordingSink {
         after: Some(Box::new(move |stage: &Stage, _: &CommittedChange<'_>| {
             if !fired.replace(true) {
                 let world = stage.prim("/World").expect("a prim path");
@@ -17155,7 +17157,7 @@ def \"World\" {}
     stage.set_edit_target(EditTarget::for_layer(root_id))?;
     let retargeted = Rc::new(Cell::new(false));
     let once = retargeted.clone();
-    stage.add_sink(RecordingSink {
+    let _sink = stage.add_sink(RecordingSink {
         after: Some(Box::new(move |stage: &Stage, _: &CommittedChange<'_>| {
             if !once.replace(true) {
                 stage
@@ -17193,7 +17195,7 @@ fn instance_paths_named() -> Result<()> {
         prim.set_instanceable(true)?;
     }
     let prototype = stage.prim("/World/I0")?.prototype()?.expect("an instance");
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     stage.create_attribute("/Asset.size", sdf::ValueTypeName::DOUBLE)?;
     let resynced = notices.borrow().resynced.clone();
     for instance in ["/World/I0.size", "/World/I1.size"] {
@@ -17231,7 +17233,7 @@ fn prototype_source_child() -> Result<()> {
     let prototype = stage.prim("/World/I0")?.prototype()?.expect("an instance");
     assert_eq!(stage.prim("/World/I1")?.prototype()?.as_ref(), Some(&prototype));
 
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     stage.define_prim("/Asset/Extra")?;
 
     let extra = prototype.append_child("Extra")?;
@@ -17253,7 +17255,7 @@ fn over_new_prim_resyncs() -> Result<()> {
     stage.define_prim("/World")?;
     assert!(stage.prim("/World")?.is_valid()?);
 
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     stage.override_prim("/World/New")?;
 
     let notices = notices.borrow();
@@ -17476,7 +17478,7 @@ fn quiet_save(stage: Stage, root: &str) -> Result<()> {
     let status = stage.prim_status("/World")?;
 
     let stage_fired = Rc::new(Cell::new(0));
-    stage.add_sink(RecordingSink {
+    let _sink = stage.add_sink(RecordingSink {
         after: Some(Box::new({
             let fired = stage_fired.clone();
             move |_, _| fired.set(fired.get() + 1)
@@ -17814,7 +17816,7 @@ fn load_reports_element_alone() -> Result<()> {
     let stage = Stage::builder()
         .load(InitialLoadSet::LoadNone)
         .open(&dir.path().join("root.usda").to_string_lossy())?;
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     let element = sdf::path("/world/element_0")?;
 
     stage.load(element.clone(), LoadPolicy::WithDescendants)?;
@@ -17851,7 +17853,7 @@ fn load_reports_parent_payload() -> Result<()> {
     let stage = Stage::builder()
         .load(InitialLoadSet::LoadNone)
         .open(&dir.path().join("root.usda").to_string_lossy())?;
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
 
     stage.load("/world/element_0", LoadPolicy::WithDescendants)?;
     let notices = notices.borrow();
@@ -17880,7 +17882,7 @@ fn load_keeps_instanced_sibling() -> Result<()> {
         .open(&dir.path().join("root.usda").to_string_lossy())?;
     let sibling = sdf::path("/world/element_1")?;
     let before = stage.prim(sibling.clone())?.prototype()?.expect("an instance");
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
 
     stage.load("/world/element_0", LoadPolicy::WithDescendants)?;
     let after = stage.prim(sibling.clone())?.prototype()?.expect("an instance");
@@ -17913,7 +17915,7 @@ fn load_reports_ancestral_payload() -> Result<()> {
         .load(InitialLoadSet::LoadNone)
         .open(&dir.path().join("root.usda").to_string_lossy())?;
     assert!(!stage.prim("/world/Extra")?.is_valid()?);
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
 
     stage.load("/world/Child", LoadPolicy::WithDescendants)?;
     assert!(stage.prim("/world/Extra")?.is_valid()?, "the payload is included");
@@ -17981,7 +17983,7 @@ fn reorder_children_resync() -> Result<()> {
         let stage = in_memory_stage()?;
         stage.define_prim("/W/a")?;
         stage.define_prim("/W/b")?;
-        let notices = capture_notices(&stage);
+        let (notices, _sink) = capture_notices(&stage);
         set_root_fields(&stage, &[("/W", field, tokens(&["b", "a"]))])?;
         assert_eq!(child_names(&stage, "/W")?, ["b", "a"], "{field}");
         let resynced = &notices.borrow().resynced;
@@ -17999,7 +18001,7 @@ fn reorder_subsumes_descendants() -> Result<()> {
     stage.define_prim("/W/a")?;
     stage.define_prim("/W/b")?;
     stage.create_attribute("/W/a.x", "double")?;
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     set_root_fields(
         &stage,
         &[
@@ -18021,7 +18023,7 @@ fn reorder_properties_info() -> Result<()> {
     let stage = in_memory_stage()?;
     stage.create_attribute("/W.x", "double")?;
     stage.create_attribute("/W.y", "double")?;
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     set_root_fields(&stage, &[("/W", "propertyChildren", tokens(&["y", "x"]))])?;
     let notices = notices.borrow();
     let w = sdf::path("/W")?;
@@ -18040,7 +18042,7 @@ fn reorder_properties_info() -> Result<()> {
 fn child_add_parent_unsynced() -> Result<()> {
     let stage = in_memory_stage()?;
     stage.define_prim("/W/a")?;
-    let notices = capture_notices(&stage);
+    let (notices, _sink) = capture_notices(&stage);
     stage.define_prim("/W/b")?;
     let resynced = &notices.borrow().resynced;
     assert!(resynced.contains(&sdf::path("/W/b")?), "{resynced:?}");

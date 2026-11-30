@@ -10,15 +10,18 @@
 //! costs nothing extra.
 //!
 //! Install with [`Stage::add_sink`](super::Stage::add_sink), which returns a
-//! [`StageSinkId`] to later [`Stage::remove_sink`](super::Stage::remove_sink).
-//! A sink states what it asks the stage to build ([`StageSink::interests`]).
-//! Both fail with `Busy`, changing nothing, where what is pending cannot be
-//! delivered first: inside an edit of the stage's layers, and from user code
-//! (a resolver, a file format) the stage's composition runs. A plain
+//! [`Subscription`] that keeps the sink installed while it lives. A sink
+//! states what it asks the stage to build ([`StageSink::interests`]).
+//! Installing, and [`Subscription::detach`], fail with `Busy`, changing
+//! nothing, where what is pending cannot be delivered first: inside an edit
+//! of the stage's layers, from user code (a resolver, a file format) the
+//! stage's composition runs, and from a sink's callback. A plain
 //! `Fn(&Stage, &CommittedChange)` closure is itself a `StageSink`, so
 //! `add_sink` takes either a full sink type or a quick closure observer.
 
+use std::cell::Cell;
 use std::collections::HashSet;
+use std::fmt;
 use std::mem;
 use std::rc::Rc;
 use std::slice;
@@ -26,12 +29,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use bitflags::bitflags;
 
-use super::stage::Stage;
+use super::stage::{Stage, WeakStage};
 
 use crate::{pcp, sdf, tf};
-
-/// A [`sink::Id`](sdf::sink::Id) for a [`StageSink`] installed on a [`Stage`].
-pub type StageSinkId = sdf::sink::Id<dyn StageSink>;
 
 /// An observer of a [`Stage`]'s composed-scene changes and lifecycle events.
 ///
@@ -39,8 +39,8 @@ pub type StageSinkId = sdf::sink::Id<dyn StageSink>;
 /// events it cares about. [`interests`](Self::interests) defaults to
 /// [`Interests::default`]. Sinks fire in installation order, after composition has been
 /// invalidated and all stage borrows are released — so a sink may read (or
-/// further author) the `stage`, but must not add or remove sinks from within a
-/// callback (the pool is borrowed for the duration of a fan-out).
+/// further author) the `stage`, and end any sink's [`Subscription`], but not
+/// install a sink from within a callback.
 ///
 /// Notices arrive in commit order: each transaction's
 /// [`after_commit`](Self::after_commit), then what settling its snapshot
@@ -187,6 +187,81 @@ pub trait StageSink {
     /// resyncs it. Never empty.
     fn recomposed(&self, stage: &Stage, resynced: Resynced<'_>) {
         let _ = (stage, resynced);
+    }
+}
+
+/// The installation of a [`StageSink`] on a [`Stage`], from
+/// [`Stage::add_sink`]: the counterpart of the C++ `TfNotice::Key` a
+/// listener registration returns, which `TfNotice::Revoke` ends. The sink
+/// stays installed while this lives, and this ends as it drops.
+///
+/// Dropping it ends the subscription at once, wherever it drops: from a
+/// sink's callback, the sink hears nothing more, even later in the fan-out
+/// under way, and the stage stops building what only it asked for
+/// ([`Interests`]). The drop delivers nothing and calls no sink. The stage
+/// lets the sink itself go at its next boundary (at once, when dropped
+/// outside the stage's edits and deliveries), so the sink's own drop never
+/// runs inside one. [`detach`](Self::detach) first delivers what is pending.
+///
+/// It holds the stage weakly: a subscription does not keep its stage alive,
+/// and one that outlives it ends nothing.
+#[must_use = "the sink is removed when its subscription drops"]
+pub struct Subscription {
+    /// The stage the sink is installed on.
+    stage: WeakStage,
+    /// Whether the subscription is active, shared with the stage's entry.
+    active: Rc<Cell<bool>>,
+    /// What the sink asked for, which the stage stops counting as it ends.
+    interests: Interests,
+}
+
+impl Subscription {
+    /// The subscription of a sink installed on `stage` asking for
+    /// `interests`, whose entry shares `active`.
+    pub(super) fn new(stage: WeakStage, active: Rc<Cell<bool>>, interests: Interests) -> Self {
+        Self {
+            stage,
+            active,
+            interests,
+        }
+    }
+
+    /// Delivers what is pending to the stage's sinks, this one included, then
+    /// ends the subscription: the sink hears everything that happened while
+    /// it was installed ([`Stage::flush`]).
+    ///
+    /// Fails with [`sdf::LayerError::Busy`] where the stage cannot deliver
+    /// first, as [`Stage::add_sink`] does, and returns the subscription,
+    /// still active, for a later try. A poisoned stage delivers nothing, and
+    /// a dropped stage has nothing to deliver: both detach at once.
+    pub fn detach(self) -> Result<(), (Self, crate::Error)> {
+        if let Some(stage) = self.stage.upgrade()
+            && self.active.get()
+            && let Err(error) = stage.flush_sinks()
+        {
+            return Err((self, error));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        if !self.active.replace(false) {
+            return;
+        }
+        if let Some(stage) = self.stage.upgrade() {
+            stage.count_sinks(|listeners| listeners.leave(self.interests));
+        }
+    }
+}
+
+impl fmt::Debug for Subscription {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Subscription")
+            .field("active", &self.active.get())
+            .field("interests", &self.interests)
+            .finish_non_exhaustive()
     }
 }
 

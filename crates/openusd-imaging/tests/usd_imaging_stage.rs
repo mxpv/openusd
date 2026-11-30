@@ -2,7 +2,9 @@
 
 mod common;
 
+use std::cell::RefCell;
 use std::fs;
+use std::rc::{Rc, Weak};
 
 use common::{Notice, RecordingObserver};
 use common::{TempDir, open_masked, p, stage};
@@ -106,7 +108,7 @@ fn replaced_inside_edit() {
     let (_b, second) = stage("#usda 1.0\ndef Mesh \"other\"\n{\n}\n");
     let index = StageSceneIndex::new();
     index.set_stage(first.clone());
-    // Inside an edit of its layers the first stage keeps the index's sink.
+    // The first stage's sink ends at once, inside an edit of its layers too.
     first
         .root_layer()
         .edit(|_| {
@@ -119,6 +121,49 @@ fn replaced_inside_edit() {
     index.apply_pending_updates();
     assert_eq!(recorder.take(), []);
     assert_eq!(index.children(&sdf::Path::abs_root()), [p("/other")]);
+}
+
+/// A stage that refused the index's sink delivers what reads found to its
+/// other sinks as the index installs the sink again, and one of them
+/// replacing the index's stage leaves the new stage's sink in place, not the
+/// old one's.
+#[test]
+fn replaced_while_installing() {
+    /// Replaces the index's stage with `.1` at the first read discovery.
+    struct Swap(Weak<StageSceneIndex>, RefCell<Option<usd::Stage>>);
+    impl usd::StageSink for Swap {
+        fn recomposed(&self, _: &usd::Stage, _: usd::Resynced<'_>) {
+            if let Some(index) = self.0.upgrade()
+                && let Some(stage) = self.1.take()
+            {
+                index.set_stage(stage);
+            }
+        }
+    }
+    let (_a, first) = stage(
+        "#usda 1.0\ndef \"Lib\"\n{\n    def Mesh \"m\"\n    {\n    }\n}\ndef \"I\" (\n    instanceable = true\n    references = </Lib>\n)\n{\n}\n",
+    );
+    let (_b, second) = stage("#usda 1.0\ndef Mesh \"other\"\n{\n}\n");
+    let index = StageSceneIndex::new();
+    let _swap = first
+        .add_sink(Swap(Rc::downgrade(&index), RefCell::new(Some(second))))
+        .unwrap();
+    first
+        .root_layer()
+        .edit(|_| {
+            index.set_stage(first.clone());
+            Ok(())
+        })
+        .unwrap();
+    // A read registering a prototype: its discovery waits for a flush.
+    assert!(first.prim("/I").unwrap().prototype().unwrap().is_some());
+    index.apply_pending_updates();
+    assert_eq!(index.children(&sdf::Path::abs_root()), [p("/other")]);
+    let recorder = RecordingObserver::on(index.as_ref());
+    index.stage().expect("a stage").define_prim("/fresh").unwrap();
+    first.define_prim("/stale").unwrap();
+    index.apply_pending_updates();
+    assert_eq!(recorder.take(), [added("/fresh", "")]);
 }
 
 #[test]

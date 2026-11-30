@@ -1002,7 +1002,7 @@ pub(crate) mod tests {
 
     use super::super::sink::{ObjectChanges, Provenance};
     use super::*;
-    use crate::usd::{EditTargetArc, TimeCode};
+    use crate::usd::{EditTargetArc, Subscription, TimeCode};
 
     fn in_memory_stage() -> Result<Stage> {
         Stage::builder().in_memory("anon.usda")
@@ -1150,12 +1150,11 @@ pub(crate) mod tests {
     }
 
     /// Install a sink on `stage` that derives a forward [`Diff`] from every
-    /// committed edit, collecting them for a mirror to replay. The sink stays
-    /// installed for the stage's lifetime (the returned
-    /// [`StageSinkId`](super::StageSinkId) is unused).
-    fn capture_diffs(stage: &Stage) -> Rc<RefCell<Vec<Diff>>> {
+    /// committed edit, collecting them for a mirror to replay, while the
+    /// returned subscription lives.
+    fn capture_diffs(stage: &Stage) -> (Rc<RefCell<Vec<Diff>>>, Subscription) {
         let diffs: Rc<RefCell<Vec<Diff>>> = Rc::new(RefCell::new(Vec::new()));
-        {
+        let sink = {
             let diffs = diffs.clone();
             stage
                 .add_sink(move |stage: &Stage, change: &CommittedChange<'_>| {
@@ -1163,9 +1162,9 @@ pub(crate) mod tests {
                         .borrow_mut()
                         .extend(forward_diff(stage, change).expect("forward diff"));
                 })
-                .unwrap();
-        }
-        diffs
+                .unwrap()
+        };
+        (diffs, sink)
     }
 
     /// Replaying every diff a listener captures from stage A onto stage B
@@ -1174,7 +1173,7 @@ pub(crate) mod tests {
     #[test]
     fn apply_diff_roundtrip() -> Result<()> {
         let a = in_memory_stage()?;
-        let diffs = capture_diffs(&a);
+        let (diffs, _sink) = capture_diffs(&a);
         a.define_prim("/World")?.set_type_name("Xform")?;
         a.define_prim("/World/Mesh")?.set_type_name("Mesh")?;
         a.create_attribute("/World/Mesh.size", "double")?.set(2.0_f64)?;
@@ -1195,7 +1194,7 @@ pub(crate) mod tests {
     #[test]
     fn apply_diff_removal() -> Result<()> {
         let a = in_memory_stage()?;
-        let diffs = capture_diffs(&a);
+        let (diffs, _sink) = capture_diffs(&a);
         a.define_prim("/World")?;
         a.define_prim("/World/Doomed")?;
         a.define_prim("/World/Target")?;
@@ -1233,7 +1232,7 @@ pub(crate) mod tests {
     #[test]
     fn apply_diff_into_variant() -> Result<()> {
         let a = in_memory_stage()?;
-        let diffs = capture_diffs(&a);
+        let (diffs, _sink) = capture_diffs(&a);
         a.define_prim("/Prim")?.set_type_name("Xform")?;
         a.define_prim("/Prim/child")?;
         a.create_attribute("/Prim/child.out", "double")?
@@ -1288,7 +1287,7 @@ pub(crate) mod tests {
     #[test]
     fn apply_diff_into_reference_arc() -> Result<()> {
         let a = Stage::open(&fixture_path("ref_external.usda"))?;
-        let diffs = capture_diffs(&a);
+        let (diffs, _sink) = capture_diffs(&a);
         a.define_prim("/World/MyPrim/added")?;
         a.create_attribute("/World/MyPrim/added.out", "double")?
             .set_connections(["/World/MyPrim/Child.in"])?;
@@ -1412,7 +1411,7 @@ pub(crate) mod tests {
             root_a,
             sdf::path("/Prim{set=sel}")?,
         )?)?;
-        let diffs = capture_diffs(&a);
+        let (diffs, _sink) = capture_diffs(&a);
         a.define_typed_prim("/Prim/child", "Scope")?;
 
         let b = in_memory_stage()?;
@@ -1455,7 +1454,7 @@ pub(crate) mod tests {
             root_a,
             sdf::path("/Prim{set=sel}")?,
         )?)?;
-        let diffs = capture_diffs(&a);
+        let (diffs, _sink) = capture_diffs(&a);
         a.define_typed_prim("/Prim/child", "Scope")?;
 
         // Encode: nothing in the diff is process-local. Paths and field names
@@ -1527,7 +1526,7 @@ pub(crate) mod tests {
             root,
             sdf::path("/Prim{set=sel}")?,
         )?)?;
-        let diffs = capture_diffs(&a);
+        let (diffs, _sink) = capture_diffs(&a);
         a.define_prim("/Prim/child")?;
 
         let b = in_memory_stage()?;
@@ -1549,7 +1548,7 @@ pub(crate) mod tests {
     #[test]
     fn apply_diff_outside_arc() -> Result<()> {
         let a = Stage::open(&fixture_path("ref_external.usda"))?;
-        let diffs = capture_diffs(&a);
+        let (diffs, _sink) = capture_diffs(&a);
         a.define_prim("/Elsewhere")?;
 
         let b = Stage::open(&fixture_path("ref_external.usda"))?;
@@ -1569,7 +1568,7 @@ pub(crate) mod tests {
     #[test]
     fn apply_diff_keeps_bare_over() -> Result<()> {
         let a = Stage::open(&fixture_path("ref_external.usda"))?;
-        let diffs = capture_diffs(&a);
+        let (diffs, _sink) = capture_diffs(&a);
         a.override_prim("/World/MyPrim/bare")?;
 
         let b = Stage::open(&fixture_path("ref_external.usda"))?;
@@ -1614,7 +1613,7 @@ pub(crate) mod tests {
         // target, so the diff carries `/Source.x` keyed at source time 5 plus the
         // arc mapping with its offset.
         let a = reference_stage()?;
-        let diffs = capture_diffs(&a);
+        let (diffs, _sink) = capture_diffs(&a);
         {
             let target = a.edit_target_for_node(&sdf::path("/Prim")?, EditTargetArc::Reference)?;
             let _ctx = a.edit_context(target)?;
@@ -1674,7 +1673,7 @@ pub(crate) mod tests {
         // The producer authors stage value 20 through its own arc target, so
         // the diff carries `/Source.t` holding source-frame 10.
         let a = reference_stage()?;
-        let diffs = capture_diffs(&a);
+        let (diffs, _sink) = capture_diffs(&a);
         {
             let target = a.edit_target_for_node(&sdf::path("/Prim")?, EditTargetArc::Reference)?;
             let _ctx = a.edit_context(target)?;
@@ -1750,7 +1749,7 @@ pub(crate) mod tests {
     fn apply_diff_attr_needs_type() -> Result<()> {
         let a = in_memory_stage()?;
         a.create_attribute("/Prim.x", "double")?;
-        let diffs = capture_diffs(&a);
+        let (diffs, _sink) = capture_diffs(&a);
         a.attribute("/Prim.x")?.set(2.0_f64)?;
 
         let b = in_memory_stage()?;
@@ -1768,7 +1767,7 @@ pub(crate) mod tests {
     #[test]
     fn apply_diff_removes_variant_opinions() -> Result<()> {
         let a = in_memory_stage()?;
-        let diffs = capture_diffs(&a);
+        let (diffs, _sink) = capture_diffs(&a);
         a.define_prim("/Prim")?.set_type_name("Xform")?;
         a.define_prim("/Prim/child")?;
 
@@ -1811,7 +1810,7 @@ pub(crate) mod tests {
     #[test]
     fn apply_diff_value_outside_arc() -> Result<()> {
         let a = Stage::open(&fixture_path("ref_external.usda"))?;
-        let diffs = capture_diffs(&a);
+        let (diffs, _sink) = capture_diffs(&a);
         a.create_attribute("/World/MyPrim/added.out", "double")?
             .set_connections(["/Elsewhere.in"])?;
 
@@ -1832,7 +1831,7 @@ pub(crate) mod tests {
     #[test]
     fn apply_diff_create_replaces() -> Result<()> {
         let a = in_memory_stage()?;
-        let diffs = capture_diffs(&a);
+        let (diffs, _sink) = capture_diffs(&a);
         a.define_prim("/Prim")?;
 
         let b = in_memory_stage()?;
@@ -1853,7 +1852,7 @@ pub(crate) mod tests {
     fn apply_diff_create_replaces_variant() -> Result<()> {
         // The first mirror window routes a kind opinion onto the variant spec.
         let a = in_memory_stage()?;
-        let diffs = capture_diffs(&a);
+        let (diffs, _sink) = capture_diffs(&a);
         a.define_prim("/Prim")?.set_kind("component")?;
 
         let b = in_memory_stage()?;
@@ -1872,7 +1871,7 @@ pub(crate) mod tests {
         // A fresh producer's create of `/Prim` carries no kind; its whole
         // state replaces the variant spec's prim-level opinions on replay.
         let fresh = in_memory_stage()?;
-        let fresh_diffs = capture_diffs(&fresh);
+        let (fresh_diffs, _fresh_sink) = capture_diffs(&fresh);
         fresh.define_prim("/Prim")?;
         for diff in fresh_diffs.borrow().iter() {
             b.apply_diff(diff, ApplyMode::CurrentEditTarget)?;
@@ -1887,7 +1886,7 @@ pub(crate) mod tests {
     fn apply_diff_create_replaces_kind() -> Result<()> {
         let a = in_memory_stage()?;
         a.define_prim("/Prim")?;
-        let diffs = capture_diffs(&a);
+        let (diffs, _sink) = capture_diffs(&a);
         a.create_attribute("/Prim.x", "double")?;
 
         let b = in_memory_stage()?;
@@ -1907,7 +1906,7 @@ pub(crate) mod tests {
     fn apply_diff_merges_fields() -> Result<()> {
         let a = in_memory_stage()?;
         a.define_prim("/Prim")?.set_type_name("Xform")?;
-        let diffs = capture_diffs(&a);
+        let (diffs, _sink) = capture_diffs(&a);
         a.prim("/Prim")?.set_kind("component")?;
 
         // The consumer holds its own typeName opinion; replaying the kind-only
@@ -1945,7 +1944,7 @@ pub(crate) mod tests {
             root_a,
             sdf::path("/Prim{set=sel}")?,
         )?)?;
-        let diffs = capture_diffs(&a);
+        let (diffs, _sink) = capture_diffs(&a);
         a.define_prim("/Prim/child")?;
 
         let b = in_memory_stage()?;

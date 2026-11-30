@@ -1140,7 +1140,7 @@ mod tests {
     use super::*;
     use crate::usd::diff::tests::create;
     use crate::usd::stage::tests::recorder_counts;
-    use crate::usd::{ApplyMode, CommittedChange, Diff, Edit, EditTarget, NamespaceEditor, StageSink};
+    use crate::usd::{ApplyMode, CommittedChange, Diff, Edit, EditTarget, NamespaceEditor, StageSink, Subscription};
     use crate::{Error, Result};
     use crate::{sdf, tf, vt};
 
@@ -1245,7 +1245,7 @@ mod tests {
         })?;
         let fired = Rc::new(Cell::new(false));
         let once = Rc::clone(&fired);
-        stage.add_sink(move |stage: &Stage, _: &CommittedChange<'_>| {
+        let _sink = stage.add_sink(move |stage: &Stage, _: &CommittedChange<'_>| {
             if !once.replace(true) {
                 stage.define_prim("/World/Geo/Marker").expect("the stage is free");
             }
@@ -1271,7 +1271,7 @@ mod tests {
         let depth = stage.undo_depth();
         let fired = Rc::new(Cell::new(false));
         let once = Rc::clone(&fired);
-        stage.add_sink(move |stage: &Stage, _: &CommittedChange<'_>| {
+        let _sink = stage.add_sink(move |stage: &Stage, _: &CommittedChange<'_>| {
             if !once.replace(true) {
                 let x = stage.attribute("/World.x").expect("a property path");
                 x.set(5.0_f64).expect("the stage is free");
@@ -1296,7 +1296,7 @@ mod tests {
         let fired = Rc::new(Cell::new(false));
         let once = Rc::clone(&fired);
         let layer = stage.root_layer();
-        stage.add_sink(move |_: &Stage, _: &CommittedChange<'_>| {
+        let _sink = stage.add_sink(move |_: &Stage, _: &CommittedChange<'_>| {
             if !once.replace(true) {
                 layer
                     .edit(|e| {
@@ -1348,7 +1348,7 @@ mod tests {
         let stage = referenced_attribute()?;
         let fired = Rc::new(Cell::new(false));
         let once = Rc::clone(&fired);
-        stage.add_sink(move |stage: &Stage, _: &CommittedChange<'_>| {
+        let _sink = stage.add_sink(move |stage: &Stage, _: &CommittedChange<'_>| {
             if !once.replace(true) {
                 stage.define_prim("/Other").expect("the stage is free");
             }
@@ -1373,7 +1373,7 @@ mod tests {
         stage.create_attribute("/World.x", "double")?;
         let fired = Rc::new(Cell::new(false));
         let once = Rc::clone(&fired);
-        stage.add_sink(move |stage: &Stage, _: &CommittedChange<'_>| {
+        let _sink = stage.add_sink(move |stage: &Stage, _: &CommittedChange<'_>| {
             if !once.replace(true) {
                 stage.define_prim("/Other").expect("the stage is free");
             }
@@ -1392,7 +1392,7 @@ mod tests {
         let stage = referenced_attribute()?;
         let joined: Rc<RefCell<Option<UndoStage>>> = Rc::default();
         let slot = Rc::clone(&joined);
-        stage.add_sink(move |stage: &Stage, _: &CommittedChange<'_>| {
+        let _sink = stage.add_sink(move |stage: &Stage, _: &CommittedChange<'_>| {
             if slot.borrow().is_none() {
                 slot.replace(Some(UndoStage::from(stage.clone())));
             }
@@ -1757,7 +1757,7 @@ mod tests {
         }
 
         let stage = UndoStage::from(in_memory_stage()?);
-        stage.add_sink(Panics(Cell::new(false)))?;
+        let _sink = stage.add_sink(Panics(Cell::new(false)))?;
         let unwound = panic::catch_unwind(AssertUnwindSafe(|| stage.define_prim("/Lost")));
         assert!(unwound.is_err());
         assert!(!stage.prim("/Lost")?.is_valid()?, "the transaction rolled back");
@@ -1938,7 +1938,7 @@ mod tests {
 
         let stage = in_memory_stage()?;
         let events = Rc::new(RefCell::new(Vec::new()));
-        stage.add_sink(Log {
+        let _sink = stage.add_sink(Log {
             panicked: Cell::new(false),
             events: Rc::clone(&events),
         })?;
@@ -1967,7 +1967,7 @@ mod tests {
         let fired = Cell::new(false);
         let failed = Rc::new(Cell::new(false));
         let reported = Rc::clone(&failed);
-        undo.add_sink(move |_: &Stage, _: &CommittedChange<'_>| {
+        let _sink = undo.add_sink(move |_: &Stage, _: &CommittedChange<'_>| {
             if fired.replace(true) {
                 return;
             }
@@ -2295,7 +2295,7 @@ mod tests {
         source.create_attribute("/A.x", "double")?;
         let stage = (*source).clone();
         let fired = Cell::new(false);
-        source.add_sink(move |_: &Stage, _: &CommittedChange<'_>| {
+        let _sink = source.add_sink(move |_: &Stage, _: &CommittedChange<'_>| {
             if fired.replace(true) {
                 return;
             }
@@ -2495,7 +2495,7 @@ mod tests {
         let stage = Stage::clone(&a);
         slot.replace(Some(a));
         stage.attribute("/P.x")?.set(1.0)?;
-        stage.remove_sink(sink)?;
+        sink.detach().map_err(|(_, error)| error)?;
         assert_eq!(*seen.borrow(), [(false, false)]);
         assert_eq!(x(&stage)?, Some(2.0), "B's value stays");
         slot.take();
@@ -2636,7 +2636,7 @@ mod tests {
         })?;
         armed.set(true);
         assert!(a.undo()?);
-        a.remove_sink(sink)?;
+        sink.detach().map_err(|(_, error)| error)?;
         assert!(!a.prim("/G")?.is_valid()?, "the newest transaction reverted");
         assert_eq!(x(&a)?, Some(2.0), "the stale one was not replayed");
         assert!(!a.can_undo());
@@ -2696,7 +2696,7 @@ mod tests {
         armed.set(true);
         let undone = slot.borrow().as_ref().expect("the wrapper is set").undo()?;
         assert!(undone);
-        stage.remove_sink(sink)?;
+        sink.detach().map_err(|(_, error)| error)?;
         assert!(!stage.prim("/A")?.is_valid()?, "the whole step reverted");
         assert!(!stage.prim("/B")?.is_valid()?);
         slot.take();
@@ -2785,17 +2785,17 @@ mod tests {
     }
 
     /// Installs `act` on `undo` ([`OnCommit`]), returning the slot holding
-    /// `undo` and the countdown arming the act.
-    fn hooked(undo: UndoStage, act: impl Fn(&UndoStage) + 'static) -> Result<(Slot, Rc<Cell<u32>>)> {
+    /// `undo`, the countdown arming the act and the sink's subscription.
+    fn hooked(undo: UndoStage, act: impl Fn(&UndoStage) + 'static) -> Result<(Slot, Rc<Cell<u32>>, Subscription)> {
         let slot: Slot = Rc::default();
         let countdown = Rc::new(Cell::new(0));
-        undo.add_sink(OnCommit {
+        let sink = undo.add_sink(OnCommit {
             slot: Rc::clone(&slot),
             countdown: Rc::clone(&countdown),
             act: Box::new(act),
         })?;
         slot.replace(Some(undo));
-        Ok((slot, countdown))
+        Ok((slot, countdown, sink))
     }
 
     /// The undo stage in `slot`.
@@ -2824,7 +2824,7 @@ mod tests {
         let undo = scene()?;
         set(&undo, "/A.x", 1.0)?;
         let depth = undo.undo_depth();
-        let (slot, countdown) = hooked(undo, |undo| set(undo, "/O.x", 9.0).expect("the sink's edit"))?;
+        let (slot, countdown, _sink) = hooked(undo, |undo| set(undo, "/O.x", 9.0).expect("the sink's edit"))?;
         countdown.set(1);
         {
             let undo = held(&slot);
@@ -2849,7 +2849,7 @@ mod tests {
             set(undo, "/A.x", 1.0)?;
             set(undo, "/B.x", 2.0)
         })?;
-        let (slot, countdown) = hooked(undo, |undo| set(undo, "/A.x", 5.0).expect("the sink's edit"))?;
+        let (slot, countdown, _sink) = hooked(undo, |undo| set(undo, "/A.x", 5.0).expect("the sink's edit"))?;
         countdown.set(1);
         {
             let undo = held(&slot);
@@ -2875,7 +2875,7 @@ mod tests {
     fn callback_group_one_step() -> Result<()> {
         let undo = scene()?;
         set(&undo, "/A.x", 1.0)?;
-        let (slot, countdown) = hooked(undo, |undo| {
+        let (slot, countdown, _sink) = hooked(undo, |undo| {
             undo.group(|undo| {
                 set(undo, "/B.x", 1.0)?;
                 set(undo, "/C.x", 1.0)
@@ -2901,7 +2901,7 @@ mod tests {
     fn callback_group_rolls_back() -> Result<()> {
         let undo = scene()?;
         set(&undo, "/A.x", 1.0)?;
-        let (slot, countdown) = hooked(undo, |undo| {
+        let (slot, countdown, _sink) = hooked(undo, |undo| {
             let failed = undo.group(|undo| -> Result<()> {
                 set(undo, "/B.x", 1.0)?;
                 Err(Error::UnresolvedAsset("/Rolled".to_owned()))
@@ -2930,7 +2930,7 @@ mod tests {
             set(undo, "/A.x", 1.0)?;
             set(undo, "/B.x", 2.0)
         })?;
-        let (slot, countdown) = hooked(undo, |undo| {
+        let (slot, countdown, _sink) = hooked(undo, |undo| {
             let failed = undo.group(|undo| -> Result<()> {
                 set(undo, "/A.x", 5.0)?;
                 Err(Error::UnresolvedAsset("/Rolled".to_owned()))
@@ -2956,7 +2956,7 @@ mod tests {
     fn foreign_drops_recorded() -> Result<()> {
         let (_dir, a, b) = shared_pair()?;
         a.attribute("/P.x")?.set(1.0)?;
-        let (slot, countdown) = hooked(a, move |a| {
+        let (slot, countdown, _sink) = hooked(a, move |a| {
             set(a, "/Q.z", 3.0).expect("the sink's edit");
             set(&b, "/Q.z", 4.0).expect("the foreign edit");
         })?;
@@ -2978,7 +2978,7 @@ mod tests {
     fn panic_keeps_recorded() -> Result<()> {
         let undo = scene()?;
         set(&undo, "/A.x", 1.0)?;
-        let (slot, countdown) = hooked(undo, |undo| {
+        let (slot, countdown, _sink) = hooked(undo, |undo| {
             set(undo, "/O.x", 9.0).expect("the sink's edit");
             panic!("the sink failed");
         })?;
@@ -3024,9 +3024,9 @@ mod tests {
         let undo = scene()?;
         three_step(&undo)?;
         let armed = Rc::new(Cell::new(0));
-        undo.add_sink(PanicBefore(Rc::clone(&armed)))?;
+        let _sink = undo.add_sink(PanicBefore(Rc::clone(&armed)))?;
         let order = Rc::new(RefCell::new(Vec::new()));
-        undo.add_sink(Order(Rc::clone(&order)))?;
+        let _sink = undo.add_sink(Order(Rc::clone(&order)))?;
         armed.set(2);
         let unwound = panic::catch_unwind(AssertUnwindSafe(|| undo.undo()));
         assert!(unwound.is_err());
@@ -3045,7 +3045,7 @@ mod tests {
     fn panic_after_commit() -> Result<()> {
         let undo = scene()?;
         three_step(&undo)?;
-        let (slot, countdown) = hooked(undo, |_| panic!("the sink failed after the commit"))?;
+        let (slot, countdown, _sink) = hooked(undo, |_| panic!("the sink failed after the commit"))?;
         // The step's last replay, `/A.x`'s.
         countdown.set(3);
         let unwound = panic::catch_unwind(AssertUnwindSafe(|| held(&slot).undo()));
@@ -3088,8 +3088,8 @@ mod tests {
         let veto = Rc::new(Cell::new(true));
         let vetoing = undo.root_layer().add_sink(VetoB(Rc::clone(&veto)))?;
         let order = Rc::new(RefCell::new(Vec::new()));
-        undo.add_sink(Order(Rc::clone(&order)))?;
-        let (slot, countdown) = hooked(undo, |undo| set(undo, "/O.x", 9.0).expect("the sink's edit"))?;
+        let _sink = undo.add_sink(Order(Rc::clone(&order)))?;
+        let (slot, countdown, _sink) = hooked(undo, |undo| set(undo, "/O.x", 9.0).expect("the sink's edit"))?;
         countdown.set(1);
         {
             let undo = held(&slot);
@@ -3130,7 +3130,7 @@ mod tests {
             set(a, "/B.x", 1.0)?;
             set(a, "/C.x", 1.0)
         })?;
-        let (slot, countdown) = hooked(a, move |a| {
+        let (slot, countdown, _sink) = hooked(a, move |a| {
             set(a, "/A.x", 5.0).expect("the sink's edit protects the oldest");
             set(&b, "/A.w", 7.0).expect("the foreign edit drops it");
         })?;
@@ -3156,7 +3156,7 @@ mod tests {
             "def \"A\" {\n    double x = 0\n}\ndef \"B\" {\n    double x = 0\n}\ndef \"C\" {\n    double x = 0\n}\n",
         )?;
         three_step(&a)?;
-        let (slot, countdown) = hooked(a, move |_| {
+        let (slot, countdown, _sink) = hooked(a, move |_| {
             set(&b, "/B.x", 7.0).expect("the foreign edit");
         })?;
         countdown.set(1);
@@ -3178,7 +3178,7 @@ mod tests {
     fn reset_keeps_boundary() -> Result<()> {
         let undo = scene()?;
         three_step(&undo)?;
-        let (slot, countdown) = hooked(undo, |undo| {
+        let (slot, countdown, _sink) = hooked(undo, |undo| {
             set(undo, "/A.x", 5.0).expect("the sink's edit");
             undo.reset();
         })?;
@@ -3200,7 +3200,7 @@ mod tests {
     fn capacity_on_finalize() -> Result<()> {
         let undo = scene_with(2)?;
         three_step(&undo)?;
-        let (slot, countdown) = hooked(undo, |undo| {
+        let (slot, countdown, _sink) = hooked(undo, |undo| {
             set(undo, "/A.x", 5.0).expect("protects the oldest");
             set(undo, "/O.x", 9.0).expect("a second step");
         })?;
@@ -3228,7 +3228,7 @@ mod tests {
             set(undo, "/A.x", 1.0)?;
             set(undo, "/B.x", 1.0)
         })?;
-        let (slot, countdown) = hooked(undo, |undo| {
+        let (slot, countdown, _sink) = hooked(undo, |undo| {
             undo.reset();
             set(undo, "/A.x", 5.0).expect("the sink's edit after the reset");
         })?;
@@ -3254,7 +3254,7 @@ mod tests {
         set(&undo, "/B.x", 1.0)?;
         let refused = Rc::new(Cell::new(None));
         let seen = Rc::clone(&refused);
-        let (slot, countdown) = hooked(undo, move |undo| seen.set(Some(undo.undo().expect("the nested undo"))))?;
+        let (slot, countdown, _sink) = hooked(undo, move |undo| seen.set(Some(undo.undo().expect("the nested undo"))))?;
         countdown.set(1);
         {
             let undo = held(&slot);

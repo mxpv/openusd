@@ -858,7 +858,7 @@ mod tests {
     fn make_visible_hides_siblings() -> Result<()> {
         let stage = crate::tests::stage("anon.usda")?;
         all_invisible(&stage)?;
-        let commits = crate::tests::commits(&stage);
+        let (commits, _sink) = crate::tests::commits(&stage);
         Imageable::get(&stage, "/foo/bar1/thing1")?
             .expect("Imageable")
             .make_visible(None)?;
@@ -995,7 +995,7 @@ mod tests {
         root.make_invisible(None)?;
         assert_eq!(root.visibility()?, Some(Visibility::Invisible));
 
-        let commits = crate::tests::commits(&stage);
+        let (commits, _sink) = crate::tests::commits(&stage);
         root.make_invisible(None)?;
         assert_eq!(commits.get(), 0);
         Ok(())

@@ -1358,7 +1358,7 @@ def PointInstancer "TimeSampledAndDefaultIndices"
     #[test]
     fn invis_authors_default() -> Result {
         let instancer = instancer(0)?;
-        let commits = crate::tests::commits(instancer.stage());
+        let (commits, _sink) = crate::tests::commits(instancer.stage());
         instancer.invis_id(1, None)?;
 
         assert_eq!(commits.get(), 1);
@@ -1411,7 +1411,7 @@ def PointInstancer "TimeSampledAndDefaultIndices"
         instancer
             .create_invisible_ids_attr()?
             .set_at(vt::Value::ValueBlock, one)?;
-        let commits = crate::tests::commits(instancer.stage());
+        let (commits, _sink) = crate::tests::commits(instancer.stage());
         instancer.invis_id(1, one)?;
         instancer.vis_id(1, one)?;
         assert_eq!(commits.get(), 0);
@@ -1445,7 +1445,7 @@ def PointInstancer "TimeSampledAndDefaultIndices"
     #[test]
     fn vis_all_needs_authored() -> Result {
         let instancer = instancer(0)?;
-        let commits = crate::tests::commits(instancer.stage());
+        let (commits, _sink) = crate::tests::commits(instancer.stage());
         instancer.vis_all_ids(None)?;
         assert_eq!(commits.get(), 0);
         assert!(!instancer.invisible_ids_attr().has_authored_value()?);
@@ -1462,7 +1462,7 @@ def PointInstancer "TimeSampledAndDefaultIndices"
     fn deactivate_then_activate() -> Result {
         let instancer = instancer(4)?;
         let stage = instancer.stage().clone();
-        let commits = crate::tests::commits(&stage);
+        let (commits, _sink) = crate::tests::commits(&stage);
         instancer.deactivate_ids(&[1, 2])?;
         assert_eq!(commits.get(), 1);
         assert_eq!(inactive(&stage, "/Instance")?, [1, 2]);

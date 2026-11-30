@@ -1246,7 +1246,7 @@ class PivotXform "PivotXform"
     fn add_op_declares() -> Result<(), SchemaError> {
         let stage = crate::tests::stage("anon.usda")?;
         let x = Xform::define(&stage, "/X")?;
-        let commits = crate::tests::commits(&stage);
+        let (commits, _sink) = crate::tests::commits(&stage);
 
         let op = x.add_xform_op(XformOpKind::Translate, XformOpPrecision::Double, None, false)?;
         assert_eq!(commits.get(), 1);
@@ -1265,7 +1265,7 @@ class PivotXform "PivotXform"
         let x = Xform::define(&stage, "/X")?;
         x.add_xform_op(XformOpKind::Scale, XformOpPrecision::Float, None, false)?;
 
-        let commits = crate::tests::commits(&stage);
+        let (commits, _sink) = crate::tests::commits(&stage);
         let again = x.add_xform_op(XformOpKind::Scale, XformOpPrecision::Float, None, false);
         assert!(matches!(again, Err(SchemaError::XformOpExists { op }) if op == "xformOp:scale"));
         assert_eq!(commits.get(), 0);
@@ -1367,7 +1367,7 @@ class PivotXform "PivotXform"
             vec!["!resetXformStack!", "xformOp:translate"]
         );
 
-        let commits = crate::tests::commits(&stage);
+        let (commits, _sink) = crate::tests::commits(&stage);
         let x = x.set_reset_xform_stack(true)?;
         assert_eq!(commits.get(), 0);
 
@@ -1417,7 +1417,7 @@ class PivotXform "PivotXform"
         let (_dir, stage) = crate::tests::layered(&[("strong.usda", ORDERED), ("weak.usda", DEFINED)])?;
         let weak = crate::tests::target_layer(&stage, "weak.usda")?;
         let before = crate::tests::layer_text(&stage, &weak);
-        let commits = crate::tests::commits(&stage);
+        let (commits, _sink) = crate::tests::commits(&stage);
 
         let x = Xform::get(&stage, "/X")?.expect("Xform");
         let Err(SchemaError::XformOpOrderShadowed { prim, layer }) = x.make_matrix_xform() else {

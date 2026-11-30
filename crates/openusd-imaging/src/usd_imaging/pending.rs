@@ -130,8 +130,8 @@ impl Pending {
 }
 
 /// The stage sink that records into a [`Pending`]. It holds the queue
-/// weakly: a sink a busy stage refused to remove (`usd::Stage::remove_sink`)
-/// records nothing once the index has dropped the queue.
+/// weakly, so the stage, which lets an ended sink go only at its next
+/// boundary, never keeps a queue the index dropped.
 pub struct Recorder(pub Weak<RefCell<Pending>>);
 
 impl Recorder {
