@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<materialx version="1.39">
+  <nodegraph name="g">
+    <standard_surface name="s1" type="surfaceshader"><input name="base" type="float" value="0.25" /></standard_surface>
+    <UsdPreviewSurface name="s2" type="surfaceshader"><input name="roughness" type="float" value="0.75" /></UsdPreviewSurface>
+    <output name="o1" type="surfaceshader" nodename="s1" />
+    <output name="o2" type="surfaceshader" nodename="s2" />
+  </nodegraph>
+  <surfacematerial name="m" type="material">
+    <input name="surfaceshader" type="surfaceshader" nodegraph="g" />
+  </surfacematerial>
+</materialx>

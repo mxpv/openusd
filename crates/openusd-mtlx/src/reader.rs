@@ -345,28 +345,19 @@ impl<'d> Context<'d> {
             {
                 self.warn(format!("{}.{}: no node {node_name}", material.name, input.name));
             }
+            if let Some(graph) = &input.node_graph
+                && doc.graph(graph).is_none()
+            {
+                self.warn(format!("{}.{}: no node graph {graph}", material.name, input.name));
+            }
         }
+        // The nodes each input reads, in the order of the inputs.
+        let read: Vec<&Node> = material.inputs.iter().filter_map(|i| read_node(doc, i)).collect();
         for shader_type in MATERIAL_SHADERS {
-            let mut seen: Vec<&str> = Vec::new();
-            for input in &material.inputs {
-                // TODO: read a shader node that sits inside a node graph
-                // (MaterialX `getShaderNodes` follows the graph's output).
-                if input.node_graph.is_some() && input.type_name == shader_type {
-                    self.warn(format!(
-                        "{}.{}: a shader inside a node graph is not translated",
-                        material.name, input.name
-                    ));
-                }
-                let Some(node) = input
-                    .node_name
-                    .as_deref()
-                    .and_then(|n| doc.nodes.iter().find(|x| x.name == n))
-                    .filter(|n| n.type_name == shader_type)
-                else {
-                    continue;
-                };
-                if !seen.contains(&node.name.as_str()) {
-                    seen.push(&node.name);
+            let mut seen: Vec<&Node> = Vec::new();
+            for &node in &read {
+                if node.type_name == shader_type && !seen.iter().any(|s| ptr::eq(*s, node)) {
+                    seen.push(node);
                     self.shader_node(&path, node)?;
                 }
             }
@@ -497,8 +488,7 @@ impl<'d> Context<'d> {
             return Ok(None);
         }
         self.prim(&referencing, "").reference(graph_path);
-        let outputs = outputs_of(doc, graph);
-        if let Some(output) = input.output.as_deref().filter(|o| outputs.iter().any(|x| x.name == *o)) {
+        if let Some(output) = graph_output(outputs_of(doc, graph), input) {
             return Ok(Some(referencing.append_property(output_name(output))?));
         }
         let Some(node_name) = input.node_name.as_deref() else {
@@ -610,12 +600,9 @@ impl<'d> Context<'d> {
             self.input(&path, Some(node), input, def, graph);
             self.ui(&path, input);
             let from = format!("{}.{}", node.name, input.name);
-            if let Some(read) = &input.node_graph {
-                self.warn(format!(
-                    "{from}: a node graph ({read}) read inside a node graph is not translated"
-                ));
-            }
-            let source = if let Some(interface) = &input.interface_name {
+            let source = if let Some(read) = &input.node_graph {
+                self.graph_source(graph, read, input, &from)?
+            } else if let Some(interface) = &input.interface_name {
                 let key = graph.map(|g| g.name.as_str());
                 let names = self.graphs.get(&key).map(|built| built.interface.as_slice());
                 if names.unwrap_or_default().contains(&interface.as_str()) {
@@ -639,6 +626,47 @@ impl<'d> Context<'d> {
             }
         }
         Ok(())
+    }
+
+    /// The attribute `input`, an input of a node of `graph`, connects to: the
+    /// output of the node graph called `name` it names. A node of the
+    /// document's own nodes connects to it, the graph being a prim of the
+    /// document's node graph (`usdMtlx` leaves the input unconnected); a
+    /// node of another node graph does not.
+    fn graph_source(
+        &mut self,
+        graph: Option<&'d Graph>,
+        name: &str,
+        input: &Input,
+        from: &str,
+    ) -> Result<Option<sdf::Path>, ReadError> {
+        let doc = self.doc;
+        if graph.is_some() {
+            self.warn(format!(
+                "{from}: a node graph ({name}) read inside a node graph is not translated"
+            ));
+            return Ok(None);
+        }
+        let Some(read) = doc.graph(name) else {
+            self.warn(format!("{from}: no node graph {name}"));
+            return Ok(None);
+        };
+        let Some(output) = graph_output(&read.outputs, input) else {
+            match &input.output {
+                Some(output) => self.warn(format!("{from}: no output {output} of the node graph {name}")),
+                None => self.warn(format!(
+                    "{from}: reads the node graph {name} without naming an output of it"
+                )),
+            }
+            return Ok(None);
+        };
+        let Some(path) = self.graph(Some(read))? else {
+            self.warn(format!(
+                "{from}: the node graph {name} is not translated, so it is not read"
+            ));
+            return Ok(None);
+        };
+        Ok(Some(path.append_property(output_name(output))?))
     }
 
     /// The output the MaterialX element at `path` calls `name`, declared
@@ -1092,6 +1120,35 @@ fn usd_type(mtype: &str) -> (&'static str, Option<String>) {
         other => return ("token", Some(other.to_owned())),
     };
     (ty, None)
+}
+
+/// The node the material input `input` reads, a shader node of the
+/// material where it is of a shader type (MaterialX `getShaderNodes`,
+/// through `Input::getConnectedNode`). That is the node behind the output
+/// of the node graph the input names, the graph's first where it names no
+/// output; else the node it names; else the node behind the document's own
+/// output it names.
+fn read_node<'d>(doc: &'d Document, input: &Input) -> Option<&'d Node> {
+    let (graph, output) = if let Some(name) = input.node_graph.as_deref() {
+        let graph = doc.graph(name)?;
+        let output = match &input.output {
+            Some(output) => graph.outputs.iter().find(|o| o.name == *output)?,
+            None => graph.outputs.first()?,
+        };
+        (Some(graph), output)
+    } else if let Some(name) = &input.node_name {
+        return doc.nodes.iter().find(|n| n.name == *name);
+    } else {
+        let output = input.output.as_deref()?;
+        (None, doc.outputs.iter().find(|o| o.name == output)?)
+    };
+    let name = output.node_name.as_deref()?;
+    graph.map_or(&doc.nodes, |g| &g.nodes).iter().find(|n| n.name == name)
+}
+
+/// The output of `outputs` that `input` names.
+fn graph_output<'a>(outputs: &[Output], input: &'a Input) -> Option<&'a str> {
+    input.output.as_deref().filter(|o| outputs.iter().any(|x| x.name == *o))
 }
 
 /// The nodes of `graph`, or for `None` those of the document's own node

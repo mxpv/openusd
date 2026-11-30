@@ -278,9 +278,10 @@ fn reports_warnings() -> Result {
     Ok(())
 }
 
-/// Documents of C++ `testUsdMtlxFileFormat` translate into the layers C++
-/// `usdMtlx` wrote for them, but for the version, C++ writing the one
-/// MaterialX upgraded the document to, and for the warnings, which C++
+/// Documents of C++ `testUsdMtlxFileFormat`, and documents of this crate's
+/// own whose layers `usdcat` of OpenUSD 25.08 wrote, translate into the
+/// layers C++ `usdMtlx` wrote for them, but for the version, C++ writing the
+/// one MaterialX upgraded the document to, and for the warnings, which C++
 /// posts.
 #[test]
 fn cpp_baselines() -> Result {
@@ -295,10 +296,12 @@ fn cpp_baselines() -> Result {
         "collection:c_setgeom:includes: /X/Y/b//* is not a USD path, and is left out",
     ];
     // Each document, with the version it declares and its warnings.
-    let cases: [(&str, &str, &[&str]); 14] = [
+    let cases: [(&str, &str, &[&str]); 16] = [
         ("GraphlessNodes", "1.38", &[]),
         ("NestedLocalCustomNodes", "1.39", &[]),
         ("custom/CustomMaterial", "1.39", &[]),
+        ("graphs/ShaderInGraph", "1.39", &["base_color: no node c"]),
+        ("graphs/FirstOutput", "1.39", &[]),
         ("usd_preview_surface_gold", "1.38", &[]),
         ("Looks", "1.38", &looks),
         ("include/Include", "1.38", &looks),
@@ -693,6 +696,34 @@ fn included_files_anchor() -> Result {
     let pattern = Path::new(tiles.asset_path());
     assert!(pattern.is_absolute(), "{pattern:?}");
     assert!(pattern.ends_with("lib/tex/t.<UDIM>.png"), "{pattern:?}");
+    Ok(())
+}
+
+/// A node of the document's own nodes reading a node graph's output
+/// connects to it, the graph composing under each material with the
+/// document's node graph (issue 238).
+#[test]
+fn top_level_reads_graph() -> Result {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("graph.mtlx");
+    fs::write(
+        &path,
+        r#"<materialx version="1.39">
+             <nodegraph name="g">
+               <constant name="c" type="color3"><input name="value" type="color3" value="1, 0, 0" /></constant>
+               <output name="out" type="color3" nodename="c" />
+             </nodegraph>
+             <oren_nayar_diffuse_bsdf name="d" type="BSDF"><input name="color" type="color3" nodegraph="g" output="out" /></oren_nayar_diffuse_bsdf>
+             <surface name="s" type="surfaceshader"><input name="bsdf" type="BSDF" nodename="d" /></surface>
+             <surfacematerial name="m" type="material"><input name="surfaceshader" type="surfaceshader" nodename="s" /></surfacematerial>
+           </materialx>"#,
+    )?;
+    let stage = stage(&path)?;
+    assert_eq!(
+        source(&stage, "/MaterialX/Materials/m/NodeGraphs/d", "inputs:color")?,
+        "/MaterialX/Materials/m/NodeGraphs/g.outputs:out"
+    );
+    assert!(stage.prim("/MaterialX/Materials/m/NodeGraphs/g/c")?.is_valid()?);
     Ok(())
 }
 

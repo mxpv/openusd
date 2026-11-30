@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<materialx version="1.39">
+  <nodegraph name="g">
+    <constant name="c" type="color3"><input name="value" type="color3" value="1, 0, 0" /></constant>
+    <standard_surface name="s" type="surfaceshader">
+      <input name="base_color" type="color3" nodename="c" />
+      <input name="base" type="float" value="0.5" />
+    </standard_surface>
+    <output name="o" type="surfaceshader" nodename="s" />
+  </nodegraph>
+  <surfacematerial name="m" type="material">
+    <input name="surfaceshader" type="surfaceshader" nodegraph="g" output="o" />
+  </surfacematerial>
+</materialx>

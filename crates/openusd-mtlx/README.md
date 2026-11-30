@@ -33,6 +33,9 @@ translates the document and evaluates nothing.
 - `<nodegraph>`s and the nodes at the document's own level, as `NodeGraph`s
   under `/MaterialX/NodeGraphs` that a material brings under itself by an
   internal reference.
+- A shader node a material reads through a node graph's output, translated
+  as a shader of the material like one at the document's own level; as in
+  `usdMtlx`, its inputs read the document's own nodes.
 - Custom nodes: a `<nodegraph>` implementing one of the document's
   nodedefs is the `NodeGraph` named for the nodedef, with the nodedef's
   inputs as its interface, and a node instantiating that nodedef carries
@@ -71,7 +74,6 @@ Whatever the translation leaves out is listed in the layer's
 
 ## What it does not read yet
 
-- A shader node inside a node graph.
 - An `<implementation>` naming the node graph of a nodedef: only a
   graph's own `nodedef` makes a custom node, and an `<implementation>` of
   a file does not keep a graph of the nodedef from making it one.
@@ -89,6 +91,9 @@ Whatever the translation leaves out is listed in the layer's
   writes the version MaterialX upgraded the document to.
 - A node no nodedef matches by its inputs is given the nodedef of its
   category and type, with a warning. `usdMtlx` writes it with no `info:id`.
+- An input of a node at the document's own level that reads a
+  `<nodegraph>`'s output connects to it. `usdMtlx` leaves the input
+  unconnected.
 - A custom node's `sourceAsset` is the path the resolver resolves the
   document declaring its nodedef to (`\\?\D:\…` on Windows), where
   `usdMtlx` writes it normalized (`D:/…`).
