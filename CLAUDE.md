@@ -343,7 +343,9 @@ When implementing a new feature from the spec:
   discovers (errors, demanded-but-unloaded layers) travels out through its
   return value (`BuildOutput`), not a shared mutable cell. Accumulate such
   results in an owned field and merge them up; the cache holds the deferred list
-  as a plain `Vec` it mutates through `&mut self`
+  as a plain `Vec` it mutates through `&mut self`. Resolver-owned scoped caches
+  (`ar::Dispatcher`'s answers under an `ar::CacheScope`) are the exception, as
+  C++ `ArResolverScopedCache` is: builds may read and fill them
 - Order a file top-down by importance so the first thing a reader sees is the
   main type, not a helper: the primary type definition (and the structs it
   depends on) first, then its `impl` blocks, then free-standing helper
