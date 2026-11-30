@@ -357,6 +357,12 @@ impl LayerRegistry {
         self.resolver.as_ref()
     }
 
+    /// [`resolver`](Self::resolver) as the dispatcher it is, which tells what
+    /// a cache scope keeps of its answers.
+    pub(crate) fn dispatcher(&self) -> &ar::Dispatcher {
+        &self.resolver
+    }
+
     /// [`resolver`](Self::resolver), to hold beside the registry and share
     /// with other threads.
     pub(crate) fn shared_resolver(&self) -> Arc<dyn ar::Resolver> {
@@ -571,10 +577,12 @@ impl LayerRegistry {
     /// while the store is borrowed, where holding the layer fails.
     fn package_listings(&self, real_path: &str) -> sdf::PackageListings {
         let store = self.held();
-        if store.as_ref().is_some_and(|store| store.read().is_err()) {
-            return Vec::new();
-        }
-        sdf::held_packages(real_path, &mut sdf::ReadListing::new(self.resolver(), store.as_deref()))
+        let read = match store.as_deref().map(sdf::LayerStore::read).transpose() {
+            Ok(read) => read,
+            Err(_) => return Vec::new(),
+        };
+        let packages = read.as_ref().map(sdf::StoreRead::packages);
+        sdf::held_packages(real_path, &mut sdf::ReadListing::new(self.resolver(), packages))
     }
 
     /// What the package at `package` holds, as its reader lists it
@@ -717,11 +725,12 @@ impl LayerRegistry {
         context: &ar::ResolverContext,
     ) -> String {
         let store = self.held();
+        let read = store.as_deref().and_then(|store| store.read().ok());
         sdf::absolute_path_with(
             self.view(context),
             anchor,
             asset_path,
-            &mut sdf::ReadListing::new(self.resolver(), store.as_deref()),
+            &mut sdf::ReadListing::new(self.resolver(), read.as_ref().map(sdf::StoreRead::packages)),
         )
     }
 

@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::{Layer, LayerRegistry, LayerStore, LivePackages, PackageListings, usdz};
+use super::{Layer, LayerRegistry, LivePackages, PackageListings, usdz};
 use crate::ar;
 
 /// What the anchoring rules read of a package: whether a location is one,
@@ -49,12 +49,12 @@ impl Listing for HeldListing<'_> {
     }
 }
 
-/// A [`Listing`] read from the packages' assets, each listed once, where
-/// `store`, when one is given, holds no listing: a package a live layer
-/// holds answers with the listing held, a failed one included.
+/// A [`Listing`] read from the packages' assets, each listed once. A
+/// package among the live packages of a layer store, when it is given them,
+/// answers with the listing held, a failed one included.
 pub(crate) struct ReadListing<'a> {
     resolver: &'a dyn ar::Resolver,
-    store: Option<&'a LayerStore>,
+    held: Option<LivePackages<'a>>,
     listed: HashMap<String, Option<Arc<ar::PackageFiles>>>,
     /// Shares one open of each package among the listings, begun at the
     /// first that reads an asset.
@@ -62,11 +62,12 @@ pub(crate) struct ReadListing<'a> {
 }
 
 impl<'a> ReadListing<'a> {
-    /// A listing through `resolver`, reading what `store` holds first.
-    pub(crate) fn new(resolver: &'a dyn ar::Resolver, store: Option<&'a LayerStore>) -> Self {
+    /// A listing through `resolver`, reading the listings of the live
+    /// `held` packages first.
+    pub(crate) fn new(resolver: &'a dyn ar::Resolver, held: Option<LivePackages<'a>>) -> Self {
         Self {
             resolver,
-            store,
+            held,
             listed: HashMap::new(),
             scope: None,
         }
@@ -79,8 +80,8 @@ impl Listing for ReadListing<'_> {
             return files.clone();
         }
         let held = self
-            .store
-            .and_then(|store| Some(store.read().ok()?.package(package)?.files().cloned()));
+            .held
+            .and_then(|packages| Some(packages.get(package)?.files().cloned()));
         let files = held.unwrap_or_else(|| {
             self.scope.get_or_insert_with(ar::CacheScope::begin);
             LayerRegistry::list_package(self.resolver, package).map(Arc::new)
@@ -129,10 +130,7 @@ pub(crate) fn absolute_path_at(
 // TODO: format arguments (`:SDF_FORMAT_ARGS:`) are not split from the path
 // before it is anchored, nor joined back after.
 //
-// TODO(perf): the default resolver canonicalizes through the filesystem, so
-// each call runs a `canonicalize`. Cache identifiers per `(anchor location,
-// asset_path)` within an `ar::CacheScope`; `PackageFiles::files` is
-// searched linearly per search path.
+// TODO(perf): `PackageFiles::files` is searched linearly per search path.
 pub(crate) fn absolute_path_with(
     resolver: ar::ResolverView<'_>,
     anchor: Option<&ar::ResolvedPath>,

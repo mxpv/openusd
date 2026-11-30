@@ -307,8 +307,9 @@ pub trait Resolver: Send + Sync {
 
     /// An id unique to this resolver among every resolver the process has
     /// made, under which a [`CacheScope`] keeps what was opened through it at
-    /// the resolved `location`, or `None` for a location nothing is cached
-    /// for.
+    /// the resolved `location`, and what it resolved or identified for the
+    /// asset path `location` a [`Dispatcher`] routed to it, or `None` for a
+    /// location nothing is cached for.
     ///
     /// A cache keyed by it never answers one resolver with what another
     /// opened, whatever the two have in common. A resolver that forwards

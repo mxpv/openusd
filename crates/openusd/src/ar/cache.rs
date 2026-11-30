@@ -1,6 +1,8 @@
 //! The scope, on one thread, over which resolved results are kept (C++
 //! `ArResolverScopedCache`).
 
+use rustc_hash::{FxHashMap, FxHasher};
+
 use super::*;
 
 /// A cache scope (C++ `ArResolverScopedCache`): a span, on one thread,
@@ -32,7 +34,12 @@ impl CacheScope {
     /// scope's thread hands to others begins one, as C++ composes a prim
     /// index task under `ArResolverScopedCache(parentCache)`.
     pub fn begin_shared(handle: &CacheHandle) -> Self {
-        SCOPES.with_borrow_mut(|scopes| scopes.push(handle.clone()));
+        SCOPES.with_borrow_mut(|scopes| {
+            scopes.push(Open {
+                handle: handle.clone(),
+                taken: FxHashMap::default(),
+            });
+        });
         CacheScope {
             handle: handle.clone(),
             thread: PhantomData,
@@ -46,7 +53,27 @@ impl CacheScope {
 
     /// The cache of the innermost scope open on the calling thread.
     pub fn current() -> Option<CacheHandle> {
-        SCOPES.with_borrow(|scopes| scopes.last().cloned())
+        SCOPES.with_borrow(|scopes| scopes.last().map(|open| open.handle.clone()))
+    }
+
+    /// Runs `f` on the cache of type `T` the innermost scope open on the
+    /// calling thread keeps ([`CacheHandle::cache`]), or returns `None` with
+    /// no scope open. Each thread takes the cache from the scope once, and
+    /// threads sharing one scope's cache contend only within `T`. `f` runs
+    /// with the thread's scopes released, so it may ask for, begin or end
+    /// one, as the `Eq` of an object a [`ResolverContext`] holds may.
+    pub(crate) fn with<T: Any + Default + Send + Sync, R>(f: impl FnOnce(&T) -> R) -> Option<R> {
+        let cache = SCOPES.with_borrow_mut(|scopes| {
+            let open = scopes.last_mut()?;
+            let cache = open.taken.entry(TypeId::of::<T>()).or_insert_with(|| {
+                let cache: Arc<dyn Any + Send + Sync> = open.handle.cache::<T>();
+                cache
+            });
+            Some(Arc::clone(cache))
+        })?;
+        Some(f(cache
+            .downcast_ref::<T>()
+            .expect("a cache is kept under its own type")))
     }
 }
 
@@ -58,7 +85,10 @@ impl Drop for CacheScope {
         // thread's storage has nothing left to remove.
         let _ = SCOPES.try_with(|scopes| {
             let mut scopes = scopes.borrow_mut();
-            if let Some(at) = scopes.iter().rposition(|open| Arc::ptr_eq(&open.0, &self.handle.0)) {
+            if let Some(at) = scopes
+                .iter()
+                .rposition(|open| Arc::ptr_eq(&open.handle.0, &self.handle.0))
+            {
                 scopes.remove(at);
             }
         });
@@ -66,8 +96,18 @@ impl Drop for CacheScope {
 }
 
 thread_local! {
-    /// The caches of the scopes open on this thread, innermost last.
-    static SCOPES: RefCell<Vec<CacheHandle>> = const { RefCell::new(Vec::new()) };
+    /// The scopes open on this thread, innermost last.
+    static SCOPES: RefCell<Vec<Open>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A scope open on a thread.
+struct Open {
+    /// The scope's cache.
+    handle: CacheHandle,
+    /// The caches of each type the thread has taken from
+    /// [`handle`](Self::handle) ([`CacheScope::with`]), which a later ask
+    /// reads with no lock.
+    taken: FxHashMap<TypeId, Arc<dyn Any + Send + Sync>>,
 }
 
 /// A cache scope's cache, by reference: clones share the one cache, and
@@ -89,6 +129,91 @@ impl CacheHandle {
         Arc::clone(cache)
             .downcast()
             .expect("a cache is kept under its own type")
+    }
+}
+
+/// What resolvers answered within one [`CacheScope`] for each asset path,
+/// asked at a location or at none: by the resolver's
+/// [`cache_id`](Resolver::cache_id) and the context it answered under, then
+/// by location and path. The answers are split into shards by the path's
+/// hash. Threads asking about different paths seldom share a lock.
+pub(crate) struct Answers<V>([RwLock<Shard<V>>; ANSWER_SHARDS]);
+
+/// How many shards an [`Answers`] splits its answers into.
+const ANSWER_SHARDS: usize = 16;
+
+/// One shard of an [`Answers`]: by resolver, the answers under each context.
+type Shard<V> = FxHashMap<u64, Vec<(ResolverContext, Located<V>)>>;
+
+/// The answers of one resolver under one context.
+struct Located<V> {
+    /// For the paths asked at no location.
+    unlocated: FxHashMap<String, V>,
+    /// For the paths asked at each location.
+    at: FxHashMap<String, FxHashMap<String, V>>,
+}
+
+impl<V> Default for Located<V> {
+    fn default() -> Self {
+        Self {
+            unlocated: FxHashMap::default(),
+            at: FxHashMap::default(),
+        }
+    }
+}
+
+impl<V> Default for Answers<V> {
+    fn default() -> Self {
+        Self(Default::default())
+    }
+}
+
+impl<V: Clone> Answers<V> {
+    /// The answer the resolver `id` gave for `path` at `location` under
+    /// `context`, if it gave one.
+    pub(crate) fn get(&self, id: u64, context: &ResolverContext, location: Option<&str>, path: &str) -> Option<V> {
+        let shard = self.shard(path).read().unwrap_or_else(PoisonError::into_inner);
+        let (_, located) = shard.get(&id)?.iter().find(|(held, _)| held == context)?;
+        let paths = match location {
+            Some(location) => located.at.get(location)?,
+            None => &located.unlocated,
+        };
+        paths.get(path).cloned()
+    }
+
+    /// Keeps `answer` as the one the resolver `id` gave for `path` at
+    /// `location` under `context`, unless it gave one already, and returns
+    /// the answer kept.
+    pub(crate) fn insert(
+        &self,
+        id: u64,
+        context: &ResolverContext,
+        location: Option<&str>,
+        path: &str,
+        answer: V,
+    ) -> V {
+        let mut shard = self.shard(path).write().unwrap_or_else(PoisonError::into_inner);
+        let contexts = shard.entry(id).or_default();
+        let at = contexts
+            .iter()
+            .position(|(held, _)| held == context)
+            .unwrap_or_else(|| {
+                contexts.push((context.clone(), Located::default()));
+                contexts.len() - 1
+            });
+        let located = &mut contexts[at].1;
+        let paths = match location {
+            Some(location) => located.at.entry(location.to_owned()).or_default(),
+            None => &mut located.unlocated,
+        };
+        paths.entry(path.to_owned()).or_insert(answer).clone()
+    }
+
+    /// The shard holding the answers for `path`.
+    fn shard(&self, path: &str) -> &RwLock<Shard<V>> {
+        let mut hasher = FxHasher::default();
+        path.hash(&mut hasher);
+        &self.0[hasher.finish() as usize % ANSWER_SHARDS]
     }
 }
 
@@ -180,5 +305,34 @@ mod tests {
         *scope.handle().cache::<Other>().0.lock().unwrap() = 7;
         assert_eq!(kept(), Some(vec![1]));
         assert_eq!(*scope.handle().cache::<Other>().0.lock().unwrap(), 7);
+    }
+
+    /// An object of a context that asks for the scope open on the thread
+    /// as it is compared.
+    #[derive(Debug)]
+    struct AsksScope;
+
+    impl PartialEq for AsksScope {
+        fn eq(&self, _: &Self) -> bool {
+            CacheScope::current().is_some()
+        }
+    }
+
+    impl Eq for AsksScope {}
+
+    impl Hash for AsksScope {
+        fn hash<H: Hasher>(&self, _: &mut H) {}
+    }
+
+    /// The answers a scope keeps compare their contexts with the thread's
+    /// scopes released: an object whose `Eq` asks for the open scope finds
+    /// it.
+    #[test]
+    fn answers_compare_released() {
+        let _scope = CacheScope::begin();
+        let context = || ResolverContext::new().with(AsksScope);
+        CacheScope::with(|answers: &Answers<u32>| answers.insert(1, &context(), None, "a.usda", 7));
+        let kept = CacheScope::with(|answers: &Answers<u32>| answers.get(1, &context(), None, "a.usda"));
+        assert_eq!(kept, Some(Some(7)));
     }
 }

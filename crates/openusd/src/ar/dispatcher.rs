@@ -186,6 +186,66 @@ impl Dispatcher {
     fn route(&self, path: &str) -> &dyn Resolver {
         self.schemed(path).unwrap_or(self.primary.as_ref())
     }
+
+    /// The resolver that identifies `asset_path` authored at `anchor`: the
+    /// scheme resolver for the path's scheme, the primary one for a URI it
+    /// serves, else the one serving the anchor.
+    fn identifying(&self, asset_path: &str, anchor: Option<&ResolvedPath>) -> &dyn Resolver {
+        match self.schemed(asset_path) {
+            Some(resolver) => resolver,
+            None if self.primary.is_uri(asset_path) => self.primary.as_ref(),
+            None => anchor
+                .and_then(|anchor| self.schemed(anchor.as_str()))
+                .unwrap_or(self.primary.as_ref()),
+        }
+    }
+
+    /// Whether a [`CacheScope`] keeps what [`resolve`](Resolver::resolve)
+    /// answers for `asset_path`: whether the resolver serving it gives a
+    /// [`cache_id`](Resolver::cache_id) for it, or, for a path into a
+    /// package, for the package. Where none is kept, each ask runs the
+    /// resolver again.
+    pub(crate) fn caches_resolve(&self, asset_path: &str) -> bool {
+        let package = split_authored_package(asset_path).map(|(package, _)| package);
+        let path = package.as_deref().unwrap_or(asset_path);
+        self.route(path).cache_id(path).is_some()
+    }
+
+    /// Whether a [`CacheScope`] keeps the identifier
+    /// [`create_identifier`](Resolver::create_identifier) gives for
+    /// `asset_path` authored at `anchor`, as
+    /// [`caches_resolve`](Self::caches_resolve) does for a resolution.
+    pub(crate) fn caches_identifier(&self, asset_path: &str, anchor: Option<&ResolvedPath>) -> bool {
+        let package = split_authored_package(asset_path).map(|(package, _)| package);
+        let path = package.as_deref().unwrap_or(asset_path);
+        self.identifying(asset_path, anchor).cache_id(path).is_some()
+    }
+
+    /// `asset_path`, a path into no package, resolved under `context` by the
+    /// resolver its scheme picks. Within a [`CacheScope`], each path a
+    /// resolver with a [`cache_id`](Resolver::cache_id) for it resolves is
+    /// resolved once, a path that does not resolve included (C++
+    /// `ArDispatchingResolver::_Resolve`, which keeps what each resolver
+    /// implementing no scoped cache of its own resolves).
+    fn resolve_routed(&self, asset_path: &str, context: &ResolverContext) -> Option<ResolvedPath> {
+        let resolver = self.route(asset_path);
+        let Some(id) = resolver.cache_id(asset_path) else {
+            return resolver.resolve(asset_path, context);
+        };
+        let kept = CacheScope::with(|kept: &Resolutions| kept.0.get(id, context, None, asset_path));
+        match kept {
+            Some(Some(resolved)) => resolved,
+            // The resolver runs outside the cache: two threads asking for
+            // one path may both resolve it, and either answer is the one
+            // kept.
+            Some(None) => {
+                let resolved = resolver.resolve(asset_path, context);
+                CacheScope::with(|kept: &Resolutions| kept.0.insert(id, context, None, asset_path, resolved.clone()))
+                    .unwrap_or(resolved)
+            }
+            None => resolver.resolve(asset_path, context),
+        }
+    }
 }
 
 impl Resolver for Dispatcher {
@@ -202,21 +262,17 @@ impl Resolver for Dispatcher {
     /// to the entry name (`pkg.usdz[tex\stone.png]` names `tex/stone.png`,
     /// where C++ leaves it as authored).
     fn create_identifier(&self, asset_path: &str, anchor: Option<&ResolvedPath>, context: &ResolverContext) -> String {
-        let spelled = anchor.map(ResolvedPath::as_str);
-        let outer = spelled.and_then(outer_package).map(ResolvedPath::new);
-        let resolver = match self.schemed(asset_path) {
-            Some(resolver) => resolver,
-            None if self.primary.is_uri(asset_path) => self.primary.as_ref(),
-            None => spelled
-                .and_then(|anchor| self.schemed(anchor))
-                .unwrap_or(self.primary.as_ref()),
-        };
+        let resolver = self.identifying(asset_path, anchor);
+        let outer = anchor
+            .map(ResolvedPath::as_str)
+            .and_then(outer_package)
+            .map(ResolvedPath::new);
         let anchor = outer.as_ref().or(anchor);
         match split_authored_package(asset_path) {
             Some((package, entry)) => {
-                join_package_relative_path(&resolver.create_identifier(&package, anchor, context), &entry)
+                join_package_relative_path(&identify_routed(resolver, &package, anchor, context), &entry)
             }
-            None => resolver.create_identifier(asset_path, anchor, context),
+            None => identify_routed(resolver, asset_path, anchor, context),
         }
     }
 
@@ -228,9 +284,9 @@ impl Resolver for Dispatcher {
     /// `context`, and each reads the objects it knows.
     fn resolve(&self, asset_path: &str, context: &ResolverContext) -> Option<ResolvedPath> {
         let Some((package, packaged)) = split_authored_package(asset_path) else {
-            return self.route(asset_path).resolve(asset_path, context);
+            return self.resolve_routed(asset_path, context);
         };
-        let mut resolved = self.route(&package).resolve(&package, context)?;
+        let mut resolved = self.resolve_routed(&package, context)?;
         // The levels of a nested path share this call's scope when the caller
         // holds none: each package is opened once.
         let _scope = is_package_relative_path(&packaged).then(CacheScope::begin);
@@ -452,6 +508,46 @@ fn package_levels(packaged: String) -> impl Iterator<Item = String> {
     })
 }
 
+/// What the resolvers a [`Dispatcher`] routes to resolved within one
+/// [`CacheScope`].
+#[derive(Default)]
+struct Resolutions(Answers<Option<ResolvedPath>>);
+
+/// The identifiers the resolvers a [`Dispatcher`] routes to gave within one
+/// [`CacheScope`].
+#[derive(Default)]
+struct Identifiers(Answers<String>);
+
+/// `asset_path`, a path into no package, as an identifier through
+/// `resolver`, the one the [`Dispatcher`] routes it to, anchored at
+/// `anchor`. Within a [`CacheScope`], each path a resolver with a
+/// [`cache_id`](Resolver::cache_id) for it identifies at one anchor is
+/// identified once: the default resolver reads the filesystem for each, a
+/// `canonicalize` apiece.
+fn identify_routed(
+    resolver: &dyn Resolver,
+    asset_path: &str,
+    anchor: Option<&ResolvedPath>,
+    context: &ResolverContext,
+) -> String {
+    let Some(id) = resolver.cache_id(asset_path) else {
+        return resolver.create_identifier(asset_path, anchor, context);
+    };
+    let location = anchor.map(ResolvedPath::as_str);
+    let kept = CacheScope::with(|kept: &Identifiers| kept.0.get(id, context, location, asset_path));
+    match kept {
+        Some(Some(identifier)) => identifier,
+        // The resolver runs outside the cache: two threads asking for one
+        // path may both identify it, and either answer is the one kept.
+        Some(None) => {
+            let identifier = resolver.create_identifier(asset_path, anchor, context);
+            CacheScope::with(|kept: &Identifiers| kept.0.insert(id, context, location, asset_path, identifier.clone()))
+                .unwrap_or(identifier)
+        }
+        None => resolver.create_identifier(asset_path, anchor, context),
+    }
+}
+
 /// The outermost package of the package-relative `path`, or `None` for a
 /// path that is not package-relative.
 fn outer_package(path: &str) -> Option<String> {
@@ -520,6 +616,32 @@ mod tests {
             resolver.resolve(&climbed, ResolverContext::empty()).is_none(),
             "{climbed} names no entry"
         );
+    }
+
+    /// Within a cache scope, a path resolves and a search path is identified
+    /// as it first did, a file removed since included; once the scope ends,
+    /// each answers as the filesystem is.
+    #[test]
+    fn answers_kept_in_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("x.usda");
+        fs::write(&file, "#usda 1.0\n").unwrap();
+        let resolver = dispatcher();
+        let anchor = ResolvedPath::new(dir.path().join("root.usda").to_string_lossy());
+        let path = file.to_string_lossy().into_owned();
+        let identify = || resolver.create_identifier("x.usda", Some(&anchor), ResolverContext::empty());
+        let resolve = || resolver.resolve(&path, ResolverContext::empty());
+        let beside = {
+            let _scope = CacheScope::begin();
+            let beside = identify();
+            assert!(resolve().is_some());
+            fs::remove_file(&file).unwrap();
+            assert_eq!(identify(), beside, "the identifier is kept");
+            assert!(resolve().is_some(), "the resolution is kept");
+            beside
+        };
+        assert_ne!(identify(), beside, "a search path with no file beside stays bare");
+        assert!(resolve().is_none());
     }
 
     /// A primary resolver that places every new asset inside a package

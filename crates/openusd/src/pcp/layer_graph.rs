@@ -3979,6 +3979,21 @@ impl<'a> LayerRead<'a> {
         )
     }
 
+    /// `asset_path`, authored in a layer anchored at `anchor`, as an
+    /// identifier through the graph's registry under the empty context, as
+    /// [`sdf::LayerRegistry::absolute_path`] anchors it: a package the store
+    /// holds answers with its listing held, and any other is listed from its
+    /// asset.
+    pub(crate) fn absolute_path_from(&self, anchor: Option<&ResolvedPath>, asset_path: &str) -> String {
+        let resolver = self.state.resolver.as_ref();
+        sdf::absolute_path_with(
+            ar::ResolverView::new(resolver, ar::ResolverContext::empty()),
+            anchor,
+            asset_path,
+            &mut sdf::ReadListing::new(resolver, Some(self.packages)),
+        )
+    }
+
     /// The layer with the given id. Panics if the id is unknown.
     pub(crate) fn layer(&self, id: LayerId) -> &'a sdf::Content {
         self.contents.get(self.state.nodes[&id].slot)
