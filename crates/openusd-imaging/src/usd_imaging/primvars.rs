@@ -44,17 +44,67 @@ const PRIMVARS_PREFIX: &str = "primvars:";
 /// (`_RejectPrimvar`): their plain attributes are.
 const REJECTED: &[&str] = &[t::POINTS, t::VELOCITIES, t::ACCELERATIONS];
 
-/// A gprim's custom primvars (`_GetCustomPrimvarMappings`): `(primvar,
-/// attribute, family)`, for the prims of that family.
-const GPRIM_CUSTOM: &[(&str, &str, &str)] = &[
-    (t::POINTS, "points", "PointBased"),
-    (t::VELOCITIES, "velocities", "PointBased"),
-    (t::ACCELERATIONS, "accelerations", "PointBased"),
-    (t::NORMALS, "normals", "PointBased"),
-    (t::WIDTHS, "widths", "Curves"),
-    (t::WIDTHS, "widths", "Points"),
-    (usd_geom::POINT_WEIGHTS, "pointWeights", "NurbsCurves"),
-    (usd_geom::POINT_WEIGHTS, "pointWeights", "NurbsPatch"),
+/// The primvars read from a prim's own attributes, beside its `primvars:*`,
+/// that the adapter of its type adds.
+#[derive(Clone, Copy)]
+pub enum Custom {
+    /// None: a prim that is no gprim.
+    None,
+    /// A gprim's (`UsdImagingDataSourceGprim`), whose `primvars` is named
+    /// whether or not it has any: `(primvar, attribute)`, as its type's
+    /// `_GetCustomPrimvarMappings` gives them.
+    Gprim(&'static [(&'static str, &'static str)]),
+    /// A point instancer's instance data ([`INSTANCER_CUSTOM`]), its own
+    /// primvars read per instance.
+    Instancer,
+}
+
+impl Custom {
+    /// A gprim with no custom primvars (the implicit shapes).
+    pub const GPRIM: Custom = Custom::Gprim(&[]);
+    /// `UsdGeomPointBased`'s, as a mesh has them.
+    pub const MESH: Custom = Custom::Gprim(POINT_BASED);
+    /// A basis curve's: the point-based ones and `widths`.
+    pub const CURVES: Custom = Custom::Gprim(&[
+        POINT_BASED[0],
+        POINT_BASED[1],
+        POINT_BASED[2],
+        POINT_BASED[3],
+        (t::WIDTHS, "widths"),
+    ]);
+    /// A NURBS curve's: a curve's and `pointWeights`.
+    pub const NURBS_CURVES: Custom = Custom::Gprim(&[
+        POINT_BASED[0],
+        POINT_BASED[1],
+        POINT_BASED[2],
+        POINT_BASED[3],
+        (t::WIDTHS, "widths"),
+        (usd_geom::POINT_WEIGHTS, "pointWeights"),
+    ]);
+    /// A NURBS patch's: the point-based ones and `pointWeights`.
+    pub const NURBS_PATCH: Custom = Custom::Gprim(&[
+        POINT_BASED[0],
+        POINT_BASED[1],
+        POINT_BASED[2],
+        POINT_BASED[3],
+        (usd_geom::POINT_WEIGHTS, "pointWeights"),
+    ]);
+    /// A points prim's: the point-based ones and `widths`.
+    pub const POINTS: Custom = Custom::Gprim(&[
+        POINT_BASED[0],
+        POINT_BASED[1],
+        POINT_BASED[2],
+        POINT_BASED[3],
+        (t::WIDTHS, "widths"),
+    ]);
+}
+
+/// `UsdGeomPointBased`'s custom primvars: `(primvar, attribute)`.
+const POINT_BASED: &[(&str, &str)] = &[
+    (t::POINTS, "points"),
+    (t::VELOCITIES, "velocities"),
+    (t::ACCELERATIONS, "accelerations"),
+    (t::NORMALS, "normals"),
 ];
 
 /// A point instancer's instance data, read as primvars: `(primvar,
@@ -84,17 +134,20 @@ pub(crate) fn compute_color_space_name(attribute: &usd::Attribute) -> Option<Tok
         .flatten()
 }
 
-fn is_gprim(prim: &usd::Prim) -> bool {
-    crate::usd_imaging::is_a(prim, "Gprim")
-}
+impl Custom {
+    /// The gprim mappings, empty for any other prim.
+    fn gprim(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Custom::Gprim(mappings) => mappings,
+            Custom::None | Custom::Instancer => &[],
+        }
+    }
 
-/// The custom primvars of `prim`'s family: `(primvar, attribute)`.
-fn gprim_custom(prim: &usd::Prim) -> Vec<(&'static str, &'static str)> {
-    GPRIM_CUSTOM
-        .iter()
-        .filter(|(_, _, family)| crate::usd_imaging::is_a(prim, family))
-        .map(|(primvar, attribute, _)| (*primvar, *attribute))
-        .collect()
+    /// Whether `primvars` is named though the prim authors none: a gprim's,
+    /// and a point instancer's, whose instance data are always named.
+    fn always_named(self) -> bool {
+        !matches!(self, Custom::None)
+    }
 }
 
 /// The point instancer data read as primvars, by name, as
@@ -104,9 +157,6 @@ fn gprim_custom(prim: &usd::Prim) -> Vec<(&'static str, &'static str)> {
 /// when it has a non-empty value at the earliest time
 /// (`UsdGeomPointInstancer::UsesOrientationsf`), else `orientations`.
 fn instancer_custom(prim: &usd::Prim) -> Vec<(Token, usd::Attribute)> {
-    if !crate::usd_imaging::is_a(prim, "PointInstancer") {
-        return Vec::new();
-    }
     let uses_orientationsf = prim
         .attribute("orientationsf")
         .get_at::<Value>(usd::TimeCode::EARLIEST)
@@ -136,21 +186,23 @@ fn authored(prim: &usd::Prim) -> Vec<Primvar> {
         .collect()
 }
 
-/// Contributes `primvars`.
-pub struct PrimvarsAdapter;
+/// Whether `prim` authors any `primvars:*`.
+fn authors_primvars(prim: &usd::Prim) -> bool {
+    !PrimvarsAPI::from_prim_unchecked(prim.clone())
+        .authored_primvars()
+        .unwrap_or_default()
+        .is_empty()
+}
+
+/// Contributes `primvars`, with the custom primvars of the prim's type.
+pub struct PrimvarsAdapter(pub Custom);
 
 impl Adapter for PrimvarsAdapter {
     fn names(&self, ctx: &PrimContext) -> Vec<Token> {
-        let Some(prim) = ctx.prim().filter(|_| !ctx.path.is_abs_root()) else {
+        let Some(prim) = ctx.prim() else {
             return Vec::new();
         };
-        let named = is_gprim(&prim)
-            || !PrimvarsAPI::from_prim_unchecked(prim.clone())
-                .authored_primvars()
-                .unwrap_or_default()
-                .is_empty()
-            || !instancer_custom(&prim).is_empty();
-        if named {
+        if self.0.always_named() || authors_primvars(&prim) {
             vec![Token::from(t::PRIMVARS)]
         } else {
             Vec::new()
@@ -158,24 +210,24 @@ impl Adapter for PrimvarsAdapter {
     }
 
     fn get(&self, ctx: &PrimContext, name: &Token) -> Option<DataSource> {
-        if name != t::PRIMVARS || ctx.path.is_abs_root() {
+        if name != t::PRIMVARS {
             return None;
         }
         let prim = ctx.prim()?;
         // UsdImaging answers nothing without authored primvars, unless the
         // prim has custom primvars to overlay. The custom ones are asked
-        // first: they are a type check, where listing the authored primvars
-        // composes every property of the prim, and every gprim has some.
-        let any = !gprim_custom(&prim).is_empty()
-            || !instancer_custom(&prim).is_empty()
-            || !PrimvarsAPI::from_prim_unchecked(prim.clone())
-                .authored_primvars()
-                .unwrap_or_default()
-                .is_empty();
-        any.then(|| DataSource::Container(Rc::new(Primvars(ctx.clone()))))
+        // first: they are known from the type, where listing the authored
+        // primvars composes every property of the prim.
+        let any = !self.0.gprim().is_empty() || matches!(self.0, Custom::Instancer) || authors_primvars(&prim);
+        any.then(|| {
+            DataSource::Container(Rc::new(Primvars {
+                ctx: ctx.clone(),
+                custom: self.0,
+            }))
+        })
     }
 
-    fn invalidate(&self, ctx: &PrimContext, name: &str) -> LocatorSet {
+    fn invalidate(&self, _ctx: &PrimContext, name: &str) -> LocatorSet {
         let mut locators = LocatorSet::new();
         // `UsdImagingDataSourcePrim::Invalidate` appends the rest of the
         // name verbatim: `primvars:st:indices` dirties `primvars/st:indices`,
@@ -183,15 +235,12 @@ impl Adapter for PrimvarsAdapter {
         if let Some(rest) = name.strip_prefix(PRIMVARS_PREFIX) {
             locators.insert(Locator::new([t::PRIMVARS, rest]));
         }
-        let Some(prim) = ctx.prim() else {
-            return locators;
-        };
-        for (primvar, attribute) in gprim_custom(&prim) {
-            if attribute == name {
-                locators.insert(Locator::new([t::PRIMVARS, primvar]));
+        for (primvar, attribute) in self.0.gprim() {
+            if *attribute == name {
+                locators.insert(Locator::new([t::PRIMVARS, *primvar]));
             }
         }
-        if crate::usd_imaging::is_a(&prim, "PointInstancer") {
+        if matches!(self.0, Custom::Instancer) {
             for (primvar, attribute) in INSTANCER_CUSTOM {
                 if *attribute == name {
                     locators.insert(Locator::new([t::PRIMVARS, *primvar]));
@@ -227,7 +276,10 @@ enum Source {
 }
 
 /// A prim's primvars, by name.
-struct Primvars(PrimContext);
+struct Primvars {
+    ctx: PrimContext,
+    custom: Custom,
+}
 
 impl Primvars {
     /// `attribute.has_authored_value()`, asked at the index's time first: a
@@ -237,9 +289,17 @@ impl Primvars {
     /// (a value authored at other times only), so the answer is the same.
     fn authored(&self, attribute: &usd::Attribute) -> bool {
         attribute
-            .resolve_info_at(self.0.globals.time())
+            .resolve_info_at(self.ctx.globals.time())
             .is_ok_and(|info| info.has_authored_value())
             || attribute.has_authored_value().unwrap_or(false)
+    }
+
+    /// The point instancer data read as primvars, none for any other prim.
+    fn instance_data(&self, prim: &usd::Prim) -> Vec<(Token, usd::Attribute)> {
+        match self.custom {
+            Custom::Instancer => instancer_custom(prim),
+            Custom::None | Custom::Gprim(_) => Vec::new(),
+        }
     }
 
     fn source(&self, prim: &usd::Prim, name: &str) -> Option<Source> {
@@ -258,11 +318,11 @@ impl Primvars {
             }
         }
         // The custom primvars are weaker than `primvars:*`.
-        if let Some((_, attribute)) = gprim_custom(prim).into_iter().find(|(p, _)| *p == name) {
-            let attribute = prim.attribute(attribute);
+        if let Some((_, attribute)) = self.custom.gprim().iter().find(|(p, _)| *p == name) {
+            let attribute = prim.attribute(*attribute);
             return self.authored(&attribute).then_some(Source::Custom(attribute));
         }
-        instancer_custom(prim)
+        self.instance_data(prim)
             .into_iter()
             .find(|(n, _)| n == name)
             .filter(|(_, a)| self.authored(a))
@@ -272,14 +332,16 @@ impl Primvars {
 
 impl Container for Primvars {
     fn names(&self) -> Vec<Token> {
-        let Some(prim) = self.0.prim() else {
+        let Some(prim) = self.ctx.prim() else {
             return Vec::new();
         };
         let mut names: Vec<Token> = authored(&prim).iter().map(|p| Token::from(p.primvar_name())).collect();
-        let custom = gprim_custom(&prim)
-            .into_iter()
-            .map(|(n, _)| Token::from(n))
-            .chain(instancer_custom(&prim).into_iter().map(|(n, _)| n));
+        let custom = self
+            .custom
+            .gprim()
+            .iter()
+            .map(|(n, _)| Token::from(*n))
+            .chain(self.instance_data(&prim).into_iter().map(|(n, _)| n));
         for name in custom {
             if !names.contains(&name) {
                 names.push(name);
@@ -289,10 +351,11 @@ impl Container for Primvars {
     }
 
     fn get(&self, name: &Token) -> Option<DataSource> {
-        let prim = self.0.prim()?;
+        let prim = self.ctx.prim()?;
         let source = self.source(&prim, name.as_str())?;
         Some(DataSource::Container(Rc::new(PrimvarEntry {
-            ctx: self.0.clone(),
+            ctx: self.ctx.clone(),
+            instancer: matches!(self.custom, Custom::Instancer),
             name: name.clone(),
             source,
             indexed: OnceCell::new(),
@@ -303,6 +366,9 @@ impl Container for Primvars {
 /// One primvar.
 struct PrimvarEntry {
     ctx: PrimContext,
+    /// Whether the prim is a point instancer, whose own primvars are read
+    /// per instance.
+    instancer: bool,
     name: Token,
     source: Source,
     /// Whether the indices attribute has a value, asked once: on a
@@ -350,13 +416,8 @@ impl PrimvarEntry {
         // A point instancer's own primvars are instance-rate unless constant
         // or uniform, which read as constant (`dataSourcePointInstancer.cpp`,
         // `_PrimvarDataSource`).
-        let instancer = || {
-            self.ctx
-                .prim()
-                .is_some_and(|p| crate::usd_imaging::is_a(&p, "PointInstancer"))
-        };
         match &self.source {
-            Source::Primvar(_) | Source::Relationship(_) if instancer() => {
+            Source::Primvar(_) | Source::Relationship(_) if self.instancer => {
                 if primvar == t::CONSTANT || primvar == "uniform" {
                     Token::from(t::CONSTANT)
                 } else {

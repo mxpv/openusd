@@ -180,32 +180,28 @@ impl Overlay {
         }
         Rc::new(Self(containers))
     }
-}
 
-impl Container for Overlay {
+    /// The union of `names`, each kept at its first place.
     // TODO(perf): the union scans the names gathered so far for each name.
     // A hash set of the names seen, as Hydra keeps one, would not.
-    fn names(&self) -> Vec<tf::Token> {
-        let mut names: Vec<tf::Token> = Vec::new();
-        for c in &self.0 {
-            for name in c.names() {
-                if !names.contains(&name) {
-                    names.push(name);
-                }
+    pub fn union(names: impl IntoIterator<Item = Vec<tf::Token>>) -> Vec<tf::Token> {
+        let mut union: Vec<tf::Token> = Vec::new();
+        for name in names.into_iter().flatten() {
+            if !union.contains(&name) {
+                union.push(name);
             }
         }
-        names
+        union
     }
 
+    /// What an overlay answers at one name from what each of its containers
+    /// answers there, stronger first.
     // TODO(perf): one container found allocates the vector that
     // `Overlay::handle` unwraps at once; it could be kept apart until a
     // second one is found.
-    fn get(&self, name: &tf::Token) -> Option<DataSource> {
+    pub fn resolve(answers: impl IntoIterator<Item = DataSource>) -> Option<DataSource> {
         let mut containers: Vec<ContainerHandle> = Vec::new();
-        for c in &self.0 {
-            let Some(child) = c.get(name) else {
-                continue;
-            };
+        for child in answers {
             match child {
                 DataSource::Container(child) => containers.push(child),
                 // Weaker data never replaces the containers found before it.
@@ -215,6 +211,16 @@ impl Container for Overlay {
             }
         }
         (!containers.is_empty()).then(|| DataSource::Container(Overlay::handle(containers)))
+    }
+}
+
+impl Container for Overlay {
+    fn names(&self) -> Vec<tf::Token> {
+        Overlay::union(self.0.iter().map(|c| c.names()))
+    }
+
+    fn get(&self, name: &tf::Token) -> Option<DataSource> {
+        Overlay::resolve(self.0.iter().filter_map(|c| c.get(name)))
     }
 }
 

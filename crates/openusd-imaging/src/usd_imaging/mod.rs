@@ -26,20 +26,20 @@ pub mod tokens;
 pub mod xform;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::{Rc, Weak};
 
 use openusd::sdf;
 use openusd::tf::Token;
-use openusd::usd::{self, PrimPredicate, PrimStatus, Stage, StageSinkId, TimeCode};
+use openusd::usd::{self, PrimPredicate, PrimStatus, PrimTypeId, Stage, StageSinkId, TimeCode};
 
-use crate::hd::data_source::{Container, DataSource};
+use crate::hd::data_source::{Container, DataSource, Overlay};
 use crate::hd::locator::{Locator, LocatorSet};
 use crate::hd::scene_index::{Added, Dirtied, Observer, Observers, Prim, Removed, SceneIndex};
 
 use pending::{Pending, Recorder};
 
-use adapter::{Adapter, AdapterRegistry};
+use adapter::{Adapter, AdapterRegistry, Entry, PopulationMode};
 
 /// State every data source of one stage scene index shares: the current
 /// time, and the data that may vary over time
@@ -88,6 +88,9 @@ pub struct PrimContext {
     pub stage: Stage,
     pub path: sdf::Path,
     pub globals: Rc<Globals>,
+    /// The instance of the multiple-apply API schema the adapter serves,
+    /// `None` for any other adapter (UsdImaging's `appliedInstanceName`).
+    pub instance: Option<Token>,
 }
 
 impl PrimContext {
@@ -97,28 +100,18 @@ impl PrimContext {
     }
 }
 
-/// A prim's container: the union of what its adapters contribute, the
-/// first adapter answering a name winning.
-struct PrimContainer {
-    ctx: PrimContext,
-    adapters: Vec<Rc<dyn Adapter>>,
-}
+/// A prim's container: what its adapters contribute, overlaid strongest
+/// first (`_GetImagingSubprimData`), each adapter reading its own
+/// [`PrimContext`].
+struct PrimContainer(Vec<(Rc<dyn Adapter>, PrimContext)>);
 
 impl Container for PrimContainer {
     fn names(&self) -> Vec<Token> {
-        let mut names: Vec<Token> = Vec::new();
-        for adapter in &self.adapters {
-            for name in adapter.names(&self.ctx) {
-                if !names.contains(&name) {
-                    names.push(name);
-                }
-            }
-        }
-        names
+        Overlay::union(self.0.iter().map(|(adapter, ctx)| adapter.names(ctx)))
     }
 
     fn get(&self, name: &Token) -> Option<DataSource> {
-        self.adapters.iter().find_map(|a| a.get(&self.ctx, name))
+        Overlay::resolve(self.0.iter().filter_map(|(adapter, ctx)| adapter.get(ctx, name)))
     }
 }
 
@@ -135,6 +128,10 @@ pub struct StageSceneIndex {
     current: RefCell<Option<Current>>,
     globals: Rc<Globals>,
     adapters: AdapterRegistry,
+    /// The adapters serving each prim type, as
+    /// `UsdImaging_AdapterManager::LookupAdapters` keeps them per
+    /// `UsdPrimTypeInfo`.
+    entries: RefCell<HashMap<PrimTypeId, Rc<[Entry]>>>,
     cache: RefCell<sdf::PathMap<Prim>>,
     /// Each prim's children, as `children` answers them until a resync.
     children: RefCell<sdf::PathMap<Vec<sdf::Path>>>,
@@ -158,6 +155,7 @@ impl StageSceneIndex {
             current: RefCell::new(None),
             globals: Rc::new(Globals::default()),
             adapters,
+            entries: RefCell::default(),
             cache: RefCell::default(),
             children: RefCell::default(),
             populated: RefCell::new(BTreeSet::new()),
@@ -210,6 +208,7 @@ impl StageSceneIndex {
             // queue dropped here weakly and so records nothing.
             let _ = previous.stage.remove_sink(sink);
         }
+        self.entries.borrow_mut().clear();
         self.cache.borrow_mut().clear();
         self.children.borrow_mut().clear();
         self.populated.borrow_mut().clear();
@@ -481,18 +480,15 @@ impl StageSceneIndex {
                 .unwrap_or(false)
     }
 
-    /// The nearest ancestor of a `Shader` or `NodeGraph` prim that
-    /// represents its descendants (a material or a light filter, by their
-    /// adapters), which
-    /// represents it (`_FindResponsibleAncestor`), and the prim.
+    /// For a prim its type's adapter has represented by an ancestor
+    /// ([`PopulationMode::RepresentedByAncestor`]: a shader, a node graph),
+    /// the nearest ancestor whose adapter represents its descendants (a
+    /// material, a light filter), which represents it
+    /// (`_FindResponsibleAncestor`), and the prim.
     fn representing_ancestor(&self, path: &sdf::Path) -> Option<(usd::Prim, usd::Prim)> {
         let stage = self.stage()?;
         let prim = stage.prim(path).ok()?;
-        if !prim.is_valid().unwrap_or(false) {
-            return None;
-        }
-        let ty = prim.type_name().ok().flatten()?;
-        if ty != "Shader" && ty != "NodeGraph" {
+        if !prim.is_valid().unwrap_or(false) || self.population_mode(&prim) != PopulationMode::RepresentedByAncestor {
             return None;
         }
         let ancestor = path
@@ -538,13 +534,10 @@ impl StageSceneIndex {
         let Some(stage) = self.stage() else {
             return locators;
         };
-        let ctx = self.context(&stage, path);
-        let Some(prim) = ctx.prim() else {
+        let Ok(prim) = stage.prim(path) else {
             return locators;
         };
-        let usd_type = self.adapter_type(&prim);
-        let apis = prim.api_schemas().unwrap_or_default();
-        for adapter in self.adapters.for_prim(usd_type.as_str(), &apis) {
+        for (adapter, ctx) in self.served(&stage, &prim) {
             for name in resynced {
                 locators.insert_set(&adapter.invalidate_resynced(&ctx, name));
             }
@@ -555,27 +548,34 @@ impl StageSceneIndex {
         locators
     }
 
-    /// The USD type whose adapter serves `prim`: its own, or, for a type
-    /// with no adapter of its own, the first type registered with its
-    /// derived types (`includeDerivedPrimTypes`: `LightFilter`,
-    /// `ParticleField`) that it derives from.
-    fn adapter_type(&self, prim: &usd::Prim) -> Token {
-        let usd_type = prim.type_name().ok().flatten().unwrap_or_default();
-        if self.adapters.for_type(usd_type.as_str()).is_some() {
-            return usd_type;
+    /// The adapters serving `prim`, strongest first
+    /// ([`AdapterRegistry::entries`]), held per prim type.
+    fn entries(&self, prim: &usd::Prim) -> Rc<[Entry]> {
+        let Ok(info) = prim.prim_type_info() else {
+            return self.adapters.entries(prim).into();
+        };
+        if let Some(entries) = self.entries.borrow().get(info.id()) {
+            return entries.clone();
         }
-        self.adapters
-            .derived_base(|base| prim.is_a(base).unwrap_or(false))
-            .map(Token::from)
-            .unwrap_or(usd_type)
+        let entries: Rc<[Entry]> = self.adapters.entries(prim).into();
+        self.entries.borrow_mut().insert(info.id().clone(), entries.clone());
+        entries
     }
 
-    fn context(&self, stage: &Stage, path: &sdf::Path) -> PrimContext {
-        PrimContext {
-            stage: stage.clone(),
-            path: path.clone(),
-            globals: self.globals.clone(),
-        }
+    /// Each adapter serving `prim` with the context it reads it through.
+    fn served(&self, stage: &Stage, prim: &usd::Prim) -> Vec<(Rc<dyn Adapter>, PrimContext)> {
+        self.entries(prim)
+            .iter()
+            .map(|entry| {
+                let ctx = PrimContext {
+                    stage: stage.clone(),
+                    path: prim.path().clone(),
+                    globals: self.globals.clone(),
+                    instance: entry.instance.clone(),
+                };
+                (entry.adapter.clone(), ctx)
+            })
+            .collect()
     }
 
     /// Whether the stage exposes `path` as a prim of this index.
@@ -592,31 +592,27 @@ impl StageSceneIndex {
             .any(|a| stage.prim(&a).ok().is_some_and(|p| p.is_instance().unwrap_or(false)))
     }
 
+    /// The absolute root's prim, typeless, with the stage's data
+    /// (`UsdImagingDataSourceStage`); any other prim's type, the first
+    /// opinion among its adapters (`_GetImagingSubprimType`), and its
+    /// container.
     fn compute(&self, stage: &Stage, path: &sdf::Path) -> Prim {
-        let ctx = self.context(stage, path);
         if path.is_abs_root() {
-            let adapters = self.adapters.for_prim("", &[]);
-            return Prim::new(Token::default(), Rc::new(PrimContainer { ctx, adapters }));
+            return Prim::new(Token::default(), Rc::new(globals::Root(stage.clone())));
         }
         if !Self::exposes(stage, path, self.predicate()) {
             return Prim::default();
         }
-        let Some(usd_prim) = ctx.prim() else {
+        let Ok(usd_prim) = stage.prim(path) else {
             return Prim::default();
         };
-        let usd_type = self.adapter_type(&usd_prim);
-        let apis = usd_prim.api_schemas().unwrap_or_default();
-        let mut ty = self
-            .adapters
-            .for_type(usd_type.as_str())
-            .map(|a| a.prim_type(&ctx))
+        let served = self.served(stage, &usd_prim);
+        let ty = served
+            .iter()
+            .map(|(adapter, ctx)| adapter.prim_type(ctx))
+            .find(|t| !t.as_str().is_empty())
             .unwrap_or_default();
-        // A prim applying LightAPI with no light type of its own.
-        if ty.as_str().is_empty() && apis.iter().any(|a| a == "LightAPI") {
-            ty = Token::from(crate::hd::tokens::prim_type::LIGHT);
-        }
-        let adapters = self.adapters.for_prim(usd_type.as_str(), &apis);
-        Prim::new(ty, Rc::new(PrimContainer { ctx, adapters }))
+        Prim::new(ty, Rc::new(PrimContainer(served)))
     }
 }
 
@@ -627,16 +623,19 @@ pub(crate) fn is_a(prim: &usd::Prim, schema: &'static str) -> bool {
 }
 
 impl StageSceneIndex {
-    /// The adapter of `prim`'s type, if it has one.
-    fn type_adapter(&self, prim: &usd::Prim) -> Option<Rc<dyn Adapter>> {
-        self.adapters.for_type(self.adapter_type(prim).as_str()).cloned()
+    /// How `prim` stands in the population, by its type's adapter; a prim
+    /// whose type has none represents itself.
+    fn population_mode(&self, prim: &usd::Prim) -> PopulationMode {
+        self.adapters
+            .type_adapter(prim)
+            .map(|a| a.population_mode())
+            .unwrap_or_default()
     }
 
     /// Whether `prim`'s adapter represents its descendants
     /// (`RepresentsSelfAndDescendents`).
     fn represents_descendants(&self, prim: &usd::Prim) -> bool {
-        self.type_adapter(prim)
-            .is_some_and(|a| a.represents_self_and_descendants())
+        self.population_mode(prim) == PopulationMode::RepresentsSelfAndDescendants
     }
 
     /// What a change to `properties` of `descendant` dirties on `ancestor`,
@@ -647,7 +646,8 @@ impl StageSceneIndex {
         descendant: &usd::Prim,
         properties: &BTreeSet<String>,
     ) -> LocatorSet {
-        self.type_adapter(ancestor)
+        self.adapters
+            .type_adapter(ancestor)
             .map(|a| a.invalidate_from_descendant(ancestor, descendant, properties))
             .unwrap_or_default()
     }
