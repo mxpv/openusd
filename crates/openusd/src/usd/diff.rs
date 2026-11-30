@@ -1074,14 +1074,13 @@ pub(crate) mod tests {
             identifier: root.clone(),
             location: stage.root_layer().location().to_owned(),
         };
-        let layer_changes = [(key.clone(), change_list.clone())];
+        let layer_changes = [(key.clone(), change_list)];
         let change = CommittedChange {
             resynced: &[],
             recomposed: &[],
             changed_info_only: std::slice::from_ref(&size),
             asset_paths_resynced: &[],
             layer: &key,
-            change_list: &change_list,
             layer_changes: &layer_changes,
             provenance: &provenance,
             generation: 0,

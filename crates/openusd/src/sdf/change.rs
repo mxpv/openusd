@@ -295,27 +295,6 @@ impl ChangeList {
         &mut self.entries.last_mut().expect("just pushed").1
     }
 
-    /// Fold `other` into this list, combining entries at the same path — the
-    /// flags are unioned and the authored-field sets merged — rather than
-    /// duplicating the path. Used to merge several layers' records into one for
-    /// a batched edit's change notice, so a path edited in more than one layer
-    /// reports the union of its changes, and a reload of any reports one.
-    //
-    // TODO(perf): each merge is an `entry_mut` linear scan, so this is O(entries
-    // × distinct paths). Fine for the notice path (only when a listener is
-    // installed), but a path-keyed map would bound it for very large batches.
-    pub fn merge_from(&mut self, other: &ChangeList) {
-        for (path, entry) in &other.entries {
-            let merged = self.entry_mut(path);
-            merged.flags |= entry.flags;
-            for (field, change) in &entry.fields {
-                merged.note(field.as_str(), *change);
-            }
-        }
-        self.reloaded |= other.reloaded;
-        self.package_changed |= other.package_changed;
-    }
-
     /// Discard all recorded entries and the reload and package marks,
     /// retaining the backing allocation.
     pub fn clear(&mut self) {
@@ -816,22 +795,6 @@ mod tests {
         assert!(entry.presence_changed().any(|f| f == FieldKey::TypeName.as_str()));
     }
 
-    /// `merge_from` unions both field sets, so the presence subset survives a
-    /// batched multi-layer notice.
-    #[test]
-    fn merge_keeps_presence() {
-        let field = FieldKey::Clips.as_str();
-        let mut a = ChangeList::new();
-        let mut b = ChangeList::new();
-        b.entry_mut(&p("/P")).note(field, FieldChange::Presence);
-
-        a.merge_from(&b);
-
-        let entry = entry_at(&a, "/P");
-        assert!(entry.presence_changed().any(|f| f == field));
-        assert!(entry.changed(field), "presence implies changed");
-    }
-
     /// Authors an `over` carrying a `references` opinion into `cow` in one
     /// window, the way `define_prim` / `override_prim` + `add_reference` do.
     fn create_over_with_reference(cow: &mut CowData<Data>, path: &Path) {
@@ -842,31 +805,6 @@ mod tests {
             FieldKey::References.as_str(),
             Value::ReferenceListOp(ReferenceListOp::default()),
         );
-    }
-
-    /// `merge_from` combines entries at the same path rather than duplicating
-    /// it: one merged entry whose flags and authored-field set are the union.
-    #[test]
-    fn merge_combines_same_path() {
-        let mut a = ChangeList::new();
-        a.entry_mut(&p("/P")).flags |= ChangeFlags::CHANGE_RELATIONSHIP_TARGETS;
-        a.entry_mut(&p("/P"))
-            .note(FieldKey::TargetPaths.as_str(), FieldChange::Value);
-
-        let mut b = ChangeList::new();
-        b.entry_mut(&p("/P")).flags |= ChangeFlags::ADD_PROPERTY;
-        b.entry_mut(&p("/P"))
-            .note(FieldKey::ConnectionPaths.as_str(), FieldChange::Value);
-
-        a.merge_from(&b);
-
-        let same: Vec<_> = a.entries().iter().filter(|(path, _)| path == &p("/P")).collect();
-        assert_eq!(same.len(), 1, "the path is merged, not duplicated");
-        let entry = &same[0].1;
-        assert!(entry.flags.contains(ChangeFlags::CHANGE_RELATIONSHIP_TARGETS));
-        assert!(entry.flags.contains(ChangeFlags::ADD_PROPERTY));
-        assert!(entry.info_changed().any(|t| t == FieldKey::TargetPaths.as_str()));
-        assert!(entry.info_changed().any(|t| t == FieldKey::ConnectionPaths.as_str()));
     }
 
     #[test]
@@ -1125,14 +1063,12 @@ mod tests {
         assert_eq!(entry.net_fields().collect::<Vec<_>>(), [&tf::Token::from(comment)]);
     }
 
-    /// A field one layer restores and another changes merges as changed.
+    /// A field noted restored and then changed is changed.
     #[test]
-    fn merge_change_over_restored() {
+    fn note_change_over_restored() {
         let mut a = ChangeList::new();
         a.entry_mut(&p("/P")).note("documentation", FieldChange::Restored);
-        let mut b = ChangeList::new();
-        b.entry_mut(&p("/P")).note("documentation", FieldChange::Value);
-        a.merge_from(&b);
+        a.entry_mut(&p("/P")).note("documentation", FieldChange::Value);
         let [(_, entry)] = a.entries() else {
             panic!("one entry: {a:?}");
         };

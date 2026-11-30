@@ -58,7 +58,7 @@ use super::composition::{self, PendingEdit, StageComposition};
 
 use super::authoring::{Operation, PlanStamp, PlanState, PrimOp};
 use super::interp::{self, InterpolationType};
-use super::sink::{PendingChange, Provenance, ReplayId, ResyncPaths, StageSink, StageSinkId, TxnObserver};
+use super::sink::{Interests, PendingChange, Provenance, ReplayId, ResyncPaths, StageSink, StageSinkId, TxnObserver};
 use super::{PrimTypeId, PrimTypeInfo, SchemaRegistry, Schematics, StagePopulationMask};
 
 bitflags! {
@@ -1002,9 +1002,12 @@ pub struct StageInner {
     sinks: RefCell<sdf::sink::Set<dyn StageSink>>,
     /// The id of the last group [`Stage::grouped`] opened.
     groups: Cell<u64>,
-    /// The installed sinks that asked for every prototype a resync covers
-    /// ([`StageSink::complete_prototypes`]), asked once, when installed.
-    complete_sinks: RefCell<Vec<StageSinkId>>,
+    /// What each installed sink asked for ([`StageSink::interests`]), asked
+    /// once, when it was installed.
+    sink_interests: RefCell<Vec<(StageSinkId, Interests)>>,
+    /// The union of [`sink_interests`](Self::sink_interests): what the stage
+    /// builds for its sinks.
+    interests: Cell<Interests>,
     /// The internal observers of transaction outcomes (see
     /// [`TxnObserver`]).
     observers: RefCell<sdf::sink::Set<dyn TxnObserver>>,
@@ -1169,14 +1172,16 @@ impl composition::CompositionHooks for Stage {
         !self.sinks.borrow().is_empty() || !self.observers.borrow().is_empty()
     }
 
+    fn wants_objects(&self) -> bool {
+        self.interests.get().contains(Interests::OBJECTS)
+    }
+
     fn delivers(&self) -> bool {
         !self.sinks.borrow().is_empty()
     }
 
     fn notify(&self, notice: composition::CompositionNotice) {
-        let change = notice
-            .payload
-            .committed_change(&notice.provenance, notice.generation, notice.own, notice.replay);
+        let change = notice.record.committed_change(notice.payload.as_ref());
         self.each_sink(|sink| sink.after_commit(self, &change));
     }
 
@@ -1189,9 +1194,7 @@ impl composition::CompositionHooks for Stage {
         if observers.is_empty() {
             return;
         }
-        let change = notice
-            .payload
-            .committed_change(&notice.provenance, notice.generation, notice.own, notice.replay);
+        let change = notice.record.committed_change(notice.payload.as_ref());
         for observer in observers {
             observer.committed(self, &change, &notice.footprints);
         }
@@ -2276,12 +2279,15 @@ impl Stage {
         // after it was installed.
         // Asked first: what the answer's user code finds goes out before the
         // sink joins.
-        let complete = sink.complete_prototypes();
+        let interests = sink.interests();
         self.flush_sinks()?;
         self.composition.listen();
         let id = self.sinks.borrow_mut().add(Rc::new(sink));
-        if complete {
-            self.complete_sinks.borrow_mut().push(id);
+        self.sink_interests.borrow_mut().push((id, interests));
+        self.set_interests();
+        // Composes the subtrees a change resyncs whole while a sink asks for
+        // every prototype they hold.
+        if interests.contains(Interests::PROTOTYPES) {
             self.composition.set_complete(true);
         }
         Ok(id)
@@ -2303,13 +2309,25 @@ impl Stage {
         self.flush_sinks()?;
         let mut sinks = self.sinks.borrow_mut();
         sinks.remove(id);
-        let mut complete = self.complete_sinks.borrow_mut();
-        complete.retain(|held| *held != id);
-        self.composition.set_complete(!complete.is_empty());
+        self.sink_interests.borrow_mut().retain(|(held, _)| *held != id);
+        self.set_interests();
+        self.composition
+            .set_complete(self.interests.get().contains(Interests::PROTOTYPES));
         if sinks.is_empty() {
             self.composition.forget_discovered();
         }
         Ok(())
+    }
+
+    /// Records what the installed sinks ask for together
+    /// ([`interests`](StageInner::interests)).
+    fn set_interests(&self) {
+        let interests = self
+            .sink_interests
+            .borrow()
+            .iter()
+            .fold(Interests::empty(), |all, (_, interests)| all | *interests);
+        self.interests.set(interests);
     }
 
     /// Delivers what is pending to the installed sinks before the set
@@ -5540,7 +5558,8 @@ impl StageBuilder {
             layer_stack_id,
             sinks: RefCell::default(),
             groups: Cell::new(0),
-            complete_sinks: RefCell::default(),
+            sink_interests: RefCell::default(),
+            interests: Cell::new(Interests::empty()),
             observers: RefCell::default(),
             edit_attribution: TxnTable::default(),
             editor: sdf::EditorId::next(),
@@ -11134,8 +11153,8 @@ def \"I\" (references = </Lib/Q>) {{}}
         });
         struct Recomposed(Rc<RefCell<Vec<sdf::Path>>>);
         impl usd::StageSink for Recomposed {
-            fn complete_prototypes(&self) -> bool {
-                true
+            fn interests(&self) -> usd::Interests {
+                usd::Interests::all()
             }
             fn recomposed(&self, _: &Stage, resynced: usd::Resynced<'_>) {
                 self.0.borrow_mut().extend(resynced.subtrees.iter().cloned());
@@ -11160,8 +11179,11 @@ def \"I\" (references = </Lib/Q>) {{}}
     struct Events(Delivered, bool);
 
     impl usd::StageSink for Events {
-        fn complete_prototypes(&self) -> bool {
-            self.1
+        fn interests(&self) -> usd::Interests {
+            match self.1 {
+                true => usd::Interests::all(),
+                false => usd::Interests::default(),
+            }
         }
         fn after_commit(&self, _: &Stage, change: &usd::CommittedChange<'_>) {
             self.0.borrow_mut().push(("commit", change.resynced.to_vec()));
@@ -11687,11 +11709,11 @@ def \"I\" (
     fn complete_asked_once() -> Result<()> {
         struct Reading(WeakStage, Rc<Cell<u32>>);
         impl usd::StageSink for Reading {
-            fn complete_prototypes(&self) -> bool {
+            fn interests(&self) -> usd::Interests {
                 self.1.set(self.1.get() + 1);
                 let stage = self.0.upgrade().expect("the stage is alive");
                 let _ = stage.prim("/A").expect("a prim path").is_valid();
-                true
+                usd::Interests::all()
             }
         }
         let dir = tempfile::tempdir()?;
@@ -11701,6 +11723,32 @@ def \"I\" (
         let other = stage.add_sink(Events(Rc::default(), true))?;
         stage.remove_sink(other)?;
         assert_eq!(asked.get(), 1);
+        Ok(())
+    }
+
+    /// A sink asking only for transaction records hears each edit's layer
+    /// records and no composed report, until a sink asking for one joins.
+    #[test]
+    fn interests_gate_report() -> Result<()> {
+        struct Records(Rc<RefCell<Vec<(usize, usize)>>>);
+        impl usd::StageSink for Records {
+            fn interests(&self) -> usd::Interests {
+                usd::Interests::TRANSACTIONS
+            }
+            fn after_commit(&self, _: &Stage, change: &usd::CommittedChange<'_>) {
+                self.0
+                    .borrow_mut()
+                    .push((change.layer_changes.len(), change.resynced.len()));
+            }
+        }
+        let stage = Stage::builder().in_memory("anon.usda")?;
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        stage.add_sink(Records(Rc::clone(&heard)))?;
+        stage.define_prim("/A")?;
+        assert_eq!(*heard.borrow(), [(1, 0)]);
+        stage.add_sink(|_: &Stage, _: &usd::CommittedChange<'_>| {})?;
+        stage.define_prim("/B")?;
+        assert_eq!(*heard.borrow(), [(1, 0), (1, 1)]);
         Ok(())
     }
 
@@ -12513,8 +12561,11 @@ def \"B\" (references = @lib.usda@</P>) {}
         struct Notices(bool, Rc<RefCell<Vec<String>>>);
 
         impl StageSink for Notices {
-            fn complete_prototypes(&self) -> bool {
-                self.0
+            fn interests(&self) -> usd::Interests {
+                match self.0 {
+                    true => usd::Interests::all(),
+                    false => usd::Interests::default(),
+                }
             }
 
             fn after_commit(&self, _: &Stage, change: &usd::CommittedChange<'_>) {

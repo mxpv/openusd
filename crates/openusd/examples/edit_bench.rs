@@ -42,7 +42,7 @@
 //! - `instanced` resyncs `/` (a `fallbackPrimTypes` edit) on a scene of
 //!   2,000 instances.
 //! - `completion` does the same after the last sink asking for complete
-//!   prototype notices ([`usd::StageSink::complete_prototypes`]) left.
+//!   prototype notices ([`usd::Interests::PROTOTYPES`]) left.
 //!
 //! # Usage
 //! ```bash
@@ -499,8 +499,8 @@ fn completion(listeners: Listeners) -> openusd::Result<()> {
     /// A sink that asks only for complete prototype notices.
     struct Complete;
     impl usd::StageSink for Complete {
-        fn complete_prototypes(&self) -> bool {
-            true
+        fn interests(&self) -> usd::Interests {
+            usd::Interests::all()
         }
     }
     let dir = tempfile::tempdir()?;

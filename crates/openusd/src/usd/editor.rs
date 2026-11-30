@@ -326,14 +326,11 @@ impl NamespaceEditor {
     ///
     /// When the batch touches more than one layer, the single
     /// [`CommittedChange`](super::CommittedChange) delivered to
-    /// [`after_commit`](super::StageSink::after_commit) merges the per-layer
-    /// change records and attributes them to the strongest edited layer.
-    /// Composed-path reporting is exact, but a sink that reads the merged change
-    /// list — notably [`ReplayStage`](super::ReplayStage) — cannot recover which
-    /// layer each record landed in, so forward-diff replication of a multi-layer
-    /// namespace edit is not supported yet. (An [`UndoStage`](super::UndoStage)
-    /// captures per layer at [`before_commit`](super::StageSink::before_commit),
-    /// so it is unaffected.)
+    /// [`after_commit`](super::StageSink::after_commit) carries each layer's
+    /// change record ([`layer_changes`](super::CommittedChange::layer_changes)),
+    /// so a [`ReplayStage`](super::ReplayStage) records one forward diff per
+    /// edited layer and an [`UndoStage`](super::UndoStage) one inverse per
+    /// layer.
     pub fn apply(&mut self) -> Result<(), NamespaceEditError> {
         self.execute(true)?;
         self.edits.clear();
@@ -3471,8 +3468,64 @@ mod tests {
             .unwrap();
 
         // Both model.usda and model_sub.usda moved their spec, so the commit drains
-        // two layer records; the merged change keeps the arc target's provenance.
+        // two layer records; the change keeps the arc target's provenance.
         assert_eq!(seen.get(), Some("target"));
+    }
+
+    /// A move spanning the local layer stack replays onto a mirror one layer
+    /// at a time, and undoes in both layers.
+    #[test]
+    fn multi_layer_replays() {
+        let make = || {
+            let mut root = sdf::Layer::new_in_memory("root.usda");
+            edit_layer(&mut root, |e| {
+                e.data_mut().set_field(
+                    &sdf::Path::abs_root(),
+                    FieldKey::SubLayers.as_str(),
+                    vt::Value::StringVec(vec!["sub.usda".into()]),
+                );
+                sdf::PrimSpec::new(e.data_mut(), "/A", Specifier::Def, "Xform").unwrap();
+            });
+            let mut sub = sdf::Layer::new_in_memory("sub.usda");
+            edit_layer(&mut sub, |e| {
+                sdf::PrimSpec::over(e.data_mut(), "/A").unwrap();
+                sdf::AttributeSpec::new(e.data_mut(), "/A.attr", "double", Variability::Varying, false).unwrap();
+            });
+            Stage::builder().make_stage(vec![root, sub], 0, pcp::Diagnostics::default())
+        };
+        let has_spec = |stage: &Stage, layer: &str, at: &str| {
+            let layer = stage.layer(layer).unwrap().expect("a layer of the stage");
+            layer.borrow().data().spec_type(&path(at).unwrap()).is_some()
+        };
+        let move_a = |stage: &Stage| {
+            NamespaceEditor::new(stage)
+                .move_prim(path("/A").unwrap(), path("/B").unwrap())
+                .unwrap()
+                .apply()
+                .unwrap();
+        };
+
+        let source = usd::ReplayStage::from(make());
+        move_a(&source);
+        let diffs = source.diff();
+        assert_eq!(diffs.len(), 2, "one diff per edited layer: {diffs:?}");
+        let mirror = make();
+        for diff in &diffs {
+            mirror.apply_diff(diff, usd::ApplyMode::SourceLayer).unwrap();
+        }
+        for layer in ["root.usda", "sub.usda"] {
+            assert!(has_spec(&mirror, layer, "/B"), "{layer}");
+            assert!(!has_spec(&mirror, layer, "/A"), "{layer}");
+        }
+        assert!(has_spec(&mirror, "sub.usda", "/B.attr"));
+
+        let undo = usd::UndoStage::from(make());
+        move_a(&undo);
+        assert!(undo.undo().unwrap());
+        for layer in ["root.usda", "sub.usda"] {
+            assert!(has_spec(&undo, layer, "/A"), "{layer}");
+            assert!(!has_spec(&undo, layer, "/B"), "{layer}");
+        }
     }
 
     /// A failed mapped relocate batch leaves the target's layer stack and the

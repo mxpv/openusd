@@ -130,8 +130,8 @@ impl Recorder {
 impl usd::StageSink for Recorder {
     /// UsdImaging resyncs every prototype a change creates, which C++
     /// `UsdStage` names in its notice.
-    fn complete_prototypes(&self) -> bool {
-        true
+    fn interests(&self) -> usd::Interests {
+        usd::Interests::all()
     }
 
     // TODO: under a `Provenance::DirectLayerEdit` the paths a referenced

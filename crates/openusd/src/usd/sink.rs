@@ -11,6 +11,7 @@
 //!
 //! Install with [`Stage::add_sink`](super::Stage::add_sink), which returns a
 //! [`StageSinkId`] to later [`Stage::remove_sink`](super::Stage::remove_sink).
+//! A sink states what it asks the stage to build ([`StageSink::interests`]).
 //! Both fail with `Busy`, changing nothing, where what is pending cannot be
 //! delivered first: inside an edit of the stage's layers, and from user code
 //! (a resolver, a file format) the stage's composition runs. A plain
@@ -22,6 +23,8 @@ use std::mem;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use bitflags::bitflags;
+
 use super::stage::Stage;
 
 use crate::{pcp, sdf, tf};
@@ -31,8 +34,9 @@ pub type StageSinkId = sdf::sink::Id<dyn StageSink>;
 
 /// An observer of a [`Stage`]'s composed-scene changes and lifecycle events.
 ///
-/// All methods default to doing nothing, so a sink implements only the events it
-/// cares about. Sinks fire in installation order, after composition has been
+/// Every event method defaults to doing nothing, so a sink implements only the
+/// events it cares about. [`interests`](Self::interests) defaults to
+/// [`Interests::default`]. Sinks fire in installation order, after composition has been
 /// invalidated and all stage borrows are released — so a sink may read (or
 /// further author) the `stage`, but must not add or remove sinks from within a
 /// callback (the pool is borrowed for the duration of a fan-out).
@@ -51,8 +55,8 @@ pub type StageSinkId = sdf::sink::Id<dyn StageSink>;
 /// composed as it settled, and, in [`recomposed`](Self::recomposed), the
 /// ones reads composed. The stage composes on demand, so a resynced
 /// subtree nothing has read since names no prototype under it. A sink
-/// whose [`complete_prototypes`](Self::complete_prototypes) asks for more
-/// is told every prototype a resync creates beneath it.
+/// whose [`interests`](Self::interests) hold [`Interests::PROTOTYPES`] is
+/// told every prototype a resync creates beneath it.
 pub trait StageSink {
     /// Observe a committed edit in composed (stage) namespace, after composition
     /// has been invalidated and the stage's borrows released — so the callback
@@ -70,26 +74,16 @@ pub trait StageSink {
     /// together in one recompose. So an authoring operation that touches
     /// several layers at once — a batched namespace edit spanning the local
     /// layer stack — fires this once with the union of every layer's effect on
-    /// the composed scene, not once per layer. (The single
-    /// [`change`](CommittedChange) reports the merged record under the
-    /// strongest edited layer; see [`CommittedChange::change_list`].)
+    /// the composed scene, not once per layer, with each layer's own record
+    /// ([`CommittedChange::layer_changes`]).
     fn after_commit(&self, stage: &Stage, change: &CommittedChange<'_>) {
         let _ = (stage, change);
     }
 
-    /// Whether the stage composes each subtree a change resyncs whole, to
-    /// tell this sink every prototype it creates there, and not only the
-    /// ones its operations reach. A prototype that existed before, and that
-    /// an instance in the subtree joins, is not named again.
-    ///
-    /// While a sink installed on the stage asks for it, the stage composes
-    /// a change's resynced subtrees, and may load, when the change settles,
-    /// as C++ `UsdStage::_RecomposePrims` recomposes them. A resync of `/`,
-    /// from a root layer stack or muting edit, then composes the whole
-    /// populated stage, which on a large stage costs as much as composing
-    /// it from scratch. The stage asks once, when the sink is installed.
-    fn complete_prototypes(&self) -> bool {
-        false
+    /// What this sink asks the stage to build for it ([`Interests`]). The
+    /// stage asks once, when the sink is installed.
+    fn interests(&self) -> Interests {
+        Interests::default()
     }
 
     /// Inspect a staged edit to one of the stage's layers before it commits,
@@ -195,6 +189,52 @@ pub trait StageSink {
     }
 }
 
+bitflags! {
+    /// What a [`StageSink`] asks its stage to build
+    /// ([`StageSink::interests`]).
+    ///
+    /// The stage builds a part of its notices while a sink installed on it
+    /// asks for that part, and lends each notice to every sink: interests
+    /// decide what is built, not which callbacks a sink receives.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Interests: u8 {
+        /// The transaction record of each edit: its layers' change lists
+        /// ([`CommittedChange::layer_changes`]) and its
+        /// [`provenance`](CommittedChange::provenance), with the mapping of
+        /// the edit target it was authored through. The stage builds it
+        /// while any sink is installed. A sink asking for this alone leaves
+        /// the composed report unbuilt.
+        const TRANSACTIONS = 1 << 0;
+        /// The composed report of each edit, the path sets of a
+        /// [`CommittedChange`] ([`resynced`](CommittedChange::resynced),
+        /// [`recomposed`](CommittedChange::recomposed),
+        /// [`changed_info_only`](CommittedChange::changed_info_only) and
+        /// [`asset_paths_resynced`](CommittedChange::asset_paths_resynced)),
+        /// which are empty while no sink asks for it.
+        const OBJECTS = 1 << 1;
+        /// Every prototype a resync creates named in the composed report,
+        /// which this includes, and not only the ones the stage's operations
+        /// reach. A prototype that existed before, and that an instance in
+        /// the subtree joins, is not named again.
+        ///
+        /// While a sink asks for it, the stage composes a change's resynced
+        /// subtrees whole, and may load, when the change settles, as C++
+        /// `UsdStage::_RecomposePrims` recomposes them. A resync of `/`, from
+        /// a root layer stack or muting edit, then composes the whole
+        /// populated stage, which on a large stage costs as much as composing
+        /// it from scratch.
+        const PROTOTYPES = 1 << 2 | Self::OBJECTS.bits();
+    }
+}
+
+/// The transaction record and the composed report: everything but
+/// [`Interests::PROTOTYPES`].
+impl Default for Interests {
+    fn default() -> Self {
+        Self::TRANSACTIONS | Self::OBJECTS
+    }
+}
+
 /// Where a committed edit originated, which determines the namespace its
 /// [`CommittedChange`] paths are reported in.
 ///
@@ -251,6 +291,10 @@ impl Provenance {
 /// A flat, borrowed view valid only for the callback. Clone what must outlive it
 /// ([`sdf::ChangeList`] is [`Clone`]).
 ///
+/// Its path sets are the composed report, built only while a sink installed on
+/// the stage asks for [`Interests::OBJECTS`] and empty otherwise; the rest is
+/// the transaction record.
+///
 /// [`resynced`](Self::resynced) and [`changed_info_only`](Self::changed_info_only)
 /// are in composed stage namespace for stage-authored edits and edits to a local
 /// layer. The paths a direct edit authors in a non-local (referenced or payload)
@@ -286,7 +330,7 @@ pub struct CommittedChange<'a> {
     /// transactions settle together, as edits that queue while the stage
     /// cannot reconcile do, those roots reach [`StageSink::recomposed`]
     /// instead. Settling composes the whole of each resynced subtree only
-    /// while a sink asks for it ([`StageSink::complete_prototypes`]), and
+    /// while a sink asks for it ([`Interests::PROTOTYPES`]), and
     /// otherwise recomposes what reads had composed there. A prototype
     /// root is a namespace of its own, so one stands beside a resynced `/`.
     ///
@@ -339,18 +383,13 @@ pub struct CommittedChange<'a> {
     /// [`location`](sdf::LayerKey::location) tells it apart from another
     /// layer sharing its identifier.
     pub layer: &'a sdf::LayerKey,
-    /// The recorded change index for the edit, keyed in the edited layer's
-    /// namespace (under an arc or variant edit target this differs from the
-    /// stage-namespace [`resynced`](Self::resynced) /
+    /// The raw change record per edited layer, in commit order: each layer by
+    /// value and the change index keyed in that layer's own namespace. A
+    /// transaction that edits several layers (a batch or namespace edit)
+    /// lists each. Under an arc or variant edit target the keys differ from
+    /// the stage-namespace [`resynced`](Self::resynced) /
     /// [`changed_info_only`](Self::changed_info_only) paths;
-    /// [`changed_fields`](Self::changed_fields) bridges the two).
-    pub change_list: &'a sdf::ChangeList,
-    /// The raw change record per edited layer — each layer by value and the
-    /// change index keyed in that layer's own namespace. A transaction
-    /// that edits several layers (a batch or namespace edit) lists each; the
-    /// merged [`change_list`](Self::change_list) is their union attributed to the
-    /// strongest layer, which loses which layer authored what. Read per entry to
-    /// derive a faithful per-layer diff.
+    /// [`changed_fields`](Self::changed_fields) bridges the two.
     pub layer_changes: &'a [(sdf::LayerKey, sdf::ChangeList)],
     /// Where this edit originated, which determines the namespace
     /// [`resynced`](Self::resynced) and
@@ -379,28 +418,34 @@ impl CommittedChange<'_> {
     }
 
     /// The field names authored at `path` by this edit (C++ `GetChangedFields`),
-    /// empty if `path` was not touched. `path` is in stage namespace, the same
-    /// as the paths in [`resynced`](Self::resynced) and
+    /// each once however many layers authored it, and none if `path` was not
+    /// touched. `path` is in stage namespace, the same as the paths in
+    /// [`resynced`](Self::resynced) and
     /// [`changed_info_only`](Self::changed_info_only); under an arc or variant
-    /// edit target it is translated back to the layer-namespace key
-    /// [`change_list`](Self::change_list) records it under.
+    /// edit target it is translated back to the layer-namespace key the
+    /// records of [`layer_changes`](Self::layer_changes) hold it under.
     ///
     /// To tell a field that appeared or disappeared from one re-authored in
-    /// place, read [`sdf::ChangeEntry::presence_changed`] off
-    /// [`layer_changes`](Self::layer_changes). Not off
-    /// [`change_list`](Self::change_list): that is the cross-layer merge, where
-    /// one layer's presence change stands for the whole entry.
+    /// place, read [`sdf::ChangeEntry::presence_changed`] off the edited
+    /// layer's own record in [`layer_changes`](Self::layer_changes).
     pub fn changed_fields<'a>(&'a self, path: &sdf::Path) -> impl Iterator<Item = &'a tf::Token> + use<'a> {
         let key = self
             .provenance
             .mapping()
             .map_or_else(|| Some(path.clone()), |m| m.map_target_to_source(path));
-        self.change_list
-            .entries()
-            .iter()
-            .find(|(p, _)| Some(p) == key.as_ref())
-            .into_iter()
-            .flat_map(|(_, entry)| entry.info_changed())
+        let layers = self.layer_changes;
+        layers.iter().enumerate().flat_map(move |(at, (_, changes))| {
+            let key = key.clone();
+            let fields = entry_at(changes, key.as_ref())
+                .into_iter()
+                .flat_map(|entry| entry.info_changed());
+            // A field an earlier layer named is not named again.
+            fields.filter(move |field| {
+                !layers[..at].iter().any(|(_, earlier)| {
+                    entry_at(earlier, key.as_ref()).is_some_and(|entry| entry.changed(field.as_str()))
+                })
+            })
+        })
     }
 }
 
@@ -594,14 +639,60 @@ impl ResyncPaths {
     }
 }
 
-/// The owned backing for one [`CommittedChange`].
+/// The owned transaction record behind a [`CommittedChange`]: what every
+/// observer of a transaction reads, built while any sink or observer is
+/// installed, whether or not a composed report ([`Payload`]) is.
+pub(super) struct TxnRecord {
+    /// Each edited layer's change list, in commit order
+    /// ([`CommittedChange::layer_changes`]).
+    pub(super) layer_changes: Vec<(sdf::LayerKey, sdf::ChangeList)>,
+    /// Where the edit originated ([`CommittedChange::provenance`]).
+    pub(super) provenance: Provenance,
+    /// The transaction's id ([`CommittedChange::generation`]).
+    pub(super) generation: u64,
+    /// Whether the stage made the edit ([`CommittedChange::is_own`]).
+    pub(super) own: bool,
+    /// The undo revert the transaction replays, when it is one of its
+    /// replays.
+    pub(super) replay: Option<ReplayId>,
+}
+
+impl TxnRecord {
+    /// Borrows the record as a [`CommittedChange`], with `payload`'s
+    /// composed report, or empty path sets when none was built.
+    pub(super) fn committed_change<'a>(&'a self, payload: Option<&'a Payload>) -> CommittedChange<'a> {
+        let (resynced, recomposed, changed_info_only, asset_paths_resynced): (&[_], &[_], &[_], &[_]) = match payload {
+            Some(payload) => (
+                &payload.resynced,
+                &payload.recomposed,
+                &payload.changed_info_only,
+                &payload.asset_paths_resynced,
+            ),
+            None => (&[], &[], &[], &[]),
+        };
+        CommittedChange {
+            resynced,
+            recomposed,
+            changed_info_only,
+            asset_paths_resynced,
+            layer: self.layer_changes.first().map_or(&NO_LAYER, |(layer, _)| layer),
+            layer_changes: &self.layer_changes,
+            provenance: &self.provenance,
+            generation: self.generation,
+            own: self.own,
+            replay: self.replay,
+        }
+    }
+}
+
+/// The composed report of one [`CommittedChange`]: its path sets in stage
+/// namespace.
 ///
 /// A `CommittedChange` is a borrowed view valid only for the `after_commit`
-/// call, so the paths and change record it points at must outlive it. The stage
-/// builds a `Payload` from the classified [`pcp::Changes`] and the edit's raw
-/// change list, then lends it out through
-/// [`committed_change`](Self::committed_change). Built only when a sink is
-/// installed, so the no-sink path allocates nothing.
+/// call, so the paths it points at must outlive it. The stage builds a
+/// `Payload` from the classified [`pcp::Changes`], then lends it out through
+/// [`TxnRecord::committed_change`]. The stage builds one only while a sink
+/// asks for [`Interests::OBJECTS`].
 pub(super) struct Payload {
     /// The resyncs in composed stage namespace.
     stage: NamespacedPaths,
@@ -634,8 +725,6 @@ pub(super) struct Payload {
     /// comparison that needs them apart is done.
     changed_info_only: Vec<sdf::Path>,
     asset_paths_resynced: Vec<sdf::Path>,
-    change_list: sdf::ChangeList,
-    layer_changes: Vec<(sdf::LayerKey, sdf::ChangeList)>,
 }
 
 /// The layer a change that edited none names.
@@ -747,19 +836,17 @@ impl Covering {
 impl Payload {
     /// Classify one edit into the composed path-sets a sink reports.
     ///
-    /// `changes` is the edit's invalidation plan and `scratch` its raw change
-    /// list, in the edited layer's namespace. `provenance` says how those paths
-    /// reach composed stage namespace — its [`mapping`](Provenance::mapping)
-    /// translates them, or leaves them untranslated for a local or direct edit.
+    /// `changes` is the edit's invalidation plan, its paths in the edited
+    /// layers' namespaces. `provenance` says how those paths reach composed
+    /// stage namespace — its [`mapping`](Provenance::mapping) translates them,
+    /// or leaves them untranslated for a local or direct edit.
     ///
     /// [`resynced`](CommittedChange::resynced) is the union of the significant
     /// and rebuild composed paths and the spec-tier prims that recomposed,
     /// [`recomposed`](CommittedChange::recomposed) the prim tier's;
     /// [`changed_info_only`](CommittedChange::changed_info_only) is every other
     /// edited path that authored a field value or edited relationship/connection
-    /// targets, and the spec-tier prims refreshed in place. `scratch` is the
-    /// merged change list; `layer_changes` is the per-layer split retained for
-    /// [`layer_changes`](CommittedChange::layer_changes).
+    /// targets, and the spec-tier prims refreshed in place.
     ///
     /// This covers only what the classification phase knows, and the sets it
     /// builds are not yet normalized against each other. The layer-stack tier's
@@ -767,8 +854,6 @@ impl Payload {
     /// which every payload must pass through before it is reported.
     pub(super) fn new(
         changes: &pcp::Changes,
-        scratch: &sdf::ChangeList,
-        layer_changes: Vec<(sdf::LayerKey, sdf::ChangeList)>,
         provenance: &Provenance,
         is_local: &dyn Fn(pcp::LayerId) -> bool,
     ) -> Self {
@@ -854,8 +939,6 @@ impl Payload {
             resynced: Vec::new(),
             changed_info_only: Vec::new(),
             asset_paths_resynced: Vec::new(),
-            change_list: scratch.clone(),
-            layer_changes,
         }
     }
 
@@ -1022,29 +1105,16 @@ impl Payload {
         self.asset_paths_resynced.retain(|path| !hidden(path));
         self.merge();
     }
+}
 
-    /// Borrow this payload as a [`CommittedChange`] for the `after_commit` call.
-    pub(super) fn committed_change<'a>(
-        &'a self,
-        provenance: &'a Provenance,
-        generation: u64,
-        own: bool,
-        replay: Option<ReplayId>,
-    ) -> CommittedChange<'a> {
-        CommittedChange {
-            resynced: &self.resynced,
-            recomposed: &self.recomposed,
-            changed_info_only: &self.changed_info_only,
-            asset_paths_resynced: &self.asset_paths_resynced,
-            layer: self.layer_changes.first().map_or(&NO_LAYER, |(layer, _)| layer),
-            change_list: &self.change_list,
-            layer_changes: &self.layer_changes,
-            provenance,
-            generation,
-            own,
-            replay,
-        }
-    }
+/// The entry `changes` records at `path`, if `path` names one.
+fn entry_at<'c>(changes: &'c sdf::ChangeList, path: Option<&sdf::Path>) -> Option<&'c sdf::ChangeEntry> {
+    let path = path?;
+    changes
+        .entries()
+        .iter()
+        .find(|(at, _)| at == path)
+        .map(|(_, entry)| entry)
 }
 
 /// Orders a path set and reduces it to its ancestors, dropping every entry a
@@ -1113,7 +1183,7 @@ mod tests {
             authored_in(&mut changes, Authored::Info, path, author);
         }
         let is_local = |layer| layer == local;
-        let mut payload = Payload::new(&changes, &sdf::ChangeList::new(), Vec::new(), &provenance, &is_local);
+        let mut payload = Payload::new(&changes, &provenance, &is_local);
         payload.finish(outcome, Vec::new(), |path| Some(path.clone()));
         payload
     }
@@ -1221,13 +1291,7 @@ mod tests {
             authored_in(&mut changes, Authored::Significant, path, layer);
         }
         let is_local = |layer| layer == local;
-        let payload = Payload::new(
-            &changes,
-            &sdf::ChangeList::new(),
-            Vec::new(),
-            &Provenance::DirectLayerEdit,
-            &is_local,
-        );
+        let payload = Payload::new(&changes, &Provenance::DirectLayerEdit, &is_local);
         assert_eq!(payload.stage.resynced, paths(&["/A/B"]));
         assert_eq!(payload.authored.resynced, paths(&["/S{v=x}T"]));
     }
@@ -1260,6 +1324,38 @@ mod tests {
         );
         assert_eq!(payload.asset_paths_resynced, paths(&["/C"]));
         assert_eq!(payload.resynced, paths(&["/A", "/S"]), "both namespaces are reported");
+    }
+
+    /// A field two layers of one transaction author at the same path is named
+    /// once, in the order the layers committed, beside each layer's own.
+    #[test]
+    fn changed_fields_across_layers() {
+        let record = |fields: &[&str]| {
+            let mut changes = sdf::ChangeList::new();
+            for field in fields {
+                changes.entry_mut(&p("/A")).note(field, sdf::FieldChange::Value);
+            }
+            changes
+        };
+        let key = |identifier: &str| sdf::LayerKey {
+            identifier: identifier.into(),
+            location: identifier.into(),
+        };
+        let record = TxnRecord {
+            layer_changes: vec![
+                (key("strong.usda"), record(&["comment", "kind"])),
+                (key("weak.usda"), record(&["kind", "documentation"])),
+            ],
+            provenance: Provenance::LocalStack,
+            generation: 0,
+            own: true,
+            replay: None,
+        };
+        let change = record.committed_change(None);
+        let fields: Vec<&str> = change.changed_fields(&p("/A")).map(tf::Token::as_str).collect();
+        assert_eq!(fields, ["comment", "kind", "documentation"]);
+        assert_eq!(change.layer.identifier, "strong.usda");
+        assert!(change.resynced.is_empty(), "no composed report was built");
     }
 
     /// An edit target carries its authored paths to stage namespace, leaving the

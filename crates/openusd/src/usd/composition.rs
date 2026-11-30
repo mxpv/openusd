@@ -43,7 +43,7 @@ use std::thread;
 
 use crate::{Result, ar, pcp, sdf, tf};
 
-use super::sink::{Covering, Payload, Provenance, ReplayId, ResyncPaths};
+use super::sink::{Covering, Payload, Provenance, ReplayId, ResyncPaths, TxnRecord};
 use super::stage::TargetLayer;
 
 /// One transaction outcome awaiting reconciliation, in commit order.
@@ -89,15 +89,13 @@ pub(super) struct PendingEdit {
 ///
 /// Owns what [`CommittedChange`](super::CommittedChange) borrows, so delivery
 /// outlives the drain that produced it; `Stage` turns it back into the borrowed
-/// view through [`Payload::committed_change`].
+/// view through [`TxnRecord::committed_change`].
 pub(super) struct CompositionNotice {
-    pub(super) payload: Payload,
-    pub(super) provenance: Provenance,
-    pub(super) generation: u64,
-    pub(super) own: bool,
-    /// The undo revert the transaction replays, when it is one of its
-    /// replays.
-    pub(super) replay: Option<ReplayId>,
+    /// The transaction record.
+    pub(super) record: TxnRecord,
+    /// The composed report, built only while a sink asks for it
+    /// ([`CompositionHooks::wants_objects`]).
+    pub(super) payload: Option<Payload>,
     /// Each edited layer's footprint, for the stage's transaction observers.
     pub(super) footprints: Vec<(pcp::LayerId, Rc<sdf::Footprint>)>,
 }
@@ -105,9 +103,9 @@ pub(super) struct CompositionNotice {
 /// What composition needs from the stage that owns it.
 ///
 /// The coordinator drives graph and cache directly; these are the three things
-/// it cannot reach — minting the weak handle the stage's layer observers hold, knowing
-/// whether a sink is installed, and delivering to sinks, which re-enters the
-/// stage.
+/// it cannot reach — minting the weak handle the stage's layer observers hold,
+/// knowing who listens and for what, and delivering to sinks, which re-enters
+/// the stage.
 pub(super) trait CompositionHooks {
     /// Subscribes the stage's recorder to a freshly interned layer's commits,
     /// returning the subscription for the layer's node to hold.
@@ -117,11 +115,18 @@ pub(super) trait CompositionHooks {
     /// [`notify`](Self::notify) is the hook that requires the borrows released.
     fn subscribe_layer(&self, id: pcp::LayerId, layer: &sdf::LayerHandle) -> sdf::Subscription;
 
-    /// Whether a committed-change payload is worth building, checked once per
-    /// transaction group so the no-sink path stays allocation-free.
+    /// Whether a transaction record is worth building: a sink or an internal
+    /// observer hears transactions. Checked once per transaction group, so
+    /// the path with no listener stays allocation-free.
     fn wants_notice(&self) -> bool;
 
-    /// Whether a delivered notice reaches anyone: a payload an internal
+    /// Whether the composed report of a transaction is worth building: a
+    /// sink asks for [`Interests::OBJECTS`](super::Interests::OBJECTS).
+    fn wants_objects(&self) -> bool {
+        self.delivers()
+    }
+
+    /// Whether a delivered notice reaches anyone: a record an internal
     /// observer wanted is not queued for delivery when no sink is installed.
     fn delivers(&self) -> bool {
         self.wants_notice()
@@ -1120,17 +1125,17 @@ impl StageComposition {
         let mut outbox = self.outbox.borrow_mut();
         let committed = single.filter(|_| !roots.is_empty()).and_then(|generation| {
             outbox.iter_mut().find_map(|notice| match notice {
-                Notice::Committed(notice) if notice.generation == generation => Some(notice),
+                Notice::Committed(notice) if notice.record.generation == generation => notice.payload.as_mut(),
                 _ => None,
             })
         });
         match committed {
-            Some(notice) => {
+            Some(payload) => {
                 // What the commit names covers what settling found beneath.
                 for root in &roots {
                     covered.insert(root.clone());
                 }
-                notice.payload.add_resynced(roots);
+                payload.add_resynced(roots);
             }
             None => found.extend(roots),
         }
@@ -1209,7 +1214,7 @@ impl StageComposition {
         let at = match anchor {
             Anchor::Commit(generation) => outbox
                 .iter()
-                .position(|queued| matches!(queued, Notice::Committed(committed) if committed.generation == generation))
+                .position(|queued| matches!(queued, Notice::Committed(committed) if committed.record.generation == generation))
                 .map_or(outbox.len(), |at| at + 1),
             Anchor::Back => outbox.len(),
         };
@@ -1388,7 +1393,7 @@ impl StageComposition {
     /// Sets whether settling a change composes its resynced subtrees for
     /// the prototypes they hold ([`pcp::IndexCache::set_complete`]): on
     /// while an installed sink asks for every one
-    /// ([`StageSink::complete_prototypes`](crate::usd::StageSink::complete_prototypes)).
+    /// ([`Interests::PROTOTYPES`](crate::usd::Interests::PROTOTYPES)).
     pub(super) fn set_complete(&self, complete: bool) {
         self.cache.borrow_mut().set_complete(complete);
     }
@@ -1742,10 +1747,10 @@ impl StageComposition {
     /// (tagged with the transaction's generation) for the stage's observers
     /// and sinks. The subtrees a sink hears it resync join `covered`.
     ///
-    /// [`pcp::Changes::did_change`] takes the per-layer split because
-    /// classification is layer-relative; the event instead reports the merged
-    /// record, attributed to the strongest edited layer. The group's provenance
-    /// says how the records' layer-namespace paths reach stage namespace.
+    /// [`pcp::Changes::did_change`] classifies each layer's record against
+    /// that layer, and the event carries each record as the layer committed
+    /// it. The group's provenance says how the records' layer-namespace paths
+    /// reach stage namespace.
     fn apply_change_sets(
         &self,
         group: &mut [PendingEdit],
@@ -1768,9 +1773,10 @@ impl StageComposition {
                 prior_default_prim: edit.prior_default_prim.clone(),
             })
             .collect();
-        // Classification collects the notice's path-sets only when a sink is
-        // listening; the invalidation half runs either way.
+        // Classification collects the notice's path-sets only when a sink asks
+        // for them; the invalidation half runs either way.
         let wants_notice = hooks.wants_notice();
+        let wants_objects = wants_notice && hooks.wants_objects();
         // A reload that changed a layer's content brings it to a new baseline
         // its undo history was not recorded against, so that history is
         // dropped, as for a layer that leaves the stage. It goes before any
@@ -1784,7 +1790,7 @@ impl StageComposition {
         if !reloaded.is_empty() {
             hooks.departed(&reloaded);
         }
-        let mut pcp_changes = match wants_notice {
+        let mut pcp_changes = match wants_objects {
             true if matches!(provenance, Provenance::DirectLayerEdit) => pcp::Changes::reporting().with_authors(),
             true => pcp::Changes::reporting(),
             false => pcp::Changes::new(),
@@ -1794,26 +1800,23 @@ impl StageComposition {
             let layers = self.layers.borrow();
             pcp_changes.did_change(&cache, &layers, &edits);
         }
-        // Snapshot the after-commit payload before `apply` consumes
-        // `pcp_changes`, and only when a sink is installed — the no-sink path
-        // stays allocation-free. The event carries both the merged change list
-        // (the union, keyed to the strongest layer) and the per-layer records
-        // ([`layer_changes`]), so a sink deriving a per-layer diff reads each
-        // layer's own record rather than mis-reading a sublayer's change against
-        // the strongest layer's data.
-        let mut payload = wants_notice.then(|| {
-            let layer_changes: Vec<(sdf::LayerKey, sdf::ChangeList)> = edits
-                .iter()
-                .map(|edit| (self.layer_key(edit.layer), edit.changes.clone()))
-                .collect();
-            let mut merged = sdf::ChangeList::new();
-            for edit in &edits {
-                merged.merge_from(edit.changes);
-            }
+        drop(edits);
+        // Snapshot the composed report before `apply` consumes `pcp_changes`,
+        // and only when a sink asks for it.
+        let mut payload = wants_objects.then(|| {
             let layers = self.layers.borrow();
             let is_local = |layer| layers.in_root_stack(layer);
-            Payload::new(&pcp_changes, &merged, layer_changes, &provenance, &is_local)
+            Payload::new(&pcp_changes, &provenance, &is_local)
         });
+        // The transaction record takes each layer's change list, which
+        // classification has done with.
+        let layer_changes: Vec<(sdf::LayerKey, sdf::ChangeList)> = match wants_notice {
+            true => group
+                .iter_mut()
+                .map(|edit| (self.layer_key(edit.layer), mem::take(&mut edit.changes)))
+                .collect(),
+            false => Vec::new(),
+        };
 
         // The change's removals name paths in its layers' own namespaces as
         // well as the stage's, so they queue no walk: the payload's resyncs,
@@ -1849,22 +1852,25 @@ impl StageComposition {
                 cache.queue_resyncs(&walk.subtrees, &walk.prims);
             }
             drop(cache);
-        }
-
-        let Some(payload) = payload else {
-            return retries_sublayers;
-        };
-        if hooks.delivers() {
-            for path in payload.covering() {
-                covered.insert(path.clone());
+            if hooks.delivers() {
+                for path in payload.covering() {
+                    covered.insert(path.clone());
+                }
             }
         }
+
+        if !wants_notice {
+            return retries_sublayers;
+        }
         let notice = Box::new(CompositionNotice {
+            record: TxnRecord {
+                layer_changes,
+                provenance,
+                generation,
+                own,
+                replay,
+            },
             payload,
-            provenance,
-            generation,
-            own,
-            replay,
             footprints,
         });
         hooks.observe(&notice);

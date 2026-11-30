@@ -2265,6 +2265,26 @@ mod tests {
         Ok(())
     }
 
+    /// An edit through a variant edit target, with no stage sink installed,
+    /// undoes inside the variant.
+    #[test]
+    fn undo_variant_target() -> Result<()> {
+        let undo = UndoStage::from(in_memory_stage()?);
+        undo.define_prim("/Prim")?;
+        let root = undo.edit_target().layer_identifier().to_string();
+        undo.set_edit_target(EditTarget::for_local_direct_variant(
+            root,
+            sdf::path("/Prim{set=sel}")?,
+        )?)?;
+        undo.define_prim("/Prim/child")?;
+        let spec = sdf::path("/Prim{set=sel}child")?;
+        let authored = |undo: &UndoStage| undo.root_layer().borrow().data().spec_type(&spec).is_some();
+        assert!(authored(&undo));
+        assert!(undo.undo()?);
+        assert!(!authored(&undo));
+        Ok(())
+    }
+
     /// Two stage edits a sink makes from `after_commit` to one field replay as
     /// two steps, each with its own value, though their notices wait for the
     /// delivery they run inside.

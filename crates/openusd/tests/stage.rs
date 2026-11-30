@@ -40,8 +40,11 @@ struct RecordingSink {
 }
 
 impl StageSink for RecordingSink {
-    fn complete_prototypes(&self) -> bool {
-        self.complete
+    fn interests(&self) -> usd::Interests {
+        match self.complete {
+            true => usd::Interests::all(),
+            false => usd::Interests::default(),
+        }
     }
     fn after_commit(&self, stage: &Stage, change: &CommittedChange<'_>) {
         if let Some(f) = &self.after {
@@ -202,7 +205,7 @@ fn capture_notices(stage: &Stage) -> Rc<RefCell<Notices>> {
 }
 
 /// Installs a sink recording every channel that asks for every prototype a
-/// resync covers ([`StageSink::complete_prototypes`]).
+/// resync covers ([`usd::Interests::PROTOTYPES`]).
 fn capture_complete(stage: &Stage) -> Rc<RefCell<Notices>> {
     capture(stage, true)
 }
