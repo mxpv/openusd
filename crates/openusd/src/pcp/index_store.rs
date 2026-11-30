@@ -20,6 +20,7 @@ use std::mem;
 use std::slice;
 
 use crate::sdf::{self, Path};
+use crate::tf;
 
 use super::dependencies::{Dependencies, Registration};
 use super::diagnostics::Diagnostics;
@@ -247,6 +248,12 @@ pub(crate) struct ScopedInvalidation {
     /// `propertyChildren` list; a value moving under an unchanged spec leaves
     /// the set alone.
     pub properties: bool,
+    /// Whether the prim's composed child names may have changed, which drops
+    /// the names memoized for it ([`PrimEntry::children`]).
+    /// Set by a change to a `primChildren` list, a name gained or lost or the
+    /// names reordered, and by a children reorder
+    /// ([`sdf::ChangeFlags::REORDER_CHILDREN`]).
+    pub children: bool,
     /// Resolved-target memos to drop — a `targetPaths` / `connectionPaths` edit
     /// changed a relationship or connection this prim composes in place, or one
     /// it reads through an arc. The prim's other relationships and connections
@@ -467,6 +474,7 @@ impl IndexStore {
                 errors,
                 property_errors,
                 resolved_targets: HashMap::new(),
+                children: None,
                 instanceable: None,
                 revision,
                 built: revision,
@@ -506,11 +514,12 @@ impl IndexStore {
     }
 
     /// Stamps a fresh revision on the cached entry at `path`, dropping the
-    /// resolved-target memos at `keys` with it — the scoped restale, for a
-    /// mutation that changed what the prim composes without changing its graph.
+    /// resolved-target memos at `keys` with it, and its child names with
+    /// `children` — the scoped restale, for a mutation that changed what the
+    /// prim composes without changing its graph.
     ///
     /// A path with no cached entry is a no-op: nothing there holds an answer.
-    pub(super) fn restale(&mut self, path: &Path, keys: &BTreeSet<TargetMemoKey>) {
+    pub(super) fn restale(&mut self, path: &Path, keys: &BTreeSet<TargetMemoKey>, children: bool) {
         // Minted only once the entry is known to be there: a dependency fanout
         // names plenty of paths nothing is cached at, and a value handed to no
         // entry is a counter step spent on nothing.
@@ -522,6 +531,9 @@ impl IndexStore {
             entry.revision = revision;
             for key in keys {
                 entry.resolved_targets.remove(key);
+            }
+            if children {
+                entry.children = None;
             }
         }
     }
@@ -536,10 +548,10 @@ impl IndexStore {
     // The root prefix makes that the whole cache — every `expressionVariables`
     // edit takes that path, since a value-time `${VAR}` names the root stack's
     // every prim.
-    pub(super) fn restale_subtree(&mut self, prefix: &Path, keys: &BTreeSet<TargetMemoKey>) {
+    pub(super) fn restale_subtree(&mut self, prefix: &Path, keys: &BTreeSet<TargetMemoKey>, children: bool) {
         let paths: Vec<Path> = self.entries.subtree(prefix).map(|(path, _)| path.clone()).collect();
         for path in paths {
-            self.restale(&path, keys);
+            self.restale(&path, keys, children);
         }
     }
 
@@ -805,6 +817,7 @@ impl IndexStore {
             if let Some(entry) = self.entries.get_mut(&path) {
                 entry.index.respec_nodes(runs);
                 entry.revision = revision;
+                entry.children = None;
                 // The splice is a memo nothing downstream can re-derive on read,
                 // so debug builds hold it against a full rebuild: this seam owns
                 // both halves of that contract, the runs the refresh accumulated
@@ -922,6 +935,20 @@ impl IndexStore {
     pub(super) fn set_target_memo(&mut self, prim: &Path, key: TargetMemoKey, memo: TargetMemo) {
         if let Some(entry) = self.entries.get_mut(prim) {
             entry.resolved_targets.insert(key, memo);
+        }
+    }
+
+    /// The child names memoized for the cached entry at `prim`
+    /// ([`PrimEntry::children`]), or `None` when none are.
+    pub(super) fn child_names(&self, prim: &Path) -> Option<&[tf::Token]> {
+        self.entries.get(prim)?.children.as_deref()
+    }
+
+    /// Memoizes `names` as the child names of the cached entry at `prim`
+    /// ([`PrimEntry::children`]). No-op when `prim` has no cached entry.
+    pub(super) fn set_child_names(&mut self, prim: &Path, names: Box<[tf::Token]>) {
+        if let Some(entry) = self.entries.get_mut(prim) {
+            entry.children = Some(names);
         }
     }
 
@@ -1523,7 +1550,7 @@ pub(crate) mod tests {
             "the recorded answer is read"
         );
 
-        store.restale(&prim, &BTreeSet::new());
+        store.restale(&prim, &BTreeSet::new(), false);
         assert!(
             !store.instanceable(g.read_view().shared(), &prim)?,
             "a new revision answers afresh"

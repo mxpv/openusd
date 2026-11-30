@@ -406,14 +406,7 @@ impl<'a> PrimSpecMut<'a> {
         let type_name: String = type_name.into();
         require_prim_leaf(&path)?;
         ensure_prim_chain(data, &path)?;
-        data.set_field(
-            &path,
-            sdf::FieldKey::Specifier.as_str(),
-            vt::Value::Specifier(specifier),
-        );
-        if !type_name.is_empty() {
-            data.set_field(&path, sdf::FieldKey::TypeName.as_str(), vt::Value::token(type_name));
-        }
+        declare_prim(data, &path, specifier, &type_name);
         Ok(Self::get(data, path).expect("ensure_prim_chain created a prim spec"))
     }
 
@@ -1483,7 +1476,41 @@ pub(crate) fn create_property_spec(
     validate_token_vec(data, &prim_path, sdf::ChildrenKey::PropertyChildren)?;
     ensure_prim_chain(data, &prim_path)?;
     add_to_token_vec(data, &prim_path, sdf::ChildrenKey::PropertyChildren, &property_name)?;
+    declare_property(data, path, spec_type, type_name, variability, custom);
+    Ok(())
+}
 
+/// Creates the prim spec at `path`, or upgrades the one there, with
+/// `specifier` and `type_name`. An empty `type_name` leaves `typeName`
+/// unauthored. The parent's `primChildren` is left to the caller, which
+/// writes each parent's list once when it lays down a whole namespace.
+pub(crate) fn declare_prim(
+    data: &mut dyn sdf::AbstractData,
+    path: &sdf::Path,
+    specifier: sdf::Specifier,
+    type_name: &str,
+) {
+    if !data.has_spec(path) {
+        data.create_spec(path.clone(), sdf::SpecType::Prim);
+    }
+    data.set_field(path, sdf::FieldKey::Specifier.as_str(), vt::Value::Specifier(specifier));
+    if !type_name.is_empty() {
+        data.set_field(path, sdf::FieldKey::TypeName.as_str(), vt::Value::token(type_name));
+    }
+}
+
+/// Creates the property spec at `path`, which holds none, and authors
+/// `typeName` (attributes only), `variability` and `custom`. The prim's
+/// `propertyChildren` is left to the caller, which writes the list once
+/// when it lays down a whole prim.
+pub(crate) fn declare_property(
+    data: &mut dyn sdf::AbstractData,
+    path: &sdf::Path,
+    spec_type: sdf::SpecType,
+    type_name: Option<sdf::ValueTypeName>,
+    variability: sdf::Variability,
+    custom: bool,
+) {
     data.create_spec(path.clone(), spec_type);
     if let Some(type_name) = type_name {
         data.set_field(
@@ -1505,7 +1532,6 @@ pub(crate) fn create_property_spec(
         sdf::FieldKey::Custom.as_str(),
         custom.then_some(vt::Value::Bool(true)),
     );
-    Ok(())
 }
 
 /// Author `value` at `key`, or erase the field when `value` is `None`.

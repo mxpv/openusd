@@ -123,10 +123,24 @@ impl Stage {
         let active = PrimPredicate::new(PrimStatus::ACTIVE, PrimStatus::empty());
         let prototypes = Prototypes::name(self)?;
 
+        // Each parent's `primChildren`, in the order the walks write its
+        // children, written once both walks are done.
+        let mut children: sdf::PathMap<Vec<tf::Token>> = sdf::PathMap::default();
+        let mut list = |dest: &sdf::Path| {
+            let (Some(parent), Some(name)) = (dest.parent(), dest.name()) else {
+                unreachable!("a prim path below the root has a parent and a name");
+            };
+            children.entry(parent).or_default().push(name.into());
+        };
+
         // The prototypes go first, grouped at the top of the layer as C++
         // writes them.
         // TODO(rayon): each prototype's subtree, and each prim of the main
-        // walk, is written independently of every other.
+        // walk, is written independently of every other, and the child lists
+        // are written once both walks are done, so the order specs land in
+        // does not matter. The composed reads need `Stage` shared across
+        // threads, which its caches' cells prevent; with them split out, each
+        // worker would read its prims into spec batches one thread inserts.
         for (prototype, flattened) in &prototypes.flattened {
             for prim in self.prim(prototype)?.filtered_subtree(active)? {
                 let prim = prim?;
@@ -135,11 +149,21 @@ impl Stage {
                     .replace_prefix(prototype, flattened)
                     .expect("a prim of the prototype's subtree");
                 write_prim(&mut data, &prim, &dest, &prototypes, assets)?;
+                list(&dest);
             }
         }
         for prim in self.prim(&root)?.filtered_descendants(active)? {
             let prim = prim?;
             write_prim(&mut data, &prim, prim.path(), &prototypes, assets)?;
+            list(prim.path());
+        }
+        for (parent, names) in children {
+            sdf::AbstractData::set_field(
+                &mut data,
+                &parent,
+                sdf::ChildrenKey::PrimChildren.as_str(),
+                vt::Value::TokenVec(names),
+            );
         }
 
         let tag = format!("flattened {}", self.root_layer().identifier());
@@ -204,7 +228,8 @@ impl Prototypes {
 
 /// Writes one composed prim, and every property it carries, at `dest`.
 /// `prototypes` names the root each instance refers to and translates the
-/// targets and connections.
+/// targets and connections. The caller lists `dest` in its parent's
+/// `primChildren`.
 fn write_prim(
     data: &mut dyn sdf::AbstractData,
     prim: &Prim,
@@ -216,7 +241,7 @@ fn write_prim(
     // A spec starts as an `over`, as C++ creates it, and takes the composed
     // specifier with the other fields its sites author.
     let type_name = prim.type_name()?.unwrap_or_default();
-    sdf::PrimSpec::new(data, dest, sdf::Specifier::Over, type_name.as_str())?;
+    sdf::declare_prim(data, dest, sdf::Specifier::Over, type_name.as_str());
     write_fields(
         data,
         dest,
@@ -236,11 +261,8 @@ fn write_prim(
     }
 
     // An instance refers to its prototype, which holds its contents. C++
-    // adds the reference to the legacy `add` list.
-    // TODO(perf): `Prim::prototype` registers the instance again to answer.
-    // Each prototype's `Prim::instances`, read once, would answer every
-    // instance from one map.
-    // A stage with no prototype has no instance to ask about.
+    // adds the reference to the legacy `add` list. A stage with no prototype
+    // has no instance to ask about.
     if !prototypes.flattened.is_empty()
         && let Some(prototype) = prim.prototype()?
     {
@@ -260,8 +282,18 @@ fn write_prim(
     // its attributes.
     let path = prim.path();
     let clips = stage.masked_opinions(path, |g, cache| cache.prim_may_have_clips(g, path))?;
+    let mut properties = Vec::new();
     for name in written_properties(prim, clips)? {
-        write_property(data, prim, dest, &name, clips, prototypes, assets)?;
+        if write_property(data, prim, dest, &name, clips, prototypes, assets)? {
+            properties.push(name);
+        }
+    }
+    if !properties.is_empty() {
+        data.set_field(
+            dest,
+            sdf::ChildrenKey::PropertyChildren.as_str(),
+            vt::Value::TokenVec(properties),
+        );
     }
     Ok(())
 }
@@ -291,7 +323,8 @@ fn written_properties(prim: &Prim, clips: bool) -> Result<Vec<tf::Token>> {
 
 /// Writes one composed property of `prim`, which is written at `dest`: its
 /// declaration, the fields around it, and what it holds. `clips` is whether
-/// clip metadata reaches the prim.
+/// clip metadata reaches the prim. Returns whether it wrote a spec, which the
+/// caller lists in the prim's `propertyChildren`.
 fn write_property(
     data: &mut dyn sdf::AbstractData,
     prim: &Prim,
@@ -300,7 +333,7 @@ fn write_property(
     clips: bool,
     prototypes: &Prototypes,
     assets: pcp::AssetMode,
-) -> Result<()> {
+) -> Result<bool> {
     let stage = prim.stage();
     let source = prim.path().append_property(name.as_str())?;
     let path = if dest == prim.path() {
@@ -319,16 +352,17 @@ fn write_property(
         Some(sdf::SpecType::Attribute) => {
             let attribute = prim.attribute(name.clone());
             let sites = attribute.property_stack()?;
-            sdf::AttributeSpec::new(
+            sdf::declare_property(
                 data,
                 &path,
-                attribute.type_name()?.unwrap_or(sdf::ValueTypeName::TOKEN),
+                sdf::SpecType::Attribute,
+                Some(attribute.type_name()?.unwrap_or(sdf::ValueTypeName::TOKEN)),
                 attribute.variability()?.unwrap_or_default(),
                 attribute.is_custom()?,
-            )?;
+            );
             // TODO(perf): `site_fields` and `held` each borrow the same sites'
-            // layers; one pass could read the field names and the raw samples
-            // and default before the composed reads.
+            // layers; one pass could read the field names and which value
+            // fields each site holds before the composed reads.
             write_fields(
                 data,
                 &path,
@@ -380,7 +414,8 @@ fn write_property(
             let variability = stage
                 .field::<sdf::Variability>(&source, sdf::FieldKey::Variability.as_str())?
                 .unwrap_or_default();
-            sdf::RelationshipSpec::new(data, &path, variability, relationship.is_custom()?)?;
+            let custom = relationship.is_custom()?;
+            sdf::declare_property(data, &path, sdf::SpecType::Relationship, None, variability, custom);
             write_fields(
                 data,
                 &path,
@@ -400,9 +435,9 @@ fn write_property(
         }
         // A property a schema declares but nothing gives a value has nothing
         // to write; its fallback belongs to the schema, not to this layer.
-        _ => {}
+        _ => return Ok(false),
     }
-    Ok(())
+    Ok(true)
 }
 
 /// The stage metadata a standalone layer still carries: the composed
@@ -489,12 +524,12 @@ struct Held {
 /// the answer wherever it sits, even under a site whose samples won above.
 /// Writing both is what lets one layer answer the way the stage did.
 ///
-/// Each is then taken from composition rather than from the layer, since
+/// Each is taken from composition rather than from the layer, since
 /// composition is what applies a layer offset to a time code, maps a path
-/// expression into stage namespace, and anchors an asset path. The authored
-/// value is the fallback for the one case composition reports nothing: a
-/// block, which resolves to no value and would otherwise be lost along with
-/// the weaker opinion it hides.
+/// expression into stage namespace, and anchors an asset path. A `default`
+/// that resolves to no value is written as a block, which hides the weaker
+/// opinions as the stage did, and the samples keep their blocks (C++
+/// `UsdStage::Flatten` writes `SdfValueBlock` where `Get` fails).
 ///
 /// `clips` is whether clip metadata reaches the attribute's prim. Where a
 /// clip set owns the attribute, the samples are what the set supplies, and a
@@ -504,58 +539,37 @@ fn held(stage: &Stage, attribute: &Attribute, sites: &[SpecSite], clips: bool, a
     // TODO(perf): the resolve walk answers whether a clip set owns the
     // attribute, which the composed reads below walk the sites again to learn.
     let clips_own = clips && attribute.resolve_info()?.clips_own();
-    // The sites' layers are borrowed for these reads alone.
-    // TODO(perf): the raw samples and default are copied for every attribute
-    // and used only when composition reports none; noting which site holds
-    // them and reading the raw value only then would spare the copies.
-    let (raw_samples, raw_default, any_spline) = {
-        // The strongest site holding samples, a spline or a `default` answers
-        // for the samples, and
-        // the strongest holding a `default` for the default. Presence is read
-        // without copying a field, as a sample map is expensive to clone.
-        let (mut samples, mut default) = (None, None);
-        let (mut numeric_found, mut default_found) = (false, false);
-        let mut any_spline = false;
-        for site in sites {
-            let layer = site.layer.try_borrow()?;
-            let data = layer.data();
-            let has_samples = data.has_field(&site.path, sdf::FieldKey::TimeSamples.as_str());
-            let has_default = data.has_field(&site.path, sdf::FieldKey::Default.as_str());
-            let has_spline = data.has_field(&site.path, sdf::FieldKey::Spline.as_str());
-            any_spline |= has_spline;
-            if !numeric_found && (has_samples || has_spline || has_default) {
-                numeric_found = true;
-                samples = authored(&layer, site, sdf::FieldKey::TimeSamples)
-                    .and_then(|value| value.try_as_time_samples())
-                    .map(|samples| (site, samples));
-            }
-            if !default_found && has_default {
-                default_found = true;
-                default = authored(&layer, site, sdf::FieldKey::Default);
-            }
-            if numeric_found && default_found {
-                break;
-            }
+    // Which opinions the sites hold, read without copying a field. The
+    // strongest site holding samples, a spline or a `default` answers at a
+    // numeric time, and there are samples to write where it holds samples.
+    let (mut numeric_found, mut samples_win) = (false, false);
+    let (mut has_default, mut any_spline) = (false, false);
+    for site in sites {
+        let layer = site.layer.try_borrow()?;
+        let data = layer.data();
+        let has_samples = data.has_field(&site.path, sdf::FieldKey::TimeSamples.as_str());
+        let has_spline = data.has_field(&site.path, sdf::FieldKey::Spline.as_str());
+        has_default |= data.has_field(&site.path, sdf::FieldKey::Default.as_str());
+        any_spline |= has_spline;
+        if !numeric_found && (has_samples || has_spline || has_default) {
+            numeric_found = true;
+            samples_win = has_samples;
         }
-        (samples, default, any_spline)
-    };
+        if numeric_found && has_default {
+            break;
+        }
+    }
 
-    let samples = match raw_samples {
+    let samples = match clips_own {
         // A clip set that owns the attribute answers for the samples instead.
-        _ if clips_own => Some(clip_samples(attribute, assets)?),
-        Some((site, mut raw)) => {
-            site.offset.apply_to_samples(&mut raw);
-            // The composed map is what a read would use, and is retimed the
-            // same way; the authored one answers only when every sample is a
-            // block, which resolves to nothing and reports no map at all.
-            Some(stage.time_samples_with(attribute.path(), assets)?.unwrap_or(raw))
-        }
-        None => None,
+        true => Some(clip_samples(attribute, assets)?),
+        false if samples_win => stage.time_samples_with(attribute.path(), assets, true)?,
+        false => None,
     };
 
-    let default = match raw_default {
-        Some(raw) => Some(attribute.value_with(None, assets)?.unwrap_or(raw)),
-        None => None,
+    let default = match has_default {
+        true => Some(attribute.value_with(None, assets)?.unwrap_or(vt::Value::ValueBlock)),
+        false => None,
     };
 
     // Whether a spline answers is the resolve walk's to say: a site's empty
@@ -576,8 +590,9 @@ fn held(stage: &Stage, attribute: &Attribute, sites: &[SpecSite], clips: bool, a
 /// The samples a value-clip set supplies for `attribute`, baked into one map
 /// (C++ `_TimeSampleMapResolver::ProcessClips`): at each time the set lists,
 /// the value the stage reads there, and a block where it reads none.
-// TODO(perf): each time resolves the attribute afresh; the clip set, queried
-// once per time, would answer them all.
+// TODO(perf): each time resolves the attribute afresh, and copies the sample
+// it decoded out of the clip. The clip set, queried once for every time,
+// would answer them all and move each decoded sample into the map.
 fn clip_samples(attribute: &Attribute, assets: pcp::AssetMode) -> Result<sdf::TimeSampleMap> {
     attribute
         .time_sample_times()?
@@ -587,12 +602,6 @@ fn clip_samples(attribute: &Attribute, assets: pcp::AssetMode) -> Result<sdf::Ti
             Ok((time, value.unwrap_or(vt::Value::ValueBlock)))
         })
         .collect()
-}
-
-/// One field as a single site authored it.
-fn authored(layer: &sdf::Layer, site: &SpecSite, key: sdf::FieldKey) -> Option<vt::Value> {
-    let value = layer.data().try_field(&site.path, key.as_str()).ok()??;
-    Some(value.into_owned())
 }
 
 /// Whether a field is one flattening writes down rather than resolves away.

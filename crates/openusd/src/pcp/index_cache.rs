@@ -110,15 +110,21 @@ pub struct IndexCache {
     pub(super) prototypes: PrototypeRegistry,
     /// One [`PrimRecord`] per queried path: where the prim composes, whether
     /// the population reaches it, whether it is an instance, and its own
-    /// status inputs (spec 11.3.3). The population and instancing answers are
-    /// defined over the parent's, so a top-down traversal computes each
-    /// prim's in O(1), and a query reads its answer with one lookup. An
-    /// answer that depends on a layer still loading, or that names an
-    /// unregistered prototype namespace, is not recorded
-    /// ([`Self::provisional`]). Cleared wholesale with the
-    /// population ([`Self::invalidate_population`]) and whenever prototypes
-    /// are invalidated ([`Self::invalidate_prototypes`]).
+    /// status inputs (spec 11.3.3). The population and instancing answers are defined over
+    /// the parent's, so a top-down traversal computes each prim's in O(1),
+    /// and a query reads its answer with one lookup. An answer that depends
+    /// on a layer still loading, or that names an unregistered prototype
+    /// namespace, is not recorded ([`Self::provisional`]). Cleared wholesale
+    /// with the population ([`Self::invalidate_population`]) and whenever
+    /// prototypes are invalidated ([`Self::invalidate_prototypes`]).
     pub(super) records: sdf::PathMap<PrimRecord>,
+    /// The prototype each instance registered under
+    /// ([`register_prototype`](Self::register_prototype)), by the path the
+    /// instance composes at. The registry's reverse index holds an
+    /// instance's root until the prototype retires; this map is cleared with
+    /// [`records`](Self::records), and the instance then registers again
+    /// under its key as it is.
+    pub(super) registered: sdf::PathMap<Path>,
     /// Advanced whenever the composed population may differ — see
     /// [`Self::invalidate_population`]. Distinct from
     /// [`revision`](Self::revision), which every edit batch advances: a
@@ -163,14 +169,14 @@ pub struct IndexCache {
     /// The builds a walk of a settlement pass composed ahead of it
     /// ([`speculate`](Self::speculate)), each taken where the walk builds
     /// the prim.
-    speculated: sdf::PathTable<Box<Speculated>>,
-    /// [`IndexStore::evictions`] when the builds in
-    /// [`speculated`](Self::speculated) were composed: an entry dropped
-    /// since may seed any of them differently.
-    speculated_at: u64,
+    speculated: WalkTable<Box<Speculated>>,
     /// The prims whose speculated build the pass took: a child speculated
     /// below one holds only while it was.
     taken: sdf::PathSet,
+    /// The builds of a walk of a settlement pass that waited on a layer
+    /// ([`Waited`]), each raising its demands again where the walk builds
+    /// its prim again; `None` outside a walk.
+    waited: Option<WalkTable<Waited>>,
     /// The owner of the unit settlement is settling, which what it
     /// registers is credited to when no claim decides
     /// ([`credit`](Self::credit)).
@@ -342,11 +348,43 @@ impl Builds<'_> {
     }
 }
 
+/// What a walk of a settlement pass composed of its prims, by path. An
+/// entry the cache drops may change what any of them composes. The table
+/// holds while the cache has dropped none since it was stamped
+/// ([`IndexStore::evictions`]).
+struct WalkTable<T> {
+    /// What was composed, by prim.
+    entries: sdf::PathTable<T>,
+    /// [`IndexStore::evictions`] when [`entries`](Self::entries) were
+    /// composed.
+    at: u64,
+}
+
+impl<T> WalkTable<T> {
+    /// An empty table, stamped `at`.
+    fn new(at: u64) -> Self {
+        Self {
+            entries: sdf::PathTable::new(),
+            at,
+        }
+    }
+
+    /// Empties the table and stamps it `evictions` when the cache has
+    /// dropped an entry since it was stamped. Returns whether it did.
+    fn expire(&mut self, evictions: u64) -> bool {
+        if self.at == evictions {
+            return false;
+        }
+        self.entries.clear();
+        self.at = evictions;
+        true
+    }
+}
+
 /// A [`Built`] composed ahead of the build that takes it
-/// ([`IndexCache::speculate`]). It holds while the cache has dropped no
-/// entry since ([`IndexCache::speculated_at`]), the prim's payload decision
-/// is the same, and, for one seeded from its parent's speculated build, the
-/// parent is cached from that build.
+/// ([`IndexCache::speculate`]). It holds while its [`WalkTable`] does, the
+/// prim's payload decision is the same, and, for one seeded from its
+/// parent's speculated build, the parent is cached from that build.
 struct Speculated {
     /// The build.
     built: Built,
@@ -355,6 +393,23 @@ struct Speculated {
     /// Whether it was seeded from its parent's speculated build, not from
     /// the parent's cached entry.
     seeded: bool,
+}
+
+/// A build of a walk of a settlement pass that waited on a layer, leaving
+/// its prim uncached ([`IndexCache::build_index`]). No layer loads before
+/// the walk ends, so a build of the prim from the same inputs waits on the
+/// same layers and raises the same demands. It holds while its
+/// [`WalkTable`] does and the prim's context, payload decision and cached
+/// parent are as they were.
+struct Waited {
+    /// The demands the build raised.
+    demands: Vec<Demand>,
+    /// The context it composed under.
+    context: CompositionContext,
+    /// Whether it included the prim's payloads.
+    load_payloads: bool,
+    /// Whether the prim's parent was cached, which seeds the build.
+    parent_cached: bool,
 }
 
 /// What every build of one [`IndexCache::speculate`] reads.
@@ -473,16 +528,17 @@ struct Expansion {
     /// What was read of the prim's status.
     status: ExpansionStatus,
     /// The composed child names, before the population mask filters them;
-    /// none where the traversal does not descend.
-    children: Vec<Token>,
+    /// `None` where the traversal does not descend.
+    children: Option<Vec<Token>>,
 }
 
 /// What an [`Expansion`] read of a prim's status, for the prim's
 /// [`PrimRecord`]: as much as the walk the prefetch runs ahead of reads, so
 /// the prefetch reports no failure that walk would not.
 enum ExpansionStatus {
-    /// The prim's own status ([`IndexCache::own_status`]), `None` where
-    /// nothing composes, for a walk that reads it ([`Descent::status`]).
+    /// What the prim's opinions say of its own status ([`OwnStatus::read`]),
+    /// `None` where nothing composes, for a walk that reads it
+    /// ([`Descent::status`]).
     Own(Option<OwnStatus>),
     /// Whether the prim is populated ([`IndexCache::is_populated`]), for a
     /// walk that reads its existence and `active` alone.
@@ -510,7 +566,7 @@ impl Expansion {
                     true => ExpansionStatus::Own(None),
                     false => ExpansionStatus::Populated(false),
                 },
-                children: Vec::new(),
+                children: None,
             });
         }
         let mut plain = true;
@@ -521,8 +577,11 @@ impl Expansion {
             })
         };
         let (status, descends) = if descent.status {
-            let own = OwnStatus::read(false, ruled, &mut read).ok()?.include(|| loaded);
-            (ExpansionStatus::Own(Some(own)), own.descends(descent))
+            let own = OwnStatus::read(false, ruled, &mut read).ok()?;
+            (
+                ExpansionStatus::Own(Some(own)),
+                own.include(|| loaded).descends(descent),
+            )
         } else {
             let active = read_active(false, &mut read).ok()?;
             (ExpansionStatus::Populated(active), active)
@@ -534,11 +593,7 @@ impl Expansion {
         let descends = descends && matches!(built.instanceable, Ok(false));
         Some(Self {
             status,
-            children: if descends {
-                compose_child_names(index, layers, None).0
-            } else {
-                Vec::new()
-            },
+            children: descends.then(|| compose_child_names(index, layers, None).0),
         })
     }
 }
@@ -1294,11 +1349,11 @@ struct SampleTimesResolver {
     /// Whether a source has answered, which the empty series cannot say: a
     /// participating clip set with no discrete times contributes no entry.
     answered: bool,
-    /// The winning source's sample map, retimed into stage time. Only filled
-    /// for [`Want::Map`], and only when a `timeSamples` opinion won on its own:
-    /// a clip set answers with a schedule rather than a map, and a composed
-    /// value is held by no authored map at all (see
-    /// [`IndexCache::time_samples`]).
+    /// The winning source's sample map, retimed into stage time. Filled only
+    /// for [`Want::Map`] and [`Want::Flatten`], and only when a `timeSamples`
+    /// opinion won: a clip set answers with a schedule rather than a map. For
+    /// [`Want::Map`] the map must also win on its own, since a composed value
+    /// is held by no authored map at all (see [`IndexCache::time_samples`]).
     map: Option<sdf::TimeSampleMap>,
     /// The site whose map [`map`](Self::map) is, which anchors an `asset` in
     /// it.
@@ -1333,6 +1388,12 @@ enum Want {
     Times,
     /// The retimed sample map, values included.
     Map,
+    /// The retimed sample map as its layer holds it, blocks included: what a
+    /// flattened layer writes (C++ `_GetTimeSampleMap` with `forFlattening`
+    /// keeps the blocks too).
+    // TODO: C++ composes a sample that composes over weaker sources into the
+    // map it flattens; this keeps the sample as its layer holds it.
+    Flatten,
 }
 
 impl SampleTimesResolver {
@@ -1381,6 +1442,15 @@ impl OpinionResolver for SampleTimesResolver {
     }
 
     fn on_time_samples(&mut self, samples: &sdf::TimeSampleMap, site: &OpinionSite<'_>) -> Step {
+        // A flattened layer keeps whatever map won, blocks included.
+        if self.want == Want::Flatten {
+            let mut map = samples.clone();
+            site.offset.apply_to_samples(&mut map);
+            self.map = Some(map);
+            self.map_site = Some(site.select());
+            self.answered = true;
+            return Step::Stop;
+        }
         // A map supplying no value is not a value source, so it contributes no
         // times — the same judgement the value read and the resolve info make of
         // it. It still answers, blocking weaker sources.
@@ -1981,6 +2051,7 @@ impl IndexCache {
             tally: Tally::default(),
             prototypes: PrototypeRegistry::default(),
             records: sdf::PathMap::default(),
+            registered: sdf::PathMap::default(),
             population_epoch: 0,
             type_opinion_epoch: 0,
             edit_epoch: 0,
@@ -1990,9 +2061,9 @@ impl IndexCache {
             query_diagnostics: Diagnostics::default(),
             pending_loads: Vec::new(),
             prefetching: Prefetching::default(),
-            speculated: sdf::PathTable::new(),
-            speculated_at: 0,
+            speculated: WalkTable::new(0),
             taken: sdf::PathSet::default(),
+            waited: None,
             active: None,
             private: None,
             private_roots: sdf::PathSet::default(),
@@ -2136,7 +2207,8 @@ impl IndexCache {
 
     /// Retires the cached answers of the prims a change round named: each is
     /// stamped with a fresh [`PrimRevision`], and the resolved-target memos the
-    /// round restaled are dropped with it.
+    /// round restaled, and the child names of a prim whose `primChildren` it
+    /// changed, are dropped with it.
     ///
     /// The graph is untouched — these prims still compose the way they did, they
     /// merely resolve different values — so nothing is evicted. A named path
@@ -2157,13 +2229,13 @@ impl IndexCache {
         for (path, item) in items {
             match item.scope {
                 ValueScope::Prim => {
-                    self.store.restale(&path, &item.target_keys);
+                    self.store.restale(&path, &item.target_keys, item.children);
                     if item.properties {
                         refresh.push(path);
                     }
                 }
                 ValueScope::Subtree => {
-                    self.store.restale_subtree(&path, &item.target_keys);
+                    self.store.restale_subtree(&path, &item.target_keys, item.children);
                     if item.properties {
                         refresh.extend(self.store.subtree_paths(&path));
                     }
@@ -2215,7 +2287,7 @@ impl IndexCache {
         anchors.sort();
         anchors.dedup();
         for anchor in &anchors {
-            self.store.restale_subtree(anchor, &BTreeSet::new());
+            self.store.restale_subtree(anchor, &BTreeSet::new(), false);
         }
         self.retire_query_errors();
         anchors
@@ -2316,6 +2388,7 @@ impl IndexCache {
     /// population having moved.
     pub(super) fn clear_population_memos(&mut self) {
         self.records.clear();
+        self.registered.clear();
     }
 
     /// Returns the recoverable composition errors encountered so far: the
@@ -2798,17 +2871,21 @@ impl IndexCache {
     /// `assets` says what becomes of an `asset` path in a sample: left as the
     /// map holds it for [`AssetMode::Resolve`], or anchored, or evaluated,
     /// against the site whose map won (C++ `_GetTimeSampleMap` for
-    /// flattening).
+    /// flattening). With `flatten`, a winning map that supplies no value or
+    /// that composes answers too, as its layer holds it: a flattened layer
+    /// carries the blocks a read found there (C++ `forFlattening`).
     pub(crate) fn time_samples(
         &mut self,
         graph: &LayerView<'_>,
         attr_path: &Path,
         assets: AssetMode,
+        flatten: bool,
     ) -> Result<Option<sdf::TimeSampleMap>, QueryError> {
+        let want = if flatten { Want::Flatten } else { Want::Map };
         // A clip answers with no map, so a declared attribute only a clip
         // answers for has none either.
         let Gated::Answer(SampleTimesResolver { map, map_site, .. }) =
-            self.sample_times(graph, attr_path, Want::Map, false)?
+            self.sample_times(graph, attr_path, want, false)?
         else {
             return Ok(None);
         };
@@ -2873,7 +2950,7 @@ impl IndexCache {
             may_vary: false,
             count: None,
             want,
-            chains: want != Want::Map,
+            chains: !matches!(want, Want::Map | Want::Flatten),
         };
         let index = self.ensure_attr_index(graph, attr_path, ResolveMode::Proximal, declared)?;
         let (prim, suffix) = match index.read(resolver) {
@@ -3390,35 +3467,56 @@ impl IndexCache {
     /// status as C++ `Usd_PrimData::_ComposeAndCacheFlags` does, read in one
     /// borrow after one redirection onto the index that composes the prim.
     ///
-    /// Recorded on the prim's [`PrimRecord`] under the rule
-    /// [`Self::is_populated`] follows.
+    /// What the prim's opinions say is recorded on its [`PrimRecord`] under
+    /// the rule [`Self::is_populated`] follows, and the load rules decide its
+    /// payload on each call. The rules are keyed by the prim's own path, not
+    /// by the index it reads through.
     pub(crate) fn own_status(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<Option<OwnStatus>, QueryError> {
-        if let Some(hit) = self.records.get(path).and_then(|record| record.own.known().copied()) {
-            return Ok(hit);
-        }
+        let own = match self.records.get(path).and_then(|record| record.own.known().copied()) {
+            Some(hit) => hit,
+            None => self.compose_own_status(graph, path)?,
+        };
+        Ok(own.map(|own| own.include(|| self.is_loaded(path))))
+    }
+
+    /// What [`own_status`](Self::own_status) reads of `path`'s opinions, from
+    /// the prim that composes it, recorded at `path`. An instance proxy reads
+    /// the prototype prim's record, and composes and records it there when it
+    /// is missing, unless the composition reported a diagnostic, which every
+    /// proxy then reports on its own read.
+    fn compose_own_status(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<Option<OwnStatus>, QueryError> {
         let pending_before = self.pending_loads.len();
-        let own = self.compose_own_status(graph, path)?;
+        let at = &self.effective_path(graph, path)?;
+        let own = if let Some(shared) = self.records.get(at).and_then(|record| record.own.known().copied()) {
+            shared
+        } else {
+            let reported = self.query_diagnostics.len();
+            let own = self.read_own_status(graph, at)?;
+            if at != path && self.query_diagnostics.len() == reported && !self.provisional(at, pending_before) {
+                self.record_mut(at).own = Answer::Known(own);
+            }
+            own
+        };
         if !self.provisional(path, pending_before) {
             self.record_mut(path).own = Answer::Known(own);
         }
         Ok(own)
     }
 
-    /// [`own_status`](Self::own_status) composed afresh.
-    fn compose_own_status(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<Option<OwnStatus>, QueryError> {
-        let at = &self.effective_path(graph, path)?;
+    /// [`OwnStatus::read`] of the prim at `at`, a path already redirected
+    /// onto the index that composes it, or `None` where nothing composes.
+    fn read_own_status(&mut self, graph: &LayerView<'_>, at: &Path) -> Result<Option<OwnStatus>, QueryError> {
         if !self.has_spec_at(graph, at)? {
             return Ok(None);
         }
         let prototype = self.is_prototype(at);
         // No rule anywhere means every path resolves loaded (`LoadRules`'
-        // documented default). The rules are keyed by the prim's own path,
-        // not by the index it reads through.
+        // documented default).
         let ruled = !self.load_rules().is_empty();
         let own = OwnStatus::read(prototype, ruled, &mut |field| {
             self.resolve_field_at(graph, at, field, AssetMode::Resolve)
         })?;
-        Ok(Some(own.include(|| self.is_loaded(path))))
+        Ok(Some(own))
     }
 
     /// Whether a non-empty `payload` opinion composes at `path`'s own sites;
@@ -4130,8 +4228,26 @@ impl IndexCache {
 
     /// Returns the composed list of child names for a prim path (C++
     /// `PcpPrimIndex::ComputePrimChildNames`'s `nameOrder` out-param).
+    ///
+    /// The names of a prim whose index is not instanceable, which is no
+    /// instance wherever the population reaches, are memoized on the cached
+    /// entry of the prim whose index composes them
+    /// ([`PrimEntry::children`]). The instance proxies standing for one
+    /// prototype prim compose its names once, and a change to the population
+    /// keeps them. A [`provisional`](Self::provisional) answer is not
+    /// memoized.
     pub fn prim_children(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<Vec<Token>, QueryError> {
-        let names = self.compute_prim_child_names(graph, path)?.0;
+        let pending_before = self.pending_loads.len();
+        let at = &self.effective_path(graph, path)?;
+        let names = if let Some(names) = self.store.child_names(at) {
+            names.to_vec()
+        } else {
+            let names = self.child_names_at(graph, at)?.0;
+            if !self.cached_instanceable(graph, at)? && !self.provisional(at, pending_before) {
+                self.store.set_child_names(at, names.as_slice().into());
+            }
+            names
+        };
         // Filtered here, where the list is produced, so no caller can compose a
         // child list the population mask has not been applied to — C++ masks
         // inside `_ComposeChildren` for the same reason. Activeness is applied
@@ -4142,37 +4258,48 @@ impl IndexCache {
     /// Composes a prim's child names alongside the names prohibited at it (C++
     /// `PcpPrimIndex::ComputePrimChildNames` / `_ComposePrimChildNames`, whose
     /// `nameOrder` and `prohibitedNames` out-params this returns as a pair),
-    /// the prohibited names in the normative element order (spec §8.2): the
-    /// fold [`compose_child_names`] runs over the index that composes the
-    /// prim. On an instance prim, locally-authored children are dropped (spec
-    /// 11.3.3) so the children come only from the composition arcs.
+    /// the prohibited names in the normative element order (spec §8.2), as
+    /// [`child_names_at`](Self::child_names_at) composes them at the prim
+    /// whose index composes `path`.
     pub fn compute_prim_child_names(
         &mut self,
         graph: &LayerView<'_>,
         path: &Path,
     ) -> Result<(Vec<Token>, Vec<Token>), QueryError> {
-        let path = self.effective_path(graph, path)?;
-        self.ensure_index(graph, &path)?;
+        let path = &self.effective_path(graph, path)?;
+        let (names, prohibited) = self.child_names_at(graph, path)?;
+        let mut prohibited: Vec<Token> = prohibited.into_iter().collect();
+        // Order the prohibited set the same way as the child names (spec §8.2),
+        // so the two outputs of this function stay consistent.
+        prohibited.sort_by(|a, b| sdf::element_cmp(a.as_str(), b.as_str()));
+        Ok((names, prohibited))
+    }
+
+    /// The fold [`compose_child_names`] runs over the index of `path`, a path
+    /// already redirected onto the index that composes it. On an instance
+    /// prim, locally-authored children are dropped (spec 11.3.3) so the
+    /// children come only from the composition arcs.
+    fn child_names_at(
+        &mut self,
+        graph: &LayerView<'_>,
+        path: &Path,
+    ) -> Result<(Vec<Token>, HashSet<Token>), QueryError> {
+        self.ensure_index(graph, path)?;
 
         // An instance prim's children come only from its composition arcs;
         // opinions authored at the instance's own namespace — the local root and
         // the ancestral arcs the instance is nested under — are discarded
         // (spec 11.3.3). The instance prim's own index is otherwise left intact.
-        let drop_local = self.is_instance(graph, &path)?;
+        let drop_local = self.is_instance(graph, path)?;
 
-        let index = self.cached(&path);
+        let index = self.cached(path);
         // The instance-local partition is keyed by the prim's own namespace depth
         // ([`PrimIndex::instance_local_nodes`]).
         let local = drop_local.then(|| {
             let depth = path.prim_element_count() as u16;
             index.instance_local_nodes(depth, depth)
         });
-        let (names, prohibited) = compose_child_names(index, graph.shared(), local.as_deref());
-        let mut prohibited: Vec<Token> = prohibited.into_iter().collect();
-        // Order the prohibited set the same way as the child names (spec §8.2),
-        // so the two outputs of this function stay consistent.
-        prohibited.sort_by(|a, b| sdf::element_cmp(a.as_str(), b.as_str()));
-        Ok((names, prohibited))
+        Ok(compose_child_names(index, graph.shared(), local.as_deref()))
     }
 
     /// Returns the composed list of property names for a prim path.
@@ -4570,19 +4697,28 @@ impl IndexCache {
         // is a pure function of the layer stack, path, and parent context, so
         // building ancestors eagerly only fixes the parent context — it does
         // not change any prim's resolved opinions.
-        if let Some(parent) = path.parent()
+        let parent = path.parent();
+        if let Some(parent) = &parent
             && !parent.is_abs_root()
-            && !self.is_indexed(&parent)
+            && !self.is_indexed(parent)
         {
-            self.precache_path(graph, &parent);
+            self.precache_path(graph, parent);
         }
 
-        let parent_ctx = self.parent_context(path).unwrap_or_default();
+        // The context the cached parent's children inherit, or the default
+        // for a root prim or below an uncached parent.
+        let cached_ctx = parent.and_then(|parent| self.store.context_at(&parent).copied());
+        let parent_ctx = cached_ctx.unwrap_or_default();
         // Computed per path, not inherited from the parent context: two
         // siblings can have different load rules, and a rule authored on an
         // ancestor doesn't by itself determine this path's own decision (see
         // `LoadRules::effective_rule`'s lookahead).
         let load_payloads = self.is_loaded(path);
+        let parent_cached = cached_ctx.is_some();
+        if let Some(demands) = self.waited_demands(path, &parent_ctx, load_payloads, parent_cached) {
+            self.raise(demands);
+            return Ok(());
+        }
 
         let built = if let Some(built) = self.take_speculated(path, load_payloads) {
             built
@@ -4597,12 +4733,60 @@ impl IndexCache {
                 load_payloads,
             )?
         };
+        let waited = (self.waited.is_some() && built.demands.iter().any(Demand::waits)).then(|| Waited {
+            demands: built.demands.clone(),
+            context: parent_ctx,
+            load_payloads,
+            parent_cached,
+        });
         let admitted = self.admit(path, &parent_ctx, pending_before, built);
         // Below a prim left uncached, the builds seeded from it do not hold.
-        if !self.speculated.is_empty() && !self.is_indexed(path) {
-            self.speculated.remove_subtree(path);
+        if !self.speculated.entries.is_empty() && !self.is_indexed(path) {
+            self.speculated.entries.remove_subtree(path);
+        }
+        if let Some(waited) = waited {
+            self.record_waited(path, waited);
         }
         admitted
+    }
+
+    /// The demands of the walk's build of `path` that waited on a layer
+    /// ([`Waited`]), when it is the build composing the prim now under
+    /// `context` with `load_payloads` would produce, below a cached parent
+    /// when `parent_cached`; `None` outside a walk.
+    fn waited_demands(
+        &mut self,
+        path: &Path,
+        context: &CompositionContext,
+        load_payloads: bool,
+        parent_cached: bool,
+    ) -> Option<Vec<Demand>> {
+        let evictions = self.store.evictions();
+        let waited = self.waited.as_mut()?;
+        if waited.expire(evictions) {
+            return None;
+        }
+        let build = waited.entries.get(path)?;
+        let holds =
+            build.context == *context && build.load_payloads == load_payloads && build.parent_cached == parent_cached;
+        holds.then(|| build.demands.clone())
+    }
+
+    /// Records `waited`, the walk's build of `path` that waited on a layer.
+    fn record_waited(&mut self, path: &Path, waited: Waited) {
+        let evictions = self.store.evictions();
+        let Some(builds) = self.waited.as_mut() else {
+            return;
+        };
+        builds.expire(evictions);
+        builds.entries.insert(path.clone(), waited);
+    }
+
+    /// Queues `demands` for the stage's load loop, counting each that waits
+    /// on a layer in the [`Tally`].
+    fn raise(&mut self, demands: Vec<Demand>) {
+        self.tally.demands += demands.iter().filter(|demand| demand.waits()).count() as u64;
+        self.pending_loads.extend(demands);
     }
 
     /// The speculated build of `path`, when it is the build composing it
@@ -4610,22 +4794,21 @@ impl IndexCache {
     /// dropped since the builds were composed drops them all; a build that
     /// does not hold drops those below it, which were seeded from it.
     fn take_speculated(&mut self, path: &Path, load_payloads: bool) -> Option<Built> {
-        if self.speculated.is_empty() {
+        if self.speculated.entries.is_empty() {
             return None;
         }
-        if self.speculated_at != self.store.evictions() {
-            self.speculated = sdf::PathTable::new();
+        if self.speculated.expire(self.store.evictions()) {
             self.taken = sdf::PathSet::default();
             return None;
         }
-        let speculated = self.speculated.remove(path)?;
+        let speculated = self.speculated.entries.remove(path)?;
         let holds = speculated.load_payloads == load_payloads
             && (!speculated.seeded
                 || path
                     .parent()
                     .is_some_and(|parent| self.taken.contains(&parent) && self.store.is_indexed(&parent)));
         if !holds {
-            self.speculated.remove_subtree(path);
+            self.speculated.entries.remove_subtree(path);
             return None;
         }
         self.taken.insert(path.clone());
@@ -4664,7 +4847,7 @@ impl IndexCache {
         if !tf::par::is_parallel() {
             return;
         }
-        debug_assert!(self.speculated.is_empty(), "a walk speculates once");
+        debug_assert!(self.speculated.entries.is_empty(), "a walk speculates once");
         // Each prim the builds may compose, with its payload decision and
         // its children among `paths`, and those of them whose parent is
         // cached, or the pseudo-root, unless the parent is known not to be
@@ -4703,9 +4886,9 @@ impl IndexCache {
         };
         let (composed, speculated) = speculation.subtrees(&roots, self.store.entries());
         self.tally.builds += composed;
-        self.speculated_at = self.store.evictions();
+        self.speculated.at = self.store.evictions();
         for (path, built) in speculated {
-            self.speculated.insert(path, built);
+            self.speculated.entries.insert(path, built);
         }
     }
 
@@ -4755,8 +4938,7 @@ impl IndexCache {
             instanceable,
         } = built;
         self.count_copy(nodes_copied);
-        self.tally.demands += demands.iter().filter(|demand| demand.waits()).count() as u64;
-        self.pending_loads.extend(demands);
+        self.raise(demands);
         // A reference/payload arc demanded a layer that is not yet loaded — here,
         // or in an ancestor that then seeded this build incompletely —
         // so this index is incomplete: leave `path` uncached for the stage's query
@@ -4858,7 +5040,14 @@ impl IndexCache {
                         ExpansionStatus::Own(own) => record.own = Answer::Known(own),
                         ExpansionStatus::Populated(populated) => record.populated = Answer::Known(populated),
                     }
-                    expanded.insert(path, expansion.children);
+                    let children = match expansion.children {
+                        Some(children) => {
+                            self.store.set_child_names(path, children.as_slice().into());
+                            children
+                        }
+                        None => Vec::new(),
+                    };
+                    expanded.insert(path, children);
                 }
             }
             self.store.resume_filing();
@@ -4887,6 +5076,7 @@ impl IndexCache {
                 if self.query_diagnostics.len() > reported {
                     self.query_diagnostics.truncate(reported);
                     self.records.remove(path);
+                    self.registered.remove(path);
                 } else if self.awaits_load(pending_before) {
                     waiting.push(path.clone());
                 } else {
@@ -4919,10 +5109,9 @@ impl IndexCache {
 
     /// The paths of the child prims the stage holds below `path`.
     ///
-    /// TODO(perf): the traversal that follows a prefetch composes the same
-    /// child names again, and a prefetch after any population change walks
-    /// the stage from its root; a memo beside the own-status one in
-    /// `records` would serve both walks.
+    /// TODO(perf): a prefetch after any population change walks the stage
+    /// from its root, and reads the status of every prim cached before the
+    /// change again.
     fn child_paths(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<Vec<Path>, QueryError> {
         Ok(child_paths_of(path, &self.populated_children(graph, path)?))
     }
@@ -4996,10 +5185,7 @@ impl IndexCache {
         // where it composes the prim.
         let work = self.store.work();
         self.speculate(graph, &work);
-        // What the walk caches is registered as one batch.
-        self.store.defer_filing();
-        // TODO(rayon): each prim's decision and the admission of its build
-        // run here, in the work set's order, on the calling thread.
+        self.begin_walk();
         for path in work {
             // An ancestor's retirement took it already.
             if !self.store.is_unsettled(&path) {
@@ -5033,8 +5219,11 @@ impl IndexCache {
                     for anchor in self.store.retire(&path) {
                         self.clip_cache.forget_prim(&anchor);
                     }
-                    if !self.speculated.is_empty() {
-                        self.speculated.remove_subtree(&path);
+                    if !self.speculated.entries.is_empty() {
+                        self.speculated.entries.remove_subtree(&path);
+                    }
+                    if let Some(waited) = &mut self.waited {
+                        waited.entries.remove_subtree(&path);
                     }
                 }
                 Ok(Settlement::Pending) => {}
@@ -5069,13 +5258,23 @@ impl IndexCache {
         self.refresh_clip_sources(graph)
     }
 
-    /// Ends a walk of a [`settle_pass`](Self::settle_pass), of its work set
-    /// or of a round of its walk work: no owner is settling, the builds it
-    /// did not take are dropped, and what it cached is registered.
+    /// Begins a walk of a [`settle_pass`](Self::settle_pass), of its
+    /// prototype transfers, its work set or a round of its walk work: what
+    /// it caches is registered as one batch, and the builds that wait on a
+    /// layer are recorded ([`waited`](Self::waited)).
+    fn begin_walk(&mut self) {
+        self.store.defer_filing();
+        self.waited = Some(WalkTable::new(self.store.evictions()));
+    }
+
+    /// Ends a walk of a [`settle_pass`](Self::settle_pass): no owner is
+    /// settling, the builds it did not take and those that waited are
+    /// dropped, and what it cached is registered.
     fn end_walk(&mut self) {
         self.active = None;
         self.taken = sdf::PathSet::default();
-        self.speculated = sdf::PathTable::new();
+        self.speculated = WalkTable::new(0);
+        self.waited = None;
         self.store.resume_filing();
     }
 
@@ -5128,7 +5327,7 @@ impl IndexCache {
         loop {
             let work = self.store.walk_work();
             self.speculate(graph, &work);
-            self.store.defer_filing();
+            self.begin_walk();
             let mut progressed = false;
             // TODO(rayon): a step's reads of its prim's population, instancing
             // and children run here, in the round's order, on the calling
@@ -5247,7 +5446,7 @@ impl IndexCache {
             paths.dedup();
             self.speculate(graph, &paths);
         }
-        self.store.defer_filing();
+        self.begin_walk();
         let order = nesting_order(&records);
         let mut records: Vec<Option<RetiredPrototype>> = records.into_iter().map(Some).collect();
         let mut moved = sdf::PathMap::default();
@@ -5753,6 +5952,7 @@ fn unculled_entry(index: PrimIndex, context: CompositionContext) -> PrimEntry {
         errors: Diagnostics::default(),
         property_errors: Diagnostics::default(),
         resolved_targets: HashMap::new(),
+        children: None,
         instanceable: None,
         revision: PrimRevision::placeholder(),
         built: PrimRevision::placeholder(),
@@ -8738,7 +8938,8 @@ def "Model" (
                 .time_samples(
                     &graph.read_view(),
                     &proto.append_property("animated")?,
-                    AssetMode::Resolve
+                    AssetMode::Resolve,
+                    false
                 )?
                 .map(|samples| samples.len()),
             Some(2)

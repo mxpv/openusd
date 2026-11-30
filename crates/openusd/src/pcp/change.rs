@@ -333,6 +333,9 @@ struct InvalidationEffects {
     /// changed, so the prim's composed property set — and anything derived
     /// from it — must be recomputed.
     properties: bool,
+    /// A `primChildren` list the prim reads changed, or its children were
+    /// reordered: its composed child names are composed again.
+    children: bool,
     /// A prim's schema identity, or the stage's fallback map for one, moved.
     type_opinion: bool,
     /// How a notice names this entry, or `None` for one it says nothing about.
@@ -620,11 +623,14 @@ impl Changes {
     /// Effects accumulate rather than compete: a `connectionPaths` edit both
     /// moves a composed value and restales a target memo. Every entry is
     /// classified — one that only maintains a child-name list other than
-    /// `propertyChildren` (a child spec came or went, which the child's own
-    /// entry reports) lands on no effect at all, which is a decision rather
-    /// than a gap. A change to `propertyChildren` restales the prim and
-    /// refreshes its property-type conflicts, which are found from the names
-    /// the list holds. A prim to
+    /// `primChildren` and `propertyChildren` (a variant came or went, which
+    /// the variant's own entry reports) lands on no effect at all, which is a
+    /// decision rather than a gap. A change to `primChildren`, a name gained
+    /// or lost or the names reordered, restales the prim and drops its
+    /// composed child names, which are folded from the names its spec sites
+    /// list, whether or not a child spec came or went with it. A change to
+    /// `propertyChildren` restales the prim and refreshes its property-type
+    /// conflicts, which are found from the names the list holds. A prim to
     /// [rebuild](Self::rebuilds) is reported as a resync of its subtree, as
     /// C++ `UsdStage` reports it, and a properties reorder names the prim as
     /// an info change. `stage_layer` says whether the edited layer is one the
@@ -637,6 +643,15 @@ impl Changes {
         if entry.changed(sdf::ChildrenKey::PropertyChildren.as_str()) {
             effects.value = Some(ValueScope::Prim);
             effects.properties = true;
+        }
+        // The prim's composed child names are folded from the names its spec
+        // sites list in `primChildren`, in the order `primOrder` gives. A
+        // change to either drops them, with the prim's value restale.
+        if entry.changed(sdf::ChildrenKey::PrimChildren.as_str())
+            || entry.flags.contains(sdf::ChangeFlags::REORDER_CHILDREN)
+        {
+            effects.value = Some(ValueScope::Prim);
+            effects.children = true;
         }
         // A variant set added or removed, whether it stays or the edit takes
         // it back, changes how the owner composes (C++
@@ -877,6 +892,7 @@ impl Changes {
             let work = ScopedInvalidation {
                 scope,
                 properties: effects.properties,
+                children: effects.children,
                 target_keys: effects.targets.into_iter().collect(),
                 clips: effects.clips,
             };
@@ -994,6 +1010,7 @@ impl Changes {
         item.scope = item.scope.max(work.scope);
         item.target_keys.extend(work.target_keys.iter().cloned());
         item.properties |= work.properties;
+        item.children |= work.children;
         item.clips |= work.clips;
     }
 
@@ -1322,6 +1339,7 @@ fn normalize_scopes(items: BTreeMap<Path, ScopedInvalidation>) -> Vec<(Path, Sco
         if absorbed {
             covering.target_keys.append(&mut item.target_keys);
             covering.properties |= item.properties;
+            covering.children |= item.children;
             covering.clips |= item.clips;
         }
         absorbed

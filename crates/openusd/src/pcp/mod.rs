@@ -325,7 +325,9 @@
 //!   bounds the pass (`TODO(rayon)`). A settlement pass composes its work
 //!   set ahead of its walk (`IndexCache::speculate`), and the walk takes
 //!   each build as it reaches the prim, deciding each prim in order on the
-//!   calling thread (`TODO(rayon)`). The layers a pass demands are decoded
+//!   calling thread. A round of its walk work reads each step's population,
+//!   instancing and children on the calling thread (`IndexCache::walk_pass`,
+//!   `TODO(rayon)`). The layers a pass demands are decoded
 //!   together (`sdf::ReadAhead`), each opened on the calling thread.
 //! - Releasing a muted layer's memory: `LayerGraph` keeps a muted layer's node
 //!   interned so unmute is a rebuild; C++ drops its references. The node and its

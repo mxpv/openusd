@@ -3796,17 +3796,20 @@ impl Stage {
     /// [`Attribute::get`](super::Attribute::get) with a time code when you
     /// need the stage's [`InterpolationType`] applied to a specific time.
     pub fn time_samples(&self, attr_path: impl sdf::IntoPath) -> Result<Option<sdf::TimeSampleMap>> {
-        self.time_samples_with(&sdf::try_into_path(attr_path)?, pcp::AssetMode::Resolve)
+        self.time_samples_with(&sdf::try_into_path(attr_path)?, pcp::AssetMode::Resolve, false)
     }
 
     /// [`time_samples`](Self::time_samples) with its `asset` paths as `assets`
-    /// says: what a flattened layer keeps.
+    /// says. With `flatten`, what a flattened layer keeps: a winning map of
+    /// blocks, or one that composes, answers too, as its layer holds it (C++
+    /// `_GetTimeSampleMap` with `forFlattening`, which keeps the blocks).
     pub(crate) fn time_samples_with(
         &self,
         attr_path: &sdf::Path,
         assets: pcp::AssetMode,
+        flatten: bool,
     ) -> Result<Option<sdf::TimeSampleMap>> {
-        Ok(self.masked_opinions(attr_path, |g, c| c.time_samples(g, attr_path, assets))?)
+        Ok(self.masked_opinions(attr_path, |g, c| c.time_samples(g, attr_path, assets, flatten))?)
     }
 
     /// Returns the sample times of whichever source value resolution answers
@@ -12480,6 +12483,55 @@ def \"B\" (references = @lib.usda@</P>) {}
         Ok(())
     }
 
+    /// Unmuting a sublayer whose reference on `/W` names a layer only it
+    /// brings in composes `/W` once in the pass that waits on that layer,
+    /// however many of the prims below it settle there, and each prim once
+    /// after the load, at any thread count.
+    #[test]
+    fn unmute_waiting_fanout() -> Result<()> {
+        const CHILDREN: usize = 16;
+        let dir = tempfile::tempdir()?;
+        let children: String = (0..CHILDREN)
+            .map(|i| format!("    def \"C{i}\" {{\n        def \"G\" {{}}\n    }}\n"))
+            .collect();
+        fs::write(
+            dir.path().join("base.usda"),
+            format!("#usda 1.0\ndef \"W\" {{\n{children}}}\n"),
+        )?;
+        fs::write(
+            dir.path().join("sub.usda"),
+            "#usda 1.0\nover \"W\" (prepend references = @asset.usda@</A>) {}\n",
+        )?;
+        fs::write(
+            dir.path().join("asset.usda"),
+            "#usda 1.0\ndef \"A\" {\n    double x = 1\n}\n",
+        )?;
+        fs::write(
+            dir.path().join("root.usda"),
+            "#usda 1.0\n(\n    subLayers = [@sub.usda@, @base.usda@]\n)\n",
+        )?;
+        let root = dir.path().join("root.usda").to_string_lossy().into_owned();
+        let unmuted = |threads| {
+            on_threads(threads, || {
+                let stage = Stage::open(&root)?;
+                let before = composed(&stage, PrimPredicate::DEFAULT)?;
+                let sub = layer_named(&stage, "sub.usda");
+                stage.mute_layer(sub.as_str());
+                let muted = stage.tally();
+                stage.unmute_layer(&sub);
+                assert_eq!(composed(&stage, PrimPredicate::DEFAULT)?, before);
+                Ok(stage.tally().builds - muted.builds)
+            })
+        };
+        // The pseudo-root and `/W` while the layer loads, then `/W` and the
+        // prims below it.
+        let prims = 1 + 2 * CHILDREN as u64;
+        for threads in [1, 2, 8] {
+            assert_eq!(unmuted(threads)?, 2 + prims, "{threads} threads");
+        }
+        Ok(())
+    }
+
     /// A traversal after a read that composed part of the stage visits what
     /// a traversal of a fresh stage visits.
     #[test]
@@ -12527,6 +12579,253 @@ def \"B\" (references = @lib.usda@</P>) {}
             assert!(proxies.iter().any(|path| path == "/I1/Geo/Mesh"), "{proxies:?}");
             Ok(())
         })
+    }
+
+    /// Writes two instances of one asset into `dir`, whose `Geo` child
+    /// carries a payload holding `Mesh` beside a plain `Rig` child, and
+    /// returns the root's path.
+    fn proxy_scene(dir: &FsPath) -> Result<String> {
+        fs::write(
+            dir.join("geo.usda"),
+            "#usda 1.0\ndef \"Geo\" {\n    def \"Mesh\" {}\n}\n",
+        )?;
+        fs::write(
+            dir.join("asset.usda"),
+            "#usda 1.0\ndef \"Asset\" {\n    def \"Geo\" (payload = @geo.usda@</Geo>) {}\n    def \"Rig\" {}\n}\n",
+        )?;
+        fs::write(
+            dir.join("root.usda"),
+            "#usda 1.0\n\
+             def \"I1\" (instanceable = true\n    references = @asset.usda@</Asset>) {}\n\
+             def \"I2\" (instanceable = true\n    references = @asset.usda@</Asset>) {}\n",
+        )?;
+        Ok(dir.join("root.usda").to_string_lossy().into_owned())
+    }
+
+    /// Edits to a prototype prim's `active`, children and child order after
+    /// a proxy traversal are seen by the next one, through every proxy.
+    #[test]
+    fn proxy_edits_seen() -> Result<()> {
+        for threads in [1, 2] {
+            on_threads(threads, || {
+                let dir = tempfile::tempdir()?;
+                let stage = Stage::open(&proxy_scene(dir.path())?)?;
+                let walk = || traversed(&stage, PrimPredicate::DEFAULT_PROXIES);
+                assert_eq!(
+                    walk()?,
+                    [
+                        "/I1",
+                        "/I1/Geo",
+                        "/I1/Geo/Mesh",
+                        "/I1/Rig",
+                        "/I2",
+                        "/I2/Geo",
+                        "/I2/Geo/Mesh",
+                        "/I2/Rig"
+                    ]
+                );
+                let asset = stage.layer(&layer_named(&stage, "asset.usda"))?.expect("loaded");
+                let edit = |path: &str, field: sdf::FieldKey, value: vt::Value| {
+                    asset
+                        .edit(|e| {
+                            e.data_mut().set_field(&sdf::Path::new(path)?, field.as_str(), value);
+                            Ok(())
+                        })
+                        .expect("the layer is free");
+                };
+                edit("/Asset/Geo", sdf::FieldKey::Active, vt::Value::Bool(false));
+                assert_eq!(walk()?, ["/I1", "/I1/Rig", "/I2", "/I2/Rig"]);
+                edit("/Asset/Geo", sdf::FieldKey::Active, vt::Value::Bool(true));
+                assert_eq!(walk()?.len(), 8);
+                edit(
+                    "/Asset",
+                    sdf::FieldKey::PrimOrder,
+                    vt::Value::TokenVec(vec!["Rig".into(), "Geo".into()]),
+                );
+                assert_eq!(
+                    walk()?,
+                    [
+                        "/I1",
+                        "/I1/Rig",
+                        "/I1/Geo",
+                        "/I1/Geo/Mesh",
+                        "/I2",
+                        "/I2/Rig",
+                        "/I2/Geo",
+                        "/I2/Geo/Mesh"
+                    ]
+                );
+                asset
+                    .edit(|e| {
+                        sdf::PrimSpec::new(e.data_mut(), "/Asset/Rig/Bone", sdf::Specifier::Def, "")?;
+                        Ok(())
+                    })
+                    .expect("the layer is free");
+                let proxies = walk()?;
+                assert!(proxies.iter().any(|path| path == "/I1/Rig/Bone"), "{proxies:?}");
+                assert!(proxies.iter().any(|path| path == "/I2/Rig/Bone"), "{proxies:?}");
+                assert_eq!(stage.prim("/I2/Rig")?.child_names()?, ["Bone"]);
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Unloading one instance after a proxy traversal unloads only its
+    /// proxies, and loading it again brings them back.
+    #[test]
+    fn proxy_load_rules() -> Result<()> {
+        for threads in [1, 2] {
+            on_threads(threads, || {
+                let dir = tempfile::tempdir()?;
+                let stage = Stage::open(&proxy_scene(dir.path())?)?;
+                let walk = || traversed(&stage, PrimPredicate::DEFAULT_PROXIES);
+                let loaded = [
+                    "/I1",
+                    "/I1/Geo",
+                    "/I1/Geo/Mesh",
+                    "/I1/Rig",
+                    "/I2",
+                    "/I2/Geo",
+                    "/I2/Geo/Mesh",
+                    "/I2/Rig",
+                ];
+                assert_eq!(walk()?, loaded);
+                stage.unload("/I1")?;
+                assert_eq!(walk()?, ["/I1", "/I1/Rig", "/I2", "/I2/Geo", "/I2/Geo/Mesh", "/I2/Rig"]);
+                assert!(!stage.prim("/I1/Geo")?.is_loaded()?);
+                assert!(stage.prim("/I2/Geo")?.is_loaded()?);
+                stage.load("/I1", LoadPolicy::WithDescendants)?;
+                assert_eq!(walk()?, loaded);
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    /// A `primChildren` edit after a traversal that drops a name, or lists
+    /// it again, while the child's spec stays, changes the children the
+    /// next traversal visits.
+    #[test]
+    fn prim_children_membership() -> Result<()> {
+        for threads in [1, 2] {
+            on_threads(threads, || {
+                let dir = tempfile::tempdir()?;
+                fs::write(
+                    dir.path().join("root.usda"),
+                    "#usda 1.0\ndef \"A\" {\n    def \"B\" {}\n    def \"C\" {}\n}\n",
+                )?;
+                let stage = Stage::open(&dir.path().join("root.usda").to_string_lossy())?;
+                let walk = || traversed(&stage, PrimPredicate::DEFAULT);
+                assert_eq!(walk()?, ["/A", "/A/B", "/A/C"]);
+                let root = stage.layer(&layer_named(&stage, "root.usda"))?.expect("loaded");
+                let list = |names: &[&str]| {
+                    root.edit(|e| {
+                        let names = names.iter().map(|&name| name.into()).collect();
+                        e.data_mut().set_field(
+                            &sdf::Path::new("/A")?,
+                            sdf::ChildrenKey::PrimChildren.as_str(),
+                            vt::Value::TokenVec(names),
+                        );
+                        Ok(())
+                    })
+                    .expect("the layer is free");
+                };
+                list(&["C"]);
+                assert_eq!(walk()?, ["/A", "/A/C"]);
+                assert_eq!(stage.prim("/A")?.child_names()?, ["C"]);
+                list(&["C", "B"]);
+                assert_eq!(walk()?, ["/A", "/A/C", "/A/B"]);
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    /// An `over` added after a traversal below a prim, in the prim's own
+    /// layer, in a layer it references, and in a prototype its instances
+    /// share, is a child the next traversal visits.
+    #[test]
+    fn inert_child_seen() -> Result<()> {
+        for threads in [1, 2] {
+            on_threads(threads, || {
+                let dir = tempfile::tempdir()?;
+                let root = proxy_scene(dir.path())?;
+                fs::write(
+                    dir.path().join("lib.usda"),
+                    "#usda 1.0\ndef \"L\" {\n    def \"K\" {}\n}\n",
+                )?;
+                let mut text = fs::read_to_string(&root)?;
+                text.push_str("def \"R\" (references = @lib.usda@</L>) {}\n");
+                fs::write(&root, text)?;
+                let stage = Stage::open(&root)?;
+                let walk = || traversed(&stage, PrimPredicate::ALL);
+                let before = walk()?;
+                assert!(before.iter().any(|path| path == "/R/K"), "{before:?}");
+                let over = |layer: &str, path: &str| {
+                    let layer = stage.layer(&layer_named(&stage, layer)).unwrap().expect("loaded");
+                    layer
+                        .edit(|e| {
+                            sdf::PrimSpec::new(e.data_mut(), path, sdf::Specifier::Over, "")?;
+                            Ok(())
+                        })
+                        .expect("the layer is free");
+                };
+                over("root.usda", "/R/Local");
+                over("lib.usda", "/L/Lib");
+                over("asset.usda", "/Asset/Rig/Shared");
+                let after = walk()?;
+                for path in ["/R/Local", "/R/Lib", "/I1/Rig/Shared", "/I2/Rig/Shared"] {
+                    assert!(after.iter().any(|visited| visited == path), "{path}: {after:?}");
+                }
+                assert_eq!(stage.prim("/I2/Rig")?.child_names()?, ["Shared"]);
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    /// `instanceable` authored after a traversal on a prim with a reference
+    /// and a child of its own makes it an instance: its children come from
+    /// the reference alone.
+    #[test]
+    fn instanceable_after_warm() -> Result<()> {
+        for threads in [1, 2] {
+            on_threads(threads, || {
+                let dir = tempfile::tempdir()?;
+                fs::write(
+                    dir.path().join("lib.usda"),
+                    "#usda 1.0
+def \"L\" {
+    def \"K\" {}
+}
+",
+                )?;
+                fs::write(
+                    dir.path().join("root.usda"),
+                    "#usda 1.0
+def \"P\" (references = @lib.usda@</L>) {
+    def \"Own\" {}
+}
+",
+                )?;
+                let stage = Stage::open(&dir.path().join("root.usda").to_string_lossy())?;
+                assert_eq!(stage.prim("/P")?.child_names()?, ["K", "Own"]);
+                let root = stage.layer(&layer_named(&stage, "root.usda"))?.expect("loaded");
+                root.edit(|e| {
+                    e.data_mut().set_field(
+                        &sdf::Path::new("/P")?,
+                        sdf::FieldKey::Instanceable.as_str(),
+                        vt::Value::Bool(true),
+                    );
+                    Ok(())
+                })
+                .expect("the layer is free");
+                assert_eq!(stage.prim("/P")?.child_names()?, ["K"]);
+                Ok(())
+            })?;
+        }
+        Ok(())
     }
 
     /// A `primOrder` edit after a traversal reorders the children the next

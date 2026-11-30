@@ -12,6 +12,7 @@ use std::{iter, mem};
 use super::compose_site::{compose_arc_list_in, compose_token_children};
 use crate::sdf::schema::{ChildrenKey, FieldKey};
 use crate::sdf::{self, LayerOffset, Path};
+use crate::tf;
 use crate::vt::Value;
 
 use super::diagnostics::Diagnostics;
@@ -180,6 +181,15 @@ pub(crate) struct PrimEntry {
     /// [`relationship_targets`]: super::index_cache::IndexCache::relationship_targets
     /// [`connection_paths`]: super::index_cache::IndexCache::connection_paths
     pub resolved_targets: HashMap<TargetMemoKey, TargetMemo>,
+    /// The child names [`index`](Self::index) composes, before the
+    /// population mask filters them, for an index that is not instanceable
+    /// ([`IndexCache::prim_children`]), memoized on the first query and
+    /// dropped with the entry. A change to a `primChildren` list the prim
+    /// reads, or a spec refresh, drops them ([`ScopedInvalidation::children`]).
+    ///
+    /// [`IndexCache::prim_children`]: super::index_cache::IndexCache::prim_children
+    /// [`ScopedInvalidation::children`]: super::index_store::ScopedInvalidation::children
+    pub(super) children: Option<Box<[tf::Token]>>,
     /// [`PrimIndex::is_instanceable`] for [`index`](Self::index), memoized
     /// with the [`revision`](Self::revision) it was answered at, as C++
     /// computes `PcpPrimIndex::IsInstanceable` once per index. It is read only
@@ -1337,7 +1347,7 @@ impl PrimIndex {
 
 /// Composition context carried from parent prims to children: what a prim's
 /// place in the namespace decides for it before its own index is built.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct CompositionContext {
     /// Whether this prim or an ancestor authors clip metadata, so value
     /// resolution has to consult value clips here (C++
@@ -1623,6 +1633,7 @@ pub(crate) mod tests {
                         errors: Diagnostics::default(),
                         property_errors: Diagnostics::default(),
                         resolved_targets: HashMap::new(),
+                        children: None,
                         instanceable: None,
                         revision: PrimRevision::placeholder(),
                         built: PrimRevision::placeholder(),

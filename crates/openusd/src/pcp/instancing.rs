@@ -189,8 +189,11 @@ pub(super) struct PrimRecord {
     pub(super) populated: Answer<bool>,
     /// Whether the prim is an instance ([`IndexCache::is_instance`]).
     pub(super) instance: Answer<bool>,
-    /// The prim's own status inputs, `None` when nothing composes there
-    /// ([`IndexCache::own_status`]).
+    /// The prim's own status inputs short of the load rules' decision on its
+    /// payload ([`OwnStatus::read`]), `None` when nothing composes there
+    /// ([`IndexCache::own_status`]). An instance proxy's are recorded at its
+    /// own path and at the prototype prim it reads, which every proxy
+    /// standing for that prim shares.
     pub(super) own: Answer<Option<OwnStatus>>,
 }
 
@@ -819,12 +822,21 @@ impl IndexCache {
     /// (spec 11.3.3). Composing the index here (and computing its
     /// [`InstanceKey`]) is the cache's job; the dedup is the
     /// [`PrototypeRegistry`]'s.
+    ///
+    /// The prototype is recorded under the path the instance composes at
+    /// ([`IndexCache::registered`]), where every later redirect through the
+    /// instance reads it.
     fn register_prototype(&mut self, graph: &LayerView<'_>, instance: &Path) -> Result<Path, QueryError> {
+        let pending_before = self.pending_loads.len();
         // A nested instance can itself be an instance proxy. Its shared
         // composition lives at the corresponding prim inside the enclosing
         // prototype, so that is the index defining the nested prototype's key
         // and materialized root, and the identity it registers under.
         let composed = self.effective_path(graph, instance)?;
+        if let Some(prototype) = self.registered.get(&composed).cloned() {
+            self.credit(instance, &composed, &prototype, false);
+            return Ok(prototype);
+        }
         self.ensure_index(graph, &composed)?;
         // Load rules are authored against the stage namespace, so they scope at
         // the path the instance composes at; `scoped_load_rules` translates a
@@ -854,6 +866,9 @@ impl IndexCache {
         // composes and memoizes nothing (`IndexCache::in_unregistered_prototype`).
         if minted {
             self.materialize_prototype(graph, &composed, &prototype);
+        }
+        if !self.provisional(&composed, pending_before) {
+            self.registered.insert(composed.clone(), prototype.clone());
         }
         self.credit(instance, &composed, &prototype, minted);
         Ok(prototype)
