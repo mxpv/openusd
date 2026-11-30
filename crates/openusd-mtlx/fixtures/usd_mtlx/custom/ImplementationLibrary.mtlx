@@ -1,0 +1,6 @@
+<?xml version="1.0"?>
+<materialx version="1.39" namespace="ns">
+  <standard_surface name="s" type="surfaceshader" />
+  <surfacematerial name="a" type="material"><input name="surfaceshader" type="surfaceshader" nodename="ns:s" /></surfacematerial>
+  <surfacematerial name="b" type="material" namespace="alt"><input name="surfaceshader" type="surfaceshader" nodename="ns:s" /></surfacematerial>
+</materialx>

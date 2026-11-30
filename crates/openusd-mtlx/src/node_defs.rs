@@ -57,8 +57,8 @@ pub(crate) struct NodeDef {
     /// The targets it is for, set apart by commas or spaces, all of them
     /// where it names none.
     pub target: Option<String>,
-    /// The namespace of the document it is read from, which qualifies its
-    /// `node`.
+    /// Its own `namespace`, or that of the document it is read from, which
+    /// qualifies its `node`.
     pub namespace: Option<String>,
     /// The nodedef it inherits ports from.
     pub inherit: Option<String>,
@@ -119,7 +119,7 @@ impl NodeDef {
             version: el.attribute("version").map(str::to_owned),
             default_version: el.attribute("isdefaultversion") == Some("true"),
             target: el.attribute("target").filter(|t| !t.is_empty()).map(str::to_owned),
-            namespace: None,
+            namespace: el.attribute("namespace").filter(|n| !n.is_empty()).map(str::to_owned),
             inherit: el.attribute("inherit").map(str::to_owned),
             inputs: ports("input"),
             outputs,

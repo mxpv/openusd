@@ -296,10 +296,11 @@ fn cpp_baselines() -> Result {
         "collection:c_setgeom:includes: /X/Y/b//* is not a USD path, and is left out",
     ];
     // Each document, with the version it declares and its warnings.
-    let cases: [(&str, &str, &[&str]); 16] = [
+    let cases: [(&str, &str, &[&str]); 17] = [
         ("GraphlessNodes", "1.38", &[]),
         ("NestedLocalCustomNodes", "1.39", &[]),
         ("custom/CustomMaterial", "1.39", &[]),
+        ("custom/Implementation", "1.39", &[]),
         ("graphs/ShaderInGraph", "1.39", &["base_color: no node c"]),
         ("graphs/FirstOutput", "1.39", &[]),
         ("usd_preview_surface_gold", "1.38", &[]),

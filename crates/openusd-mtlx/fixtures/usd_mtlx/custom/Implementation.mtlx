@@ -1,0 +1,27 @@
+<?xml version="1.0"?>
+<materialx version="1.39" xmlns:xi="http://www.w3.org/2001/XInclude">
+  <xi:include href="ImplementationLibrary.mtlx" />
+  <nodedef name="ND_x" node="xnode"><output name="out" type="color3" /></nodedef>
+  <nodegraph name="NG_x">
+    <constant name="c" type="color3"><input name="value" type="color3" value="1, 0, 0" /></constant>
+    <output name="out" type="color3" nodename="c" />
+  </nodegraph>
+  <implementation name="IM_x" nodedef="ND_x" nodegraph="NG_x" />
+  <nodedef name="ND_y" node="ynode"><output name="out" type="color3" /></nodedef>
+  <implementation name="IM_y" nodedef="ND_y" file="y.glsl" />
+  <nodegraph name="NG_y" nodedef="ND_y">
+    <constant name="c" type="color3"><input name="value" type="color3" value="0, 1, 0" /></constant>
+    <output name="out" type="color3" nodename="c" />
+  </nodegraph>
+  <nodegraph name="NG_use">
+    <xnode name="xn" type="color3" />
+    <ynode name="yn" type="color3" />
+    <output name="ox" type="color3" nodename="xn" />
+    <output name="oy" type="color3" nodename="yn" />
+  </nodegraph>
+  <UsdPreviewSurface name="ps" type="surfaceshader">
+    <input name="diffuseColor" type="color3" nodegraph="NG_use" output="ox" />
+    <input name="emissiveColor" type="color3" nodegraph="NG_use" output="oy" />
+  </UsdPreviewSurface>
+  <surfacematerial name="u" type="material"><input name="surfaceshader" type="surfaceshader" nodename="ps" /></surfacematerial>
+</materialx>

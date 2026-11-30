@@ -11,7 +11,7 @@ use std::str::FromStr;
 
 use openusd::{gf, sdf, tf, vt};
 
-use crate::document::{self, Document, Graph, Input, Node, Output, ReadError, qualified};
+use crate::document::{self, Document, Graph, Implementation, Input, Node, Output, ReadError, qualified};
 use crate::node_defs::{self, Library, Match, NodeDef};
 
 mod looks;
@@ -52,16 +52,7 @@ pub(crate) fn translate(doc: &Document) -> Result<sdf::Data, ReadError> {
     };
     // Each node graph implementing a nodedef of the document is a custom
     // node's, translated first (C++ `ReadNodeGraphsWithDefs`).
-    // TODO: read `<implementation>`s (MaterialX `NodeDef::getImplementation`):
-    // one naming a node graph links it to its nodedef as the graph's own
-    // `nodedef` does, and one of a file, found first, makes the nodedef no
-    // custom node's.
-    cx.custom = doc
-        .graphs
-        .iter()
-        .filter_map(|g| cx.implemented(g))
-        .map(|def| def.name.as_str())
-        .collect();
+    cx.custom = cx.custom_nodes();
     for graph in &doc.graphs {
         if cx.implemented(graph).is_some() {
             cx.graph(Some(graph))?;
@@ -99,8 +90,8 @@ struct Context<'d> {
     /// Node graph (`None` for the document's own nodes) → what it is built
     /// as, once built.
     graphs: HashMap<Option<&'d str>, Built<'d>>,
-    /// The names of the document's nodedefs a node graph implements: the
-    /// custom nodes.
+    /// The names of the document's nodedefs whose first implementation is a
+    /// node graph: the custom nodes.
     custom: HashSet<&'d str>,
     /// Prim path → the MaterialX name of the element it is made for.
     named: sdf::PathMap<&'d str>,
@@ -341,7 +332,7 @@ impl<'d> Context<'d> {
         self.attr(&path, "config:mtlx:version", "string").value = Some(vt::Value::String(doc.version.clone()));
         for input in &material.inputs {
             if let Some(node_name) = &input.node_name
-                && !doc.nodes.iter().any(|node| node.name == *node_name)
+                && doc.node(node_name).is_none()
             {
                 self.warn(format!("{}.{}: no node {node_name}", material.name, input.name));
             }
@@ -405,13 +396,25 @@ impl<'d> Context<'d> {
             .iter()
             .filter_map(|(_, ty)| self.shader_output(ty, Some(def)))
             .collect();
+        let id = vt::Value::token(def.name.clone());
         if !self.index.contains_key(&implementation) {
             self.prim(&implementation, "Shader").doc.clone_from(&node.doc);
-            self.token(&implementation, "info:id")
-                .uniform_value(vt::Value::token(def.name.clone()));
+            self.token(&implementation, "info:id").uniform_value(id);
             for (output, _) in &outputs {
                 self.token(&implementation, &output_name(output));
             }
+        } else if let Some(held) = self.prims[self.index[&implementation]]
+            .attrs
+            .get("info:id")
+            .and_then(|a| a.value.as_ref())
+            && *held != id
+        {
+            // Another node of the name, in another node graph, holds the
+            // implementation, as C++ shares it.
+            self.warn(format!(
+                "{}: shares the implementation of another shader node of its name, of another nodedef, as in usdMtlx",
+                node.name
+            ));
         }
         let shader = mat.append_child(&name)?;
         if !self.claim(&shader, &node.name) {
@@ -419,6 +422,9 @@ impl<'d> Context<'d> {
         }
         self.prim(&shader, "Shader").reference(implementation);
         self.custom_node(&shader, def);
+        // A shader node of a node graph reads the document's own nodes, as
+        // C++ reads them.
+        let in_graph = !doc.nodes.as_ptr_range().contains(&ptr::from_ref(node));
         // Every nodedef input is an interface input of the material, which
         // the shader's input reads.
         for (input, ty) in &def.inputs {
@@ -441,7 +447,18 @@ impl<'d> Context<'d> {
                     }
                     self.bind(mat, read, input)?
                 }
-                (None, Some(_), _) | (_, None, Some(_)) => self.bind(mat, None, input)?,
+                (None, Some(_), _) | (_, None, Some(_)) => {
+                    if in_graph
+                        && let Some(upstream) = &input.node_name
+                        && doc.node(upstream).is_some()
+                    {
+                        self.warn(format!(
+                            "{}.{}: reads the node {upstream} of the document's own nodes, not of its node graph, as in usdMtlx",
+                            node.name, input.name
+                        ));
+                    }
+                    self.bind(mat, None, input)?
+                }
                 (Some(graph), None, None) => {
                     self.warn(format!(
                         "{}.{}: reads the node graph {graph} without naming an output of it",
@@ -690,11 +707,71 @@ impl<'d> Context<'d> {
 
     /// The nodedef of the document that `graph` implements (C++
     /// `NodeGraph::getNodeDef`), which makes it a custom node's graph: the
-    /// one its `nodedef` names, qualified by the graph's namespace first.
+    /// one its `nodedef` names, qualified by the graph's namespace first, or
+    /// else the one of an `<implementation>` naming the graph.
     fn implemented(&self, graph: &Graph) -> Option<&'d NodeDef> {
+        let doc = self.doc;
+        // The last `<implementation>` naming the graph, as C++ reads all.
+        self.graph_def(graph).or_else(|| {
+            doc.implementations
+                .iter()
+                .rev()
+                .filter(|i| self.implementation_graph(i).is_some_and(|g| ptr::eq(g, graph)))
+                .find_map(|i| self.implementation_def(i))
+        })
+    }
+
+    /// The nodedef of the document that the `nodedef` of `graph` names,
+    /// qualified by the graph's namespace first.
+    fn graph_def(&self, graph: &Graph) -> Option<&'d NodeDef> {
         let name = graph.node_def.as_deref()?;
         let namespaced = self.local.by_name(&qualified(graph.namespace.as_deref(), name));
         namespaced.or_else(|| self.local.by_name(name))
+    }
+
+    /// The nodedef of the document that `implementation` implements, its
+    /// name qualified by the implementation's namespace first.
+    fn implementation_def(&self, implementation: &Implementation) -> Option<&'d NodeDef> {
+        let name = implementation.node_def.as_deref()?;
+        let namespaced = self
+            .local
+            .by_name(&qualified(implementation.namespace.as_deref(), name));
+        namespaced.or_else(|| self.local.by_name(name))
+    }
+
+    /// The node graph `implementation` names, its name qualified by the
+    /// implementation's namespace first.
+    fn implementation_graph(&self, implementation: &Implementation) -> Option<&'d Graph> {
+        let doc = self.doc;
+        let name = implementation.node_graph.as_deref()?;
+        let namespaced = doc.graph(&qualified(implementation.namespace.as_deref(), name));
+        namespaced.or_else(|| doc.graph(name))
+    }
+
+    /// The names of the document's nodedefs whose implementation is a node
+    /// graph: the custom nodes (C++ `_IsLocalCustomNode`). A nodedef's
+    /// implementation is the first in document order of the node graphs and
+    /// `<implementation>`s that implement it (MaterialX
+    /// `NodeDef::getImplementation`); one of source code makes it none.
+    fn custom_nodes(&self) -> HashSet<&'d str> {
+        let doc = self.doc;
+        // Each implementation, at its position, and whether a node graph is
+        // the implementation.
+        let graphs = doc
+            .graphs
+            .iter()
+            .filter_map(|g| Some((self.graph_def(g)?, g.position, true)));
+        let implementations = doc.implementations.iter().filter_map(|i| {
+            let by_graph = self.implementation_graph(i).is_some();
+            Some((self.implementation_def(i)?, i.position, by_graph))
+        });
+        let mut all: Vec<_> = graphs.chain(implementations).collect();
+        all.sort_unstable_by_key(|&(_, position, _)| position);
+        let mut seen = HashSet::new();
+        all.into_iter()
+            .filter(|(def, ..)| seen.insert(def.name.as_str()))
+            .filter_map(|(def, _, by_graph)| by_graph.then_some(def.name.as_str()))
+            .collect()
     }
 
     /// The nodedefs of the document that `def` inherits from, the most
@@ -1137,7 +1214,7 @@ fn read_node<'d>(doc: &'d Document, input: &Input) -> Option<&'d Node> {
         };
         (Some(graph), output)
     } else if let Some(name) = &input.node_name {
-        return doc.nodes.iter().find(|n| n.name == *name);
+        return doc.node(name);
     } else {
         let output = input.output.as_deref()?;
         (None, doc.outputs.iter().find(|o| o.name == output)?)
@@ -1447,6 +1524,35 @@ mod tests {
         );
         assert!(!text.contains("def Shader \"a\""), "{text}");
         assert!(text.contains("def Shader \"k\""), "{text}");
+    }
+
+    /// Shader nodes of node graphs read as C++ reads them are reported where
+    /// that misleads: one sharing the implementation of another of its
+    /// name, and one whose input reads a node of the document's own.
+    #[test]
+    fn graph_shaders_reported() {
+        let text = translated(
+            r#"<materialx version="1.39">
+                 <constant name="c" type="color3"><input name="value" type="color3" value="0, 0, 1" /></constant>
+                 <nodegraph name="g1">
+                   <constant name="c" type="color3"><input name="value" type="color3" value="1, 0, 0" /></constant>
+                   <standard_surface name="sr" type="surfaceshader"><input name="base_color" type="color3" nodename="c" /></standard_surface>
+                   <output name="o" type="surfaceshader" nodename="sr" />
+                 </nodegraph>
+                 <nodegraph name="g2">
+                   <UsdPreviewSurface name="sr" type="surfaceshader" />
+                   <output name="o" type="surfaceshader" nodename="sr" />
+                 </nodegraph>
+                 <surfacematerial name="m1" type="material"><input name="surfaceshader" type="surfaceshader" nodegraph="g1" output="o" /></surfacematerial>
+                 <surfacematerial name="m2" type="material"><input name="surfaceshader" type="surfaceshader" nodegraph="g2" output="o" /></surfacematerial>
+               </materialx>"#,
+        );
+        for warning in [
+            "sr.base_color: reads the node c of the document's own nodes, not of its node graph, as in usdMtlx",
+            "sr: shares the implementation of another shader node of its name, of another nodedef, as in usdMtlx",
+        ] {
+            assert!(text.contains(warning), "no {warning} in:\n{text}");
+        }
     }
 
     /// Looks and collections whose names make one USD name, an include of no

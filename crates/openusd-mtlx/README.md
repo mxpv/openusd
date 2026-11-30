@@ -37,9 +37,10 @@ translates the document and evaluates nothing.
   as a shader of the material like one at the document's own level; as in
   `usdMtlx`, its inputs read the document's own nodes.
 - Custom nodes: a `<nodegraph>` implementing one of the document's
-  nodedefs is the `NodeGraph` named for the nodedef, with the nodedef's
-  inputs as its interface, and a node instantiating that nodedef carries
-  the document declaring it as its `sourceAsset`.
+  nodedefs, by its own `nodedef` or an `<implementation>` naming it, is
+  the `NodeGraph` named for the nodedef, with the nodedef's inputs as its
+  interface. A node instantiating a nodedef whose first implementation is
+  a node graph carries the document declaring it as its `sourceAsset`.
 - Nodedefs from MaterialX 1.39's libraries (`stdlib`, `pbrlib`, `nprlib`,
   `cmlib`, `lights` and `bxdf`), embedded under `libraries/` (Apache-2.0,
   see `libraries/LICENSE`), and from those the document declares, for the
@@ -48,11 +49,12 @@ translates the document and evaluates nothing.
   shader output, named for its `context` where that is `surface`,
   `displacement`, `volume` or `light`, and otherwise for the type.
 - `xi:include`, each included document found from the one including it,
-  inside a package too. The `namespace` of an included document qualifies
-  the names of its elements (`ns:name`, a prim `ns__name`) and the
-  categories of its nodedefs. As in `usdMtlx`, a `nodename`, `nodegraph`
-  or `inherit` inside it naming another of its elements by plain name no
-  longer finds it; a node's `nodedef` does.
+  inside a package too. The `namespace` of an included document, or of one
+  of its nodes, nodedefs, node graphs, looks or implementations,
+  qualifies the names of its elements (`ns:name`, a prim `ns__name`) and
+  the categories of its nodedefs. As in `usdMtlx`, a `nodename`,
+  `nodegraph` or `inherit` inside it naming another of its elements by
+  plain name no longer finds it; a node's `nodedef` does.
 - Values of every MaterialX type USD has a value type for; a type it has
   none for (`BSDF`) is a `token` with the type as its `renderType`.
 - `fileprefix`, folded into each `filename` value.
@@ -74,16 +76,10 @@ Whatever the translation leaves out is listed in the layer's
 
 ## What it does not read yet
 
-- An `<implementation>` naming the node graph of a nodedef: only a
-  graph's own `nodedef` makes a custom node, and an `<implementation>` of
-  a file does not keep a graph of the nodedef from making it one.
 - A document older than MaterialX 1.39 is not upgraded before it is read.
 - A reload that is not forced does not notice a change in an included
   document; only the document that was opened is checked.
 - A document in an encoding other than UTF-8.
-- A node whose tag has a prefix no `xmlns` declares (`<ns:foo>`): the
-  document does not parse. With the prefix declared, the node's category
-  is `ns:foo`, as MaterialX reads it.
 
 ## Differences from `usdMtlx`
 
@@ -95,8 +91,8 @@ Whatever the translation leaves out is listed in the layer's
   `<nodegraph>`'s output connects to it. `usdMtlx` leaves the input
   unconnected.
 - A custom node's `sourceAsset` is the path the resolver resolves the
-  document declaring its nodedef to (`\\?\D:\…` on Windows), where
-  `usdMtlx` writes it normalized (`D:/…`).
+  document declaring its nodedef to, which on Windows has the verbatim
+  prefix (`\\?\C:\…`) that `usdMtlx`'s path (`C:\…`) has not.
 - A qualified name (`ns:x`) is the USD name `ns__x` wherever it names a
   prim or property. `usdMtlx` takes it as written in places: it fails to
   read a document with a look of a namespaced included document, and

@@ -38,6 +38,11 @@ pub(crate) struct Document {
     pub node_defs: Vec<NodeDef>,
     /// The `<typedef>`s the document declares.
     pub type_defs: Vec<TypeDef>,
+    /// The `<implementation>`s the document declares.
+    pub implementations: Vec<Implementation>,
+    /// The position the next node graph or implementation takes in
+    /// document order.
+    pub next_position: usize,
     /// The `<variantset>`s.
     pub variant_sets: Vec<VariantSet>,
     /// The `<collection>`s.
@@ -60,10 +65,31 @@ pub(crate) struct TypeDef {
     pub context: Option<String>,
 }
 
+/// An `<implementation>`: how a nodedef is implemented, by a node graph or
+/// by source code of a target.
+#[derive(Debug, Default)]
+pub(crate) struct Implementation {
+    pub name: String,
+    /// The nodedef it implements.
+    pub node_def: Option<String>,
+    /// The node graph implementing the nodedef, where it names one.
+    pub node_graph: Option<String>,
+    /// Its own `namespace`, or that of the document it is read from, which
+    /// qualifies the names of its nodedef and node graph where they are
+    /// looked up.
+    pub namespace: Option<String>,
+    /// Its place in document order among the node graphs and
+    /// implementations, which decides the nodedef's implementation.
+    pub position: usize,
+}
+
 /// A `<nodegraph>`.
 #[derive(Debug, Default)]
 pub(crate) struct Graph {
     pub name: String,
+    /// Its place in document order among the node graphs and
+    /// implementations, which decides a nodedef's implementation.
+    pub position: usize,
     /// The nodedef the graph implements, for a custom node's graph.
     pub node_def: Option<String>,
     /// The namespace of the document it is read from, which qualifies the
@@ -220,6 +246,11 @@ impl Document {
         self.graphs.iter().find(|g| g.name == name)
     }
 
+    /// The node called `name` at the document's own level.
+    pub fn node(&self, name: &str) -> Option<&Node> {
+        self.nodes.iter().find(|n| n.name == name)
+    }
+
     /// The `context` of the type called `name`, where a `<typedef>` of the
     /// document gives it the `shader` semantic (MaterialX
     /// `Document::getTypeDef`): what a shader of the type shades, empty
@@ -279,11 +310,13 @@ impl Document {
     /// a nodedef's `inherit`, no longer find theirs, as in C++.
     fn import(&mut self, mut library: Document, taken: &mut HashSet<String>) {
         let namespace = library.namespace.take();
-        // Qualifies `name` and claims it. A name holding a `:` was qualified
-        // by a library this one includes, whose namespace it keeps, as the
-        // element keeps that library's `namespace` in MaterialX.
-        let mut free = |name: &mut String| {
-            if let Some(namespace) = &namespace
+        // Qualifies `name` by `own`, the element's own namespace, or else the
+        // library's (MaterialX `getQualifiedName`), and claims it. A name
+        // holding a `:` was qualified by a library this one includes, whose
+        // namespace it keeps, as the element keeps that library's
+        // `namespace` in MaterialX.
+        let mut free = |name: &mut String, own: Option<&str>| {
+            if let Some(namespace) = own.or(namespace.as_deref())
                 && !name.contains(':')
             {
                 *name = format!("{namespace}:{name}");
@@ -291,40 +324,53 @@ impl Document {
             taken.insert(name.clone())
         };
         for mut node in library.nodes {
-            if free(&mut node.name) {
+            if free(&mut node.name, node.namespace.as_deref()) {
                 node.file_prefix = node.file_prefix.or_else(|| library.file_prefix.clone());
                 node.color_space = node.color_space.or_else(|| library.color_space.clone());
                 self.nodes.push(node);
             }
         }
+        // The library's node graphs and implementations come before this
+        // document's own, in their order.
+        let base = self.next_position;
+        self.next_position += library.next_position;
+        for mut implementation in library.implementations {
+            if free(&mut implementation.name, implementation.namespace.as_deref()) {
+                implementation.position += base;
+                self.implementations.push(implementation);
+            }
+        }
         for mut graph in library.graphs {
-            if free(&mut graph.name) {
+            if free(&mut graph.name, graph.namespace.as_deref()) {
+                graph.position += base;
                 graph.file_prefix = graph.file_prefix.or_else(|| library.file_prefix.clone());
                 graph.color_space = graph.color_space.or_else(|| library.color_space.clone());
                 self.graphs.push(graph);
             }
         }
-        library.outputs.retain_mut(|o| free(&mut o.name));
+        library.outputs.retain_mut(|o| free(&mut o.name, None));
         self.outputs.extend(library.outputs);
-        library.node_defs.retain_mut(|d| free(&mut d.name));
+        library
+            .node_defs
+            .retain_mut(|d| free(&mut d.name, d.namespace.as_deref()));
         self.node_defs.extend(library.node_defs);
-        library.type_defs.retain_mut(|t| free(&mut t.name));
+        library.type_defs.retain_mut(|t| free(&mut t.name, None));
         self.type_defs.extend(library.type_defs);
         for mut set in library.variant_sets {
-            if free(&mut set.name) {
+            if free(&mut set.name, None) {
                 set.file_prefix = set.file_prefix.or_else(|| library.file_prefix.clone());
                 set.color_space = set.color_space.or_else(|| library.color_space.clone());
                 self.variant_sets.push(set);
             }
         }
         for mut collection in library.collections {
-            if free(&mut collection.name) {
+            if free(&mut collection.name, None) {
                 collection.geom_prefix = collection.geom_prefix.or_else(|| library.geom_prefix.clone());
                 self.collections.push(collection);
             }
         }
         for mut look in library.looks {
-            if free(&mut look.name) {
+            if free(&mut look.name, look.namespace.as_deref()) {
                 look.geom_prefix = look.geom_prefix.or_else(|| library.geom_prefix.clone());
                 self.looks.push(look);
             }
@@ -556,8 +602,25 @@ pub(crate) fn parse(text: &str, source_name: &str, include: &mut Include<'_>) ->
         }
     }
     for (el, name) in children(root, "the document", taken, &mut skipped) {
-        match el.tag_name().name() {
-            "nodegraph" => doc.graphs.push(graph(el, name, &mut skipped)),
+        // A prefixed tag (`<ns:nodegraph>`) is a node of that category.
+        match category(el).as_str() {
+            "nodegraph" => {
+                doc.graphs.push(Graph {
+                    position: doc.next_position,
+                    ..graph(el, name, &mut skipped)
+                });
+                doc.next_position += 1;
+            }
+            "implementation" => {
+                doc.implementations.push(Implementation {
+                    name,
+                    node_def: filled(el, "nodedef"),
+                    node_graph: filled(el, "nodegraph"),
+                    namespace: filled(el, "namespace"),
+                    position: doc.next_position,
+                });
+                doc.next_position += 1;
+            }
             "nodedef" => doc.node_defs.push(NodeDef {
                 source: Some(source_name.to_owned()),
                 ..NodeDef::from_element(el, name, &mut skipped)
@@ -576,24 +639,28 @@ pub(crate) fn parse(text: &str, source_name: &str, include: &mut Include<'_>) ->
             _ => doc.nodes.push(node(el, name, None, &mut skipped)),
         }
     }
-    // Each node, nodedef, look and node graph that the document it was
-    // included from gave no namespace takes this document's.
-    if let Some(namespace) = &doc.namespace {
-        for node in doc
-            .nodes
-            .iter_mut()
-            .chain(doc.graphs.iter_mut().flat_map(|g| &mut g.nodes))
-        {
-            node.namespace.get_or_insert_with(|| namespace.clone());
+    // Each node, nodedef, look and node graph that sets no namespace of its
+    // own, and that the document it was included from gave none, takes the
+    // nearest around it (MaterialX `getQualifiedName`): a node of a node
+    // graph the graph's, any other this document's.
+    let namespace = &doc.namespace;
+    for graph in &mut doc.graphs {
+        if graph.namespace.is_none() {
+            graph.namespace.clone_from(namespace);
         }
-        for def in &mut doc.node_defs {
-            def.namespace.get_or_insert_with(|| namespace.clone());
+        for node in &mut graph.nodes {
+            if node.namespace.is_none() {
+                node.namespace.clone_from(&graph.namespace);
+            }
         }
-        for look in &mut doc.looks {
-            look.namespace.get_or_insert_with(|| namespace.clone());
-        }
-        for graph in &mut doc.graphs {
-            graph.namespace.get_or_insert_with(|| namespace.clone());
+    }
+    let nodes = doc.nodes.iter_mut().map(|n| &mut n.namespace);
+    let defs = doc.node_defs.iter_mut().map(|d| &mut d.namespace);
+    let looks = doc.looks.iter_mut().map(|l| &mut l.namespace);
+    let implementations = doc.implementations.iter_mut().map(|i| &mut i.namespace);
+    for own in nodes.chain(defs).chain(looks).chain(implementations) {
+        if own.is_none() {
+            own.clone_from(namespace);
         }
     }
     doc.skipped.extend(skipped);
@@ -644,7 +711,9 @@ fn is_include(el: &roxmltree::Node<'_, '_>) -> bool {
 /// does: inside an attribute value, a `<` escaped (a `<UDIM>` token in a file
 /// name) and an `&` that starts no reference; and the `xi` prefix declared
 /// on each `xi:include` that no tag before it declares it for, an element
-/// MaterialX matches by its tag as written.
+/// MaterialX matches by its tag as written. Any other prefix of a tag
+/// (`<ns:foo>`) the tag does not declare itself is declared on it too: a
+/// node's category, which MaterialX reads with its prefix.
 fn lenient(text: &str) -> Cow<'_, str> {
     /// Where the scan is.
     enum At {
@@ -661,6 +730,8 @@ fn lenient(text: &str) -> Cow<'_, str> {
 
     // Whether a tag read so far declares the `xi` prefix.
     let mut declared = false;
+    // The root element's tag.
+    let mut root: Option<&str> = None;
     let bytes = text.as_bytes();
     let mut out = String::new();
     // Where the text not yet copied to `out` starts.
@@ -677,14 +748,46 @@ fn lenient(text: &str) -> Cow<'_, str> {
                     continue;
                 }
                 at = At::Tag;
+                let head = tag_head(rest);
+                let root = *root.get_or_insert(head);
                 let include = rest
                     .strip_prefix(INCLUDE_TAG)
-                    .is_some_and(|after| after.starts_with(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>'));
-                declared = declared || rest[..rest.find('>').unwrap_or(rest.len())].contains("xmlns:xi");
+                    .is_some_and(|after| after.starts_with(ends_name));
+                declared = declared || head.contains("xmlns:xi");
                 if !declared && include {
                     let end = i + INCLUDE_TAG.len();
                     out.push_str(&text[pending..end]);
                     out.push_str(DECLARATION);
+                    pending = end;
+                    i = end;
+                    continue;
+                }
+                // A tag of another prefix that it does not declare itself
+                // (`<ns:foo>`, a node of a namespaced category) declares it.
+                let name_end = rest[1..].find(ends_name).map_or(rest.len(), |end| end + 1);
+                // Declared on this tag, or on the root, which encloses it.
+                let declares = |prefix: &str| {
+                    [head, root].iter().any(|tag| {
+                        tag.match_indices("xmlns:").any(|(at, m)| {
+                            tag[at + m.len()..]
+                                .strip_prefix(prefix)
+                                .is_some_and(|r| r.trim_start().starts_with('='))
+                        })
+                    })
+                };
+                if let Some((prefix, _)) = rest[1..name_end].split_once(':')
+                    && !prefix.is_empty()
+                    && prefix
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                    && !matches!(prefix, "xi" | "xml" | "xmlns")
+                    && !declares(prefix)
+                {
+                    let end = i + name_end;
+                    out.push_str(&text[pending..end]);
+                    for piece in [" xmlns:", prefix, "=\"urn:materialx:", prefix, "\""] {
+                        out.push_str(piece);
+                    }
                     pending = end;
                     i = end;
                     continue;
@@ -715,6 +818,26 @@ fn lenient(text: &str) -> Cow<'_, str> {
     }
     out.push_str(&text[pending..]);
     Cow::Owned(out)
+}
+
+/// The text of the tag `rest` starts with, up to its closing `>`, a `>`
+/// inside an attribute value read past.
+fn tag_head(rest: &str) -> &str {
+    let mut quote = None;
+    for (at, b) in rest.bytes().enumerate() {
+        match (quote, b) {
+            (None, b'"' | b'\'') => quote = Some(b),
+            (Some(q), _) if b == q => quote = None,
+            (None, b'>') => return &rest[..at],
+            _ => {}
+        }
+    }
+    rest
+}
+
+/// Whether `c` ends the name of a tag.
+fn ends_name(c: char) -> bool {
+    c.is_ascii_whitespace() || c == '/' || c == '>'
 }
 
 /// Whether `text`, which starts at an `&`, starts a character reference or
@@ -748,13 +871,14 @@ fn graph(el: roxmltree::Node<'_, '_>, name: String, notes: &mut Vec<String>) -> 
     let mut g = Graph {
         name,
         node_def: attr(el, "nodedef"),
+        namespace: filled(el, "namespace"),
         color_space: attr(el, "colorspace"),
         file_prefix: attr(el, "fileprefix"),
         doc: filled(el, "doc"),
         ..Graph::default()
     };
     for (child, name) in children(el, &g.name, HashSet::new(), notes) {
-        match child.tag_name().name() {
+        match category(child).as_str() {
             "input" if untyped(child) => {
                 notes.push(format!("{}: the input {name} has no type and is left out", g.name));
             }
@@ -777,6 +901,7 @@ fn node(el: roxmltree::Node<'_, '_>, name: String, graph: Option<&str>, notes: &
         version: filled(el, "version"),
         node_def: attr(el, "nodedef"),
         target: filled(el, "target"),
+        namespace: filled(el, "namespace"),
         inherit: filled(el, "inherit"),
         color_space: attr(el, "colorspace"),
         file_prefix: attr(el, "fileprefix"),
@@ -860,6 +985,7 @@ fn look(el: roxmltree::Node<'_, '_>, name: String, notes: &mut Vec<String>) -> L
     let mut look = Look {
         name,
         inherit: filled(el, "inherit"),
+        namespace: filled(el, "namespace"),
         doc: filled(el, "doc"),
         geom_prefix: attr(el, "geomprefix"),
         ..Look::default()
@@ -980,6 +1106,28 @@ mod tests {
         assert_eq!(inputs[0].value.as_deref(), Some("<diff_albedo>"));
         assert_eq!(inputs[1].value.as_deref(), Some("a<\"b"));
         assert_eq!(inputs[2].value.as_deref(), Some("wood & metal & A"));
+    }
+
+    /// A node written with a prefix no declaration names, inside a node
+    /// graph too, is of the category the prefix qualifies.
+    #[test]
+    fn undeclared_prefix() {
+        let doc = read(
+            r#"<materialx version="1.39"><ns:foo name="a" type="float" /><nodegraph name="g"><ns:bar name="b" type="float"></ns:bar></nodegraph></materialx>"#,
+        )
+        .expect("parses");
+        assert_eq!(doc.nodes[0].category, "ns:foo");
+        assert_eq!(doc.graphs[0].nodes[0].category, "ns:bar");
+        // A declaration the tag or the root holds stands, whatever its
+        // spacing or an attribute value holding `>` before it; a prefixed
+        // tag of a built-in element's name is a node.
+        let doc = read(
+            r#"<materialx version="1.39" xmlns:r="urn:r"><ns:foo doc="a>b" xmlns:ns = "urn:ns" name="a" type="float" /><r:baz name="b" type="float" /><ns:nodegraph name="c" type="float" /></materialx>"#,
+        )
+        .expect("parses");
+        let categories: Vec<_> = doc.nodes.iter().map(|n| n.category.as_str()).collect();
+        assert_eq!(categories, ["ns:foo", "r:baz", "ns:nodegraph"]);
+        assert!(doc.graphs.is_empty());
     }
 
     /// A look reads with its material assigns and their variant
@@ -1135,6 +1283,32 @@ mod tests {
             doc.skipped,
             ["the document: a second element named a is ignored, as MaterialX reads the first"]
         );
+    }
+
+    /// An included element's own `namespace` qualifies its name where the
+    /// document's would, and a node of a node graph takes the graph's.
+    #[test]
+    fn own_namespace() {
+        let mut include = |_: &str| {
+            read(
+                r#"<materialx version="1.39" namespace="ns">
+                     <image name="a" type="color3" />
+                     <image name="b" type="color3" namespace="alt" />
+                     <nodegraph name="g" namespace="gns"><foo name="n" type="float" /></nodegraph>
+                   </materialx>"#,
+            )
+            .map(|library| Included::Document(Box::new(library)))
+        };
+        let doc = parse(
+            r#"<materialx version="1.39"><xi:include href="lib.mtlx" /></materialx>"#,
+            "t",
+            &mut include,
+        )
+        .expect("parses");
+        let names: Vec<_> = doc.nodes.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names, ["ns:a", "alt:b"]);
+        assert_eq!(doc.graphs[0].name, "gns:g");
+        assert_eq!(doc.graphs[0].nodes[0].namespace.as_deref(), Some("gns"));
     }
 
     #[test]
