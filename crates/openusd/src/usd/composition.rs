@@ -2680,8 +2680,9 @@ impl StageComposition {
         let large = sdf::LargeLayers::default();
         // A cache from the first pass that demands a layer to the end of the
         // query. The loads and the passes that follow them share one open of
-        // each package. A query that demands nothing, the usual one, begins
-        // no cache.
+        // each package. A query whose first pass demands nothing has
+        // returned above and begins no cache here; a settle pass begins one
+        // of its own for the pass.
         let cache = ar::CacheScope::begin().handle();
         loop {
             // The loads and passes run in a scope of the thread pool the

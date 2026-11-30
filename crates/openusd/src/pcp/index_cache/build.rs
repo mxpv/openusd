@@ -226,7 +226,8 @@ impl IndexCache {
 
     /// Composes the uncached prims of `paths`, which a walk of a settlement
     /// pass is about to settle or step through in their order, parents
-    /// before children, ahead of the walk: a prim composes once its parent
+    /// before children, ahead of the walk. The builds of an earlier call the
+    /// walk did not take are dropped. A prim composes once its parent
     /// is cached, or below its parent's own speculated build, which stands
     /// for the entry the walk will cache from it. Distinct prims compose
     /// independently. With the `rayon` feature they compose on the thread
@@ -234,8 +235,9 @@ impl IndexCache {
     /// [`speculated`](Self::speculated) for the walk to reach its prim, and
     /// is admitted there, in the walk's order
     /// ([`build_index`](Self::build_index)). Nothing is composed below a
-    /// build that waits on a layer, fails, or is an instance, whose
-    /// descendants the walk serves from its prototype, nor below one that
+    /// build that waits on a layer, fails, or is an instance, nor below a
+    /// cached instance, whose descendants the walk serves from its
+    /// prototype, nor below one that
     /// composes nothing or reads inactive, or a cached prim recorded as
     /// populating no children, whose descendants the walk does not compose.
     /// A prim the walk then does not build, one the population does not
@@ -245,10 +247,6 @@ impl IndexCache {
     /// It runs only with threads to share the builds
     /// ([`tf::par::is_parallel`]).
     ///
-    /// TODO(perf): the walk holds every build until it takes it, all of them
-    /// at once. Speculating a window of subtrees ahead of the walk, and the
-    /// next as the walk enters it, would bound what is held.
-    ///
     /// TODO(rayon): [`prefetch`](Self::prefetch) composes a namespace a
     /// level at a time below cached parents, and this a level at a time
     /// below speculated builds; one level driver could serve both.
@@ -256,14 +254,15 @@ impl IndexCache {
         if !tf::par::is_parallel() {
             return;
         }
-        debug_assert!(self.speculated.entries.is_empty(), "a walk speculates once");
+        self.speculated = WalkTable::new(self.store.evictions());
+        self.taken = sdf::PathSet::default();
         // Each prim the builds may compose, with its payload decision and
         // its children among `paths`, and those of them whose parent is
         // cached, or the pseudo-root, unless the parent is known not to be
-        // populated, below which the walk composes nothing.
+        // populated or is an instance, below which the walk composes nothing.
         let mut below: sdf::PathMap<(bool, Vec<&Path>)> = sdf::PathMap::default();
         let mut roots: Vec<(&Path, CompositionContext)> = Vec::new();
-        let mut unpopulated: sdf::PathMap<bool> = sdf::PathMap::default();
+        let mut barren: sdf::PathMap<bool> = sdf::PathMap::default();
         for path in paths {
             if !self.unbuilt(path) || !self.mask_includes(path) {
                 continue;
@@ -274,10 +273,12 @@ impl IndexCache {
             if let Some((_, siblings)) = below.get_mut(&parent) {
                 siblings.push(path);
             } else if let Some(context) = self.parent_context(path) {
-                if *unpopulated
-                    .entry(parent)
-                    .or_insert_with_key(|parent| self.unpopulated(graph, parent))
-                {
+                // A prototype root is never an instance.
+                if *barren.entry(parent).or_insert_with_key(|parent| {
+                    self.unpopulated(graph, parent)
+                        || !self.is_prototype(parent)
+                            && matches!(self.store.instanceable(graph.shared(), parent), Ok(true))
+                }) {
                     continue;
                 }
                 roots.push((path, context));
@@ -295,7 +296,6 @@ impl IndexCache {
         };
         let (composed, speculated) = speculation.subtrees(&roots, self.store.entries());
         self.tally.builds += composed;
-        self.speculated.at = self.store.evictions();
         for (path, built) in speculated {
             self.speculated.entries.insert(path, built);
         }
@@ -479,6 +479,12 @@ impl Built {
         })
     }
 }
+
+/// How many prims of a settlement walk, per thread of the pool, one
+/// [`IndexCache::speculate`] composes ahead: enough to keep the pool busy
+/// through a window's levels, few enough that the builds waiting for the walk
+/// stay a small share of the cache.
+pub(super) const WINDOW_PER_THREAD: usize = 1024;
 
 /// What the builds composed on the thread pool share
 /// ([`IndexCache::speculate`], [`IndexCache::prefetch`]).

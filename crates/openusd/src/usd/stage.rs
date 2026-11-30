@@ -4822,13 +4822,6 @@ impl Stage {
         // first thing. Otherwise it is the read of the child's children,
         // after the visitor has seen the child. A read that fails here is
         // left for the walk's own read to report.
-        //
-        // TODO(rayon): the walk triggers each prototype's prefetch as it
-        // reaches the instance, so a prototype composes only once the walk
-        // gets there. C++ `PcpCache::ComputePrimIndexesInParallel` registers
-        // the instances it composes and `UsdStage` mints their prototypes in
-        // one sorted batch; registering them on pcp's mint path would let a
-        // prototype compose as its instance does.
         let status_redirects = descent.status;
         let prefetch_prototype = |instance: &sdf::Path| {
             self.with_cache(|graph, cache| {

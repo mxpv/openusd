@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::ar;
 use crate::sdf::{self, Path};
 use crate::tf;
 
@@ -12,7 +13,7 @@ use crate::pcp::instancing::RetiredPrototype;
 use crate::pcp::layer_graph::LayerView;
 
 use super::IndexCache;
-use super::build::WalkTable;
+use super::build::{WINDOW_PER_THREAD, WalkTable};
 
 /// Settlement: each prim the work set holds is composed again, or shown to be
 /// gone, so the stacks its dropped index owned are held only while it needs
@@ -26,8 +27,9 @@ impl IndexCache {
     /// ([`refresh_clip_sources`](Self::refresh_clip_sources)).
     /// A retired prototype's descendants first move under the groups its
     /// surviving instances settle into. Then the work set composes ahead
-    /// ([`speculate`](Self::speculate)), and each prim is decided by
-    /// [`settle_prim`](Self::settle_prim): rebuilt, which settles it;
+    /// ([`speculate`](Self::speculate)) a window of [`WINDOW_PER_THREAD`]
+    /// prims per thread at a time; the window bounds the builds held. Each
+    /// prim is decided by [`settle_prim`](Self::settle_prim): rebuilt, which settles it;
     /// excluded or absent, which retires it with its work subtree; or
     /// pending, which keeps it. An error composing a prim keeps it, with the
     /// layers its last composition used, and records the failure, which a
@@ -39,58 +41,66 @@ impl IndexCache {
     /// prototype waiting forgets the retired roots, so a key that
     /// returns after it mints a fresh prototype.
     pub(crate) fn settle_pass(&mut self, graph: &LayerView<'_>) -> Result<(), QueryError> {
+        // One resolver cache scope spans the pass, as C++
+        // `UsdStage::_RecomposePrims` holds one. The builds on the pool and
+        // in the walks share the resolver answers and packages it keeps.
+        let _scope = ar::CacheScope::begin();
         self.transfer_prototypes(graph)?;
-        // The work composes ahead of the walk below, which takes each build
-        // where it composes the prim.
-        let work = self.store.work();
-        self.speculate(graph, &work);
+        // The work composes ahead of the walk below, a window at a time, and
+        // the walk takes each build where it composes the prim.
         self.begin_walk();
-        for path in work {
-            // An ancestor's retirement took it already.
-            if !self.store.is_unsettled(&path) {
-                continue;
-            }
-            self.tally.visits += 1;
-            let retried = self.store.is_retried(&path);
-            self.active = self.store.owner_at(&path);
-            let demands = self.pending_loads.len();
-            let settled = self.settle_prim(graph, &path);
-            self.note_demands(demands);
-            match settled {
-                // A prim served from elsewhere (an instance proxy reads its
-                // prototype's index) settles here, its build not at its path.
-                Ok(Settlement::Rebuilt) => {
-                    if self.store.settle(&path) {
-                        self.clip_cache.forget_prim(&path);
-                    }
-                    // A prim composed again tries the targets it names, as
-                    // C++ opens a layer afresh at every index rebuild: one
-                    // whose rebuild read a recorded failure drops again, once,
-                    // for the stage to forget the failure and settle it anew.
-                    if !retried {
-                        // The prim drops again for the owner it settled for.
-                        let previous = self.store.set_owner(self.active.or(self.store.owner()));
-                        self.store.retry_failed(&path);
-                        self.store.set_owner(previous);
-                    }
+        for window in self.store.work().chunks(WINDOW_PER_THREAD * tf::par::threads()) {
+            self.speculate(graph, window);
+            for path in window {
+                // An ancestor's retirement took it already.
+                if !self.store.is_unsettled(path) {
+                    continue;
                 }
-                Ok(Settlement::Excluded | Settlement::Absent) => {
-                    for anchor in self.store.retire(&path) {
-                        self.clip_cache.forget_prim(&anchor);
+                self.tally.visits += 1;
+                let retried = self.store.is_retried(path);
+                self.active = self.store.owner_at(path);
+                let demands = self.pending_loads.len();
+                let settled = self.settle_prim(graph, path);
+                self.note_demands(demands);
+                match settled {
+                    // A prim served from elsewhere (an instance proxy reads
+                    // its prototype's index) settles here, its build not at
+                    // its path.
+                    Ok(Settlement::Rebuilt) => {
+                        if self.store.settle(path) {
+                            self.clip_cache.forget_prim(path);
+                        }
+                        // A prim composed again tries the targets it names,
+                        // as C++ opens a layer afresh at every index rebuild:
+                        // one whose rebuild read a recorded failure drops
+                        // again, once, for the stage to forget the failure
+                        // and settle it anew.
+                        if !retried {
+                            // The prim drops again for the owner it settled
+                            // for.
+                            let previous = self.store.set_owner(self.active.or(self.store.owner()));
+                            self.store.retry_failed(path);
+                            self.store.set_owner(previous);
+                        }
                     }
-                    if !self.speculated.entries.is_empty() {
-                        self.speculated.entries.remove_subtree(&path);
+                    Ok(Settlement::Excluded | Settlement::Absent) => {
+                        for anchor in self.store.retire(path) {
+                            self.clip_cache.forget_prim(&anchor);
+                        }
+                        if !self.speculated.entries.is_empty() {
+                            self.speculated.entries.remove_subtree(path);
+                        }
+                        if let Some(waited) = &mut self.waited {
+                            waited.entries.remove_subtree(path);
+                        }
                     }
-                    if let Some(waited) = &mut self.waited {
-                        waited.entries.remove_subtree(&path);
+                    Ok(Settlement::Pending) => {}
+                    Err(error) if error.is_busy() => {
+                        self.end_walk();
+                        return Err(error);
                     }
+                    Err(error) => self.store.fail(path, error.to_string()),
                 }
-                Ok(Settlement::Pending) => {}
-                Err(error) if error.is_busy() => {
-                    self.end_walk();
-                    return Err(error);
-                }
-                Err(error) => self.store.fail(&path, error.to_string()),
             }
         }
         self.end_walk();
@@ -175,8 +185,9 @@ impl IndexCache {
     /// next round. A busy store stops the pass, every walk kept.
     ///
     /// The prims of one round compose ahead of its steps
-    /// ([`speculate`](Self::speculate)), and what the round caches is
-    /// registered as one batch.
+    /// ([`speculate`](Self::speculate)) a window of [`WINDOW_PER_THREAD`]
+    /// prims per thread at a time; the window bounds the builds held. What
+    /// the round caches is registered as one batch.
     fn walk_pass(&mut self, graph: &LayerView<'_>) -> Result<(), QueryError> {
         // Under temporary load rules nothing is walked: the walks queued
         // before them settle once the rules are restored. With complete
@@ -185,38 +196,39 @@ impl IndexCache {
             return Ok(());
         }
         loop {
-            let work = self.store.walk_work();
-            self.speculate(graph, &work);
             self.begin_walk();
             let mut progressed = false;
             // TODO(rayon): a step's reads of its prim's population, instancing
             // and children run here, in the round's order, on the calling
             // thread.
-            for path in work {
-                let Some(item) = self.store.take_walk(&path) else {
-                    continue;
-                };
-                self.active = Some(item.here.owner);
-                let demands = self.pending_loads.len();
-                let step = self.walk_step(graph, &path, item.below.is_some());
-                self.note_demands(demands);
-                self.active = None;
-                match step {
-                    Ok(Some(children)) => {
-                        progressed = true;
-                        if let Some(below) = item.below {
-                            for child in children {
-                                self.store.queue_walk(child, true, false, below.owner);
+            for window in self.store.walk_work().chunks(WINDOW_PER_THREAD * tf::par::threads()) {
+                self.speculate(graph, window);
+                for path in window {
+                    let Some(item) = self.store.take_walk(path) else {
+                        continue;
+                    };
+                    self.active = Some(item.here.owner);
+                    let demands = self.pending_loads.len();
+                    let step = self.walk_step(graph, path, item.below.is_some());
+                    self.note_demands(demands);
+                    self.active = None;
+                    match step {
+                        Ok(Some(children)) => {
+                            progressed = true;
+                            if let Some(below) = item.below {
+                                for child in children {
+                                    self.store.queue_walk(child, true, false, below.owner);
+                                }
                             }
                         }
+                        Ok(None) => self.store.return_walk(path.clone(), item, false),
+                        Err(error) if error.is_busy() => {
+                            self.store.return_walk(path.clone(), item, false);
+                            self.end_walk();
+                            return Err(error);
+                        }
+                        Err(_) => self.store.return_walk(path.clone(), item, true),
                     }
-                    Ok(None) => self.store.return_walk(path, item, false),
-                    Err(error) if error.is_busy() => {
-                        self.store.return_walk(path, item, false);
-                        self.end_walk();
-                        return Err(error);
-                    }
-                    Err(_) => self.store.return_walk(path, item, true),
                 }
             }
             self.end_walk();
@@ -293,6 +305,10 @@ impl IndexCache {
         if tf::par::is_parallel() {
             // The instances deciding where each record's work goes, with
             // their ancestors not cached, compose ahead of the transfers.
+            //
+            // TODO(perf): they compose all at once, and every build is held
+            // until its transfer takes it. The transfers run in nesting
+            // order, not path order, so a window would follow that order.
             let mut paths: Vec<Path> = records
                 .iter()
                 .flat_map(|record| &record.instances)
@@ -468,6 +484,8 @@ fn translated(instance: &Path, moved: &sdf::PathMap<Vec<Path>>) -> Vec<Path> {
 
 #[cfg(test)]
 mod tests {
+    use std::{iter, slice};
+
     use crate::Result;
     use crate::sdf::SpecType;
     use crate::sdf::schema::{ChildrenKey, FieldKey};
@@ -482,6 +500,7 @@ mod tests {
     use crate::pcp::index_cache::tests::{
         REFERENCING, compose, edit_field, edit_layer, evicted, fresh_cache, in_memory_stack, run_change,
     };
+    use crate::pcp::index_store::{Owner, PrimRevision};
 
     /// Commits `f` to the stack's root layer and runs the change through the
     /// cache.
@@ -885,6 +904,131 @@ mod tests {
         };
         let serial = settle(1)?;
         assert_eq!(serial.builds, DEPTH as u64, "{serial:?}");
+        assert_eq!(settle(2)?, serial);
+        Ok(())
+    }
+
+    /// The owner the window tests credit their settlement to.
+    const OWNER: Owner = Owner(1);
+
+    /// A prim's dumped index, children and specifier ([`composed`]).
+    type Composed = (Path, String, Vec<Token>, Option<Value>);
+
+    /// Every cached prim's stamp, in path order, which tells the stage what
+    /// a settlement changed.
+    fn revisions(cache: &IndexCache) -> Vec<(Path, PrimRevision)> {
+        let mut revisions = cache.prim_revisions();
+        revisions.sort_by(|a, b| a.0.cmp(&b.0));
+        revisions
+    }
+
+    /// Asserts the work set spans more than one speculation window at two
+    /// threads.
+    fn assert_windows(cache: &IndexCache) {
+        let work = evicted(cache).len();
+        assert!(work > 2 * WINDOW_PER_THREAD, "{work} prims fit one window");
+    }
+
+    /// What composes at each of `paths`: its index, its children and its
+    /// specifier.
+    fn composed(graph: &LayerGraph, cache: &mut IndexCache, paths: &[String]) -> Result<Vec<Composed>> {
+        let view = graph.read_view();
+        paths
+            .iter()
+            .map(|path| {
+                let path = sdf::path(path)?;
+                let index = cache.index(&view, &path)?.dump();
+                let children = cache.prim_children(&view, &path)?;
+                let specifier = cache.resolve_field(&view, &path, FieldKey::Specifier.as_str())?;
+                Ok((path, index, children, specifier))
+            })
+            .collect()
+    }
+
+    /// A resynced work set spanning several speculation windows, with some
+    /// children in a later window than their parents, settles on two
+    /// threads as it settles on one: each prim composed once, to the same
+    /// index, children, values and stamps, and the resync walked, its
+    /// rounds spanning several windows too.
+    #[test]
+    fn settle_windows() -> Result<()> {
+        let children = 3 * WINDOW_PER_THREAD;
+        let source: String = (0..children)
+            .map(|i| format!("    def \"C{i}\" {{\n        def \"G\" {{}}\n    }}\n"))
+            .collect();
+        let source = format!("#usda 1.0\ndef \"W\" {{\n{source}}}\n");
+        let paths: Vec<String> = iter::once("/W".to_owned())
+            .chain((0..children).flat_map(|i| [format!("/W/C{i}"), format!("/W/C{i}/G")]))
+            .collect();
+        let settle = |threads| {
+            crate::tf::par::tests::on_threads(threads, || {
+                let (mut graph, mut cache) = in_memory_stack(&source);
+                cache.set_complete(true);
+                cache.set_owner(Some(OWNER));
+                compose(&graph, &mut cache, &paths)?;
+                edit_field(&mut graph, &mut cache, "/W", FieldKey::References)?;
+                cache.queue_resyncs(&[sdf::path("/W")?], &[]);
+                assert_windows(&cache);
+                let cost = settle_cost(&graph, &mut cache)?;
+                assert!(cache.take_minted().is_empty(), "no prototype");
+                assert!(evicted(&cache).is_empty(), "the work set drained");
+                assert!(cache.store.walk_work().is_empty(), "the resync is walked");
+                for path in &paths {
+                    assert!(cache.is_indexed(&sdf::path(path)?), "{path} is rebuilt");
+                }
+                let revisions = revisions(&cache);
+                Ok((cost, revisions, composed(&graph, &mut cache, &paths)?))
+            })
+        };
+        let serial = settle(1)?;
+        assert_eq!(serial.0.builds, paths.len() as u64, "{:?}", serial.0);
+        assert_eq!(settle(2)?, serial);
+        Ok(())
+    }
+
+    /// A prim an edit makes an instance, its cached children spanning
+    /// several speculation windows, settles on two threads composing what
+    /// a serial walk composes: nothing below the instance a window cached,
+    /// one prototype minted for it, the same stamps, and the same index and
+    /// children.
+    #[test]
+    fn settle_windows_instance() -> Result<()> {
+        let children = 3 * WINDOW_PER_THREAD;
+        let model: String = (0..children).map(|i| format!("    def \"C{i}\" {{}}\n")).collect();
+        let source = format!("#usda 1.0\ndef \"Model\" {{\n{model}}}\ndef \"I\" (references = </Model>) {{}}\n");
+        let paths: Vec<String> = iter::once("/I".to_owned())
+            .chain((0..children).map(|i| format!("/I/C{i}")))
+            .collect();
+        let settle = |threads| {
+            crate::tf::par::tests::on_threads(threads, || {
+                let (mut graph, mut cache) = in_memory_stack(&source);
+                cache.set_complete(true);
+                cache.set_owner(Some(OWNER));
+                compose(&graph, &mut cache, &paths)?;
+                let instance = sdf::path("/I")?;
+                apply_edit(&mut graph, &mut cache, |e| {
+                    e.data_mut()
+                        .set_field(&instance, FieldKey::Instanceable.as_str(), Value::Bool(true));
+                    Ok(())
+                })?;
+                cache.queue_resyncs(slice::from_ref(&instance), &[]);
+                assert_windows(&cache);
+                let cost = settle_cost(&graph, &mut cache)?;
+                let notices = (cache.take_minted(), revisions(&cache));
+                assert!(evicted(&cache).is_empty(), "the work set drained");
+                assert!(cache.store.walk_work().is_empty(), "the resync is walked");
+                assert!(cache.is_instance(&graph.read_view(), &instance)?);
+                for path in &paths[1..] {
+                    assert!(!cache.is_indexed(&sdf::path(path)?), "{path} is not cached");
+                }
+                let prototype = cache.prototype_of(&graph.read_view(), &instance)?;
+                Ok((cost, notices, prototype, composed(&graph, &mut cache, &paths[..1])?))
+            })
+        };
+        let serial = settle(1)?;
+        let prototype = serial.2.clone().expect("/I is an instance");
+        assert_eq!(serial.1.0, [(prototype, OWNER)], "the settlement mints the prototype");
+        assert_eq!(serial.3[0].2.len(), children, "the instance has the model's children");
         assert_eq!(settle(2)?, serial);
         Ok(())
     }
