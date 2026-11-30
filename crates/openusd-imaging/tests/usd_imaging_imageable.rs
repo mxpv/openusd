@@ -6,6 +6,8 @@ use common::{Notice, RecordingObserver};
 use common::{p, stage};
 use openusd::gf;
 use openusd::tf::Token;
+use openusd::vt::Value;
+use openusd_imaging::hd::data_source::locate;
 use openusd_imaging::hd::locator::Locator;
 use openusd_imaging::hd::scene_index::SceneIndex;
 use openusd_imaging::hd::schema::{ExtentSchema, PurposeSchema, VisibilitySchema};
@@ -128,10 +130,6 @@ fn edits_dirty_their_schema() {
 
 #[test]
 fn names_as_usd_imaging() {
-    use openusd::tf::Token;
-    use openusd_imaging::hd::data_source::locate;
-    use openusd_imaging::hd::locator::Locator;
-
     let (_dir, usd) = common::stage(
         r#"#usda 1.0
 def Xform "group"
@@ -159,4 +157,38 @@ def Shader "shader"
     assert!(locate(&data, &Locator::parse("visibility")).is_none(), "unauthored");
     let shader = names("/shader");
     assert!(!shader.contains(&Token::from("visibility")), "not Imageable");
+}
+
+#[test]
+fn extents_hint_per_purpose() {
+    // One extent per pair of corners, by purpose in
+    // `GetOrderedPurposeTokens` order (`UsdImagingDataSourceExtentsHint`),
+    // on a prim that is no Boundable.
+    let (_dir, usd) = stage(
+        r#"#usda 1.0
+def Xform "model" (
+    kind = "component"
+)
+{
+    float3[] extentsHint = [(0, 0, 0), (1, 1, 1), (-1, -1, -1), (2, 2, 2)]
+}
+"#,
+    );
+    let index = StageSceneIndex::new();
+    index.set_stage(usd);
+    let data = index.prim(&p("/model")).data.unwrap();
+    assert!(data.names().contains(&Token::from("extentsHint")));
+    let hint = locate(&data, &Locator::parse("extentsHint")).unwrap();
+    let names: Vec<String> = hint
+        .as_container()
+        .unwrap()
+        .names()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(names, ["geometry", "render"]);
+    let corner = |locator: &str| locate(&data, &Locator::parse(locator)).and_then(|d| d.value());
+    let v = |x| Value::Vec3d(gf::Vec3d { x, y: x, z: x });
+    assert_eq!(corner("extentsHint/geometry/max"), Some(v(1.0)));
+    assert_eq!(corner("extentsHint/render/min"), Some(v(-1.0)));
 }

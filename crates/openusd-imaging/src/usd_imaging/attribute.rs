@@ -1,11 +1,13 @@
 //! Sampled data sources over openusd attributes, read at the index's time.
 
+use std::path::Path;
 use std::rc::Rc;
 
 use openusd::usd::{Attribute, TimeCode};
 use openusd::vt::Value;
+use openusd::{ar, sdf, vt};
 
-use crate::hd::data_source::{DataSource, Sampled, contributing_sample_times};
+use crate::hd::data_source::{DataSource, Sampled};
 use crate::hd::locator::Locator;
 use crate::usd_imaging::{Globals, PrimContext};
 
@@ -37,51 +39,67 @@ impl AttributeValue {
         if attribute.might_be_time_varying().unwrap_or(false) {
             ctx.globals.flag_time_varying(&ctx.path, locator);
         }
-        DataSource::Sampled(Rc::new(Self {
-            attribute,
-            globals: ctx.globals.clone(),
-            typed,
-        }))
+        DataSource::Sampled(Rc::new(Self::new(attribute, ctx, typed)))
     }
 
     /// The value of `attribute`, never flagged time-varying (UsdImaging's
     /// attribute data source built without a locator).
     pub fn unflagged(attribute: Attribute, ctx: &PrimContext) -> DataSource {
-        DataSource::Sampled(Rc::new(Self {
+        DataSource::Sampled(Rc::new(Self::new(attribute, ctx, true)))
+    }
+
+    /// The source over `attribute`; one whose value is an asset path is
+    /// recorded as depending on how asset paths resolve
+    /// (`UsdImagingDataSourceAttribute_RecordObjectInStageGlobals`).
+    fn new(attribute: Attribute, ctx: &PrimContext, typed: bool) -> Self {
+        let asset = attribute
+            .type_name()
+            .ok()
+            .flatten()
+            .is_some_and(|t| t.kind() == Some(vt::ValueKind::AssetPath));
+        if asset {
+            ctx.globals.flag_asset_dependent(attribute.path());
+        }
+        Self {
             attribute,
             globals: ctx.globals.clone(),
-            typed: true,
-        }))
+            typed,
+        }
     }
 }
 
 impl AttributeValue {
-    /// An asset path openusd left unresolved (it resolves only paths naming
-    /// a file that exists, so never a `<UDIM>` set), when relative: anchored
-    /// against the layer that authors the value, the strongest site of the
-    /// attribute's property stack, which is what USD anchors against.
-    fn anchor(&self, value: Value) -> Value {
+    /// A UDIM set in resolved form, which value resolution leaves unresolved:
+    /// resolved beside the first layer whose spec authors a value for the
+    /// attribute at `time` (`UsdImagingDataSourceAssetPathAttribute`, finding
+    /// the layer as `_FindLayerHandle` does). The set is read from the path
+    /// an expression evaluates to. A value no layer authors (a schema
+    /// fallback) resolves through the root layer when it is absolute, as C++
+    /// resolves it without a layer, and stays unresolved when relative,
+    /// which only the process's working directory would anchor. Any other
+    /// value as it is.
+    fn resolve_udim(&self, value: Value, time: TimeCode) -> Value {
         let Value::AssetPath(mut asset) = value else {
             return value;
         };
-        let unresolved = asset.resolved_path().is_none_or(str::is_empty);
-        let authored = asset.as_str().to_owned();
-        if unresolved && !authored.is_empty() && std::path::Path::new(&authored).is_relative() {
-            let layer_dir = self
-                .attribute
-                .property_stack()
-                .ok()
-                .and_then(|stack| stack.into_iter().next())
-                .and_then(|site| {
-                    std::path::Path::new(site.layer.identifier())
-                        .parent()
-                        .map(std::path::Path::to_path_buf)
-                })
-                .filter(|dir| !dir.as_os_str().is_empty());
-            if let Some(dir) = layer_dir {
-                let relative = authored.strip_prefix("./").unwrap_or(&authored);
-                asset.set_resolved_path(dir.join(relative).to_string_lossy());
-            }
+        let Some(udim) = ar::UdimPath::parse(asset.asset_path()) else {
+            return Value::AssetPath(asset);
+        };
+        let authoring = self.attribute.property_stack_at(time).ok().and_then(|stack| {
+            stack.into_iter().find(|site| {
+                let layer = site.layer.borrow();
+                let data = layer.data();
+                data.has_field(&site.path, sdf::FieldKey::Default.as_str())
+                    || data.sample_times(&site.path).is_ok_and(|times| !times.is_empty())
+            })
+        });
+        let layer = match authoring {
+            Some(site) => Some(site.layer),
+            None if Path::new(asset.asset_path()).is_absolute() => Some(self.attribute.stage().root_layer()),
+            None => None,
+        };
+        if let Some(resolved) = layer.and_then(|layer| layer.borrow().resolve_udim(&udim)) {
+            asset.set_resolved_path(resolved);
         }
         Value::AssetPath(asset)
     }
@@ -95,7 +113,7 @@ impl Sampled for AttributeValue {
     fn value(&self, offset: f32) -> Option<Value> {
         let time = TimeCode::new(self.globals.time().value() + f64::from(offset));
         match self.attribute.get_at::<Value>(time).ok().flatten() {
-            Some(value) => Some(self.anchor(value)),
+            Some(value) => Some(self.resolve_udim(value, time)),
             None if !self.typed => None,
             None => self
                 .attribute
@@ -106,15 +124,42 @@ impl Sampled for AttributeValue {
         }
     }
 
+    /// The samples within the shutter, with the one bracketing each of its
+    /// edges from outside, or the edge itself when no sample lies beyond
+    /// it; `None` unless the value may vary and that makes two times or
+    /// more (`UsdImagingDataSourceAttribute::GetContributingSampleTimesForInterval`).
     fn sample_times(&self, start: f32, end: f32) -> Option<Vec<f32>> {
+        if !self.attribute.might_be_time_varying().unwrap_or(false) {
+            return None;
+        }
         let now = self.globals.time().value();
-        let times = self.attribute.time_sample_times().ok()?;
-        // Offsets are relative to the index's time; f32 holds them exactly
-        // enough for frame-relative sampling.
-        #[allow(clippy::cast_possible_truncation)]
-        let offsets: Vec<f32> = times.iter().map(|t| (t - now) as f32).collect();
-        contributing_sample_times(&offsets, start, end)
+        let (min, max) = (now + f64::from(start), now + f64::from(end));
+        let all = self.attribute.time_sample_times().ok()?;
+        let first = match sdf::bracketing_time_samples(&all, min) {
+            Some((lower, upper)) if lower != upper => lower,
+            _ => min,
+        };
+        let last = match sdf::bracketing_time_samples(&all, max) {
+            Some((lower, upper)) if lower != upper => upper,
+            _ => max,
+        };
+        let mut times: Vec<f64> = all.into_iter().filter(|t| (min..=max).contains(t)).collect();
+        if times.first().is_none_or(|&t| first < t) {
+            times.insert(0, first);
+        }
+        if times.last().is_some_and(|&t| last > t) {
+            times.push(last);
+        }
+        (times.len() > 1).then(|| offsets(&times, now))
     }
+}
+
+/// `times` as offsets from `now`, as Hydra samples them.
+pub(crate) fn offsets(times: &[f64], now: f64) -> Vec<f32> {
+    // Offsets are relative to the index's time; f32 holds them exactly
+    // enough for frame-relative sampling.
+    #[allow(clippy::cast_possible_truncation)]
+    times.iter().map(|t| (t - now) as f32).collect()
 }
 
 /// An attribute's value passed through a mapping, read like
@@ -147,11 +192,7 @@ impl MappedAttributeValue {
         map: impl Fn(Value) -> Option<Value> + 'static,
     ) -> DataSource {
         DataSource::Sampled(Rc::new(Self {
-            inner: AttributeValue {
-                attribute,
-                globals: ctx.globals.clone(),
-                typed: true,
-            },
+            inner: AttributeValue::new(attribute, ctx, true),
             map: Box::new(map),
         }))
     }

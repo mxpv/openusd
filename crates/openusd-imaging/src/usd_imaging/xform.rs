@@ -10,10 +10,11 @@ use openusd::vt::Value;
 use openusd_schemas::geom::{RotationOrder, XformCommonAPI, XformQuery, Xformable};
 
 use crate::hd::data_source::retained::{container, value};
-use crate::hd::data_source::{DataSource, Sampled, contributing_sample_times};
+use crate::hd::data_source::{DataSource, Sampled};
 use crate::hd::locator::{Locator, LocatorSet};
 use crate::hd::tokens::xform as t;
 use crate::usd_imaging::adapter::Adapter;
+use crate::usd_imaging::attribute::offsets;
 use crate::usd_imaging::tokens::geom_xform_vectors as v;
 use crate::usd_imaging::{Globals, PrimContext};
 
@@ -121,11 +122,22 @@ impl Sampled for LocalMatrix {
         self.query.local_transform(time).ok().map(Value::Matrix4d)
     }
 
+    /// The samples within the shutter, with its edges where no sample falls
+    /// on them; `None` unless the transform may vary
+    /// (`UsdImagingDataSourceXformMatrix::GetContributingSampleTimesForInterval`).
     fn sample_times(&self, start: f32, end: f32) -> Option<Vec<f32>> {
+        if !self.query.transform_might_be_time_varying().unwrap_or(false) {
+            return None;
+        }
         let now = self.globals.time().value();
-        let times = self.query.time_samples().ok()?;
-        #[allow(clippy::cast_possible_truncation)]
-        let offsets: Vec<f32> = times.iter().map(|t| (t - now) as f32).collect();
-        contributing_sample_times(&offsets, start, end)
+        let (min, max) = (now + f64::from(start), now + f64::from(end));
+        let mut times = self.query.time_samples_in(min..=max).ok()?;
+        if times.first().is_none_or(|&t| t > min) {
+            times.insert(0, min);
+        }
+        if times.last().is_some_and(|&t| t < max) {
+            times.push(max);
+        }
+        Some(offsets(&times, now))
     }
 }

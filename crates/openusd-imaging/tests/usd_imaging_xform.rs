@@ -95,7 +95,9 @@ fn sampled_ops_times() {
     let (_dir, index) = setup();
     index.set_time(TimeCode::new(5.0));
     let matrix = schema(&index, "/moving").unwrap().matrix().unwrap();
-    assert_eq!(matrix.sample_times(-0.25, 0.25), Some(vec![-4.0, 5.0]));
+    // No sample within the shutter: its edges, as
+    // `UsdImagingDataSourceXformMatrix` gives them.
+    assert_eq!(matrix.sample_times(-0.25, 0.25), Some(vec![-0.25, 0.25]));
     assert_eq!(
         schema(&index, "/trs")
             .unwrap()

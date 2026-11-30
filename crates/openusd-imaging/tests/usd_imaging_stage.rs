@@ -2,6 +2,8 @@
 
 mod common;
 
+use std::fs;
+
 use common::{Notice, RecordingObserver};
 use common::{TempDir, open_masked, p, stage};
 use openusd::sdf;
@@ -168,6 +170,95 @@ fn instance_contents_are_hidden() {
     assert!(index.prim(&p("/inst")).is_defined());
     assert!(!index.prim(&p("/inst/geo")).is_defined());
     assert!(index.children(&p("/inst")).is_empty());
+}
+
+#[test]
+fn same_stage_silent() {
+    // `UsdImagingStageSceneIndex::SetStage` returns for the stage it holds.
+    let (_dir, usd) = stage(SCENE);
+    let index = StageSceneIndex::new();
+    index.set_stage(usd.clone());
+    let recorder = RecordingObserver::on(index.as_ref());
+    index.set_stage(usd);
+    assert!(recorder.take().is_empty());
+}
+
+#[test]
+fn idle_updates_silent() {
+    // What population's own reads composed (prototypes, a payload's
+    // contents) is held already: applying updates over an unedited stage,
+    // once its reads are flushed, notifies nothing.
+    let dir = TempDir::new().unwrap();
+    dir.write(
+        "element.usda",
+        "#usda 1.0\n(\n    defaultPrim = \"element\"\n)\ndef Xform \"element\"\n{\n    def Mesh \"geo\"\n    {\n    }\n}\n",
+    );
+    let root = dir.write(
+        "root.usda",
+        "#usda 1.0\ndef Xform \"world\"\n{\n    def Xform \"a\" (\n        instanceable = true\n        payload = @./element.usda@\n    )\n    {\n    }\n    def Xform \"b\" (\n        instanceable = true\n        payload = @./element.usda@\n    )\n    {\n    }\n}\n",
+    );
+    let index = StageSceneIndex::new();
+    index.set_stage(common::open(&root));
+    let recorder = RecordingObserver::on(index.as_ref());
+    index.apply_pending_updates();
+    index.apply_pending_updates();
+    assert!(recorder.take().is_empty());
+    assert_eq!(index.children(&p("/")).len(), 2, "/world and one prototype");
+}
+
+#[test]
+fn read_discovery_applied() {
+    // A read finds the value clip that was missing when the stage opened:
+    // the stage holds what it found until a drain, which applying updates
+    // asks for, so the index hears of `/A` as C++ hears at once.
+    let dir = TempDir::new().unwrap();
+    let root = dir.write(
+        "root.usda",
+        "#usda 1.0\ndef \"A\" (\n    clips = {\n        dictionary default = {\n            asset[] assetPaths = [@./late.usda@]\n            string primPath = \"/M\"\n            double2[] active = [(0, 0)]\n        }\n    }\n)\n{\n    double x\n}\n",
+    );
+    let clip = dir.write(
+        "clip.usda",
+        "#usda 1.0\ndef \"M\" {\n    double x.timeSamples = {\n        0: 5,\n    }\n}\n",
+    );
+    let usd = common::open(&root);
+    let index = StageSceneIndex::new();
+    index.set_stage(usd.clone());
+    let x = || {
+        usd.attribute("/A.x")
+            .unwrap()
+            .get_at::<f64>(openusd::usd::TimeCode::new(0.0))
+            .unwrap()
+    };
+    assert_eq!(x(), None);
+    fs::copy(&clip, clip.with_file_name("late.usda")).unwrap();
+    assert_eq!(x(), Some(5.0));
+    let recorder = RecordingObserver::on(index.as_ref());
+    index.apply_pending_updates();
+    let notices = recorder.take();
+    assert!(
+        notices
+            .iter()
+            .any(|n| matches!(n, Notice::Added(a) if a.path == p("/A"))),
+        "{notices:?}"
+    );
+}
+
+#[test]
+fn busy_read_uncached() {
+    // A read the stage refuses inside an edit of its layers answers nothing
+    // and is asked again once the edit is done.
+    let (_dir, usd) = stage(SCENE);
+    let index = StageSceneIndex::new();
+    index.set_stage(usd.clone());
+    let mut inside = None;
+    usd.root_layer()
+        .edit(|_| {
+            inside = Some(index.children(&p("/world")));
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(inside, Some(Vec::new()), "the stage was busy");
+    assert_eq!(index.children(&p("/world")), [p("/world/geo"), p("/world/pts")]);
 }
 
 #[test]

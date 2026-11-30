@@ -7,17 +7,20 @@
 //!   targets, constant), though not named.
 //! - A gprim names `primvars` whether or not it has any, and a point-based
 //!   or curve prim overlays, under those, the plain attributes Hydra reads
-//!   as primvars (`points`, `velocities`, `accelerations`, `normals`,
-//!   `widths`; a NURBS curve's or patch's `pointWeights`): always named, given when
-//!   authored.
+//!   as primvars, as its type's adapter lists them ([`Custom`]): `points`,
+//!   `velocities`, `accelerations`, the motion attributes and `normals`,
+//!   `widths`, a NURBS curve's or patch's `pointWeights`. They are always
+//!   named, and given when authored.
 //! - Each primvar names `interpolation` and `role` (a custom primvar always
 //!   gives a role, empty when the attribute has none), `colorSpace` for a
 //!   colour, its value (`primvarValue`, or `indexedPrimvarValue` and
 //!   `indices`) and `elementSize` when it is not 1.
 //!
 //! A point instancer's instance data are primvars too
-//! (`hydra:instanceTranslations`, ...), read as before until
-//! `hydra-parity-instancing`.
+//! (`hydra:instanceTranslations`, ...).
+// TODO: the instance data belong to the point instancer adapter
+// (`dataSourcePointInstancer.cpp`), which arrives with the instancing
+// adapters.
 
 use std::cell::OnceCell;
 use std::rc::Rc;
@@ -54,8 +57,8 @@ pub enum Custom {
     /// whether or not it has any: `(primvar, attribute)`, as its type's
     /// `_GetCustomPrimvarMappings` gives them.
     Gprim(&'static [(&'static str, &'static str)]),
-    /// A point instancer's instance data ([`INSTANCER_CUSTOM`]), its own
-    /// primvars read per instance.
+    /// A point instancer's instance data (`hydra:instanceTranslations`,
+    /// ...), its own primvars read per instance.
     Instancer,
 }
 
@@ -70,6 +73,8 @@ impl Custom {
         POINT_BASED[1],
         POINT_BASED[2],
         POINT_BASED[3],
+        POINT_BASED[4],
+        POINT_BASED[5],
         (t::WIDTHS, "widths"),
     ]);
     /// A NURBS curve's: a curve's and `pointWeights`.
@@ -78,6 +83,8 @@ impl Custom {
         POINT_BASED[1],
         POINT_BASED[2],
         POINT_BASED[3],
+        POINT_BASED[4],
+        POINT_BASED[5],
         (t::WIDTHS, "widths"),
         (usd_geom::POINT_WEIGHTS, "pointWeights"),
     ]);
@@ -87,6 +94,8 @@ impl Custom {
         POINT_BASED[1],
         POINT_BASED[2],
         POINT_BASED[3],
+        POINT_BASED[4],
+        POINT_BASED[5],
         (usd_geom::POINT_WEIGHTS, "pointWeights"),
     ]);
     /// A points prim's: the point-based ones and `widths`.
@@ -95,15 +104,20 @@ impl Custom {
         POINT_BASED[1],
         POINT_BASED[2],
         POINT_BASED[3],
+        POINT_BASED[4],
+        POINT_BASED[5],
         (t::WIDTHS, "widths"),
     ]);
 }
 
-/// `UsdGeomPointBased`'s custom primvars: `(primvar, attribute)`.
-const POINT_BASED: &[(&str, &str)] = &[
+/// `UsdGeomPointBased`'s custom primvars: `(primvar, attribute)`, in the
+/// order of `dataSourceGprim.cpp`'s `_GetCustomPrimvarMappings`.
+const POINT_BASED: &[(&str, &str); 6] = &[
     (t::POINTS, "points"),
     (t::VELOCITIES, "velocities"),
     (t::ACCELERATIONS, "accelerations"),
+    (t::NONLINEAR_SAMPLE_COUNT, "motion:nonlinearSampleCount"),
+    (t::BLUR_SCALE, "motion:blurScale"),
     (t::NORMALS, "normals"),
 ];
 
@@ -475,7 +489,12 @@ impl PrimvarEntry {
 
 impl Container for PrimvarEntry {
     fn names(&self) -> Vec<Token> {
-        let mut names = vec![Token::from(t::INTERPOLATION), Token::from(t::ROLE)];
+        let mut names = vec![Token::from(t::INTERPOLATION)];
+        // A relationship's primvar is only its value and interpolation, as
+        // `UsdImagingDataSourcePrimvars::Get` builds it.
+        if !matches!(self.source, Source::Relationship(_)) {
+            names.push(Token::from(t::ROLE));
+        }
         if self.color_space().is_some() {
             names.push(Token::from(t::COLOR_SPACE));
         }

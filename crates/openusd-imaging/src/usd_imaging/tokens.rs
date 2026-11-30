@@ -25,6 +25,14 @@ pub mod usd_up_axis {
     pub const UP_AXIS: &str = "upAxis";
 }
 
+/// `UsdImagingExtentsHintSchemaTokens` (`extentsHint`): a model's extent
+/// per purpose, in `UsdGeomImageable::GetOrderedPurposeTokens` order, as
+/// Hydra names the purposes (`default` as `geometry`).
+pub mod extents_hint {
+    pub const EXTENTS_HINT: &str = "extentsHint";
+    pub const PURPOSES: [&str; 4] = ["geometry", "render", "proxy", "guide"];
+}
+
 /// `UsdImagingGeomXformVectorsSchemaTokens` (`geomXformVectors`).
 pub mod geom_xform_vectors {
     pub const GEOM_XFORM_VECTORS: &str = "geomXformVectors";
