@@ -1709,10 +1709,17 @@ impl VariantSets {
         self.prim.variant_set(name)
     }
 
+    /// Declare variant set `name` at the back of the prim's prepended
+    /// `variantSetNames`, where C++ `AddVariantSet` puts one unless told
+    /// otherwise; see [`add_at`](Self::add_at).
+    pub fn add(&self, name: impl Into<String>) -> Result<VariantSet, StageAuthoringError> {
+        self.add_at(name, ListPosition::default())
+    }
+
     /// Declare variant set `name` on the edit target, at `position` in the
     /// prim's `variantSetNames`, and create its spec (C++
     /// `UsdVariantSets::AddVariantSet`).
-    pub fn add(&self, name: impl Into<String>, position: ListPosition) -> Result<VariantSet, StageAuthoringError> {
+    pub fn add_at(&self, name: impl Into<String>, position: ListPosition) -> Result<VariantSet, StageAuthoringError> {
         let set = self.get(name);
         set.declare(position, None)?;
         Ok(set)
@@ -1752,10 +1759,17 @@ impl VariantSet {
         &self.name
     }
 
+    /// Create variant `name`, putting the set at the back of the edit target's
+    /// prepended `variantSetNames`, where C++ `AddVariant` puts it unless told
+    /// otherwise; see [`add_variant_at`](Self::add_variant_at).
+    pub fn add_variant(&self, name: &str) -> Result<(), StageAuthoringError> {
+        self.add_variant_at(name, ListPosition::default())
+    }
+
     /// Put the set at `position` in the edit target's `variantSetNames`, a set
     /// listed there already moving to it, and create variant `name`, both on
     /// the prim's spec there (C++ `UsdVariantSet::AddVariant`).
-    pub fn add_variant(&self, name: &str, position: ListPosition) -> Result<(), StageAuthoringError> {
+    pub fn add_variant_at(&self, name: &str, position: ListPosition) -> Result<(), StageAuthoringError> {
         self.declare(position, Some(name))
     }
 

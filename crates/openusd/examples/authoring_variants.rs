@@ -52,15 +52,13 @@ fn create_hello_world() -> Result<()> {
 
     // The set sits on the default prim, so a layer referencing it selects a
     // variant on the prim that holds the reference.
-    let shading = hello
-        .variant_sets()
-        .add("shadingVariant", usd::ListPosition::default())?;
+    let shading = hello.variant_sets().add("shadingVariant")?;
     for (name, rgb) in [
         ("red", gf::vec3f(1.0, 0.0, 0.0)),
         ("green", gf::vec3f(0.0, 1.0, 0.0)),
         ("blue", gf::vec3f(0.0, 0.0, 1.0)),
     ] {
-        shading.add_variant(name, usd::ListPosition::default())?;
+        shading.add_variant(name)?;
         shading.set_selection(name)?;
         // While the context is alive, edits land inside the selected variant,
         // at `/hello{shadingVariant=<name>}world`.

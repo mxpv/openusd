@@ -416,7 +416,7 @@ impl Material {
     /// failure is an error, where C++ answers the current edit target.
     pub fn variant_edit_target(&self, variation: &str, layer: Option<&str>) -> Result<usd::EditTarget, SchemaError> {
         let set = self.material_variant();
-        set.add_variant(variation, usd::ListPosition::BackOfPrepend)?;
+        set.add_variant(variation)?;
         set.set_selection(variation)?;
         Ok(set.edit_target(layer)?)
     }
@@ -477,7 +477,7 @@ impl Material {
         let stage = master.stage();
         let master_set = master.variant_set(set.unwrap_or(tokens::MATERIAL_VARIANT));
         for variant in &variants {
-            master_set.add_variant(variant, usd::ListPosition::BackOfPrepend)?;
+            master_set.add_variant(variant)?;
             master_set.set_selection(variant)?;
             let _context = stage.edit_context(master_set.edit_target(None)?)?;
             for material in materials {

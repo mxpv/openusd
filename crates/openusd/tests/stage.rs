@@ -7349,9 +7349,9 @@ fn variant_selection_paths() -> Result<()> {
     let foo = stage.override_prim("/Foo")?;
     let sets = foo.variant_sets();
     assert!(sets.names()?.is_empty());
-    let lod = sets.add("LOD", usd::ListPosition::BackOfPrepend)?;
+    let lod = sets.add("LOD")?;
     assert_eq!(sets.names()?, ["LOD"]);
-    lod.add_variant("High", usd::ListPosition::BackOfPrepend)?;
+    lod.add_variant("High")?;
     lod.set_selection("High")?;
     {
         let _context = stage.edit_context(lod.edit_target(None)?)?;
@@ -7369,23 +7369,21 @@ fn nested_variant_sets() -> Result<()> {
     let stage = in_memory_stage()?;
     let foo = stage.define_prim("/Foo")?.set_type_name("Scope")?;
     let sets = foo.variant_sets();
-    let lod = sets.add("LOD", usd::ListPosition::BackOfPrepend)?;
-    lod.add_variant("High", usd::ListPosition::BackOfPrepend)?;
+    let lod = sets.add("LOD")?;
+    lod.add_variant("High")?;
     lod.set_selection("High")?;
     {
         let _lod = stage.edit_context(lod.edit_target(None)?)?;
-        let costume = sets.add("Costume", usd::ListPosition::BackOfPrepend)?;
-        costume.add_variant("Spooky", usd::ListPosition::BackOfPrepend)?;
+        let costume = sets.add("Costume")?;
+        costume.add_variant("Spooky")?;
         costume.set_selection("Spooky")?;
         {
             let _costume = stage.edit_context(costume.edit_target(None)?)?;
             stage.define_prim("/Foo/SpookyHat")?.set_type_name("Cone")?;
         }
         let stuff = stage.define_prim("/Foo/DetailedStuff")?.set_type_name("Scope")?;
-        let variant = stuff
-            .variant_sets()
-            .add("StuffVariant", usd::ListPosition::BackOfPrepend)?;
-        variant.add_variant("A", usd::ListPosition::BackOfPrepend)?;
+        let variant = stuff.variant_sets().add("StuffVariant")?;
+        variant.add_variant("A")?;
         variant.set_selection("A")?;
         let _stuff = stage.edit_context(variant.edit_target(None)?)?;
         stage
@@ -7464,8 +7462,8 @@ fn edit_target_no_selection() -> Result<()> {
         foo.variant_set("none").edit_target(None),
         Err(StageAuthoringError::NoVariantSelection { .. })
     ));
-    let lod = foo.variant_sets().add("LOD", usd::ListPosition::BackOfPrepend)?;
-    lod.add_variant("High", usd::ListPosition::BackOfPrepend)?;
+    let lod = foo.variant_sets().add("LOD")?;
+    lod.add_variant("High")?;
     lod.set_selection("High")?;
     assert!(matches!(
         lod.edit_target(Some("missing.usda")),

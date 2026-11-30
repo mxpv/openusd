@@ -1140,7 +1140,7 @@ mod tests {
     use super::*;
     use crate::usd::diff::tests::create;
     use crate::usd::stage::tests::recorder_counts;
-    use crate::usd::{ApplyMode, CommittedChange, Diff, Edit, EditTarget, ListPosition, NamespaceEditor, StageSink};
+    use crate::usd::{ApplyMode, CommittedChange, Diff, Edit, EditTarget, NamespaceEditor, StageSink};
     use crate::{Error, Result};
     use crate::{sdf, tf, vt};
 
@@ -2688,12 +2688,8 @@ mod tests {
     #[test]
     fn foreign_variant_drops_step() -> Result<()> {
         let (_dir, a, b) = shared_pair()?;
-        a.prim("/Q")?
-            .variant_set("v")
-            .add_variant("a", ListPosition::BackOfPrepend)?;
-        b.prim("/Q")?
-            .variant_set("v")
-            .add_variant("b", ListPosition::BackOfPrepend)?;
+        a.prim("/Q")?.variant_set("v").add_variant("a")?;
+        b.prim("/Q")?.variant_set("v").add_variant("b")?;
         assert!(!a.can_undo());
         Ok(())
     }
