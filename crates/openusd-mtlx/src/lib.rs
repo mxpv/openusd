@@ -148,7 +148,12 @@ impl sdf::FileFormat for MtlxFileFormat {
         ))
     }
 
-    fn write(&self, _: &dyn sdf::AbstractData, _: &mut dyn sdf::WriteSeek) -> Result<(), sdf::FormatError> {
+    fn write(
+        &self,
+        _: &dyn sdf::AbstractData,
+        _: &mut dyn sdf::WriteSeek,
+        _: &sdf::FileFormatArgs,
+    ) -> Result<(), sdf::FormatError> {
         Err(sdf::FormatError::Encode {
             reason: "the mtlx format is read-only".into(),
         })

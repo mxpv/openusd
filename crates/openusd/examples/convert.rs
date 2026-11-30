@@ -86,7 +86,7 @@ fn main() -> Result<()> {
     // costs a syscall each. Flushed by hand, since dropping a `BufWriter`
     // swallows whatever its last write hit.
     let mut sink = BufWriter::new(File::create(output)?);
-    target.write(data, &mut sink)?;
+    target.write(data, &mut sink, &sdf::FileFormatArgs::new())?;
     sink.flush()?;
 
     println!("{input} -> {output} ({})", target.format_id());

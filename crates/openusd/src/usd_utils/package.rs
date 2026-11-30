@@ -667,7 +667,8 @@ fn read_asset(resolver: &dyn ar::Resolver, resolved: &ar::ResolvedPath) -> Resul
 /// `location` names.
 fn serialize(formats: &[&'static dyn sdf::FileFormat], data: &dyn AbstractData, location: &str) -> Result<Vec<u8>> {
     let mut bytes = Cursor::new(Vec::new());
-    sdf::LayerRegistry::export_format(formats, location, ar::extension(location))?.write(data, &mut bytes)?;
+    let format = sdf::LayerRegistry::export_format(formats, location, ar::extension(location))?;
+    format.write(data, &mut bytes, &sdf::FileFormatArgs::new())?;
     Ok(bytes.into_inner())
 }
 

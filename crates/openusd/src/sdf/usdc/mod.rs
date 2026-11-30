@@ -550,13 +550,22 @@ impl sdf::FileFormat for UsdcFileFormat {
         prefix.starts_with(MAGIC)
     }
 
-    fn write(&self, data: &dyn sdf::AbstractData, mut sink: &mut dyn sdf::WriteSeek) -> Result<(), sdf::FormatError> {
+    fn write(
+        &self,
+        data: &dyn sdf::AbstractData,
+        mut sink: &mut dyn sdf::WriteSeek,
+        _: &sdf::FileFormatArgs,
+    ) -> Result<(), sdf::FormatError> {
         CrateWriter::write(data, &mut sink)
     }
 
     /// The data is built from the writer's own tables over the bytes it
     /// wrote. Nothing is decoded again.
-    fn write_bytes(&self, data: &dyn sdf::AbstractData) -> Result<sdf::Written, sdf::FormatError> {
+    fn write_bytes(
+        &self,
+        data: &dyn sdf::AbstractData,
+        _: &sdf::FileFormatArgs,
+    ) -> Result<sdf::Written, sdf::FormatError> {
         let file = CrateWriter::write_file(data)?;
         let bytes = file.bytes().clone().into_shared();
         let data = CrateData::from_file(file, false).map_err(|error| sdf::FormatError::Decode(Box::new(error)))?;

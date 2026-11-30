@@ -92,7 +92,12 @@ impl sdf::FileFormat for UsdaFileFormat {
         Ok(Box::new(data))
     }
 
-    fn write(&self, data: &dyn sdf::AbstractData, mut sink: &mut dyn sdf::WriteSeek) -> Result<(), sdf::FormatError> {
+    fn write(
+        &self,
+        data: &dyn sdf::AbstractData,
+        mut sink: &mut dyn sdf::WriteSeek,
+        _: &sdf::FileFormatArgs,
+    ) -> Result<(), sdf::FormatError> {
         TextWriter::write(data, &mut sink)
     }
 }

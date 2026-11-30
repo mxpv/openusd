@@ -1746,7 +1746,7 @@ pub(crate) fn by_extension(formats: &[Format], ext: &str) -> Option<Format> {
 
 /// The first of `formats` with the given
 /// [`format_id`](sdf::FileFormat::format_id).
-fn by_id(formats: &[Format], id: &str) -> Option<Format> {
+pub(crate) fn by_id(formats: &[Format], id: &str) -> Option<Format> {
     formats.iter().copied().find(|f| f.format_id() == id)
 }
 
@@ -2128,7 +2128,12 @@ pub(crate) mod tests {
             Ok(Box::new(data))
         }
 
-        fn write(&self, _: &dyn sdf::AbstractData, _: &mut dyn sdf::WriteSeek) -> Result<(), sdf::FormatError> {
+        fn write(
+            &self,
+            _: &dyn sdf::AbstractData,
+            _: &mut dyn sdf::WriteSeek,
+            _: &sdf::FileFormatArgs,
+        ) -> Result<(), sdf::FormatError> {
             Err(sdf::FormatError::Encode {
                 reason: "planted is read-only".into(),
             })
@@ -2193,7 +2198,12 @@ pub(crate) mod tests {
             })
         }
 
-        fn write(&self, _: &dyn sdf::AbstractData, _: &mut dyn sdf::WriteSeek) -> Result<(), sdf::FormatError> {
+        fn write(
+            &self,
+            _: &dyn sdf::AbstractData,
+            _: &mut dyn sdf::WriteSeek,
+            _: &sdf::FileFormatArgs,
+        ) -> Result<(), sdf::FormatError> {
             Err(sdf::FormatError::Encode {
                 reason: "unwritten".into(),
             })
@@ -2287,7 +2297,12 @@ pub(crate) mod tests {
             )))))
         }
 
-        fn write(&self, _: &dyn sdf::AbstractData, _: &mut dyn sdf::WriteSeek) -> Result<(), sdf::FormatError> {
+        fn write(
+            &self,
+            _: &dyn sdf::AbstractData,
+            _: &mut dyn sdf::WriteSeek,
+            _: &sdf::FileFormatArgs,
+        ) -> Result<(), sdf::FormatError> {
             Err(sdf::FormatError::Encode {
                 reason: "bundle is read-only".into(),
             })

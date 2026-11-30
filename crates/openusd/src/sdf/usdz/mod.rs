@@ -219,7 +219,12 @@ impl sdf::FileFormat for UsdzFileFormat {
             .map_err(|error| sdf::FormatError::Decode(Box::new(error)))
     }
 
-    fn write(&self, data: &dyn sdf::AbstractData, sink: &mut dyn sdf::WriteSeek) -> Result<(), sdf::FormatError> {
+    fn write(
+        &self,
+        data: &dyn sdf::AbstractData,
+        sink: &mut dyn sdf::WriteSeek,
+        _: &sdf::FileFormatArgs,
+    ) -> Result<(), sdf::FormatError> {
         // Package-write failures map onto the format seam: a failure that is
         // byte I/O at heart — even wrapped in an entry or ZIP layer — stays
         // `Io`, keeping its kind and carrying the archive error as its
@@ -367,7 +372,9 @@ pub(crate) mod tests {
         let mut data = sdf::Data::new();
         data.create_spec(sdf::Path::abs_root(), sdf::SpecType::PseudoRoot);
         let mut sink = FailingSink { tripped: false };
-        let error = UsdzFileFormat.write(&data, &mut sink).expect_err("sink writes fail");
+        let error = UsdzFileFormat
+            .write(&data, &mut sink, &sdf::FileFormatArgs::new())
+            .expect_err("sink writes fail");
         let sdf::FormatError::Io(error) = error else {
             panic!("a storage failure must stay I/O, got: {error}");
         };

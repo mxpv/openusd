@@ -58,9 +58,10 @@ use super::commit::{
 };
 use super::schema::FieldKey;
 use super::{
-    AbstractData, AttributeSpecMut, AttributeSpecRef, ChangeList, CowData, Data, DataError, FormatError, IntoPath,
-    LayerData, Patch, Path, PathParseError, PrimSpecMut, PrimSpecRef, PseudoRootSpecMut, PseudoRootSpecRef,
-    RelationshipSpecMut, RelationshipSpecRef, RelocateList, SpecError, SpecType, ValueTypeError, sink, try_into_path,
+    AbstractData, AttributeSpecMut, AttributeSpecRef, ChangeList, CowData, Data, DataError, FileFormatArgs,
+    FormatError, IntoPath, LayerData, Patch, Path, PathParseError, PrimSpecMut, PrimSpecRef, PseudoRootSpecMut,
+    PseudoRootSpecRef, RelationshipSpecMut, RelationshipSpecRef, RelocateList, SpecError, SpecType, ValueTypeError,
+    sink, try_into_path,
 };
 
 /// A [`sink::Id`] for a [`LayerSink`] installed on a [`Layer`].
@@ -652,7 +653,8 @@ impl Layer {
     /// identifier is unchanged.
     ///
     /// `.usda` writes text, `.usdc` writes the binary crate, `.usd` writes
-    /// the crate too ([`UsdFileFormat`](super::UsdFileFormat)), and `.usdz`
+    /// the crate too ([`UsdFileFormat`](super::UsdFileFormat)) unless
+    /// [`export_with`](Self::export_with) names another encoding, and `.usdz`
     /// writes an archive wrapping one crate-encoded layer. A `.usd` layer
     /// reads in the encoding its content is in, so text written to a `.usd`
     /// path reads back as text. A layer a registry holds is
@@ -671,6 +673,13 @@ impl Layer {
     /// replaced without the layer rebinding to what was written, which
     /// [`save`](Self::save) does.
     pub fn export(&self, filename: impl AsRef<str>) -> Result<(), ExportError> {
+        self.export_with(filename, &FileFormatArgs::new())
+    }
+
+    /// [`export`](Self::export), with `args` for the format to write under
+    /// (C++ `SdfLayer::Export`'s `args`), such as `format = usda` for a
+    /// `.usd` file written as text.
+    pub fn export_with(&self, filename: impl AsRef<str>, args: &FileFormatArgs) -> Result<(), ExportError> {
         let filename = filename.as_ref();
         let format = self.export_format(filename)?;
         let create = |source| ExportError::Create {
@@ -679,7 +688,7 @@ impl Layer {
         };
         let location = ar::ResolvedPath::new(filename);
         let mut asset = self.asset_resolver().open_asset_for_write(&location).map_err(create)?;
-        format.write(self.data(), &mut asset)?;
+        format.write(self.data(), &mut asset, args)?;
         asset.commit().map_err(|source| ExportError::Replace {
             filename: filename.to_owned(),
             source,
@@ -693,7 +702,7 @@ impl Layer {
     /// [`ToString::to_string`].
     pub fn export_to_string(&self) -> Result<String, ExportError> {
         let mut buf = Cursor::new(Vec::new());
-        super::FileFormat::write(&usda::UsdaFileFormat, self.data(), &mut buf)?;
+        super::FileFormat::write(&usda::UsdaFileFormat, self.data(), &mut buf, &FileFormatArgs::new())?;
         Ok(String::from_utf8(buf.into_inner()).expect("the usda writer emits UTF-8 text"))
     }
 
@@ -786,7 +795,13 @@ impl Layer {
                 format: format.format_id(),
             });
         }
-        let written = format.write_bytes(self.data())?;
+        // TODO: C++ `SdfLayer::Save` hands its format the file format
+        // arguments the layer was opened or created with
+        // (`GetFileFormatArguments`), for a format that reads them on save.
+        // A `.usd` layer keeps the encoding it was read in whatever they say.
+        // Layers do not hold arguments yet; doing so makes them part of a
+        // layer's identity and its registry key.
+        let written = format.write_bytes(self.data(), &FileFormatArgs::new())?;
         let create = |source| ExportError::Create {
             filename: self.content.identifier.clone(),
             source,

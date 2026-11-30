@@ -12984,8 +12984,9 @@ def \"P\" (references = @lib.usda@</L>) {
                 &self,
                 data: &dyn sdf::AbstractData,
                 sink: &mut dyn sdf::WriteSeek,
+                args: &sdf::FileFormatArgs,
             ) -> Result<(), sdf::FormatError> {
-                usda::UsdaFileFormat.write(data, sink)
+                usda::UsdaFileFormat.write(data, sink, args)
             }
         }
 
@@ -13041,8 +13042,13 @@ def \"P\" (references = @lib.usda@</L>) {
             usda::UsdaFileFormat.read_bytes(bytes, source_name)
         }
 
-        fn write(&self, data: &dyn sdf::AbstractData, sink: &mut dyn sdf::WriteSeek) -> Result<(), sdf::FormatError> {
-            usda::UsdaFileFormat.write(data, sink)
+        fn write(
+            &self,
+            data: &dyn sdf::AbstractData,
+            sink: &mut dyn sdf::WriteSeek,
+            args: &sdf::FileFormatArgs,
+        ) -> Result<(), sdf::FormatError> {
+            usda::UsdaFileFormat.write(data, sink, args)
         }
     }
 

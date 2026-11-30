@@ -10,6 +10,7 @@
 //! (`find_by_extension` / `find_by_id`), mirroring C++
 //! `SdfFileFormat::FindByExtension` / `FindById`.
 
+use std::collections::BTreeMap;
 use std::io::{self, Seek, Write};
 use std::{error, fmt, mem};
 
@@ -59,6 +60,10 @@ pub enum FormatError {
     /// enum within the size the assertion below pins.
     #[error("no file format recognizes the content of {0}")]
     Unrecognized(Box<str>),
+
+    /// A [`FileFormatArgs`] entry names a value the format does not take.
+    #[error("invalid file format argument: {0}")]
+    Argument(Box<str>),
 }
 
 const _: () = assert!(mem::size_of::<FormatError>() <= 24);
@@ -126,6 +131,12 @@ impl FileFormatCaps {
 pub trait WriteSeek: Write + Seek {}
 
 impl<T: Write + Seek + ?Sized> WriteSeek for T {}
+
+/// The arguments a layer is written with (C++
+/// `SdfFileFormat::FileFormatArguments`): options keyed by name, which a
+/// format reads to choose how it encodes the layer. A format ignores a key it
+/// does not read.
+pub type FileFormatArgs = BTreeMap<String, String>;
 
 /// A scene-description file format: the read/write bridge between a concrete
 /// encoding and [`AbstractData`].
@@ -270,17 +281,22 @@ pub trait FileFormat: Sync {
         None
     }
 
-    /// Serialize `data` to `sink` in this format.
-    fn write(&self, data: &dyn AbstractData, sink: &mut dyn WriteSeek) -> Result<(), FormatError>;
+    /// Serialize `data` to `sink` in this format, under `args`.
+    fn write(
+        &self,
+        data: &dyn AbstractData,
+        sink: &mut dyn WriteSeek,
+        args: &FileFormatArgs,
+    ) -> Result<(), FormatError>;
 
     /// Serializes `data` into memory for a layer that rebinds to what it
     /// writes. A format whose data decodes from its bytes on demand builds
     /// that data from what its writer already knows, and no structural
     /// decode runs. The default serializes through [`write`](Self::write)
     /// and returns no data.
-    fn write_bytes(&self, data: &dyn AbstractData) -> Result<Written, FormatError> {
+    fn write_bytes(&self, data: &dyn AbstractData, args: &FileFormatArgs) -> Result<Written, FormatError> {
         let mut sink = io::Cursor::new(Vec::new());
-        self.write(data, &mut sink)?;
+        self.write(data, &mut sink, args)?;
         Ok(Written {
             bytes: ar::SharedBuffer::new(sink.into_inner()),
             data: None,
@@ -327,7 +343,7 @@ mod tests {
         let path = dir.path().join(format!("rt.{ext}"));
 
         let mut file = std::fs::File::create(&path).unwrap();
-        format.write(&data, &mut file).unwrap();
+        format.write(&data, &mut file, &FileFormatArgs::new()).unwrap();
         drop(file);
 
         let resolver = DefaultResolver::new();
