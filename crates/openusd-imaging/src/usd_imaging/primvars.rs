@@ -16,11 +16,16 @@
 //!   colour, its value (`primvarValue`, or `indexedPrimvarValue` and
 //!   `indices`) and `elementSize` when it is not 1.
 //!
+//! A particle field's custom primvars are its own
+//! ([`Custom::ParticleField`], [`crate::usd_imaging::particle_field`]): a
+//! constant degree and five vertex primvars, each read from its float or
+//! its `half` attribute.
+//!
 //! A point instancer's instance data are primvars too
-//! (`hydra:instanceTranslations`, ...).
-// TODO: the instance data belong to the point instancer adapter
-// (`dataSourcePointInstancer.cpp`), which arrives with the instancing
-// adapters.
+//! (`hydra:instanceTranslations`, ...), as
+//! `UsdImagingDataSourcePointInstancerPrim`'s custom primvar mappings give
+//! them ([`Custom::Instancer`]); its topology is
+//! [`crate::usd_imaging::point_instancer`]'s.
 
 use std::cell::OnceCell;
 use std::rc::Rc;
@@ -36,6 +41,7 @@ use crate::hd::tokens::primvars as t;
 use crate::usd_imaging::PrimContext;
 use crate::usd_imaging::adapter::Adapter;
 use crate::usd_imaging::attribute::AttributeValue;
+use crate::usd_imaging::particle_field;
 
 /// Contributes `primvars`, with the custom primvars of the prim's type.
 pub struct PrimvarsAdapter(pub Custom);
@@ -61,7 +67,9 @@ impl Adapter for PrimvarsAdapter {
         // prim has custom primvars to overlay. The custom ones are asked
         // first: they are known from the type, where listing the authored
         // primvars composes every property of the prim.
-        let any = self.0.gprim().next().is_some() || matches!(self.0, Custom::Instancer) || authors_primvars(&prim);
+        let any = self.0.gprim().next().is_some()
+            || matches!(self.0, Custom::Instancer | Custom::ParticleField)
+            || authors_primvars(&prim);
         any.then(|| {
             DataSource::Container(Rc::new(Primvars {
                 ctx: ctx.clone(),
@@ -117,6 +125,9 @@ pub enum Custom {
     /// A point instancer's instance data (`hydra:instanceTranslations`,
     /// ...), its own primvars read per instance.
     Instancer,
+    /// A particle field's (`UsdImagingDataSourceParticleFieldPrim`), a
+    /// gprim's whose custom primvars each read one of two attributes.
+    ParticleField,
 }
 
 impl Custom {
@@ -137,7 +148,7 @@ impl Custom {
     fn gprim(self) -> impl Iterator<Item = &'static (&'static str, &'static str)> {
         let groups: &[&[(&str, &str)]] = match self {
             Custom::Gprim(groups) => groups,
-            Custom::None | Custom::Instancer => &[],
+            Custom::None | Custom::Instancer | Custom::ParticleField => &[],
         };
         groups.iter().flat_map(|group| group.iter())
     }
@@ -207,7 +218,14 @@ impl Container for Primvars {
             .custom
             .gprim()
             .map(|(n, _)| tf::Token::new(n))
-            .chain(self.instance_data(&prim).into_iter().map(|(n, _)| n));
+            .chain(self.instance_data(&prim).into_iter().map(|(n, _)| n))
+            .chain(
+                matches!(self.custom, Custom::ParticleField)
+                    .then(particle_field::custom_names)
+                    .into_iter()
+                    .flatten()
+                    .map(tf::Token::new),
+            );
         for name in custom {
             if !names.contains(&name) {
                 names.push(name);
@@ -247,7 +265,7 @@ impl Primvars {
     fn instance_data(&self, prim: &usd::Prim) -> Vec<(tf::Token, usd::Attribute)> {
         match self.custom {
             Custom::Instancer => instancer_custom(prim),
-            Custom::None | Custom::Gprim(_) => Vec::new(),
+            Custom::None | Custom::Gprim(_) | Custom::ParticleField => Vec::new(),
         }
     }
 
@@ -271,6 +289,11 @@ impl Primvars {
             let attribute = prim.attribute(*attribute);
             return self.authored(&attribute).then_some(Source::Custom(attribute));
         }
+        if matches!(self.custom, Custom::ParticleField) {
+            return particle_field::custom(prim, name)
+                .filter(|(a, _)| self.authored(a))
+                .map(|(a, interpolation)| Source::Mapped(a, interpolation));
+        }
         self.instance_data(prim)
             .into_iter()
             .find(|(n, _)| n == name)
@@ -287,6 +310,9 @@ enum Source {
     Relationship(usd::Relationship),
     /// A gprim's plain attribute read as a primvar.
     Custom(usd::Attribute),
+    /// A particle field's attribute read as a primvar, at the interpolation
+    /// its mapping names.
+    Mapped(usd::Attribute, &'static str),
     /// A point instancer's instance data.
     Instance(usd::Attribute),
 }
@@ -368,7 +394,7 @@ impl PrimvarEntry {
     fn attribute(&self) -> Option<&usd::Attribute> {
         match &self.source {
             Source::Primvar(p) => Some(p.attribute()),
-            Source::Custom(a) | Source::Instance(a) => Some(a),
+            Source::Custom(a) | Source::Instance(a) | Source::Mapped(a, _) => Some(a),
             Source::Relationship(_) => None,
         }
     }
@@ -409,6 +435,7 @@ impl PrimvarEntry {
                 .flatten()
                 .unwrap_or_else(|| tf::Token::new(t::VERTEX)),
             Source::Instance(_) => tf::Token::new(INSTANCE),
+            Source::Mapped(_, interpolation) => tf::Token::new(interpolation),
         }
     }
 
@@ -434,7 +461,7 @@ impl PrimvarEntry {
             Source::Primvar(_) | Source::Relationship(_) => self.hd_role(),
             // `UsdImagingDataSourceCustomPrimvars` always builds a role,
             // empty when the attribute has none.
-            Source::Custom(_) | Source::Instance(_) => Some(self.hd_role().unwrap_or_default()),
+            Source::Custom(_) | Source::Instance(_) | Source::Mapped(..) => Some(self.hd_role().unwrap_or_default()),
         }
     }
 

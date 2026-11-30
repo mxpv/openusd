@@ -10,19 +10,30 @@
 
 pub mod adapter;
 pub mod attribute;
+pub mod camera;
+pub mod collection;
+pub mod coord_sys;
 pub mod curves;
 pub mod geom_subset;
 pub mod globals;
 pub mod imageable;
 pub mod implicit;
+pub mod light;
+pub mod material;
+pub mod material_binding;
 pub mod mesh;
+pub mod model;
 pub mod nurbs_patch;
+pub mod particle_field;
 pub mod pending;
+pub mod point_instancer;
 pub mod prim_info;
 pub mod prim_origin;
 pub mod primvars;
+pub mod render;
 pub mod table;
 pub mod tokens;
+pub mod volume;
 pub mod xform;
 
 use std::borrow::Cow;

@@ -42,3 +42,79 @@ pub mod geom_xform_vectors {
     pub const PIVOT: &str = "pivot";
     pub const ROTATION_ORDER: &str = "rotationOrder";
 }
+
+/// `UsdVolImagingTokens`: the field asset prim types.
+pub mod usd_vol {
+    pub const OPENVDB_ASSET: &str = "openvdbAsset";
+    pub const FIELD3D_ASSET: &str = "field3dAsset";
+}
+
+/// The prefix of the property names UsdShade's `CoordSysAPI` may own
+/// (`UsdShadeTokens->coordSys`).
+pub mod coord_sys {
+    pub const COORD_SYS_PROPERTY_PREFIX: &str = "coordSys";
+}
+
+/// `UsdImagingGeomModelSchemaTokens` (`geomModel`): `GeomModelAPI`'s draw mode data.
+pub mod geom_model {
+    pub const APPLY_DRAW_MODE: &str = "applyDrawMode";
+    pub const CARD_GEOMETRY: &str = "cardGeometry";
+    pub const CARD_TEXTURE_X_NEG: &str = "cardTextureXNeg";
+    pub const CARD_TEXTURE_X_POS: &str = "cardTextureXPos";
+    pub const CARD_TEXTURE_Y_NEG: &str = "cardTextureYNeg";
+    pub const CARD_TEXTURE_Y_POS: &str = "cardTextureYPos";
+    pub const CARD_TEXTURE_Z_NEG: &str = "cardTextureZNeg";
+    pub const CARD_TEXTURE_Z_POS: &str = "cardTextureZPos";
+    pub const CARD_VISIBILITY: &str = "cardVisibility";
+    pub const DRAW_MODE: &str = "drawMode";
+    pub const DRAW_MODE_COLOR: &str = "drawModeColor";
+    pub const GEOM_MODEL: &str = "geomModel";
+}
+
+/// The node type info UsdImaging fills in for a shader (`sdrMetadata`).
+pub mod material {
+    pub const SDR_METADATA: &str = "sdrMetadata";
+}
+
+/// `UsdImagingMaterialBindingsSchemaTokens` (`usdMaterialBindings`) and its
+/// direct and collection bindings, with `UsdShadeTokens`' binding strengths.
+pub mod material_bindings {
+    pub const BINDING_STRENGTH: &str = "bindingStrength";
+    pub const COLLECTION_MATERIAL_BINDINGS: &str = "collectionMaterialBindings";
+    pub const COLLECTION_NAME: &str = "collectionName";
+    pub const COLLECTION_PRIM_PATH: &str = "collectionPrimPath";
+    pub const DIRECT_MATERIAL_BINDING: &str = "directMaterialBinding";
+    pub const MATERIAL_PATH: &str = "materialPath";
+    pub const STRONGER_THAN_DESCENDANTS: &str = "strongerThanDescendants";
+    pub const USD_MATERIAL_BINDINGS: &str = "usdMaterialBindings";
+    pub const WEAKER_THAN_DESCENDANTS: &str = "weakerThanDescendants";
+}
+
+/// `UsdImagingModelSchemaTokens` (`model`).
+pub mod model {
+    pub const ASSET_IDENTIFIER: &str = "assetIdentifier";
+    pub const ASSET_NAME: &str = "assetName";
+    pub const ASSET_VERSION: &str = "assetVersion";
+    pub const MODEL: &str = "model";
+    pub const MODEL_PATH: &str = "modelPath";
+}
+
+/// The `UsdVolTokens` attribute names a particle field's primvars read.
+pub mod particle_field {
+    pub const OPACITIES: &str = "opacities";
+    pub const ORIENTATIONS: &str = "orientations";
+    pub const POSITIONS: &str = "positions";
+    pub const RADIANCE_SPHERICAL_HARMONICS_COEFFICIENTS: &str = "radiance:sphericalHarmonicsCoefficients";
+    pub const RADIANCE_SPHERICAL_HARMONICS_DEGREE: &str = "radiance:sphericalHarmonicsDegree";
+    pub const SCALES: &str = "scales";
+}
+
+/// `UsdImagingUsdRenderSettingsSchemaTokens`, `UsdImagingUsdRenderProductSchemaTokens`
+/// and `UsdImagingUsdRenderVarSchemaTokens`: the render prims' stage data.
+pub mod render {
+    pub const ORDERED_VARS: &str = "orderedVars";
+    pub const PRODUCTS: &str = "products";
+    pub const USD_RENDER_PRODUCT: &str = "__usdRenderProduct";
+    pub const USD_RENDER_SETTINGS: &str = "__usdRenderSettings";
+    pub const USD_RENDER_VAR: &str = "__usdRenderVar";
+}

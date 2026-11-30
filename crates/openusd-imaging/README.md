@@ -41,8 +41,17 @@ index follow. See [issue #200](https://github.com/mxpv/openusd/issues/200).
 | `HdsiLegacyDisplayStyleOverrideSceneIndex` | `hdsi::LegacyDisplayStyleOverrideSceneIndex` | |
 | `UsdImagingStageSceneIndex` | `usd_imaging::StageSceneIndex` | Edits queued until `apply_pending_updates`; the stage's load set and population mask are read, never changed. Remaining — a direct edit of a referenced layer also dirties a stage prim spelled as its paths |
 | `UsdImagingPrimAdapter`, the adapter manager | `usd_imaging::adapter::{Adapter, AdapterRegistry}` | A prim's adapters in C++'s order: keyless, its type's (or the prim data), then each applied API schema's. Remaining — imaging subprims; a property change that repopulates |
-| Data on every prim | `usd_imaging::{xform, primvars, imageable, prim_info, prim_origin, globals}` | Transform and `geomXformVectors`, primvars, visibility, purpose, extent, `extentsHint`, `__usdPrimInfo`, `primOrigin`; the root's `sceneGlobals` and `__usdUpAxis`. Remaining — `model`; `primOrigin`'s path as an `OriginPath` |
-| Geometry adapters | `usd_imaging::{mesh, curves, nurbs_patch, implicit, geom_subset}` | Mesh, basis and NURBS curves, NURBS patches, points, the implicit shapes and geometry subsets. Remaining — tetrahedral meshes. Cameras, materials, lights, volumes, render prims and point instancers follow |
+| Data on every prim | `usd_imaging::{xform, primvars, imageable, model, prim_info, prim_origin, globals}` | Transform and `geomXformVectors`, primvars, visibility, purpose, extent, `extentsHint`, `model`, `__usdPrimInfo`, `primOrigin`; the root's `sceneGlobals` and `__usdUpAxis`. Remaining — `primOrigin`'s path as an `OriginPath` |
+| Geometry adapters | `usd_imaging::{mesh, curves, nurbs_patch, implicit, geom_subset}` | Mesh, basis and NURBS curves, NURBS patches, points, the implicit shapes and geometry subsets. Remaining — tetrahedral meshes |
+| `UsdImagingCameraAdapter` | `usd_imaging::camera` | |
+| `UsdImagingMaterialAdapter`, `UsdImagingMaterialBindingAPIAdapter` | `usd_imaging::{material, material_binding}` | The material network in each render context and `__all`; a material represents its shaders and node graphs |
+| Light adapters, `UsdImagingLightAPIAdapter`, `UsdImagingLightFilterAdapter` | `usd_imaging::light` | A light filter represents its shaders |
+| `UsdImagingCollectionAPIAdapter`, `UsdImagingCoordSysAPIAdapter` | `usd_imaging::{collection, coord_sys}` | One per applied instance; a rule-based collection's membership as one path expression |
+| Render settings, product, var and pass adapters | `usd_imaging::render` | `__usdRenderSettings`, `__usdRenderProduct`, `__usdRenderVar`, and `renderPass` |
+| `UsdImagingVolumeAdapter`, the field asset adapters | `usd_imaging::volume` | |
+| `UsdImagingParticleFieldAdapter` | `usd_imaging::particle_field` | A field's float or `half` attributes as its primvars |
+| `UsdImagingGeomModelAPIAdapter` | `usd_imaging::model` | `geomModel` |
+| `UsdImagingPointInstancerAdapter` | `usd_imaging::point_instancer` | `instancerTopology`, and the instance data as primvars |
 
 A scene index and its data sources stay on the thread that owns the index.
 The values they hand out are openusd values, which can cross threads.

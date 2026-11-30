@@ -2,6 +2,8 @@
 
 #![allow(dead_code)]
 
+pub mod render;
+
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
@@ -35,9 +37,11 @@ impl TempDir {
 }
 
 /// A stage builder with openusd-schemas' registry, which typed schemas and
-/// their fallbacks need.
+/// their fallbacks need, and the `.mtlx` format, as a host gives it.
 pub fn stage_builder() -> StageBuilder {
-    Stage::builder().schema_registry(openusd_schemas::schema_registry())
+    Stage::builder()
+        .schema_registry(openusd_schemas::schema_registry())
+        .format(&openusd_mtlx::MTLX)
 }
 
 /// Opens `root` with the schema registry, all payloads loaded.
