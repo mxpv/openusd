@@ -79,7 +79,7 @@ impl ColorSpace {
 
     /// A color space from its RGB-to-XYZ matrix and curve.
     ///
-    /// `rgb_to_xyz` follows the [`gf`](crate::gf) row-vector convention,
+    /// `rgb_to_xyz` follows the [`gf`] row-vector convention,
     /// `xyz = rgb · M`, and [`rgb_to_xyz`](Self::rgb_to_xyz) returns it. C++
     /// takes the transpose, the matrix applied to a column vector. The
     /// primaries and white point are the chromaticities of unit red, green,
@@ -96,7 +96,7 @@ impl ColorSpace {
         &self.name
     }
 
-    /// The matrix taking linear RGB to CIE XYZ, in the [`gf`](crate::gf)
+    /// The matrix taking linear RGB to CIE XYZ, in the [`gf`]
     /// row-vector convention: `xyz = rgb · M`. C++ `GetRGBToXYZ` returns the
     /// transpose.
     pub fn rgb_to_xyz(&self) -> gf::Mat3d {
@@ -104,7 +104,7 @@ impl ColorSpace {
     }
 
     /// The matrix taking linear RGB in `src` to linear RGB in this space, in
-    /// the [`gf`](crate::gf) row-vector convention: `dst = rgb · M`. C++
+    /// the [`gf`] row-vector convention: `dst = rgb · M`. C++
     /// `GetRGBToRGB` returns the transpose.
     pub fn rgb_to_rgb(&self, src: &ColorSpace) -> gf::Mat3d {
         to_mat3d(rgb_to_rgb(src, self))
@@ -513,7 +513,7 @@ fn apply(m: &M33, v: gf::Vec3f) -> gf::Vec3f {
     )
 }
 
-/// A nanocolor-layout matrix in the [`gf`](crate::gf) row-vector convention.
+/// A nanocolor-layout matrix in the [`gf`] row-vector convention.
 fn to_mat3d(m: M33) -> gf::Mat3d {
     gf::Mat3d(m.map(f64::from)).transpose()
 }

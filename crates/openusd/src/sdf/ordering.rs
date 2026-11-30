@@ -117,7 +117,7 @@ pub fn order_properties<T: AsRef<str> + PartialEq<K>, K>(names: &mut [T], order:
 /// This differs from C++ `TfDictionaryLessThan`, which compares such a
 /// character by its byte value, so `:` (0x3A) sorts before the letters there:
 /// C++ orders `xformOp:transform` before `xformOpOrder`, and §8.2 orders it
-/// after; [`tf::dictionary_cmp`](crate::tf::dictionary_cmp) is the C++
+/// after; [`tf::dictionary_cmp`] is the C++
 /// order.
 ///
 /// Callers apply this where the spec mandates element ordering — currently the

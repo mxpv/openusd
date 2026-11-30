@@ -36,7 +36,7 @@ use crate::vt;
 /// one a stronger layer already authored, keeps the declaration it has.
 ///
 /// A builder from [`Prim`] or [`Stage`] commits on its own; one from a
-/// [`PrimEdit`](super::PrimEdit) or a [`StageEdit`](super::StageEdit), or
+/// [`PrimEdit`](super::PrimEdit) or a [`StageEdit`], or
 /// handed to one with [`in_edit`](Self::in_edit), joins that transaction
 /// instead.
 #[derive(Debug)]
@@ -211,7 +211,7 @@ impl<'a> AttributeBuilder<'a> {
     /// it, as one edit of the target layer.
     ///
     /// A builder that came from a [`PrimEdit`](super::PrimEdit) or a
-    /// [`StageEdit`](super::StageEdit) is queued into that transaction instead,
+    /// [`StageEdit`] is queued into that transaction instead,
     /// and the handle reads nothing until the transaction commits.
     pub fn build(mut self) -> Result<Attribute, StageAuthoringError> {
         let batch = self.batch.take();

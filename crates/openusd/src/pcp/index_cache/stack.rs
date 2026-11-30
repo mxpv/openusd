@@ -20,9 +20,9 @@ use crate::pcp::{CompositionDiagnostic, LayerId, QueryError};
 use super::IndexCache;
 
 impl IndexCache {
-    /// Returns the composed [`PrimIndex`] for a prim, building it if needed (C++
-    /// `UsdPrim::GetPrimIndex` / `PcpCache::ComputePrimIndex`). The borrow is
-    /// tied to the cache, so callers reach it through the borrowing
+    /// Returns the composed [`PrimIndex`] for a prim, building it if needed
+    /// (C++ `UsdPrim::GetPrimIndex` / `PcpCache::ComputePrimIndex`). The borrow
+    /// is tied to the cache, so callers reach it through the borrowing
     /// [`PrimIndexRef`](crate::usd::PrimIndexRef) view.
     pub fn index(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<&PrimIndex, QueryError> {
         let path = self.effective_path(graph, &path.prim_path())?;
@@ -33,9 +33,9 @@ impl IndexCache {
     /// Returns the prim stack: each `(layer, spec path)` site that contributes
     /// a prim spec, strongest first (C++ `UsdPrim::GetPrimStack`).
     ///
-    /// Projects the live spec sites; permission-denied sites are kept — they still
-    /// author a spec, so the structural introspection lists them, unlike value
-    /// resolution.
+    /// Projects the live spec sites; permission-denied sites are kept — they
+    /// still author a spec, so the structural introspection lists them, unlike
+    /// value resolution.
     pub fn prim_stack(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<Vec<SpecSiteRecord>, QueryError> {
         let path = self.effective_path(graph, &path.prim_path())?;
         self.ensure_index(graph, &path)?;
@@ -307,7 +307,8 @@ impl IndexCache {
 /// other kind is inconsistent (C++ `PcpErrorInconsistentPropertyType`) — it is
 /// dropped from the stack and reported.
 ///
-/// Driven by both walks that build a property stack, so the rule is stated once.
+/// Driven by both walks that build a property stack, so the rule is stated
+/// once.
 #[derive(Default)]
 pub(super) struct DefiningKind {
     defining: Option<(SpecType, String, Path)>,
@@ -442,8 +443,8 @@ struct StandingResolver<'a> {
     reached: bool,
     /// Where the site asked about sat when the index erased a culled node at
     /// it: the strongest such node's rank, and the rank of each live node by
-    /// [`NodeId`]. The walk reaches it at the first node no stronger than it,
-    /// unless a live node at the site comes first.
+    /// [`NodeId`](crate::pcp::NodeId). The walk reaches it at the first node no
+    /// stronger than it, unless a live node at the site comes first.
     culled: Option<(usize, Vec<usize>)>,
     /// The `(layer, path)` sites stronger than the site asked about when an
     /// ancestor's index erased the node it sat at, so this index never held
@@ -548,11 +549,10 @@ impl OpinionResolver for StackResolver<'_> {
     }
 
     /// A clip set that sources the property at the queried time contributes the
-    /// clip layer it sources it from, on top of whatever spec this site authors,
-    /// unless that layer is a manifest the stage synthesized.
-    /// The offset is the site's own, since a set is only reached at the layer
-    /// that introduced it (C++ reports `sourceLayer`'s offset for the same
-    /// reason).
+    /// clip layer it sources it from, on top of whatever spec this site
+    /// authors, unless that layer is a manifest the stage synthesized. The
+    /// offset is the site's own, since a set is only reached at the layer that
+    /// introduced it (C++ reports `sourceLayer`'s offset for the same reason).
     fn on_clips(&mut self, probe: &mut ClipProbe<'_>, site: &OpinionSite<'_>) -> Result<Step, QueryError> {
         let Some(time) = self.time else {
             return Ok(Step::Continue);

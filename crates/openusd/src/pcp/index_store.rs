@@ -5,13 +5,13 @@
 //! path, together with the reverse `(layer, site) → prim-index-path`
 //! [`Dependencies`] map that drives surgical invalidation. The two are written
 //! and dropped in lockstep — every insert registers dependencies and every
-//! removal retracts them — so the store exposes only paired mutations, never raw
-//! mutable access to either map. A removal records the dropped prim in the
+//! removal retracts them — so the store exposes only paired mutations, never
+//! raw mutable access to either map. A removal records the dropped prim in the
 //! work set, which keeps the stacks it owned until settlement rebuilds or
-//! retires it.
-//! [`IndexCache`](super::index_cache::IndexCache) holds one and coordinates the
-//! cross-cutting concerns (transient query errors, the prototype registry, the
-//! value-clip cache) around the store's index and dependency queries.
+//! retires it. [`IndexCache`](super::index_cache::IndexCache) holds one and
+//! coordinates the cross-cutting concerns (transient query errors, the
+//! prototype registry, the value-clip cache) around the store's index and
+//! dependency queries.
 
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -34,9 +34,9 @@ use super::{CompositionDiagnostic, LayerId, QueryError};
 /// [module docs](self).
 #[derive(Default)]
 pub(super) struct IndexStore {
-    /// Per-prim composition records, keyed by composed path. A [`sdf::PathTable`]
-    /// so [`remove_subtrees`](Self::remove_subtrees) erases an invalidated
-    /// subtree by a namespace walk.
+    /// Per-prim composition records, keyed by composed path. A
+    /// [`sdf::PathTable`] so [`remove_subtrees`](Self::remove_subtrees) erases
+    /// an invalidated subtree by a namespace walk.
     entries: sdf::PathTable<PrimEntry>,
     /// Reverse `(layer, site) → prim-index-path` map for surgical invalidation,
     /// kept in lockstep with `entries`, but for the registrations
@@ -100,8 +100,9 @@ pub(super) struct IndexStore {
     /// ([`set_walking`](Self::set_walking)): off while a change is applied,
     /// whose removals can name a layer's own paths.
     quiet_removals: bool,
-    /// Whether walk work is queued at all ([`set_complete`](Self::set_complete)):
-    /// on while someone is told every prototype a resynced subtree holds.
+    /// Whether walk work is queued at all
+    /// ([`set_complete`](Self::set_complete)): on while someone is told every
+    /// prototype a resynced subtree holds.
     complete: bool,
 }
 
@@ -163,8 +164,9 @@ pub(super) struct Unsettled {
     /// The last attempt to settle the prim, when it failed: the error's
     /// text and the round it failed in.
     failure: Option<(String, u64)>,
-    /// Whether the prim was rebuilt once already and dropped again to try
-    /// the targets its rebuild failed to load ([`retry_failed`](IndexStore::retry_failed)).
+    /// Whether the prim was rebuilt once already and dropped again to try the
+    /// targets its rebuild failed to load
+    /// ([`retry_failed`](IndexStore::retry_failed)).
     retried: bool,
     /// Who the prim's settlement is reported for.
     owner: Option<Owner>,
@@ -276,8 +278,8 @@ pub(super) struct SpecRescan {
     /// The indices an in-place refresh cannot make current, to drop.
     pub(super) rebuild: sdf::PathSet,
     /// The indices in which a node an arc introduced gained or lost its specs
-    /// ([`SpecRefresh::arc_specs_changed`]), whichever partition they landed
-    /// in.
+    /// ([`SpecRefresh::arc_specs_changed`](crate::pcp::prim_index::SpecRefresh::arc_specs_changed)),
+    /// whichever partition they landed in.
     pub(super) rekeyed: sdf::PathSet,
     /// The prims an added spec reaches through an ancestor's dependency that
     /// have no index cached (C++ `DidChangeSpecs` finding no prim index, which
@@ -303,8 +305,8 @@ pub(crate) enum ValueScope {
 
 #[cfg(test)]
 impl IndexStore {
-    /// Every cached entry's path and current stamp, for a test that measures how
-    /// far an edit's restaling reached by diffing two snapshots.
+    /// Every cached entry's path and current stamp, for a test that measures
+    /// how far an edit's restaling reached by diffing two snapshots.
     pub(super) fn revisions(&self) -> Vec<(Path, PrimRevision)> {
         self.entries
             .iter()
@@ -341,8 +343,8 @@ impl IndexStore {
         self.entries.len()
     }
 
-    /// The whole per-prim table, for the builder and relocate evaluation to read
-    /// already-composed indices keyed by stage path.
+    /// The whole per-prim table, for the builder and relocate evaluation to
+    /// read already-composed indices keyed by stage path.
     pub(super) fn entries(&self) -> &sdf::PathTable<PrimEntry> {
         &self.entries
     }
@@ -386,18 +388,18 @@ impl IndexStore {
     /// Replaces a cached entry's property-derived diagnostics
     /// ([`PrimEntry::property_errors`]), when one is cached at `path`.
     ///
-    /// Wholesale replacement, because these are recomputed from the prim's whole
-    /// composed property set every time that set may have moved: a conflict the
-    /// recomputation no longer finds is one the edit fixed. The ones the build
-    /// found arrive with the entry ([`insert`](Self::insert)).
+    /// Wholesale replacement, because these are recomputed from the prim's
+    /// whole composed property set every time that set may have moved: a
+    /// conflict the recomputation no longer finds is one the edit fixed. The
+    /// ones the build found arrive with the entry ([`insert`](Self::insert)).
     pub(super) fn replace_property_errors(&mut self, path: &Path, diagnostics: Diagnostics) {
         if let Some(entry) = self.entries.get_mut(path) {
             entry.property_errors = diagnostics;
         }
     }
 
-    /// Clears every entry's recorded build errors in place, keeping the indices —
-    /// the test-only reset of accumulated diagnostics.
+    /// Clears every entry's recorded build errors in place, keeping the indices
+    /// — the test-only reset of accumulated diagnostics.
     #[cfg(test)]
     pub(super) fn clear_errors(&mut self) {
         for (_, entry) in self.entries.iter_mut() {
@@ -538,16 +540,16 @@ impl IndexStore {
         }
     }
 
-    /// [`restale`](Self::restale) for `prefix` and every cached descendant — the
-    /// reach of a mutation that follows namespace, such as a clip set an
+    /// [`restale`](Self::restale) for `prefix` and every cached descendant —
+    /// the reach of a mutation that follows namespace, such as a clip set an
     /// ancestor introduced, or one whose exact composed path an arc's namespace
     /// mapping puts out of reach.
     //
     // TODO(perf): the paths are collected before the walk (a stamp needs `&mut`
-    // on the table the iterator borrows), so each is cloned and looked up again.
-    // The root prefix makes that the whole cache — every `expressionVariables`
-    // edit takes that path, since a value-time `${VAR}` names the root stack's
-    // every prim.
+    // on the table the iterator borrows), so each is cloned and looked up
+    // again. The root prefix makes that the whole cache — every
+    // `expressionVariables` edit takes that path, since a value-time `${VAR}`
+    // names the root stack's every prim.
     pub(super) fn restale_subtree(&mut self, prefix: &Path, keys: &BTreeSet<TargetMemoKey>, children: bool) {
         let paths: Vec<Path> = self.entries.subtree(prefix).map(|(path, _)| path.clone()).collect();
         for path in paths {
@@ -619,11 +621,11 @@ impl IndexStore {
     pub(super) fn remove_subtrees<'p>(&mut self, prefixes: impl IntoIterator<Item = &'p Path>) {
         let mut victims = Vec::new();
         for prefix in prefixes {
-            // `Path::has_prefix("")` returns `true` for every absolute path, so a
-            // default-constructed `Path` would silently wipe the whole store without
-            // any layer-stack rebuild — almost certainly a caller bug. Catch it loudly
-            // in debug builds; the absolute root (`/`) is the legitimate "blow
-            // everything" prefix.
+            // `Path::has_prefix("")` returns `true` for every absolute path, so
+            // a default-constructed `Path` would silently wipe the whole store
+            // without any layer-stack rebuild — almost certainly a caller bug.
+            // Catch it loudly in debug builds; the absolute root (`/`) is the
+            // legitimate "blow everything" prefix.
             debug_assert!(
                 !prefix.is_empty(),
                 "remove_subtrees called with empty prefix — use Path::abs_root() to drop everything",
@@ -699,12 +701,13 @@ impl IndexStore {
         self.ownership_lost = false;
     }
 
-    /// The paths whose entry recorded a [`MalformedLayer`](CompositionDiagnostic::MalformedLayer)
-    /// or [`UnresolvedLayer`](CompositionDiagnostic::UnresolvedLayer) build
-    /// error — an arc to an unreadable target that may now be readable, so
-    /// the index should be dropped and re-demanded. Such an index carries no
-    /// dependency on the failed target, so an ordinary layer-stack invalidation
-    /// misses it. Only a failure whose asset `failed` accepts counts.
+    /// The paths whose entry recorded a
+    /// [`MalformedLayer`](CompositionDiagnostic::MalformedLayer) or
+    /// [`UnresolvedLayer`](CompositionDiagnostic::UnresolvedLayer) build error
+    /// — an arc to an unreadable target that may now be readable, so the index
+    /// should be dropped and re-demanded. Such an index carries no dependency
+    /// on the failed target, so an ordinary layer-stack invalidation misses it.
+    /// Only a failure whose asset `failed` accepts counts.
     pub(super) fn paths_with_failed_layer(&self, failed: impl Fn(&str) -> bool) -> Vec<Path> {
         let failing = self
             .entries
@@ -713,24 +716,24 @@ impl IndexStore {
         failing.map(|(path, _)| path.clone()).collect()
     }
 
-    /// Spec-tier refresh (C++ `Pcp_RescanForSpecs`): for every cached index that
-    /// reads `(layer, path)` — the local prim and each dependent, found through
-    /// the reverse dependency map — recompute its `has_specs` flags in place from
-    /// live layer data, then partition it into
-    /// [`refreshed`](SpecRescan::refreshed) (the flags were flipped in place) or
-    /// [`rebuild`](SpecRescan::rebuild) (the in-place refresh cannot make it
+    /// Spec-tier refresh (C++ `Pcp_RescanForSpecs`): for every cached index
+    /// that reads `(layer, path)` — the local prim and each dependent, found
+    /// through the reverse dependency map — recompute its `has_specs` flags in
+    /// place from live layer data, then partition it into
+    /// [`refreshed`](SpecRescan::refreshed) (the flags were flipped in place)
+    /// or [`rebuild`](SpecRescan::rebuild) (the in-place refresh cannot make it
     /// current), recording what else it finds in `rescan`.
     ///
-    /// An index needs a rebuild when the local prim holds no contributing node at
-    /// the site (a prior "no spec here" result), or a dependent had *culled* the
-    /// site as an empty arc target that the spec now fills in, which must un-cull
-    /// and graft the target's subtree.
+    /// An index needs a rebuild when the local prim holds no contributing node
+    /// at the site (a prior "no spec here" result), or a dependent had *culled*
+    /// the site as an empty arc target that the spec now fills in, which must
+    /// un-cull and graft the target's subtree.
     ///
     /// The memoized spec stack is left stale: the refresh keeps each touched
     /// node's fresh run in `rescan`, and the caller splices them in once per
     /// index via [`splice_spec_stacks`](Self::splice_spec_stacks). An index
-    /// reached by several of one round's sites therefore scans each of its nodes
-    /// once, and rewrites its stack once.
+    /// reached by several of one round's sites therefore scans each of its
+    /// nodes once, and rewrites its stack once.
     pub(super) fn refresh_specs(
         &mut self,
         graph: &LayerView<'_>,
@@ -763,8 +766,8 @@ impl IndexStore {
                 rescan.rekeyed.insert(prim.clone());
             }
             // The local prim is one of its own dependents (it reads its own
-            // site). Rebuild it when it carries no contributing node there; rebuild
-            // any index whose culled site the spec just filled in.
+            // site). Rebuild it when it carries no contributing node there;
+            // rebuild any index whose culled site the spec just filled in.
             if refresh.needs_rebuild || (prim == *path && !refresh.contributing) {
                 rescan.rebuild.insert(prim);
             } else {
@@ -773,10 +776,10 @@ impl IndexStore {
         }
         // A prim reached only through an ancestor of the site holds no node for
         // the spec just added: the arc it would compose through was culled and
-        // erased in an ancestor's index, so the descendant never deepened a node
-        // to here. Rebuild it to pick the spec up (C++ `DidChangeSpecs` adding
-        // the prim to `didChangePrims`). A removed spec has no such prim to
-        // catch up.
+        // erased in an ancestor's index, so the descendant never deepened a
+        // node to here. Rebuild it to pick the spec up (C++ `DidChangeSpecs`
+        // adding the prim to `didChangePrims`). A removed spec has no such prim
+        // to catch up.
         if !graph.layer(layer).data().has_spec(path) {
             return;
         }
@@ -798,9 +801,9 @@ impl IndexStore {
     /// Splices each index's refreshed node runs into its memoized spec stack —
     /// what [`refresh_specs`](Self::refresh_specs) collected this change round,
     /// one call per index however many sites reached it — and returns the paths
-    /// it consumed, for the caller's resync report. Every path here has a cached
-    /// entry: [`refresh_specs`](Self::refresh_specs) records only indices it
-    /// found, and the round's dropped set is disjoint from them.
+    /// it consumed, for the caller's resync report. Every path here has a
+    /// cached entry: [`refresh_specs`](Self::refresh_specs) records only
+    /// indices it found, and the round's dropped set is disjoint from them.
     pub(super) fn splice_spec_stacks(&mut self, graph: &LayerView<'_>, refreshed: sdf::PathMap<NodeRuns>) -> Vec<Path> {
         let mut touched = Vec::with_capacity(refreshed.len());
         for (path, runs) in refreshed {
@@ -808,23 +811,24 @@ impl IndexStore {
                 self.entries.contains_key(&path),
                 "a refreshed index left the cache before its stack was spliced",
             );
-            // Flipping `has_specs` changes what the prim composes, so the refresh
-            // is a mutation like any rebuild: stamp it once here, where the round
-            // reaches each affected index exactly once, rather than per site. The
-            // entry above is what earns the token, keeping the rule
-            // [`restale`](Self::restale) states: none is minted for nothing.
+            // Flipping `has_specs` changes what the prim composes, so the
+            // refresh is a mutation like any rebuild: stamp it once here, where
+            // the round reaches each affected index exactly once, rather than
+            // per site. The entry above is what earns the token, keeping the
+            // rule [`restale`](Self::restale) states: none is minted for
+            // nothing.
             let revision = self.mint_revision();
             if let Some(entry) = self.entries.get_mut(&path) {
                 entry.index.respec_nodes(runs);
                 entry.revision = revision;
                 entry.children = None;
-                // The splice is a memo nothing downstream can re-derive on read,
-                // so debug builds hold it against a full rebuild: this seam owns
-                // both halves of that contract, the runs the refresh accumulated
-                // and the index they were spliced into. Checked for every touched
-                // index, including one the round spliced nothing into, since a
-                // node the refresh should have matched and missed shows up only
-                // as a stack that stayed put.
+                // The splice is a memo nothing downstream can re-derive on
+                // read, so debug builds hold it against a full rebuild: this
+                // seam owns both halves of that contract, the runs the refresh
+                // accumulated and the index they were spliced into. Checked for
+                // every touched index, including one the round spliced nothing
+                // into, since a node the refresh should have matched and missed
+                // shows up only as a stack that stayed put.
                 debug_assert!(
                     entry.index.spec_stack_matches_rebuild(graph.shared()),
                     "spliced spec stack diverged from a full rebuild at {path}",
@@ -842,8 +846,8 @@ impl IndexStore {
     /// Folds in the layer-agnostic self-registrations, which is what keeps an
     /// empty or cache-miss index findable when a spec is first authored at its
     /// path on a layer its graph does not yet touch. Such a registration
-    /// observes exactly its own path, so what it contributes is the changed path
-    /// itself, whatever depth the registration sits at.
+    /// observes exactly its own path, so what it contributes is the changed
+    /// path itself, whatever depth the registration sits at.
     pub(super) fn lookup_with_ancestors(&self, graph: &GraphState, layer_id: LayerId, site_path: &Path) -> Vec<Path> {
         let mut found = self.translated_sites(graph, layer_id, site_path, Ancestry::AtOrAbove);
         if self.dependencies().has_path_ancestor(site_path) {
@@ -888,9 +892,9 @@ impl IndexStore {
     /// this yields a path per node rather than one per dependent.
     fn translated_sites(&self, graph: &GraphState, layer_id: LayerId, site_path: &Path, reach: Ancestry) -> Vec<Path> {
         let mut out = Vec::new();
-        // One scratch buffer for the whole walk: a site typically names a single
-        // node, and a fresh vector per pair would be the round's only allocation
-        // that scales with the number of dependents.
+        // One scratch buffer for the whole walk: a site typically names a
+        // single node, and a fresh vector per pair would be the round's only
+        // allocation that scales with the number of dependents.
         let mut nodes = Vec::new();
         for (site, dep) in self.dependencies().ancestor_sites(graph, layer_id, site_path) {
             if reach == Ancestry::StrictlyAbove && site == site_path {
@@ -924,14 +928,14 @@ impl IndexStore {
         out
     }
 
-    /// The [`TargetMemo`] resolved for `prim`'s property at `key`, or `None` on a
-    /// miss. See [`PrimEntry::resolved_targets`].
+    /// The [`TargetMemo`] resolved for `prim`'s property at `key`, or `None` on
+    /// a miss. See [`PrimEntry::resolved_targets`].
     pub(super) fn target_memo(&self, prim: &Path, key: &TargetMemoKey) -> Option<&TargetMemo> {
         self.entries.get(prim).and_then(|entry| entry.resolved_targets.get(key))
     }
 
-    /// Memoizes a [`TargetMemo`] for `prim`'s property at `key`. No-op when `prim`
-    /// has no cached entry (its index was dropped mid-resolution).
+    /// Memoizes a [`TargetMemo`] for `prim`'s property at `key`. No-op when
+    /// `prim` has no cached entry (its index was dropped mid-resolution).
     pub(super) fn set_target_memo(&mut self, prim: &Path, key: TargetMemoKey, memo: TargetMemo) {
         if let Some(entry) = self.entries.get_mut(prim) {
             entry.resolved_targets.insert(key, memo);
@@ -1026,9 +1030,10 @@ impl IndexStore {
     }
 
     /// Drops the entry at `path` again when it recorded a failed target,
-    /// handing its failed assets to [`take_dropped_failures`](Self::take_dropped_failures):
-    /// a prim settling composes again what it names, so it tries those
-    /// targets once more. Returns whether it dropped the entry.
+    /// handing its failed assets to
+    /// [`take_dropped_failures`](Self::take_dropped_failures): a prim settling
+    /// composes again what it names, so it tries those targets once more.
+    /// Returns whether it dropped the entry.
     pub(super) fn retry_failed(&mut self, path: &Path) -> bool {
         if !self
             .entries
@@ -1272,9 +1277,9 @@ impl IndexStore {
         self.complete
     }
 
-    /// Drops the namespaces kept unwalked ([`queue_namespace`](Self::queue_namespace)):
-    /// the outermost operation ended, and what settles in them later is
-    /// credited as it settles.
+    /// Drops the namespaces kept unwalked
+    /// ([`queue_namespace`](Self::queue_namespace)): the outermost operation
+    /// ended, and what settles in them later is credited as it settles.
     pub(super) fn end_claims(&mut self) {
         if !self.complete {
             self.walks.clear();
@@ -1363,11 +1368,11 @@ impl IndexStore {
     }
 
     /// Whether any work the work set holds settles for `owner`.
-    // TODO(perf): this and `reown` scan the whole work set, once for each
-    // scope that closes, every outer read's included, so N reads that each
-    // leave a root's walk queued cost O(N^2) before the walks run. A count of the units each owner
-    // holds would answer this at once, and an index by owner would let
-    // `reown` visit only that owner's units.
+    // TODO(perf): this and `reown` scan the whole work set, once for each scope
+    // that closes, every outer read's included, so N reads that each leave a
+    // root's walk queued cost O(N^2) before the walks run. A count of the units
+    // each owner holds would answer this at once, and an index by owner would
+    // let `reown` visit only that owner's units.
     pub(super) fn has_work_of(&self, owner: Owner) -> bool {
         self.evicted.iter().any(|(_, unsettled)| unsettled.owner == Some(owner))
             || self.retired.iter().any(|record| record.owner == Some(owner))
@@ -1563,9 +1568,9 @@ pub(crate) mod tests {
         MapFunction::from_pair_identity(p(source), p(target))
     }
 
-    /// The strict-ancestor lookup translates a change *below* an arc's site onto
-    /// the dependent's namespace, and reports nothing for the site itself —
-    /// which `exact_lookup` covers, at the dependent's own path.
+    /// The strict-ancestor lookup translates a change *below* an arc's site
+    /// onto the dependent's namespace, and reports nothing for the site itself
+    /// — which `exact_lookup` covers, at the dependent's own path.
     #[test]
     fn strict_ancestor_translates() {
         let (g, l0, store) = ref_reading_source([renaming("/Source", "/Ref")]);
@@ -1585,8 +1590,8 @@ pub(crate) mod tests {
     /// nodes translating to one place collapse to a single entry.
     ///
     /// Deliberately not an ordering test: `push_node` appends each handle to
-    /// both the arena and the strength order, so a synthetic index built with it
-    /// alone cannot tell the two apart. See `translation_follows_strength`.
+    /// both the arena and the strength order, so a synthetic index built with
+    /// it alone cannot tell the two apart. See `translation_follows_strength`.
     #[test]
     fn translation_expands_dedups() {
         let (g, l0, store) = ref_reading_source(["/A", "/B", "/A"].map(|target| renaming("/Source", target)));

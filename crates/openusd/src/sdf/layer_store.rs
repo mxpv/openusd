@@ -1,4 +1,4 @@
-//! The layers a [`LayerRegistry`](super::LayerRegistry) holds, and the
+//! The layers a [`LayerRegistry`] holds, and the
 //! [`LayerHandle`]s that share them (C++ `Sdf_LayerRegistry` and
 //! `SdfLayerRefPtr`).
 //!
@@ -34,7 +34,7 @@ use super::{
 };
 
 /// A failure to read, edit or add a layer of a
-/// [`LayerRegistry`](super::LayerRegistry).
+/// [`LayerRegistry`].
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum LayerError {
@@ -109,7 +109,7 @@ pub enum LayerError {
     Export(#[from] ExportError),
 }
 
-/// A layer a [`LayerRegistry`](super::LayerRegistry) declined to hold, handed
+/// A layer a [`LayerRegistry`] declined to hold, handed
 /// back with the reason so nothing it holds is lost.
 #[derive(Debug, thiserror::Error)]
 #[error("cannot hold layer {}", layer.identifier())]
@@ -350,7 +350,7 @@ impl Drop for SlotToken {
     }
 }
 
-/// A shared reference to one layer a [`LayerRegistry`](super::LayerRegistry)
+/// A shared reference to one layer a [`LayerRegistry`]
 /// holds (C++ `SdfLayerRefPtr`). Cloning it shares the layer: an edit through
 /// any clone is seen through every other, and the layer stays open while any
 /// clone exists.
@@ -881,7 +881,7 @@ impl fmt::Debug for LayerHandle {
     }
 }
 
-/// A borrow of one layer a [`LayerRegistry`](super::LayerRegistry) holds, from
+/// A borrow of one layer a [`LayerRegistry`] holds, from
 /// [`LayerHandle::try_borrow`] or [`LayerHandle::borrow`]. It derefs to the
 /// [`Layer`].
 ///

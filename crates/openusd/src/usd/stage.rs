@@ -26,7 +26,7 @@
 //! Use [`StageBuilder`] to customize stage behavior before opening:
 //!
 //! - [`StageBuilder::resolver`] sets a custom
-//!   [`ar::Resolver`](crate::ar::Resolver) for mapping asset paths to files.
+//!   [`ar::Resolver`] for mapping asset paths to files.
 //! - [`StageBuilder::variant_fallbacks`] provides a
 //!   [`VariantFallbackMap`](crate::pcp::VariantFallbackMap) with preferred
 //!   selections for variant sets that have no authored opinion.
@@ -294,7 +294,7 @@ pub struct EditTarget {
     /// handle at author time.
     layer: TargetLayer,
     /// Maps the layer (spec) namespace to the stage (scene) namespace — the
-    /// same orientation as [`pcp::Node`](crate::pcp::Node)'s `map_to_root`.
+    /// same orientation as [`pcp::Node`]'s `map_to_root`.
     /// Authoring queries it in reverse via
     /// [`map_to_spec_path`](Self::map_to_spec_path). Identity for a local
     /// target, so the default authoring path is unchanged.
@@ -950,7 +950,7 @@ impl From<sdf::LayerError> for StageAuthoringError {
 ///
 /// Owns the loaded layer stack and the composed-scene state. Composition
 /// indices are built lazily and cached in the [`IndexCache`](crate::pcp::IndexCache).
-/// Reached through [`Stage`]'s [`Deref`](std::ops::Deref); every mutation
+/// Reached through [`Stage`]'s [`Deref`]; every mutation
 /// goes through a per-field cell so it works from any cloned handle.
 ///
 /// `pub` only to satisfy the `Deref` impl on the public `Stage` (a private
@@ -3080,12 +3080,12 @@ impl Stage {
     /// composition before returning. Returns whether the edit produced a
     /// composition change. An advanced escape hatch: prefer the stage's
     /// authoring methods, which route through the current
-    /// [`EditTarget`](super::EditTarget).
+    /// [`EditTarget`].
     ///
     /// The edit authors at the layer's own paths. Edited through a non-local
     /// (referenced or payload) layer, its [`CommittedChange`](super::CommittedChange)
     /// paths are in that layer's own namespace, flagged
-    /// [`Provenance::DirectLayerEdit`](super::Provenance::DirectLayerEdit).
+    /// [`Provenance::DirectLayerEdit`].
     /// Returns [`StageAuthoringError::LayerNotFound`] if no such layer is in the
     /// stage.
     pub fn edit_layer(
@@ -3103,7 +3103,7 @@ impl Stage {
     /// or by the real path the layer was read from. An edit through the handle
     /// is not attributed to the stage: the stage integrates it like any direct
     /// layer edit, flagged
-    /// [`Provenance::DirectLayerEdit`](super::Provenance::DirectLayerEdit) on a
+    /// [`Provenance::DirectLayerEdit`] on a
     /// non-local layer. The layer is read through live queries or a borrow (see
     /// [`root_layer`](Self::root_layer)).
     ///
@@ -3231,7 +3231,7 @@ impl Stage {
     /// The layers reload in one transaction ([`sdf::LayerHandle::reload_all`])
     /// attributed to no stage, as a reload through a handle is: the stage's
     /// sinks hear it as one committed change, and a retried load as
-    /// [`StageSink::loads_retried`](super::StageSink::loads_retried). Undo
+    /// [`StageSink::loads_retried`]. Undo
     /// steps touching a reloaded layer are dropped. Every layer is tried; the
     /// first failure is returned.
     ///
@@ -3409,7 +3409,7 @@ impl Stage {
     /// so a path in both sets ends up loaded, and unloading an ancestor while
     /// loading one of its descendants in the same call still leaves the
     /// descendant reachable (the ancestor resolves to
-    /// [`pcp::Rule::Only`](crate::pcp::Rule::Only), not excluded, via
+    /// [`pcp::Rule::Only`], not excluded, via
     /// [`pcp::LoadRules::effective_rule`]'s lookahead).
     pub fn load_and_unload(
         &self,
@@ -5381,7 +5381,7 @@ impl StageBuilder {
     }
 
     /// Opens the sublayer stack of `root`, a root layer
-    /// [`LayerRegistry::prepare_root`] holds.
+    /// [`LayerRegistry::prepare_root`](sdf::LayerRegistry::prepare_root) holds.
     ///
     /// References and payloads are not followed here — composition opens those
     /// target layers on demand (see [`Stage::with_cache`]), so the population

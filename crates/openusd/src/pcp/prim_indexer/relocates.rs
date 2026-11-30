@@ -22,34 +22,36 @@ impl<'a, 'f> Indexer<'a, 'f> {
         }
     }
 
-    /// Adds a relocate arc back to the source for a node sitting at a relocation
-    /// target (C++ `_EvalNodeRelocations`). The source is composed as a
-    /// sub-index with ancestral opinions, its direct site inert (salted earth),
-    /// and grafted as a `Relocate` arc with an identity-stripping source→target
-    /// map. Ancestral child subtrees the relocation supersedes are elided first.
+    /// Adds a relocate arc back to the source for a node sitting at a
+    /// relocation target (C++ `_EvalNodeRelocations`). The source is composed
+    /// as a sub-index with ancestral opinions, its direct site inert (salted
+    /// earth), and grafted as a `Relocate` arc with an identity-stripping
+    /// source→target map. Ancestral child subtrees the relocation supersedes
+    /// are elided first.
     pub(super) fn eval_node_relocations(&mut self, node: NodeId) -> BuildResult<()> {
         {
             let n = self.node(node);
-            // C++ `CanContributeSpecs`: not inert/culled. A spec-less node still
-            // relocates, so `has_specs` is not required.
+            // C++ `CanContributeSpecs`: not inert/culled. A spec-less node
+            // still relocates, so `has_specs` is not required.
             if n.is_inert() || n.is_culled() {
                 return Ok(());
             }
         }
-        // A node grafted from a sub-index (e.g. an inherit target) already had its
-        // relocation composed — and its source-opinion error reported — in that
-        // sub-build, so it carries a `Relocate` child. The relocation is still
-        // re-composed here (it does namespace work at this level), but the
-        // source-opinion error must not be reported a second time.
+        // A node grafted from a sub-index (e.g. an inherit target) already had
+        // its relocation composed — and its source-opinion error reported — in
+        // that sub-build, so it carries a `Relocate` child. The relocation is
+        // still re-composed here (it does namespace work at this level), but
+        // the source-opinion error must not be reported a second time.
         let already_relocated = self
             .node(node)
             .children()
             .any(|c| self.node(c).arc() == ArcType::Relocate);
         // Relocates are resolved against the node's own layer stack (C++
-        // `node.GetLayerStack()->GetIncrementalRelocatesTargetToSource()`), keyed
-        // by the node's path in that layer stack's namespace. This handles both
-        // stage-level relocates and relocates authored inside a referenced asset
-        // (the node then carries that asset's layers and namespace).
+        // `node.GetLayerStack()->GetIncrementalRelocatesTargetToSource()`),
+        // keyed by the node's path in that layer stack's namespace. This
+        // handles both stage-level relocates and relocates authored inside a
+        // referenced asset (the node then carries that asset's layers and
+        // namespace).
         let node_ambient = self.node(node).layer_stack_id();
         let node_path = self.node(node).path().clone();
         let Some(source) = self.inputs.stack.relocation_source(node_ambient, &node_path) else {
@@ -57,11 +59,12 @@ impl<'a, 'f> Indexer<'a, 'f> {
         };
 
         // A direct opinion authored at the source path (in the node's own layer
-        // stack, not the content the relocation moves in) is invalid and ignored
-        // by the salted-earth elision below (C++ `PcpErrorOpinionAtRelocationSource`).
-        // The error is deferred until the build finishes and kept only if the
-        // relocate node survives, so a relocate composed under a culled branch
-        // reports nothing; `composing` is stamped by the cache.
+        // stack, not the content the relocation moves in) is invalid and
+        // ignored by the salted-earth elision below (C++
+        // `PcpErrorOpinionAtRelocationSource`). The error is deferred until the
+        // build finishes and kept only if the relocate node survives, so a
+        // relocate composed under a culled branch reports nothing; `composing`
+        // is stamped by the cache.
         let opinion_layer = if already_relocated {
             None
         } else {
@@ -82,8 +85,8 @@ impl<'a, 'f> Indexer<'a, 'f> {
             }
         }
 
-        // Compose the source as a sub-index (the relocation moves its content to
-        // the target). Its root is salted-earth inert; opinions and implied
+        // Compose the source as a sub-index (the relocation moves its content
+        // to the target). Its root is salted-earth inert; opinions and implied
         // classes carried up across the relocate node translate the source
         // namespace to the target.
         let out = self.compose_subindex(&source, node_ambient, self.frame_skip(), false, ArcType::Relocate)?;
@@ -97,10 +100,10 @@ impl<'a, 'f> Indexer<'a, 'f> {
         // source's own namespace level whose site is relocated away) — then
         // `source` is a prohibited child: relocating from it would resurrect
         // opinions that relocation moved (C++ `PcpErrorArcToProhibitedChild`,
-        // "CANNOT be relocated from"). A relocation source reached by an *inherit*
-        // (a symmetric-rig sibling) or sitting on a *descendant* is a different,
-        // handled relocation, so the match is restricted to same-depth
-        // reference/payload nodes. Drop and report it.
+        // "CANNOT be relocated from"). A relocation source reached by an
+        // *inherit* (a symmetric-rig sibling) or sitting on a *descendant* is a
+        // different, handled relocation, so the match is restricted to
+        // same-depth reference/payload nodes. Drop and report it.
         let source_depth = source.prim_element_count();
         if let Some((reloc_source, reloc_layer)) = sub.nodes().find_map(|n| {
             if *n.path() != source
@@ -129,9 +132,10 @@ impl<'a, 'f> Indexer<'a, 'f> {
             return Ok(());
         }
 
-        // The relocate node maps its source to the relocation target. The source
-        // sub-index excludes this same relocate from its internal arc folds (see
-        // `fold_relocates_into`), so the shift is applied once, here.
+        // The relocate node maps its source to the relocation target. The
+        // source sub-index excludes this same relocate from its internal arc
+        // folds (see `fold_relocates_into`), so the shift is applied once,
+        // here.
         let map = MapFunction::from_pair_identity(source.clone(), node_path);
         let Some(grafted) = self.graft_subindex(
             &sub,
@@ -165,23 +169,23 @@ impl<'a, 'f> Indexer<'a, 'f> {
     /// Carries a non-ancestral relocate up to the grandparent (C++
     /// `_EvalImpliedRelocations`): when the relocation source maps through the
     /// parent's arc into the grandparent's namespace, an inert `Relocate`
-    /// placeholder is added on the grandparent so the class-based arcs implied up
-    /// the graph still cross the relocation, and a sub-root reference to the
+    /// placeholder is added on the grandparent so the class-based arcs implied
+    /// up the graph still cross the relocation, and a sub-root reference to the
     /// grandparent still sees the relocated prim.
     ///
     /// The placeholder contributes no specs itself (C++ `_AddArc` with
     /// `directNodeShouldContributeSpecs = false`); its purpose is to give
     /// [`eval_implied_class_tree`](Self::eval_implied_class_tree)'s relocate
-    /// branch a node to fold the relocation into, and to record the dependency on
-    /// the source site. The grandparent mapping can fail — a sub-root reference
-    /// whose domain excludes the source has no corresponding site there — and
-    /// then there is no implied relocation (C++ `gpRelocSource.IsEmpty()`, the
-    /// `SubrootReferenceAndRelocates` case).
+    /// branch a node to fold the relocation into, and to record the dependency
+    /// on the source site. The grandparent mapping can fail — a sub-root
+    /// reference whose domain excludes the source has no corresponding site
+    /// there — and then there is no implied relocation (C++
+    /// `gpRelocSource.IsEmpty()`, the `SubrootReferenceAndRelocates` case).
     pub(super) fn eval_implied_relocations(&mut self, node: NodeId) -> BuildResult<()> {
         // The task is enqueued solely from `eval_node_relocations` for a
         // freshly-grafted relocate node, so `node` is always a direct (non-
-        // ancestral) relocate here (C++ `node.GetArcType() == PcpArcTypeRelocate
-        // && !node.IsDueToAncestor()`).
+        // ancestral) relocate here (C++
+        // `node.GetArcType() == PcpArcTypeRelocate && !node.IsDueToAncestor()`).
         debug_assert_eq!(
             self.node(node).arc(),
             ArcType::Relocate,
@@ -193,15 +197,15 @@ impl<'a, 'f> Indexer<'a, 'f> {
         let Some(gp) = self.node(parent).parent() else {
             return Ok(());
         };
-        // The synthetic tree root stands in for C++'s parentless root node: when
-        // the relocate's parent is the local root, C++ sees no grandparent and
-        // grafts nothing (a stage-level relocate onto a root-level prim).
+        // The synthetic tree root stands in for C++'s parentless root node:
+        // when the relocate's parent is the local root, C++ sees no grandparent
+        // and grafts nothing (a stage-level relocate onto a root-level prim).
         if gp == self.output.root() {
             return Ok(());
         }
 
-        // Map the relocation source (the relocate node's own path) up through the
-        // parent's arc into the grandparent's namespace.
+        // Map the relocation source (the relocate node's own path) up through
+        // the parent's arc into the grandparent's namespace.
         let Some(gp_reloc_source) = self
             .node(parent)
             .map_to_parent()
@@ -221,8 +225,8 @@ impl<'a, 'f> Indexer<'a, 'f> {
             return Ok(());
         }
 
-        // Add the inert placeholder with an identity map and the relocate node as
-        // its origin. Its site is exactly `(gp_layers, gp_reloc_source)`, so
+        // Add the inert placeholder with an identity map and the relocate node
+        // as its origin. Its site is exactly `(gp_layers, gp_reloc_source)`, so
         // `has_specs` is composed from those before they move into the node.
         let (gp_stack, gp_rep) = self.node_site(gp);
         let first_spec = first_spec_layer(self.inputs.stack, gp_stack, &gp_reloc_source);
@@ -236,8 +240,8 @@ impl<'a, 'f> Indexer<'a, 'f> {
         );
         desc.origin = Some(node);
         // Inert for value resolution, but its site is a relocation source, so
-        // `RELOCATE_SOURCE` keeps it in `dependency_nodes`: an edit at the source
-        // must recompose the prim reached through the relocation.
+        // `RELOCATE_SOURCE` keeps it in `dependency_nodes`: an edit at the
+        // source must recompose the prim reached through the relocation.
         desc.flags = NodeFlags::INERT | NodeFlags::RELOCATE_SOURCE | NodeFlags::PROPAGATED_RELOCATE;
         // The placeholder contributes neither directly nor ancestrally (C++
         // `SetSpecContributionRestrictedDepth(1)`).
@@ -246,12 +250,13 @@ impl<'a, 'f> Indexer<'a, 'f> {
         desc.spec_from = first_spec.unwrap_or(0);
         let new_node = self.output.add_child(gp, desc);
         // Cascade: the placeholder is itself a relocate node, so the relocation
-        // keeps propagating up the next ancestor arc (C++ `AddTasksForNode` keeps
-        // `EvalImpliedRelocations` for a relocate arc; `_ScanArcs` strips the
-        // expressed-arc and `EvalNodeRelocations` tasks on this inert node). The
-        // chain climbs one ancestor per step and stops at the `gp == root` guard,
-        // so it terminates in the finite graph depth; the `already` dedup keeps
-        // two relocations that converge on one grandparent from grafting twice.
+        // keeps propagating up the next ancestor arc (C++ `AddTasksForNode`
+        // keeps `EvalImpliedRelocations` for a relocate arc; `_ScanArcs` strips
+        // the expressed-arc and `EvalNodeRelocations` tasks on this inert
+        // node). The chain climbs one ancestor per step and stops at the
+        // `gp == root` guard, so it terminates in the finite graph depth; the
+        // `already` dedup keeps two relocations that converge on one
+        // grandparent from grafting twice.
         self.tasks.push(Task::new(TaskKind::EvalImpliedRelocations, new_node));
         Ok(())
     }
@@ -260,8 +265,8 @@ impl<'a, 'f> Indexer<'a, 'f> {
     /// relocation source in its OWN layer stack (C++
     /// `node.GetLayerStack()->GetIncrementalRelocatesSourceToTarget().find(node.GetPath())`).
     /// The per-node layer stack matters: a node from a referenced asset is in
-    /// that asset's namespace, so it must not match a stage-namespace source that
-    /// merely shares its path string.
+    /// that asset's namespace, so it must not match a stage-namespace source
+    /// that merely shares its path string.
     fn node_is_relocation_source(&self, node: NodeId) -> bool {
         let n = self.node(node);
         if n.is_inert() || n.is_culled() {
@@ -271,15 +276,16 @@ impl<'a, 'f> Indexer<'a, 'f> {
     }
 
     /// Marks `root` and its whole subtree culled so they contribute no opinions
-    /// (C++ `_ElideSubtree`). An unrestricted node's spec-contribution restriction
-    /// depth is also pinned to 1, so a later ancestral task (notably an ancestral
-    /// variant re-evaluated at the top level) sees the elided node as
-    /// non-contributing and does not graft a live arc beneath it (C++
-    /// `_ElideSubtree`'s `SetSpecContributionRestrictedDepth(1)`). A node already
-    /// restricted at a deeper depth — a relocate source pinned to its own path
-    /// depth so its spooky-ancestor opinions stay live (see the salted-earth
-    /// `restriction_depth` assignment in [`build`](Self::build)) — keeps that
-    /// depth; C++ guards the assignment with `if depth == 0` for the same reason.
+    /// (C++ `_ElideSubtree`). An unrestricted node's spec-contribution
+    /// restriction depth is also pinned to 1, so a later ancestral task
+    /// (notably an ancestral variant re-evaluated at the top level) sees the
+    /// elided node as non-contributing and does not graft a live arc beneath it
+    /// (C++ `_ElideSubtree`'s `SetSpecContributionRestrictedDepth(1)`). A node
+    /// already restricted at a deeper depth — a relocate source pinned to its
+    /// own path depth so its spooky-ancestor opinions stay live (see the
+    /// salted-earth `restriction_depth` assignment in [`build`](Self::build)) —
+    /// keeps that depth; C++ guards the assignment with `if depth == 0` for the
+    /// same reason.
     fn elide_subtree(&mut self, root: NodeId) {
         for id in self.subtree_nodes(root) {
             self.output.mark(id, NodeFlags::CULLED);
@@ -311,10 +317,11 @@ impl<'a, 'f> Indexer<'a, 'f> {
     }
 
     /// Returns true and elides the whole index when a non-inert node sits at a
-    /// relocation source in its layer stack — the prim is a prohibited namespace
-    /// child under the salted-earth policy (C++ `_ElidePrimIndexIfProhibited` /
-    /// `_ComposeIsProhibitedPrimChild`). The synthetic root stays as an inert
-    /// placeholder; every other node is force-culled.
+    /// relocation source in its layer stack — the prim is a prohibited
+    /// namespace child under the salted-earth policy (C++
+    /// `_ElidePrimIndexIfProhibited` / `_ComposeIsProhibitedPrimChild`). The
+    /// synthetic root stays as an inert placeholder; every other node is
+    /// force-culled.
     pub(super) fn elide_if_prohibited(&mut self) -> bool {
         if !self.inputs.stack.has_relocates() {
             return false;
@@ -336,10 +343,11 @@ impl<'a, 'f> Indexer<'a, 'f> {
         true
     }
 
-    /// The relocation source making `path` (or its nearest ancestor) a prohibited
-    /// child in `ambient` — the path itself if it is relocated away, else the
-    /// closest ancestor that is, paired with the layer authoring that relocation.
-    /// `None` when neither `path` nor any ancestor is a relocation source.
+    /// The relocation source making `path` (or its nearest ancestor) a
+    /// prohibited child in `ambient` — the path itself if it is relocated away,
+    /// else the closest ancestor that is, paired with the layer authoring that
+    /// relocation. `None` when neither `path` nor any ancestor is a relocation
+    /// source.
     pub(super) fn prohibiting_relocation_source(&self, ambient: LayerStackId, path: &Path) -> Option<(Path, String)> {
         path.ancestors().find_map(|cur| {
             let layer = self.inputs.stack.relocation_source_layer(ambient, &cur)?.to_string();
@@ -351,11 +359,12 @@ impl<'a, 'f> Indexer<'a, 'f> {
     /// target is `parent`'s namespace (C++ `_CreateMapExpressionForArc`'s
     /// `reloMapExpr.Compose(arcExpr)`).
     ///
-    /// An arc anchored at a site with relocations at or below it carries opinions
-    /// from across the arc to their post-relocation paths. A relocate-source
-    /// sub-index excludes the relocate that moves its own root: that one is
-    /// applied by the relocate arc node's own map at graft time, so folding it
-    /// here too would rename the source's class arcs onto the relocated path.
+    /// An arc anchored at a site with relocations at or below it carries
+    /// opinions from across the arc to their post-relocation paths. A
+    /// relocate-source sub-index excludes the relocate that moves its own root:
+    /// that one is applied by the relocate arc node's own map at graft time, so
+    /// folding it here too would rename the source's class arcs onto the
+    /// relocated path.
     pub(super) fn fold_relocates_into(&self, map: MapFunction, parent: NodeId) -> MapFunction {
         if !self.inputs.stack.has_relocates() {
             return map;
@@ -363,9 +372,10 @@ impl<'a, 'f> Indexer<'a, 'f> {
         let layers = self.node(parent).layer_stack_id();
         let site = self.node(parent).path().strip_variant_selections();
         // A relocate-source sub-index must not fold the relocate that moves its
-        // own root: that shift is applied by the relocate arc at graft time, and
-        // folding it here would rename the source's class arcs onto the relocated
-        // path. Other relocations (descendants, ancestors) still apply.
+        // own root: that shift is applied by the relocate arc at graft time,
+        // and folding it here would rename the source's class arcs onto the
+        // relocated path. Other relocations (descendants, ancestors) still
+        // apply.
         let exclude = (!self.root_contributes).then_some(&self.site.path);
         match self.inputs.stack.relocates_expression_at(layers, &site, exclude) {
             Some(reloc) => reloc.compose(&map),
@@ -380,12 +390,12 @@ mod tests {
     use super::*;
     use crate::pcp::prim_graph::PrimIndexGraph;
 
-    /// The implied relocate placeholder grafted by `eval_implied_relocations`: a
-    /// `Relocate` node whose origin is itself a `Relocate` node (the relocate it
-    /// was implied from), which tells it apart from a real relocate node (whose
-    /// origin is the relocation target). Searches the whole graph, since the
-    /// placeholder is grafted onto the relocate's grandparent — the local root in
-    /// these tests, but any ancestor in the general case.
+    /// The implied relocate placeholder grafted by `eval_implied_relocations`:
+    /// a `Relocate` node whose origin is itself a `Relocate` node (the relocate
+    /// it was implied from), which tells it apart from a real relocate node
+    /// (whose origin is the relocation target). Searches the whole graph, since
+    /// the placeholder is grafted onto the relocate's grandparent — the local
+    /// root in these tests, but any ancestor in the general case.
     fn implied_placeholder(graph: &PrimIndexGraph) -> Option<NodeId> {
         graph.nodes().enumerate().find_map(|(i, n)| {
             (n.arc() == ArcType::Relocate && n.origin().is_some_and(|o| graph.node(o).arc() == ArcType::Relocate))
@@ -426,8 +436,8 @@ mod tests {
 
     /// When the relocation source lies outside a sub-root reference's domain it
     /// has no image in the grandparent's namespace, so no implied relocate is
-    /// grafted (C++ `gpRelocSource.IsEmpty()`, the `SubrootReferenceAndRelocates`
-    /// case).
+    /// grafted (C++ `gpRelocSource.IsEmpty()`, the
+    /// `SubrootReferenceAndRelocates` case).
     #[test]
     fn implied_relocation_skips_outside_domain() {
         let mut s = multi_stack(&[
@@ -447,9 +457,9 @@ mod tests {
         );
     }
 
-    /// A stage-level relocate onto a root-level prim has no grandparent above the
-    /// local root (C++'s root node is parentless), so no implied relocate is
-    /// grafted onto the synthetic tree root.
+    /// A stage-level relocate onto a root-level prim has no grandparent above
+    /// the local root (C++'s root node is parentless), so no implied relocate
+    /// is grafted onto the synthetic tree root.
     #[test]
     fn implied_relocation_skips_root_prim() {
         let mut s = stack(

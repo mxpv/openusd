@@ -194,8 +194,8 @@ impl<'a> Node<'a> {
         &self.data().map_to_parent
     }
 
-    /// Maps paths from this node's namespace directly to the root namespace (C++
-    /// `GetMapToRoot`).
+    /// Maps paths from this node's namespace directly to the root namespace
+    /// (C++ `GetMapToRoot`).
     pub fn map_to_root(self) -> &'a MapFunction {
         &self.data().map_to_root
     }
@@ -386,8 +386,9 @@ struct NodeData {
     /// expression variables this node's opinions resolve against
     /// (`LayerGraph::stack_variables`).
     layer_stack: LayerStackId,
-    /// The strongest (representative) layer of [`layer_stack`](Self::layer_stack)
-    /// (C++ `PcpNode::GetLayerStack()->GetLayers().front()`). Cached so
+    /// The strongest (representative) layer of
+    /// [`layer_stack`](Self::layer_stack) (C++
+    /// `PcpNode::GetLayerStack()->GetLayers().front()`). Cached so
     /// [`Node::layer_id`] — the member handle dependencies and dumps key on —
     /// resolves without the layer graph. Structural identity
     /// ([`same_site`](PrimIndexGraph::same_site),
@@ -425,8 +426,8 @@ struct NodeData {
     namespace_depth: u16,
     /// This node's index among the same-arc-type siblings at its origin (C++
     /// `GetSiblingNumAtOrigin`): the arc number a class-based arc was authored
-    /// with. Carried onto implied copies so their relative strength is preserved;
-    /// reference/payload arcs leave it 0.
+    /// with. Carried onto implied copies so their relative strength is
+    /// preserved; reference/payload arcs leave it 0.
     sibling_num_at_origin: u16,
     /// The bits of [`NodeFlags`] outside [`PER_PRIM`].
     flags: NodeFlags,
@@ -444,25 +445,27 @@ struct NodeSite {
     /// The path within the node's layer stack (may differ from the composed
     /// path due to remapping).
     path: Path,
-    /// Namespace depth at which this node's spec contribution was restricted (C++
-    /// `PcpNode::GetSpecContributionRestrictedDepth`), or 0 when unrestricted.
+    /// Namespace depth at which this node's spec contribution was restricted
+    /// (C++ `PcpNode::GetSpecContributionRestrictedDepth`), or 0 when
+    /// unrestricted.
     ///
     /// A relocate source / salted-earth root is restricted at its own depth
     /// (`path.element_count()`): its direct site contributes nothing, but the
     /// ancestral opinions above it — the "spooky ancestors" a relocation pulls
     /// through — still do. A non-zero depth allows ancestral opinions only at
     /// paths shallower than it (see
-    /// [`node_can_contribute_ancestral`](crate::pcp::prim_indexer)). An inert node
-    /// left at depth 0 is treated as fully restricted.
+    /// [`node_can_contribute_ancestral`](crate::pcp::prim_indexer)). An inert
+    /// node left at depth 0 is treated as fully restricted.
     restriction_depth: u16,
     /// Whether any layer in the node's stack authors a spec at
-    /// [`path`](Self::path) (C++ `PcpNode::HasSpecs`). Under the full-site-stack
-    /// model a node may carry its whole layer stack yet author no spec at its
-    /// path — a seeded ancestral site deepened to a child that has no opinion
-    /// there. Such a node is kept for structure (it may still introduce arcs at
-    /// the deepened path) but contributes nothing to value resolution and is not
-    /// counted by [`is_empty`](crate::pcp::PrimIndex::is_empty). A culled node
-    /// standing in for an empty arc target likewise carries `false`.
+    /// [`path`](Self::path) (C++ `PcpNode::HasSpecs`). Under the
+    /// full-site-stack model a node may carry its whole layer stack yet author
+    /// no spec at its path — a seeded ancestral site deepened to a child that
+    /// has no opinion there. Such a node is kept for structure (it may still
+    /// introduce arcs at the deepened path) but contributes nothing to value
+    /// resolution and is not counted by
+    /// [`is_empty`](crate::pcp::PrimIndex::is_empty). A culled node standing in
+    /// for an empty arc target likewise carries `false`.
     has_specs: bool,
     /// How many of the stack's strongest layers are known to author no spec
     /// at [`path`](Self::path), where [`has_specs`](Self::has_specs) was
@@ -487,18 +490,19 @@ pub(crate) enum RelocateKind {
 }
 
 /// One contributing prim spec in a [`PrimIndex`](crate::pcp::PrimIndex)'s
-/// memoized spec stack (C++ `PcpPrimIndex`'s spec stack): the node it came from,
-/// the layer that authored it, and that layer's time offset folded to the root
-/// namespace.
+/// memoized spec stack (C++ `PcpPrimIndex`'s spec stack): the node it came
+/// from, the layer that authored it, and that layer's time offset folded to the
+/// root namespace.
 ///
 /// An entry exists for each `(node, layer)` where the layer authors a spec at
-/// the node's path; the stack collects them in strength order. [`node`](Self::node)
-/// indexes the arena; resolve it through
-/// [`PrimIndex::node`](crate::pcp::PrimIndex::node). [`offset`](Self::offset) is
-/// the member's sublayer offset composed onto the node's arc offset
+/// the node's path; the stack collects them in strength order.
+/// [`node`](Self::node) indexes the arena; resolve it through
+/// [`PrimIndex::node`](crate::pcp::PrimIndex::node). [`offset`](Self::offset)
+/// is the member's sublayer offset composed onto the node's arc offset
 /// (`map_to_root().time_offset()`), the value-resolution view of the member's
-/// retiming to root. See [`PrimIndex::finalize_spec_stack`](crate::pcp::PrimIndex)
-/// for how the stack is built and read.
+/// retiming to root. See
+/// [`PrimIndex::finalize_spec_stack`](crate::pcp::PrimIndex) for how the stack
+/// is built and read.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SpecSite {
     /// The contributing node, by arena handle.
@@ -556,9 +560,9 @@ pub(crate) struct PrimIndexGraph {
     ///
     /// Shared, not owned: a child prim seeds from its parent's graph
     /// ([`Indexer::seed`](super::prim_indexer::Indexer)), so a referenced
-    /// asset's whole subtree inherits one non-empty value. Copy-on-write through
-    /// [`non_site_deps_mut`](Self::non_site_deps_mut) means only a descendant
-    /// that records a dependency of its own pays for a copy.
+    /// asset's whole subtree inherits one non-empty value. Copy-on-write
+    /// through [`non_site_deps_mut`](Self::non_site_deps_mut) means only a
+    /// descendant that records a dependency of its own pays for a copy.
     non_site_deps: Option<Arc<NonSiteDeps>>,
     /// Whether every node's children are sorted by
     /// [`compare_sibling_node_strength`](Self::compare_sibling_node_strength),
@@ -588,29 +592,31 @@ pub(crate) struct PrimIndexGraph {
 ///
 /// [`Dependencies`](super::dependencies::Dependencies) registers all three so a
 /// later edit can still find the index to recompose; each skipped arc is
-/// separately surfaced as its own [`CompositionDiagnostic`](super::CompositionDiagnostic).
+/// separately surfaced as its own
+/// [`CompositionDiagnostic`](super::CompositionDiagnostic).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct NonSiteDeps {
-    /// Layer ids of reference/payload target roots a composition arc resolved to
-    /// but skipped because the target layer was muted (its sublayer stack came
-    /// out empty). A muted target contributes no node, so without this the index
-    /// keeps no trace of the dependency and unmuting the target could not find it
-    /// to recompose.
+    /// Layer ids of reference/payload target roots a composition arc resolved
+    /// to but skipped because the target layer was muted (its sublayer stack
+    /// came out empty). A muted target contributes no node, so without this the
+    /// index keeps no trace of the dependency and unmuting the target could not
+    /// find it to recompose.
     pub(crate) muted_external: Vec<LayerId>,
     /// Canonical identifiers of reference/payload targets a composition arc
     /// resolved to but skipped because the target was muted *before it was ever
     /// loaded* — the target has no interned [`LayerId`], so
-    /// [`muted_external`](Self::muted_external) cannot record it. The identifier
-    /// is the one the muted set matched (C++ `Pcp_MutedLayers`), so unmuting that
-    /// same canonical identifier fans the invalidation back to this index.
+    /// [`muted_external`](Self::muted_external) cannot record it. The
+    /// identifier is the one the muted set matched (C++ `Pcp_MutedLayers`), so
+    /// unmuting that same canonical identifier fans the invalidation back to
+    /// this index.
     pub(crate) muted_unloaded: Vec<String>,
     /// Layers whose `defaultPrim` a reference or payload consulted because the
     /// arc named no target prim.
     ///
     /// Recorded whether or not a default was found: when there is none the arc
-    /// grafts no node at all, so this is the only trace that authoring the field
-    /// later must recompose this prim. Held as a layer id because that is what
-    /// the field is keyed by: the ancestral seed deepens every node path
+    /// grafts no node at all, so this is the only trace that authoring the
+    /// field later must recompose this prim. Held as a layer id because that is
+    /// what the field is keyed by: the ancestral seed deepens every node path
     /// ([`append_child_name_to_all_sites`](PrimIndexGraph::append_child_name_to_all_sites)),
     /// which a site-shaped record would not survive.
     pub(crate) default_prim: Vec<LayerId>,
@@ -817,9 +823,9 @@ impl PrimIndexGraph {
         self.non_site_deps = Some(deps);
     }
 
-    /// The recorded [`NonSiteDeps`] for writing, materializing them on first use
-    /// and taking a private copy if they are still shared with the ancestor this
-    /// graph was seeded from.
+    /// The recorded [`NonSiteDeps`] for writing, materializing them on first
+    /// use and taking a private copy if they are still shared with the ancestor
+    /// this graph was seeded from.
     pub(crate) fn non_site_deps_mut(&mut self) -> &mut NonSiteDeps {
         Arc::make_mut(self.non_site_deps.get_or_insert_default())
     }
@@ -952,7 +958,8 @@ impl PrimIndexGraph {
     }
 
     /// Finds a non-inert, non-culled node already on this graph whose site
-    /// matches `(layer_stack, path)` (C++ `PcpPrimIndex_Graph::GetNodeUsingSite`).
+    /// matches `(layer_stack, path)` (C++
+    /// `PcpPrimIndex_Graph::GetNodeUsingSite`).
     ///
     /// Matches on the node's layer-stack handle directly (C++'s `layerStack ==
     /// site.layerStack` test). The task-queue indexer uses this for opt-in
@@ -1001,8 +1008,8 @@ impl PrimIndexGraph {
 
     /// Whether `x` is a namespace ancestor of `y` in the composition tree,
     /// walking `y` up its parent chain and stopping before the local root (C++
-    /// `Task::PriorityOrder`'s `isAncestorAndDescendant`). The local root and the
-    /// synthetic tree root are never reported as ancestors.
+    /// `Task::PriorityOrder`'s `isAncestorAndDescendant`). The local root and
+    /// the synthetic tree root are never reported as ancestors.
     pub(crate) fn is_ancestor_of(&self, x: NodeId, y: NodeId) -> bool {
         let root = self.local_root();
         let mut cur = y;
@@ -1035,9 +1042,10 @@ impl PrimIndexGraph {
     /// stronger); namespace depth (deeper stronger); origin strength (the
     /// stronger origin wins); finally the sibling arc number at the origin (C++
     /// `GetSiblingNumAtOrigin`, lower stronger). Two specializes use the
-    /// specializes comparator ([`compare_specialize_siblings`]), which reads the
-    /// copy-to-root structure [`propagate_node_to_root`](crate::pcp::prim_indexer)
-    /// produces.
+    /// specializes comparator
+    /// ([`compare_specialize_siblings`](Self::compare_specialize_siblings)),
+    /// which reads the copy-to-root structure
+    /// [`propagate_node_to_root`](crate::pcp::prim_indexer) produces.
     pub(crate) fn compare_sibling_node_strength(&self, a: NodeId, b: NodeId) -> Ordering {
         let na = &self.shared.nodes[a.idx()];
         let nb = &self.shared.nodes[b.idx()];
@@ -1048,8 +1056,9 @@ impl PrimIndexGraph {
         }
 
         // Two specializes are copied under the local root (C++
-        // `_PropagateNodeToRoot`), so they sort by the specializes branch of C++
-        // `PcpCompareSiblingNodeStrength`, which reads that copy-to-root structure.
+        // `_PropagateNodeToRoot`), so they sort by the specializes branch of
+        // C++ `PcpCompareSiblingNodeStrength`, which reads that copy-to-root
+        // structure.
         if na.flags.contains(NodeFlags::HAS_SPECIALIZES) && nb.flags.contains(NodeFlags::HAS_SPECIALIZES) {
             return self.compare_specialize_siblings(a, b);
         }
@@ -1067,8 +1076,8 @@ impl PrimIndexGraph {
         // synthetic root is the sole node without an origin; it stands in for
         // itself. C++ `_OriginIsStronger` walks the tree in strength order to
         // find which origin comes first; [`compare_node_strength`] is the
-        // order-independent equivalent, well-defined here because it never reads
-        // the strength projection being computed. It recurses only over
+        // order-independent equivalent, well-defined here because it never
+        // reads the strength projection being computed. It recurses only over
         // strictly-older nodes (an origin is always created before the node
         // carrying it), except when both nodes default to themselves (no origin
         // authored): recursing on the same `(a, b)` would not progress, so skip
@@ -1082,26 +1091,28 @@ impl PrimIndexGraph {
             }
         }
 
-        // 4. Origin sibling arc number, then arena index (C++ `GetSiblingNumAtOrigin`,
-        // with the arena index as the deterministic tiebreak where C++ returns equal).
+        // 4. Origin sibling arc number, then arena index (C++
+        // `GetSiblingNumAtOrigin`, with the arena index as the deterministic
+        // tiebreak where C++ returns equal).
         self.sibling_then_index(a, b)
     }
 
     /// Compares two specializes siblings under the copy-to-root model, porting
     /// the specializes branch of C++ `PcpCompareSiblingNodeStrength`. Returns
     /// [`Ordering::Less`] when `a` is stronger.
-    // TODO(perf): invoked O(n log n) times from `finalize_strength_order`'s sort,
-    // and `origin_root_node` / `origins_are_nested` / `namespace_depth_for_class_hierarchy`
-    // re-walk origin/parent chains while `is_propagated_specializes` re-scans the
-    // root's children (`local_root`) on each call. The per-node chain results
-    // could be precomputed into a side table once before the sort.
+    // TODO(perf): invoked O(n log n) times from `finalize_strength_order`'s
+    // sort, and `origin_root_node` / `origins_are_nested` /
+    // `namespace_depth_for_class_hierarchy` re-walk origin/parent chains while
+    // `is_propagated_specializes` re-scans the root's children (`local_root`)
+    // on each call. The per-node chain results could be precomputed into a side
+    // table once before the sort.
     fn compare_specialize_siblings(&self, a: NodeId, b: NodeId) -> Ordering {
         let (a_root, a_hops) = self.origin_root_node(a);
         let (b_root, b_hops) = self.origin_root_node(b);
 
-        // Origin namespace depth (skipped when the origin roots are nested arcs:
-        // a specializes source must stay weaker than its target regardless of
-        // namespace depth, C++ `_OriginsAreNestedArcs`).
+        // Origin namespace depth (skipped when the origin roots are nested
+        // arcs: a specializes source must stay weaker than its target
+        // regardless of namespace depth, C++ `_OriginsAreNestedArcs`).
         if !self.origins_are_nested(a_root, b_root) {
             let da = self.shared.nodes[a.idx()].namespace_depth;
             let db = self.shared.nodes[b.idx()].namespace_depth;
@@ -1117,8 +1128,8 @@ impl PrimIndexGraph {
 
         if oa == ob {
             // Same origin: either both authored arcs (fall through to sibling
-            // number) or both copied to the root — the implied node (site differs
-            // from its origin's) is the more local, stronger opinion.
+            // number) or both copied to the root — the implied node (site
+            // differs from its origin's) is the more local, stronger opinion.
             if !a_authored && !b_authored {
                 return self
                     .implied_beats_propagated(a, oa, b, ob)
@@ -1128,13 +1139,14 @@ impl PrimIndexGraph {
             // Different authored specialize arcs: order by the strength of the
             // origin roots. C++ `_OriginIsStronger` walks the tree in strength
             // order; [`compare_node_strength`] is the order-independent
-            // equivalent, safe to call mid-sort (it never reads the projection).
+            // equivalent, safe to call mid-sort (it never reads the
+            // projection).
             return self.compare_node_strength(a_root, b_root).then(a.0.cmp(&b.0));
         } else {
             // Same origin root, different origins: both children of the root.
-            // First the namespace depth of the node that inherits/specializes the
-            // class hierarchy the origin belongs to (accounts for specializes
-            // implied to ancestral hierarchies).
+            // First the namespace depth of the node that inherits/specializes
+            // the class hierarchy the origin belongs to (accounts for
+            // specializes implied to ancestral hierarchies).
             let a_depth = if a_authored {
                 0
             } else {
@@ -1148,12 +1160,13 @@ impl PrimIndexGraph {
             if a_depth != b_depth {
                 return a_depth.cmp(&b_depth);
             }
-            // Then the longer origin chain (implied further up, more local) wins.
+            // Then the longer origin chain (implied further up, more local)
+            // wins.
             if a_hops != b_hops {
                 return b_hops.cmp(&a_hops);
             }
-            // An implied opinion local to the root layer stack beats a propagated
-            // one (C++ `TrickySpecializesAndInherits3`).
+            // An implied opinion local to the root layer stack beats a
+            // propagated one (C++ `TrickySpecializesAndInherits3`).
             if !a_authored
                 && !b_authored
                 && self.same_layer_stack_as_root(a)
@@ -1206,22 +1219,22 @@ impl PrimIndexGraph {
         self.shared.nodes[id.idx()].origin
     }
 
-    /// Number of namespace levels a node's site sits below the level at which its
-    /// arc was introduced (C++ `PcpNode::GetDepthBelowIntroduction`): the
+    /// Number of namespace levels a node's site sits below the level at which
+    /// its arc was introduced (C++ `PcpNode::GetDepthBelowIntroduction`): the
     /// prim-element count of the *parent* site's path minus this node's
-    /// [`namespace_depth`](Node::namespace_depth). A direct arc node has depth 0;
-    /// a node reached by extending that arc into a child has 1, and so on.
+    /// [`namespace_depth`](Node::namespace_depth). A direct arc node has depth
+    /// 0; a node reached by extending that arc into a child has 1, and so on.
     ///
-    /// The measurement is anchored on the parent because a node's namespace depth
-    /// records the parent site's depth at arc introduction, and deepening a graph
-    /// to a child appends the same name to every site
+    /// The measurement is anchored on the parent because a node's namespace
+    /// depth records the parent site's depth at arc introduction, and deepening
+    /// a graph to a child appends the same name to every site
     /// ([`append_child_name_to_all_sites`](Self::append_child_name_to_all_sites)).
-    /// The parent's path therefore grows by exactly the number of levels the graph
-    /// has been deepened since the arc was introduced, whatever namespace depth
-    /// the arc's own target happens to sit at. A reference or payload whose target
-    /// is shallower or deeper than the prim that authored it — `@ref@</Deep/Target>`
-    /// on a root prim, say — is the case that distinguishes this from measuring on
-    /// the node's own path.
+    /// The parent's path therefore grows by exactly the number of levels the
+    /// graph has been deepened since the arc was introduced, whatever namespace
+    /// depth the arc's own target happens to sit at. A reference or payload
+    /// whose target is shallower or deeper than the prim that authored it —
+    /// `@ref@</Deep/Target>` on a root prim, say — is the case that
+    /// distinguishes this from measuring on the node's own path.
     ///
     /// A root node has no parent and so is never below its introduction.
     pub(crate) fn depth_below_introduction(&self, id: NodeId) -> u16 {
@@ -1235,8 +1248,8 @@ impl PrimIndexGraph {
 
     /// Whether a node's arc was introduced above the prim this graph composes
     /// (C++ `PcpNodeRef::IsDueToAncestor`), rather than authored on the prim
-    /// itself: its [`depth_below_introduction`](Self::depth_below_introduction) is
-    /// non-zero.
+    /// itself: its [`depth_below_introduction`](Self::depth_below_introduction)
+    /// is non-zero.
     pub(crate) fn is_due_to_ancestor(&self, id: NodeId) -> bool {
         self.depth_below_introduction(id) > 0
     }
@@ -1304,7 +1317,8 @@ impl PrimIndexGraph {
 
     /// Whether `a` is a descendant of `b` or vice versa in the mixed
     /// origin/parent chain (C++ `_OriginsAreNestedArcs`): a propagated
-    /// specializes node walks up via its origin, every other node via its parent.
+    /// specializes node walks up via its origin, every other node via its
+    /// parent.
     fn origins_are_nested(&self, a: NodeId, b: NodeId) -> bool {
         self.is_nested_under(a, b) || self.is_nested_under(b, a)
     }
@@ -1339,8 +1353,8 @@ impl PrimIndexGraph {
         }
     }
 
-    /// Walks up the chain of class arcs at the same depth-below-introduction from
-    /// `n`, returning `(instance node, topmost class node)` (C++
+    /// Walks up the chain of class arcs at the same depth-below-introduction
+    /// from `n`, returning `(instance node, topmost class node)` (C++
     /// `Pcp_FindStartingNodeOfClassHierarchy`), stepping across a propagated
     /// specializes node via its origin.
     pub(crate) fn starting_node_of_class_hierarchy(&self, n: NodeId) -> (NodeId, NodeId) {
@@ -1384,7 +1398,8 @@ impl PrimIndexGraph {
     }
 
     /// Compares two arbitrary nodes in the same tree by strength, porting C++
-    /// `PcpCompareNodeStrength`. Returns [`Ordering::Less`] when `a` is stronger.
+    /// `PcpCompareNodeStrength`. Returns [`Ordering::Less`] when `a` is
+    /// stronger.
     ///
     /// Walks each node's chain to the shared root to find their lowest common
     /// ancestor. When one node is an ancestor of the other, the ancestor is
@@ -1425,15 +1440,15 @@ impl PrimIndexGraph {
     /// The result runs strongest to weakest; reversing it gives weak-to-strong.
     ///
     /// Each node's children are first sorted by
-    /// [`compare_sibling_node_strength`](Self::compare_sibling_node_strength), so
-    /// the DFS yields strength order among siblings. Specializes are copied under
-    /// the local root (C++ `_PropagateNodeToRoot` / `_EvalImpliedSpecializes`)
-    /// and specialize is the weakest arc, so the DFS already trails the
-    /// globally-weak band (spec 10.4.1) at the end.
+    /// [`compare_sibling_node_strength`](Self::compare_sibling_node_strength),
+    /// so the DFS yields strength order among siblings. Specializes are copied
+    /// under the local root (C++ `_PropagateNodeToRoot` /
+    /// `_EvalImpliedSpecializes`) and specialize is the weakest arc, so the DFS
+    /// already trails the globally-weak band (spec 10.4.1) at the end.
     ///
     /// The comparator reads only arc type, namespace depth, origin chains, and
-    /// arena order — never the projection being computed — so it is well-defined
-    /// here.
+    /// arena order — never the projection being computed — so it is
+    /// well-defined here.
     ///
     /// Returns at once on a graph whose order is current (see the `finalized`
     /// field): one seeded from a finalized graph that gained no node. A graph
@@ -1793,7 +1808,8 @@ mod tests {
     impl PrimIndexGraph {
         /// Appends a parentless node and ranks it weakest in the strength
         /// order, or strongest when `strongest`, for a synthetic index that
-        /// never runs [`finalize_strength_order`](Self::finalize_strength_order).
+        /// never runs
+        /// [`finalize_strength_order`](Self::finalize_strength_order).
         pub(crate) fn push_detached(&mut self, desc: NodeDesc, strongest: bool) -> NodeId {
             debug_assert!(!self.root().is_valid(), "a detached node needs a graph with no root");
             let id = self.add_child(NodeId::INVALID, desc);
@@ -1817,8 +1833,8 @@ mod tests {
     }
 
     /// A graph rooted at `local` carrying a single `arc` node onto `target`, as
-    /// [`add_child`](PrimIndexGraph::add_child) would build it, then deepened by
-    /// each name in `deepen`.
+    /// [`add_child`](PrimIndexGraph::add_child) would build it, then deepened
+    /// by each name in `deepen`.
     fn arc_graph(local: &str, arc: ArcType, target: &str, deepen: &[&str]) -> (PrimIndexGraph, NodeId) {
         let stack = LayerStackId::from_raw(1);
         let layer = LayerId::from_raw(0);
@@ -2050,8 +2066,8 @@ mod tests {
     }
 
     /// The depth is measured on the introducing parent's site, so an arc whose
-    /// target sits at a different namespace depth than the prim that authored it
-    /// still reports the number of levels the graph has been deepened.
+    /// target sits at a different namespace depth than the prim that authored
+    /// it still reports the number of levels the graph has been deepened.
     #[test]
     fn introduction_depth_uneven_target() {
         // A reference from a depth-2 prim onto a depth-1 target.

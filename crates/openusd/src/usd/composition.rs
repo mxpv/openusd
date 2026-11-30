@@ -1388,7 +1388,7 @@ impl StageComposition {
     /// Sets whether settling a change composes its resynced subtrees for
     /// the prototypes they hold ([`pcp::IndexCache::set_complete`]): on
     /// while an installed sink asks for every one
-    /// ([`StageSink::complete_prototypes`]).
+    /// ([`StageSink::complete_prototypes`](crate::usd::StageSink::complete_prototypes)).
     pub(super) fn set_complete(&self, complete: bool) {
         self.cache.borrow_mut().set_complete(complete);
     }

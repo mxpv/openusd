@@ -88,7 +88,7 @@ macro_rules! impl_spec_debug {
 }
 
 /// Per-path storage record kept by the in-memory [`Data`](crate::sdf::Data)
-/// backend: a [`SpecType`](sdf::SpecType) plus the spec's fields in authored
+/// backend: a [`SpecType`] plus the spec's fields in authored
 /// order. The analogue of C++ `SdfData`'s private `_SpecData`.
 ///
 /// This is backend storage, distinct from the [`Spec`] handle that reads and

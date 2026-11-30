@@ -192,14 +192,15 @@ where
 {
     let mut ops = Vec::new();
     // The sublayer offset and time-codes scale to fold into each item, keyed by
-    // the item as authored (after anchoring). Recorded strongest-first and applied
-    // only after the list-op is composed: an offset-bearing item (reference/
-    // payload) is deduped by its AUTHORED value, so two items that resolve to the
-    // same composed offset but are authored differently — e.g. `(offset=45,
-    // scale=0.5)` under a layer offset `(10, 2)` versus a literal `(offset=100)` —
-    // stay distinct (C++ composes `SdfReference`s by authored value, then applies
-    // the layer offset and time-codes retiming).
-    // TODO(perf): linear scans of `folds`; fine for the short per-prim arc lists.
+    // the item as authored (after anchoring). Recorded strongest-first and
+    // applied only after the list-op is composed: an offset-bearing item
+    // (reference/ payload) is deduped by its AUTHORED value, so two items that
+    // resolve to the same composed offset but are authored differently — e.g.
+    // `(offset=45, scale=0.5)` under a layer offset `(10, 2)` versus a literal
+    // `(offset=100)` — stay distinct (C++ composes `SdfReference`s by authored
+    // value, then applies the layer offset and time-codes retiming).
+    // TODO(perf): linear scans of `folds`; fine for the short per-prim arc
+    // lists.
     let mut folds: Vec<(T, LayerOffset, f64)> = Vec::new();
 
     for node in nodes {
@@ -222,12 +223,13 @@ where
             let Some(mut list_op) = decode(value.into_owned()) else {
                 continue;
             };
-            // Anchor each item to the layer that authored it before composing, so
-            // a relative asset path in different sublayers resolves to distinct
-            // targets and is not wrongly deduped (e.g. `@./ref.usd@` authored in
-            // `sub1/` and `sub2/` are two references, not one). The anchor resolves
-            // the path and returns the time-codes scale to fold later — it does not
-            // change the offset, so dedup still compares authored values.
+            // Anchor each item to the layer that authored it before composing,
+            // so a relative asset path in different sublayers resolves to
+            // distinct targets and is not wrongly deduped (e.g. `@./ref.usd@`
+            // authored in `sub1/` and `sub2/` are two references, not one). The
+            // anchor resolves the path and returns the time-codes scale to fold
+            // later — it does not change the offset, so dedup still compares
+            // authored values.
             list_op.update(|item| {
                 let scale = anchor(item, layer);
                 if (!sub.is_identity() || scale != 1.0) && !folds.iter().any(|(i, _, _)| i == item) {
@@ -327,8 +329,8 @@ impl EvaluatedExpression {
 
 /// Evaluates a possibly-expression-valued field against a stack's composed
 /// variables (C++ `Pcp_EvaluateVariableExpression`), recording a failure as
-/// [`CompositionDiagnostic::InvalidExpression`] when an error sink is given — the indexing-time
-/// pass emits diagnostics, re-resolution passes stay silent.
+/// [`CompositionDiagnostic::InvalidExpression`] when an error sink is given —
+/// the indexing-time pass emits diagnostics, re-resolution passes stay silent.
 ///
 /// Composing an arc's asset path and composing a variant selection both come
 /// through here; `context` says which, and `source_layer` is the identifier of
@@ -384,8 +386,8 @@ pub(super) fn evaluate_expression(
 // `graph.id_of` is an exact O(1) lookup of the already-anchored target.
 // `indexer::add_ref_or_payload_arc` looks the same path up again moments later;
 // the duplicate can't be hoisted trivially — the ratio's numerator is the
-// per-member authoring rate, knowable only here inside the in-place list-op fold,
-// while the target stack is needed there — but both are cheap hash hits.
+// per-member authoring rate, knowable only here inside the in-place list-op
+// fold, while the target stack is needed there — but both are cheap hash hits.
 fn arc_tcps_scale(introducing: &sdf::Content, asset_path: &str, graph: LayerRead<'_>) -> f64 {
     if asset_path.is_empty() {
         return 1.0;

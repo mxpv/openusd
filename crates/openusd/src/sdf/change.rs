@@ -6,8 +6,8 @@
 //!
 //! Mirroring C++ `SdfChangeList`, the list is produced natively from a layer's
 //! staged edits: [`ChangeList::from_overlay`] walks a
-//! [`CowData`](super::CowData) overlay against its still-pristine base and
-//! classifies each staged [`Patch`](super::Patch) into the shape flags and
+//! [`CowData`] overlay against its still-pristine base and
+//! classifies each staged [`Patch`] into the shape flags and
 //! authored-field set composition needs. A [`Layer`](super::Layer) calls it
 //! before committing the overlay, so any author — not just `Stage` — yields an
 //! authoritative record.
@@ -325,7 +325,7 @@ impl ChangeList {
     }
 
     /// Derive a composition-invalidation record from `cow`'s staged overlay,
-    /// reading each [`Patch`](super::Patch) against the still-pristine
+    /// reading each [`Patch`] against the still-pristine
     /// [`base`](super::CowData::base). Call it before
     /// [`CowData::commit`](super::CowData::commit), while the base still holds
     /// the pre-edit values the idempotence and field-surfacing checks compare

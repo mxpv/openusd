@@ -127,15 +127,16 @@ impl LoadRules {
         self.set_subtree_rule(path, Rule::None);
     }
 
-    /// The shared body of [`load_with_descendants`](Self::load_with_descendants)/
+    /// The shared body of
+    /// [`load_with_descendants`](Self::load_with_descendants)/
     /// [`load_without_descendants`](Self::load_without_descendants)/
     /// [`unload`](Self::unload): skip entirely when `path` already resolves to
     /// `rule` and has no entries in its own subtree to clear, so a redundant
     /// call leaves the table untouched — this is what lets
-    /// `IndexCache::set_load_rules` detect a no-op edit for free by diffing
-    /// the raw table before and after. Otherwise clears `path`'s subtree
-    /// range and inserts one entry; descendant rules are always fully
-    /// overwritten, never merged, matching C++.
+    /// `IndexCache::set_load_rules` detect a no-op edit for free by diffing the
+    /// raw table before and after. Otherwise clears `path`'s subtree range and
+    /// inserts one entry; descendant rules are always fully overwritten, never
+    /// merged, matching C++.
     fn set_subtree_rule(&mut self, path: Path, rule: Rule) {
         if self.effective_rule(&path) == rule && !self.has_subtree_entries(&path) {
             return;

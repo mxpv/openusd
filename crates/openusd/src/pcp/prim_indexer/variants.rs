@@ -31,13 +31,13 @@ impl<'a, 'f> Indexer<'a, 'f> {
 
     /// Finds the variant sets authored at `node`'s namespace ancestors and
     /// enqueues an ancestral authored-selection task for each (C++
-    /// `_EvalNodeAncestralVariantSets`). Walks from the node's parent path up to
-    /// the root, stopping at the first variant-selection path — variant sets
+    /// `_EvalNodeAncestralVariantSets`). Walks from the node's parent path up
+    /// to the root, stopping at the first variant-selection path — variant sets
     /// above it were already handled when that selection was made.
     pub(super) fn eval_node_ancestral_variant_sets(&mut self, node: NodeId) -> BuildResult<()> {
         for p in self.node(node).path().strict_ancestors_below_root() {
-            // A node restricted below this depth (a relocate source past its own
-            // site) contributes no opinions here, so skip the set scan (C++
+            // A node restricted below this depth (a relocate source past its
+            // own site) contributes no opinions here, so skip the set scan (C++
             // `_NodeCanContributeAncestralOpinions`).
             if self.node_can_contribute_ancestral(node, &p) {
                 self.eval_variant_sets_at_site(node, &p, true)?;
@@ -51,9 +51,9 @@ impl<'a, 'f> Indexer<'a, 'f> {
 
     /// Enqueues an authored-selection task for each variant set composed at
     /// `site_path` across `node`'s layer stack (C++ `_EvalVariantSetsAtSite`).
-    /// The sets keep their declaration order, so a lower `vset_num` is stronger;
-    /// `is_ancestral` selects the ancestral task band when the set sits above the
-    /// node's own path.
+    /// The sets keep their declaration order, so a lower `vset_num` is
+    /// stronger; `is_ancestral` selects the ancestral task band when the set
+    /// sits above the node's own path.
     fn eval_variant_sets_at_site(&mut self, node: NodeId, site_path: &Path, is_ancestral: bool) -> BuildResult<()> {
         let sets = self.compose_variant_sets(node, site_path)?;
         let kind = if is_ancestral {
@@ -107,8 +107,9 @@ impl<'a, 'f> Indexer<'a, 'f> {
     }
 
     /// Selects the fallback variant for a set with no authored selection (C++
-    /// `_EvalNodeFallbackVariant`). Adds the variant arc when a fallback applies,
-    /// else enqueues a none-found placeholder for [`retry_variant_tasks`].
+    /// `_EvalNodeFallbackVariant`). Adds the variant arc when a fallback
+    /// applies, else enqueues a none-found placeholder for
+    /// [`retry_variant_tasks`](Self::retry_variant_tasks).
     pub(super) fn eval_node_fallback_variant(
         &mut self,
         node: NodeId,
@@ -123,8 +124,8 @@ impl<'a, 'f> Indexer<'a, 'f> {
         // A configured fallback selects the first of its ordered options that
         // exists in the set. With no authored selection and no applicable
         // fallback the set stays unselected (C++ `_EvalNodeFallbackVariant`
-        // enqueues a none-found placeholder); there is no implicit first-variant
-        // default.
+        // enqueues a none-found placeholder); there is no implicit
+        // first-variant default.
         let fallback = self
             .inputs
             .variant_fallbacks
@@ -147,25 +148,25 @@ impl<'a, 'f> Indexer<'a, 'f> {
 
     /// Composes the strongest authored selection for variant set `vset` (C++
     /// `_ComposeVariantSelection`). A selection authored on a stronger site (a
-    /// referencing layer) overrides a weaker one (spec 12.2), but only among the
-    /// sites that namespace-map to `vset_path` — for an ancestral variant set, the
-    /// search is rooted at the strongest node the set path maps to, so an arc
-    /// boundary that blocks the mapping also blocks stronger frames' selections
-    /// from leaking in. An expression-valued opinion evaluates against the
-    /// reading node's own stack variables; a failed one records
-    /// [`CompositionDiagnostic::InvalidExpression`] and falls through to the next-weaker
-    /// opinion (C++ skip semantics), while one evaluating to the
-    /// expression-language `None` is the accepted empty selection, deferring
-    /// to the fallback like an authored empty selection. Returns the
-    /// selection, or `None` when none is authored.
+    /// referencing layer) overrides a weaker one (spec 12.2), but only among
+    /// the sites that namespace-map to `vset_path` — for an ancestral variant
+    /// set, the search is rooted at the strongest node the set path maps to, so
+    /// an arc boundary that blocks the mapping also blocks stronger frames'
+    /// selections from leaking in. An expression-valued opinion evaluates
+    /// against the reading node's own stack variables; a failed one records
+    /// [`CompositionDiagnostic::InvalidExpression`] and falls through to the
+    /// next-weaker opinion (C++ skip semantics), while one evaluating to the
+    /// expression-language `None` is the accepted empty selection, deferring to
+    /// the fallback like an authored empty selection. Returns the selection, or
+    /// `None` when none is authored.
     fn compose_variant_selection(
         &mut self,
         origin: NodeId,
         vset_path: &Path,
         vset: &str,
     ) -> BuildResult<Option<String>> {
-        // The strongest node the set path maps to, and the path in its namespace
-        // (C++ `Pcp_TranslatePathFromNodeToRootOrClosestNode`).
+        // The strongest node the set path maps to, and the path in its
+        // namespace (C++ `Pcp_TranslatePathFromNodeToRootOrClosestNode`).
         let (start, path_in_start) = self.translate_path_to_root_or_closest(origin, vset_path);
         // The nodes with an opinion about the set, each with its opinions
         // strongest layer first. Few nodes author one, so they are found
@@ -244,7 +245,8 @@ impl<'a, 'f> Indexer<'a, 'f> {
                             authored.push(Ok((layer, sel.clone())));
                         }
                     }
-                    // The read fails the build only if the search gets this far.
+                    // The read fails the build only if the search gets this
+                    // far.
                     Err(error) => {
                         authored.push(Err(error.into()));
                         break;
@@ -296,20 +298,20 @@ impl<'a, 'f> Indexer<'a, 'f> {
 
     /// Translates `path` from `node`'s namespace up to the root node, or to the
     /// closest node where the translation last succeeded (C++
-    /// `Pcp_TranslatePathFromNodeToRootOrClosestNode`). For an ancestral variant
-    /// set, the mapping can fail at an arc boundary, marking the strongest site
-    /// that could carry a relevant selection.
+    /// `Pcp_TranslatePathFromNodeToRootOrClosestNode`). For an ancestral
+    /// variant set, the mapping can fail at an arc boundary, marking the
+    /// strongest site that could carry a relevant selection.
     fn translate_path_to_root_or_closest(&self, node: NodeId, path: &Path) -> (NodeId, Path) {
         let local_root = self.output.local_root();
         // Namespace mappings never include variant selections.
         let mut cur_path = path.strip_variant_selections();
         let mut cur_node = node;
-        // Walk up one arc at a time via `map_to_parent`, resting at the first arc
-        // whose domain does not contain the path (C++ walks the node chain rather
-        // than jumping through the composed `map_to_root`). A shortcut through
-        // `map_to_root` would follow its `(/, /)` catch-all straight to the root
-        // and let a stronger frame's ancestral selection leak across a reference
-        // boundary the per-arc maps actually block.
+        // Walk up one arc at a time via `map_to_parent`, resting at the first
+        // arc whose domain does not contain the path (C++ walks the node chain
+        // rather than jumping through the composed `map_to_root`). A shortcut
+        // through `map_to_root` would follow its `(/, /)` catch-all straight to
+        // the root and let a stronger frame's ancestral selection leak across a
+        // reference boundary the per-arc maps actually block.
         while cur_node != local_root && cur_node != self.output.root() {
             let Some(in_parent) = self.node(cur_node).map_to_parent().map_source_to_target(&cur_path) else {
                 break;
@@ -320,8 +322,9 @@ impl<'a, 'f> Indexer<'a, 'f> {
             cur_node = parent;
             cur_path = in_parent;
         }
-        // Re-apply a variant selection the resting node carries at introduction,
-        // so the storage site lookup hits the right `{set=sel}` namespace.
+        // Re-apply a variant selection the resting node carries at
+        // introduction, so the storage site lookup hits the right `{set=sel}`
+        // namespace.
         let intro = self.output.path_at_introduction(cur_node);
         let stripped = intro.strip_variant_selections();
         if intro != stripped
@@ -343,8 +346,8 @@ impl<'a, 'f> Indexer<'a, 'f> {
         out
     }
 
-    /// Composes the variant names available in set `vset` at `vset_path`, across
-    /// `node`'s layer stack (C++ `PcpComposeSiteVariantSetOptions`).
+    /// Composes the variant names available in set `vset` at `vset_path`,
+    /// across `node`'s layer stack (C++ `PcpComposeSiteVariantSetOptions`).
     fn compose_variant_options(&self, node: NodeId, vset_path: &Path, vset: &str) -> BuildResult<Vec<String>> {
         // An invalid set name cannot address variant storage: no options.
         let Ok(set_path) = vset_path.append_variant_selection(vset, "") else {
@@ -359,8 +362,8 @@ impl<'a, 'f> Indexer<'a, 'f> {
             .collect())
     }
 
-    /// Adds the selected variant `{vset=vsel}` site as a `Variant` arc node under
-    /// `node` and re-enqueues its arc and nested-variant tasks (C++
+    /// Adds the selected variant `{vset=vsel}` site as a `Variant` arc node
+    /// under `node` and re-enqueues its arc and nested-variant tasks (C++
     /// `_AddVariantArc` / `_AddAncestralVariantArc`). Selecting a variant can
     /// surface new authored selections, so pending fallback/none-found variant
     /// tasks are retried as authored.
@@ -400,8 +403,8 @@ impl<'a, 'f> Indexer<'a, 'f> {
         desc.spec_from = first_spec.unwrap_or(0);
         let new_node = self.output.add_child(node, desc);
         // A selected variant whose `{vset=vsel}` site authors no spec is culled
-        // like an empty reference/payload target so a later inert spec at the site
-        // rebuilds the index.
+        // like an empty reference/payload target so a later inert spec at the
+        // site rebuilds the index.
         if !has_specs {
             self.cull_empty(new_node);
         }
@@ -436,14 +439,15 @@ impl<'a, 'f> Indexer<'a, 'f> {
         // the node's site path.
         let map = MapFunction::identity();
         // Skip duplicate nodes when the variant descends from a class-based arc
-        // introduced at this namespace level, matching the skip the class arc set.
+        // introduced at this namespace level, matching the skip the class arc
+        // set.
         let skip = self.variant_arc_skips_duplicates(node);
         // The grafted variant *root* site is not dup-checked by the sub-build
         // (that guards only the arcs composed inside it), so cull it here when
-        // skipping: an implied class propagated across a variant arc reaches the
-        // same `{set=sel}` target the direct class already grafted, and grafting
-        // it again would duplicate that site (C++ `_AddArc`'s `skipDuplicateNodes`
-        // covering the arc's own target node).
+        // skipping: an implied class propagated across a variant arc reaches
+        // the same `{set=sel}` target the direct class already grafted, and
+        // grafting it again would duplicate that site (C++ `_AddArc`'s
+        // `skipDuplicateNodes` covering the arc's own target node).
         if skip && self.find_duplicate(stack_id, &var_path) {
             return Ok(());
         }
@@ -467,10 +471,10 @@ impl<'a, 'f> Indexer<'a, 'f> {
         Ok(())
     }
 
-    /// Whether an ancestral variant arc added under `node` should skip duplicate
-    /// nodes — true when `node` descends from a contributing class-based arc
-    /// introduced at this namespace level (C++ `_AddAncestralVariantArc`'s
-    /// `skipDuplicateNodes` predicate).
+    /// Whether an ancestral variant arc added under `node` should skip
+    /// duplicate nodes — true when `node` descends from a contributing
+    /// class-based arc introduced at this namespace level (C++
+    /// `_AddAncestralVariantArc`'s `skipDuplicateNodes` predicate).
     fn variant_arc_skips_duplicates(&self, node: NodeId) -> bool {
         let mut cur = node;
         loop {

@@ -19,7 +19,7 @@ use crate::{pcp, sdf, vt};
 /// uniform, so [`custom`](Self::custom) is all there is to declare about one.
 ///
 /// A builder from [`Prim`] or [`Stage`] commits on its own; one from a
-/// [`PrimEdit`](super::PrimEdit) or a [`StageEdit`](super::StageEdit) joins
+/// [`PrimEdit`](super::PrimEdit) or a [`StageEdit`] joins
 /// that transaction instead.
 #[derive(Debug)]
 pub struct RelationshipBuilder<'a> {
@@ -94,7 +94,7 @@ impl<'a> RelationshipBuilder<'a> {
     /// edits it, as one edit of the target layer.
     ///
     /// A builder that came from a [`PrimEdit`](super::PrimEdit) or a
-    /// [`StageEdit`](super::StageEdit) is queued into that transaction instead,
+    /// [`StageEdit`] is queued into that transaction instead,
     /// and the handle reads nothing until the transaction commits.
     pub fn build(mut self) -> Result<Relationship, StageAuthoringError> {
         let batch = self.batch.take();

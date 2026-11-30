@@ -5,7 +5,7 @@
 //! one. Otherwise it is the `colorSpace:name` of the nearest prim, from the
 //! attribute's own up through its ancestors, that has [`ColorSpaceAPI`]
 //! applied. A name is valid when it is a built-in
-//! [`gf::ColorSpace`](crate::gf::ColorSpace) or a [`ColorSpaceDefinitionAPI`]
+//! [`gf::ColorSpace`] or a [`ColorSpaceDefinitionAPI`]
 //! instance on the prim or an ancestor defines it.
 //!
 //! [`ColorSpaceAPI`] and [`ColorSpaceDefinitionAPI`] are generated from the
@@ -278,7 +278,7 @@ impl ColorSpaceDefinitionAPI {
     /// edit (C++ `CreateColorSpaceAttrsWithMatrix`): the primaries and white
     /// point are those [`gf::ColorSpace::from_matrix`] derives.
     ///
-    /// `rgb_to_xyz` follows the [`gf`](crate::gf) row-vector convention,
+    /// `rgb_to_xyz` follows the [`gf`] row-vector convention,
     /// `xyz = rgb · M`; C++ takes the transpose. With a linear bias above 0,
     /// C++ derives other primaries, from a curve without its linear segment
     /// (see [`gf::ColorSpace::transfer_params`]).

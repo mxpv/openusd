@@ -5,8 +5,9 @@
 //! three questions about the same walk. C++ models them as *resolvers* over one
 //! driver (`ProcessLayerAtDefault` / `ProcessLayerAtTime` / `ProcessClips`,
 //! driven by `UsdStage::_GetResolvedValueAtTimeImpl`); this module is the Rust
-//! form of that, with [`IndexCache::resolve_property`](super::IndexCache::resolve_property)
-//! as the driver and [`OpinionResolver`] as the resolver seam.
+//! form of that, with
+//! [`IndexCache::resolve_property`](super::IndexCache::resolve_property) as the
+//! driver and [`OpinionResolver`] as the resolver seam.
 //!
 //! One walk is what keeps the per-time read, the cached source, the sample
 //! times and the property stack answering from the same strength order.
@@ -102,8 +103,8 @@ impl Step {
 /// different things.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Withheld {
-    /// A `default` opinion authored `ValueBlock`. Withholds the value itself, so
-    /// resolution reverts to whatever comes after the authored tiers.
+    /// A `default` opinion authored `ValueBlock`. Withholds the value itself,
+    /// so resolution reverts to whatever comes after the authored tiers.
     DefaultBlock,
     /// The whole `timeSamples` field is blocked. Withholds this site's
     /// animation and every weaker site's, samples and splines both: this
@@ -176,8 +177,8 @@ pub(crate) enum ValueState {
 /// authored opinion need not supply a value, a source can be selected and then
 /// withhold one, and an opinion the walk did not resolve from is authored all
 /// the same. Deriving any of them from another is what made
-/// [`ResolveInfo`](crate::usd::ResolveInfo)'s predicates disagree with the value
-/// read.
+/// [`ResolveInfo`](crate::usd::ResolveInfo)'s predicates disagree with the
+/// value read.
 #[derive(Debug, Default)]
 pub(crate) struct Resolution {
     /// Which kind of source answered, in `pcp` terms; `usd` maps it onto its
@@ -302,9 +303,10 @@ pub(crate) fn is_block_kind(kind: vt::ValueKind) -> bool {
 ///
 /// [`NodeId`](super::NodeId) is a bare arena index with no generation counter:
 /// after an invalidation and recompose the same index silently names a
-/// different node. A [`ResolveInfo`](crate::usd::ResolveInfo) outlives the index
-/// it was resolved from — that is the point of caching one — so it carries the
-/// node's identifying facts by value rather than a handle that could alias.
+/// different node. A [`ResolveInfo`](crate::usd::ResolveInfo) outlives the
+/// index it was resolved from — that is the point of caching one — so it
+/// carries the node's identifying facts by value rather than a handle that
+/// could alias.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolveNode {
     arc: ArcType,
@@ -469,8 +471,8 @@ pub(crate) enum ClipAnswer {
 
 impl ClipAnswer {
     /// What the set contributed, in the walk's shared vocabulary — the one
-    /// place a clip answer is given its meaning, so a consumer decides only what
-    /// to keep, never what "blocked" is.
+    /// place a clip answer is given its meaning, so a consumer decides only
+    /// what to keep, never what "blocked" is.
     ///
     /// [`ValueState::Absent`] is the only state that leaves a weaker source a
     /// chance; the other two answer.
@@ -646,9 +648,10 @@ pub(crate) trait OpinionResolver {
     /// An opinion that exists and withholds a value.
     ///
     /// The default is what withholding means to a value query: a blocked
-    /// `default` answers, so resolution reverts to whatever follows the authored
-    /// tiers, while a blocked `timeSamples` field withholds samples alone and
-    /// the walk goes on. A resolver collecting every contributor overrides it.
+    /// `default` answers, so resolution reverts to whatever follows the
+    /// authored tiers, while a blocked `timeSamples` field withholds samples
+    /// alone and the walk goes on. A resolver collecting every contributor
+    /// overrides it.
     fn on_withheld(&mut self, kind: Withheld, _site: &OpinionSite<'_>) -> Step {
         match kind {
             Withheld::DefaultBlock => Step::Stop,

@@ -2,14 +2,14 @@
 //! composition's layer model.
 //!
 //! A [`LayerId`] names a physical loaded layer (owned by
-//! [`layer_graph`](super::layer_graph)); a [`LayerStackId`] names a composed view
-//! of layers — the stage root stack, or a reference/payload target's sublayer
-//! stack under a particular expression-variable override source. Every composed
-//! stack, root included, is a [`LayerStackInstance`] in the [`LayerStackRegistry`]
-//! addressed by an opaque [`LayerStackId`]; composition (`Node`, duplicate
-//! detection, edit-target info, invalidation, relocate queries) never branches on
-//! what kind of stack a handle names — the registry owns the kind, root, source,
-//! and members.
+//! [`layer_graph`](super::layer_graph)); a [`LayerStackId`] names a composed
+//! view of layers — the stage root stack, or a reference/payload target's
+//! sublayer stack under a particular expression-variable override source. Every
+//! composed stack, root included, is a [`LayerStackInstance`] in the
+//! [`LayerStackRegistry`] addressed by an opaque [`LayerStackId`]; composition
+//! (`Node`, duplicate detection, edit-target info, invalidation, relocate
+//! queries) never branches on what kind of stack a handle names — the registry
+//! owns the kind, root, source, and members.
 //!
 //! This module is identity and storage only. Composing an instance's members
 //! needs the layers, which `layer_graph` owns, so it builds them and hands them
@@ -55,8 +55,8 @@ impl LayerStackId {
     /// finalized.
     pub(crate) const ROOT: LayerStackId = LayerStackId(0);
 
-    /// Wraps a raw index, for tests that build synthetic handles for comparison;
-    /// production handles come from the registry.
+    /// Wraps a raw index, for tests that build synthetic handles for
+    /// comparison; production handles come from the registry.
     #[cfg(test)]
     pub(crate) const fn from_raw(raw: u32) -> Self {
         Self(raw)
@@ -68,8 +68,8 @@ impl LayerStackId {
 /// stack (C++'s null source) or a contextual instance. A target stack's
 /// identity key carries one ([`LayerStackKey::Target`]), and every instance
 /// stores the source of its own composed variables
-/// ([`LayerStackRegistry::vars_source`]), so an arc keys its target by where the
-/// arc-carrying stack's variables actually come from rather than by their
+/// ([`LayerStackRegistry::vars_source`]), so an arc keys its target by where
+/// the arc-carrying stack's variables actually come from rather than by their
 /// value.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum VarsSource {
@@ -89,14 +89,15 @@ impl VarsSource {
     }
 }
 
-/// Index of an interned expression-variable context (a canonicalized, name-sorted
-/// `(name, value)` list). [`Value`] is not `Eq`/`Hash`, so a composed variable
-/// map cannot be compared cheaply; interning it to this `Copy` handle lets two
-/// composed sets be compared by id — the comparison behind rebuild change
-/// detection and the source-reuse rule in
+/// Index of an interned expression-variable context (a canonicalized,
+/// name-sorted `(name, value)` list). [`Value`] is not `Eq`/`Hash`, so a
+/// composed variable map cannot be compared cheaply; interning it to this
+/// `Copy` handle lets two composed sets be compared by id — the comparison
+/// behind rebuild change detection and the source-reuse rule in
 /// [`LayerStackRegistry::set_composed`].
 ///
-/// An `ExprVarId` is meaningful only within the [`ExprVarInterner`] that minted it.
+/// An `ExprVarId` is meaningful only within the [`ExprVarInterner`] that minted
+/// it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct ExprVarId(u32);
 
@@ -126,8 +127,8 @@ pub(crate) struct ExprVarInterner {
 }
 
 impl ExprVarInterner {
-    /// Interns `vars`, returning the existing id of an equal context or minting a
-    /// fresh one.
+    /// Interns `vars`, returning the existing id of an equal context or minting
+    /// a fresh one.
     pub(crate) fn intern(&mut self, vars: &HashMap<String, Value>) -> ExprVarId {
         let canon = canonical_context(vars);
         if let Some(id) = self.find_canonical(&canon) {
@@ -215,12 +216,13 @@ impl ExprVarInterner {
 
 /// How one rebuild pass changed a stack's composed expression variables: the
 /// interned before/after contexts and the before/after variable sources.
-/// Emitted by [`LayerStackRegistry::set_root`] / [`set_composed`](LayerStackRegistry::set_composed)
-/// only when the composed variables or their source actually changed, and
-/// consumed by change processing (`pcp::Changes::apply`), which resolves the
-/// contexts back through [`LayerStackRegistry::changed_var_names`] — deferring
-/// the name diff to the one consumer that needs it, so rebuild paths that
-/// discard deltas (a mute, a load) never pay for it.
+/// Emitted by [`LayerStackRegistry::set_root`] /
+/// [`set_composed`](LayerStackRegistry::set_composed) only when the composed
+/// variables or their source actually changed, and consumed by change
+/// processing (`pcp::Changes::apply`), which resolves the contexts back through
+/// [`LayerStackRegistry::changed_var_names`] — deferring the name diff to the
+/// one consumer that needs it, so rebuild paths that discard deltas (a mute, a
+/// load) never pay for it.
 pub(crate) struct StackVarsDelta {
     /// The stack whose composed variables changed.
     pub(crate) stack: LayerStackId,
@@ -237,13 +239,14 @@ pub(crate) struct StackVarsDelta {
 /// What composition input a [`LayerStackInstance`] is keyed by.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum LayerStackKey {
-    /// The stage root layer stack (session layers, the root layer, its sublayers).
+    /// The stage root layer stack (session layers, the root layer, its
+    /// sublayers).
     Root,
     /// A reference/payload target's sublayer stack rooted at `root`, its
     /// expression variables seeded by the composed set of `source`'s referent —
     /// the Rust analog of C++ `PcpLayerStackIdentifier`'s
-    /// `expressionVariablesOverrideSource`. An arc keys its target by the source
-    /// of the arc-carrying stack's composed variables
+    /// `expressionVariablesOverrideSource`. An arc keys its target by the
+    /// source of the arc-carrying stack's composed variables
     /// ([`LayerStackRegistry::vars_source`], the C++ `primIndex.cpp` rule), so
     /// the same target reached from stacks that author different variables gets
     /// one instance each — its `${VAR}` sublayers and asset paths resolve
@@ -252,8 +255,8 @@ enum LayerStackKey {
     Target { root: LayerId, source: VarsSource },
 }
 
-/// One composed layer stack: its identity ([`LayerStackKey`]), resolved members,
-/// and composed expression-variable context.
+/// One composed layer stack: its identity ([`LayerStackKey`]), resolved
+/// members, and composed expression-variable context.
 struct LayerStackInstance {
     key: LayerStackKey,
     /// The resolved members in strength order with composed offsets.
@@ -262,11 +265,12 @@ struct LayerStackInstance {
     /// "indices touching layers").
     member_set: HashSet<LayerId>,
     /// The composed expression variables of the stack — its root layer's own
-    /// `expressionVariables` overlaid by the seed (the seed winning) — the single
-    /// set its `${VAR}` sublayers, reference/payload asset paths, and value-time
-    /// asset attributes all resolve against.
+    /// `expressionVariables` overlaid by the seed (the seed winning) — the
+    /// single set its `${VAR}` sublayers, reference/payload asset paths, and
+    /// value-time asset attributes all resolve against.
     // TODO(perf): every instance owns its map even though source-aware identity
-    // would let a non-authoring chain share one stored set (keyed by `expr_id`).
+    // would let a non-authoring chain share one stored set (keyed by
+    // `expr_id`).
     expr_vars: HashMap<String, Value>,
     /// [`expr_vars`](Self::expr_vars) interned, the cheap composed-content
     /// comparison behind rebuild change detection and the source-reuse rule.
@@ -277,12 +281,12 @@ struct LayerStackInstance {
     /// own authored variables changed nothing, else the stack itself. The value
     /// an arc out of this stack keys its target by.
     vars_source: VarsSource,
-    /// The variable names the stack's `${VAR}` `subLayers` entries read when its
-    /// members were last composed — successes and failures alike, since an
+    /// The variable names the stack's `${VAR}` `subLayers` entries read when
+    /// its members were last composed — successes and failures alike, since an
     /// undefined name is a dependency too (the C++ per-stack
     /// `GetExpressionVariableDependencies`). Replaced per rebuild through
-    /// [`LayerStackRegistry::set_sublayer_var_deps`]; a variable edit hitting one
-    /// of these names can swap the stack's membership, so change processing
+    /// [`LayerStackRegistry::set_sublayer_var_deps`]; a variable edit hitting
+    /// one of these names can swap the stack's membership, so change processing
     /// treats it as significant for every prim using the stack.
     sublayer_var_deps: HashSet<String>,
 }
@@ -320,13 +324,13 @@ impl StackMarks {
 /// currently holds, addressed by [`LayerStackId`] and interned by composition
 /// input ([`LayerStackKey`]). Instance 0 is always the stage root stack.
 ///
-/// Not every physical layer gets an instance — the set is sparse. Instances exist
-/// only for composition roots: the stage root, the sublayer-DAG roots an eagerly
-/// built graph needs (`LayerGraph::rebuild_sublayer_stacks`), and the
+/// Not every physical layer gets an instance — the set is sparse. Instances
+/// exist only for composition roots: the stage root, the sublayer-DAG roots an
+/// eagerly built graph needs (`LayerGraph::rebuild_sublayer_stacks`), and the
 /// reference/payload targets minted on demand through the load barrier
 /// (`LayerGraph::intern_external`). A sublayer-only layer never gets its own
-/// instance; it participates through its root's members, so a deep sublayer chain
-/// stays O(n) rather than minting O(n) stacks of O(n) members each.
+/// instance; it participates through its root's members, so a deep sublayer
+/// chain stays O(n) rather than minting O(n) stacks of O(n) members each.
 ///
 /// Two invariants tie the source-keyed identities together:
 ///
@@ -345,8 +349,9 @@ impl StackMarks {
 /// key re-mints on the next demand (see [`LayerStackId`] for the handle
 /// lifetime this implies).
 ///
-/// Storage and interning only: the graph composes members (it owns the layers) and
-/// hands them to [`set_root`](Self::set_root) / [`intern_target`](Self::intern_target).
+/// Storage and interning only: the graph composes members (it owns the layers)
+/// and hands them to [`set_root`](Self::set_root) /
+/// [`intern_target`](Self::intern_target).
 #[derive(Default)]
 pub(crate) struct LayerStackRegistry {
     /// The interned instances, ordered by id — mint order, which is dependency
@@ -378,11 +383,11 @@ impl LayerStackRegistry {
         self.by_key.get(&LayerStackKey::Target { root, source }).copied()
     }
 
-    /// Records (or, for the root, updates) the stage root stack as instance 0 with
-    /// its resolved members and composed expression variables. The root is always
-    /// the first instance, so a rebuild updates it in place. Returns the change
-    /// delta, like [`set_composed`](Self::set_composed); the first composition
-    /// emits none — there is no prior context to diff against.
+    /// Records (or, for the root, updates) the stage root stack as instance 0
+    /// with its resolved members and composed expression variables. The root is
+    /// always the first instance, so a rebuild updates it in place. Returns the
+    /// change delta, like [`set_composed`](Self::set_composed); the first
+    /// composition emits none — there is no prior context to diff against.
     pub(crate) fn set_root(
         &mut self,
         members: Vec<(LayerId, LayerOffset)>,
@@ -402,8 +407,8 @@ impl LayerStackRegistry {
     }
 
     /// Records a freshly composed target stack for `(root, source)` with its
-    /// resolved members and composed expression variables, returning its id. The
-    /// caller guarantees `(root, source)` is not already present (via
+    /// resolved members and composed expression variables, returning its id.
+    /// The caller guarantees `(root, source)` is not already present (via
     /// [`lookup_target`](Self::lookup_target)).
     pub(crate) fn intern_target(
         &mut self,
@@ -460,9 +465,9 @@ impl LayerStackRegistry {
     }
 
     /// The source of the composed variables `id` would store, per the C++
-    /// `Pcp_ComposeExpressionVariables` reuse rule: when the composed set equals
-    /// the seed — the stack's own authored variables changed nothing — the
-    /// (weaker) source is reused, read as the referent's current
+    /// `Pcp_ComposeExpressionVariables` reuse rule: when the composed set
+    /// equals the seed — the stack's own authored variables changed nothing —
+    /// the (weaker) source is reused, read as the referent's current
     /// [`vars_source`](Self::vars_source) so a chain of non-authoring stacks
     /// propagates one canonical source; otherwise the stack becomes the source
     /// itself. The root stack's source is always the root.
@@ -495,8 +500,8 @@ impl LayerStackRegistry {
         self.using.get(&layer).into_iter().flatten().copied()
     }
 
-    /// The member layer ids of a stack as a set, for containment tests, or `None`
-    /// for a handle the registry does not hold.
+    /// The member layer ids of a stack as a set, for containment tests, or
+    /// `None` for a handle the registry does not hold.
     pub(crate) fn member_set(&self, id: LayerStackId) -> Option<&HashSet<LayerId>> {
         self.instances.get(&id).map(|instance| &instance.member_set)
     }
@@ -510,11 +515,11 @@ impl LayerStackRegistry {
     }
 
     /// Every layer that is a member of some composed stack — the root stack and
-    /// each interned reference/payload target stack. Muting rebuilds every stack
-    /// with its muted subtrees pruned (a fully muted target root resolves to an
-    /// empty stack), so this is the effectively-present layer set and carries no
-    /// muted layer. A reclaimed stack contributes nothing: its members retire in
-    /// a sweep together with the diagnostics they anchored.
+    /// each interned reference/payload target stack. Muting rebuilds every
+    /// stack with its muted subtrees pruned (a fully muted target root resolves
+    /// to an empty stack), so this is the effectively-present layer set and
+    /// carries no muted layer. A reclaimed stack contributes nothing: its
+    /// members retire in a sweep together with the diagnostics they anchored.
     pub(crate) fn member_layers(&self) -> HashSet<LayerId> {
         self.using.keys().copied().collect()
     }
@@ -543,12 +548,12 @@ impl LayerStackRegistry {
     }
 
     /// Replaces a stack's members and composed expression variables after a
-    /// re-resolve, keeping the id stable so a handle held by a surviving prim index
-    /// stays valid, and re-deriving the stack's variable source
+    /// re-resolve, keeping the id stable so a handle held by a surviving prim
+    /// index stays valid, and re-deriving the stack's variable source
     /// ([`derive_vars_source`](Self::derive_vars_source)). Returns a
-    /// [`StackVarsDelta`] when the composed variables or their source changed, so a
-    /// rebuild pass can cascade the re-seed to the stacks keyed by this one and
-    /// change processing can diff the before/after contexts.
+    /// [`StackVarsDelta`] when the composed variables or their source changed,
+    /// so a rebuild pass can cascade the re-seed to the stacks keyed by this
+    /// one and change processing can diff the before/after contexts.
     pub(crate) fn set_composed(
         &mut self,
         id: LayerStackId,
@@ -580,19 +585,20 @@ impl LayerStackRegistry {
         delta
     }
 
-    /// The composed expression variables of a stack. Unlike [`members`](Self::members)
-    /// there is no empty fallback: an expression lookup always comes from a
-    /// composition node, which always references an interned stack, so a handle
-    /// the registry does not hold is an invariant break and panics.
+    /// The composed expression variables of a stack. Unlike
+    /// [`members`](Self::members) there is no empty fallback: an expression
+    /// lookup always comes from a composition node, which always references an
+    /// interned stack, so a handle the registry does not hold is an invariant
+    /// break and panics.
     pub(crate) fn expression_variables(&self, id: LayerStackId) -> &HashMap<String, Value> {
         &self.instances[&id].expr_vars
     }
 
     /// The source of a stack's composed expression variables — the value an arc
     /// out of this stack keys its target stack by (C++ `primIndex.cpp` keys the
-    /// target identifier by the parent stack's composed-variables source, not by
-    /// the parent itself). Panics on a handle the registry does not hold, like
-    /// [`expression_variables`](Self::expression_variables).
+    /// target identifier by the parent stack's composed-variables source, not
+    /// by the parent itself). Panics on a handle the registry does not hold,
+    /// like [`expression_variables`](Self::expression_variables).
     pub(crate) fn vars_source(&self, id: LayerStackId) -> VarsSource {
         self.instances[&id].vars_source
     }
@@ -606,9 +612,9 @@ impl LayerStackRegistry {
         &self.instances[&id].sublayer_var_deps
     }
 
-    /// Replaces a stack's recorded sublayer variable dependencies with the names
-    /// its latest member composition read — the supersession that keeps a fixed
-    /// or removed `${VAR}` entry from pinning a stale dependency.
+    /// Replaces a stack's recorded sublayer variable dependencies with the
+    /// names its latest member composition read — the supersession that keeps a
+    /// fixed or removed `${VAR}` entry from pinning a stale dependency.
     pub(crate) fn set_sublayer_var_deps(&mut self, id: LayerStackId, deps: HashSet<String>) {
         self.instances
             .get_mut(&id)
@@ -616,8 +622,8 @@ impl LayerStackRegistry {
             .sublayer_var_deps = deps;
     }
 
-    /// The variable names whose value differs between the interned contexts `old`
-    /// and `new` ([`ExprVarInterner::changed_names`]) — the diff behind a
+    /// The variable names whose value differs between the interned contexts
+    /// `old` and `new` ([`ExprVarInterner::changed_names`]) — the diff behind a
     /// [`StackVarsDelta`]'s targeted invalidation.
     pub(crate) fn changed_var_names(&self, old: ExprVarId, new: ExprVarId) -> HashSet<String> {
         self.contexts.changed_names(old, new)
@@ -713,10 +719,10 @@ fn unuse(using: &mut HashMap<LayerId, BTreeSet<LayerStackId>>, layer: LayerId, s
     }
 }
 
-/// Canonicalizes an expression-variable context to a name-sorted `(name, value)`
-/// list, the interning form for an [`ExprVarId`]. Sorting makes the form
-/// independent of the source `HashMap`'s iteration order, so two equal contexts
-/// canonicalize identically and intern to one id.
+/// Canonicalizes an expression-variable context to a name-sorted
+/// `(name, value)` list, the interning form for an [`ExprVarId`]. Sorting makes
+/// the form independent of the source `HashMap`'s iteration order, so two equal
+/// contexts canonicalize identically and intern to one id.
 fn canonical_context(vars: &HashMap<String, Value>) -> Vec<(String, Value)> {
     let mut canon: Vec<(String, Value)> = vars.iter().map(|(name, value)| (name.clone(), value.clone())).collect();
     canon.sort_by(|a, b| a.0.cmp(&b.0));
@@ -731,10 +737,10 @@ fn canonical_context(vars: &HashMap<String, Value>) -> Vec<(String, Value)> {
 /// carrying a float `NaN` — only reachable from non-conformant
 /// `expressionVariables`, which the spec restricts to string/bool/int — would
 /// otherwise never compare equal to its own rebuild: every rebuild would report
-/// it changed and re-derive its stack as its own variable source. A scalar float
-/// compares by bit pattern, so a `NaN` equals its clone; a dictionary recurses,
-/// matching values by key (order-independently, reaching a `NaN` nested in a
-/// dictionary value); every other value uses `==`.
+/// it changed and re-derive its stack as its own variable source. A scalar
+/// float compares by bit pattern, so a `NaN` equals its clone; a dictionary
+/// recurses, matching values by key (order-independently, reaching a `NaN`
+/// nested in a dictionary value); every other value uses `==`.
 fn value_eq(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Half(a), Value::Half(b)) => a.to_bits() == b.to_bits(),

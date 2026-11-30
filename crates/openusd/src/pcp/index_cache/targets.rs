@@ -104,9 +104,9 @@ impl IndexCache {
     }
 
     /// Composes a path-list-op property field into stage namespace. With
-    /// `deleted` it returns the field's deleted entries (the `delete`-op paths);
-    /// otherwise the resolved targets/connections. On an instance proxy both
-    /// resolve against the shared prototype's subtree and map the
+    /// `deleted` it returns the field's deleted entries (the `delete`-op
+    /// paths); otherwise the resolved targets/connections. On an instance proxy
+    /// both resolve against the shared prototype's subtree and map the
     /// prototype-namespace results back to the queried instance (spec 11.3.4
     /// under 11.3.3).
     fn compose_property_paths(
@@ -129,12 +129,13 @@ impl IndexCache {
         };
         self.ensure_index(graph, &resolved_prim)?;
 
-        // A property whose prim composes in place (no instance redirect), read by
-        // the non-deleted walk, resolves into its own namespace, so its targets
-        // can memoize on the prim's own entry. Instance proxies map results back
-        // per instance and the deleted-paths walk is rare, so both resolve live.
-        // Whether the result is actually cacheable also turns on it not reading
-        // cross-prim instance state, decided once `compute_instance_targets` runs.
+        // A property whose prim composes in place (no instance redirect), read
+        // by the non-deleted walk, resolves into its own namespace, so its
+        // targets can memoize on the prim's own entry. Instance proxies map
+        // results back per instance and the deleted-paths walk is rare, so both
+        // resolve live. Whether the result is actually cacheable also turns on
+        // it not reading cross-prim instance state, decided once
+        // `compute_instance_targets` runs.
         let is_connection = matches!(field, FieldKey::ConnectionPaths);
         let memo_candidate = !deleted && anchor.is_none();
         let memo_key = memo_candidate.then(|| TargetMemoKey {
@@ -155,11 +156,12 @@ impl IndexCache {
             return Ok(targets);
         }
 
-        // A connection/relationship target authored in a class that translates but
-        // names a different instance of that class is dropped from that class
-        // node's contribution (C++ `_TargetInClassAndTargetsInstance`). The cache
-        // precomputes the cross-prim instance set; the per-node target walk
-        // consults it so a valid stronger opinion for the same path survives.
+        // A connection/relationship target authored in a class that translates
+        // but names a different instance of that class is dropped from that
+        // class node's contribution (C++ `_TargetInClassAndTargetsInstance`).
+        // The cache precomputes the cross-prim instance set; the per-node
+        // target walk consults it so a valid stronger opinion for the same path
+        // survives.
         let (instance_targets, read_cross_prim) = if deleted {
             (HashSet::default(), false)
         } else {
@@ -167,9 +169,10 @@ impl IndexCache {
         };
 
         // The resolved-targets walk translates each target through its
-        // contributing node's map (relocates folded in), so it needs no separate
-        // relocate-chaining. The deleted-paths walk has no per-node origin, so it
-        // still chains every entry through the prim's effective relocates.
+        // contributing node's map (relocates folded in), so it needs no
+        // separate relocate-chaining. The deleted-paths walk has no per-node
+        // origin, so it still chains every entry through the prim's effective
+        // relocates.
         let index = self.cached(&resolved_prim);
         let (mut targets, invalid) = if deleted {
             (
@@ -186,9 +189,10 @@ impl IndexCache {
             }
         }
 
-        // Targets dropped during composition are reported in authored order, the
-        // `invalid` list already honoring list-op composition (a target shadowed
-        // by a stronger explicit, or retracted by a delete, is not reported).
+        // Targets dropped during composition are reported in authored order,
+        // the `invalid` list already honoring list-op composition (a target
+        // shadowed by a stronger explicit, or retracted by a delete, is not
+        // reported).
         let mut errs = Diagnostics::default();
         for inv in invalid {
             errs.report(match inv.kind {
@@ -220,12 +224,12 @@ impl IndexCache {
                 }
             }
         }
-        // Cache the in-place result for repeat queries, the errors travelling with
-        // it so a later cache hit can re-surface them. A resolution that read
-        // cross-prim instance state is excluded: a target prim's later
-        // instance-status change is not tracked by this property's invalidation,
-        // so it must resolve live. The deleted walk and instance proxies (no
-        // `memo_key`) just append to the transient channel.
+        // Cache the in-place result for repeat queries, the errors travelling
+        // with it so a later cache hit can re-surface them. A resolution that
+        // read cross-prim instance state is excluded: a target prim's later
+        // instance-status change is not tracked by this property's
+        // invalidation, so it must resolve live. The deleted walk and instance
+        // proxies (no `memo_key`) just append to the transient channel.
         if let Some(key) = memo_key.filter(|_| !read_cross_prim) {
             let memo = TargetMemo {
                 targets: targets.clone(),
@@ -237,26 +241,27 @@ impl IndexCache {
         Ok(targets)
     }
 
-    /// Computes the cross-prim set of connection/relationship targets authored in
-    /// a class (an inherit node) that name a *different* instance of that class
-    /// (C++ `_TargetInClassAndTargetsInstance`), keyed by the `(target, property)`
-    /// node-namespace pair the target walk matches on.
+    /// Computes the cross-prim set of connection/relationship targets authored
+    /// in a class (an inherit node) that name a *different* instance of that
+    /// class (C++ `_TargetInClassAndTargetsInstance`), keyed by the
+    /// `(target, property)` node-namespace pair the target walk matches on.
     ///
     /// This is the purely structural fact "is this class target an instance
-    /// target"; list-op composition (delete / explicit shadowing) and the actual
-    /// dropping/reporting are left to `resolve_path_list_op_validated`, which
-    /// consults this set per node contribution. A target inside the class itself
-    /// (`connectionPathInsideInheritedClass`) is never an instance target.
+    /// target"; list-op composition (delete / explicit shadowing) and the
+    /// actual dropping/reporting are left to `resolve_path_list_op_validated`,
+    /// which consults this set per node contribution. A target inside the class
+    /// itself (`connectionPathInsideInheritedClass`) is never an instance
+    /// target.
     ///
-    /// Each candidate target prim is composed at the path that actually composes
-    /// it ([`Self::effective_path`]), so a target inside an instance is checked
-    /// against its shared prototype's subtree.
+    /// Each candidate target prim is composed at the path that actually
+    /// composes it ([`Self::effective_path`]), so a target inside an instance
+    /// is checked against its shared prototype's subtree.
     ///
     /// Returns the set paired with whether any candidate was gathered — i.e.
-    /// whether the resolution read cross-prim instance state by composing target
-    /// prims. The target memo is unsafe in that case (a target prim's later
-    /// instance-status change is not tracked by the property's own value-tier
-    /// restale), so the caller skips memoization when it is `true`.
+    /// whether the resolution read cross-prim instance state by composing
+    /// target prims. The target memo is unsafe in that case (a target prim's
+    /// later instance-status change is not tracked by the property's own
+    /// value-tier restale), so the caller skips memoization when it is `true`.
     fn compute_instance_targets(
         &mut self,
         graph: &LayerView<'_>,
@@ -281,7 +286,8 @@ impl IndexCache {
                 let class_prefix = class_path.strip_variant_selections();
                 let members = graph.layer_stack(node.layer_stack_id());
                 let class_layers: Vec<LayerId> = members.iter().map(|(l, _)| *l).collect();
-                // The node's map to the root namespace (C++ `PcpNodeRef::GetMapToRoot`).
+                // The node's map to the root namespace (C++
+                // `PcpNodeRef::GetMapToRoot`).
                 let map = node.map_to_root();
                 let property = Path::new(&format!("{}{prop_suffix}", node.path()))?;
                 for &(layer, _) in members.iter() {
@@ -295,9 +301,10 @@ impl IndexCache {
                     };
                     for path in list_op.iter() {
                         let target = property.make_absolute(path);
-                        // A target inside the class itself is a normal within-class
-                        // target (C++ `connectionPathInsideInheritedClass`); only a
-                        // target that translates can name an instance. A relative
+                        // A target inside the class itself is a normal
+                        // within-class target (C++
+                        // `connectionPathInsideInheritedClass`); only a target
+                        // that translates can name an instance. A relative
                         // target anchors at the class node's qualified site, so
                         // both sides compare selection-free.
                         if target.prim_path().strip_variant_selections().has_prefix(&class_prefix) {
@@ -321,15 +328,15 @@ impl IndexCache {
             }
         }
 
-        // Phase 2: compose each target prim for the cross-prim inherit check.
-        // A non-empty candidate set means the result read another prim's instance
+        // Phase 2: compose each target prim for the cross-prim inherit check. A
+        // non-empty candidate set means the result read another prim's instance
         // status, so the caller must not memoize it.
         let read_cross_prim = !candidates.is_empty();
         let mut instance_targets = InstanceTargets::default();
         for c in candidates {
-            // A target naming a prim inside an instance stands for a prim in that
-            // instance's shared prototype, so the class check reads the index
-            // that composes it (spec 11.3.3).
+            // A target naming a prim inside an instance stands for a prim in
+            // that instance's shared prototype, so the class check reads the
+            // index that composes it (spec 11.3.3).
             let target_prim = self.effective_path(graph, &c.translated.prim_path())?;
             self.ensure_index(graph, &target_prim)?;
             if target_prim_inherits_class(self.cached(&target_prim), graph, &c.class_layers, &c.class_path) {
@@ -341,8 +348,9 @@ impl IndexCache {
 
     /// Composes a relationship's target paths together with the paths its
     /// list-op deletes, returned as `(targets, deleted)` (C++
-    /// `PcpBuildFilteredTargetIndex` and its `deletedPaths` out-param). Both are
-    /// mapped into stage namespace; a non-property path yields two empty lists.
+    /// `PcpBuildFilteredTargetIndex` and its `deletedPaths` out-param). Both
+    /// are mapped into stage namespace; a non-property path yields two empty
+    /// lists.
     pub fn compute_relationship_target_paths(
         &mut self,
         graph: &LayerView<'_>,
@@ -389,14 +397,15 @@ struct InstanceCandidate {
     translated: Path,
     /// The class node's layer-stack layers, for the cross-prim instance check.
     class_layers: Vec<LayerId>,
-    /// The class path, in the node's namespace (the inherit's introduction path).
+    /// The class path, in the node's namespace (the inherit's introduction
+    /// path).
     class_path: Path,
 }
 
 /// Whether `index` (a composed target prim) inherits the class at `class_path`
 /// from the same `class_layers` layer stack (C++
-/// `_TargetInClassAndTargetsInstance`'s node scan): the target names an instance
-/// of the class.
+/// `_TargetInClassAndTargetsInstance`'s node scan): the target names an
+/// instance of the class.
 fn target_prim_inherits_class(
     index: &PrimIndex,
     graph: &LayerGraph,
@@ -471,9 +480,9 @@ mod tests {
 
     /// A connection authored in a class that targets another instance of the
     /// class but is removed by a stronger `delete` must not emit a spurious
-    /// instance-target diagnostic: `classify_inherit_targets` only reports targets
-    /// that survive list-op composition, so a deleted target is neither dropped
-    /// again nor reported.
+    /// instance-target diagnostic: `classify_inherit_targets` only reports
+    /// targets that survive list-op composition, so a deleted target is neither
+    /// dropped again nor reported.
     #[test]
     fn class_instance_target_deleted_no_error() -> Result<()> {
         let text = r#"#usda 1.0
@@ -507,9 +516,10 @@ mod tests {
         Ok(())
     }
 
-    /// An instance-target invalid contribution from a class node drops only that
-    /// node's contribution: a stronger local opinion authoring the same target
-    /// validly keeps it, while the class's invalid opinion is still reported.
+    /// An instance-target invalid contribution from a class node drops only
+    /// that node's contribution: a stronger local opinion authoring the same
+    /// target validly keeps it, while the class's invalid opinion is still
+    /// reported.
     #[test]
     fn class_instance_target_kept_by_stronger_local() -> Result<()> {
         let text = r#"#usda 1.0
@@ -549,11 +559,11 @@ mod tests {
     }
 
     /// A class target naming a prim inside an instance is checked against the
-    /// prim in the shared prototype it stands for (spec 11.3.3): a prim composed
-    /// under an instance drops its instance-local opinions, so the prototype's
-    /// subtree is where the target's composition lives. The instance references a
-    /// sub-root prim, the shape whose instance-suppressed build loses the arcs
-    /// below it.
+    /// prim in the shared prototype it stands for (spec 11.3.3): a prim
+    /// composed under an instance drops its instance-local opinions, so the
+    /// prototype's subtree is where the target's composition lives. The
+    /// instance references a sub-root prim, the shape whose instance-suppressed
+    /// build loses the arcs below it.
     #[test]
     fn class_target_proxy_redirects() -> Result<()> {
         let text = r#"#usda 1.0
@@ -585,15 +595,16 @@ mod tests {
             "the target keeps its stage-namespace path"
         );
 
-        // The check composed the prototype's prim, leaving the proxy path unindexed.
+        // The check composed the prototype's prim, leaving the proxy path
+        // unindexed.
         assert!(!cache.is_indexed(&sdf::path("/Inst/Child")?));
         assert!(cache.is_indexed(&sdf::path("/__Prototype_1/Child")?));
         Ok(())
     }
 
-    /// A `targetPaths` edit clears only the edited relationship's memo; a sibling
-    /// relationship on the same prim keeps its cached resolved-target list — the
-    /// suffix-precise target-memo clear.
+    /// A `targetPaths` edit clears only the edited relationship's memo; a
+    /// sibling relationship on the same prim keeps its cached resolved-target
+    /// list — the suffix-precise target-memo clear.
     #[test]
     fn target_edit_clears_one_memo() -> Result<()> {
         let (mut graph, mut cache) = in_memory_stack(
@@ -606,7 +617,8 @@ mod tests {
             property_suffix: suffix.to_owned(),
         };
 
-        // The first query of each relationship populates its memo on /P's entry.
+        // The first query of each relationship populates its memo on /P's
+        // entry.
         cache.relationship_targets(&graph.read_view(), &sdf::path("/P.relA")?)?;
         cache.relationship_targets(&graph.read_view(), &sdf::path("/P.relB")?)?;
         assert!(cache.store.target_memo(&p_prim, &key(".relA")).is_some());

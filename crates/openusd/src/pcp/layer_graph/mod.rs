@@ -1,29 +1,30 @@
 //! Layer DAG: the loaded layers and their sublayer structure.
 //!
 //! [`LayerGraph`] owns every [`sdf::Layer`] a stage depends on and the sublayer
-//! edges between them, keyed by the stable [`LayerId`]. It is the Rust
-//! analog of C++ `PcpLayerStack` for the layer-ownership half of composition;
-//! the composition index itself lives in [`IndexCache`](super::index_cache::IndexCache).
+//! edges between them, keyed by the stable [`LayerId`]. It is the Rust analog
+//! of C++ `PcpLayerStack` for the layer-ownership half of composition; the
+//! composition index itself lives in
+//! [`IndexCache`](super::index_cache::IndexCache).
 //!
-//! Holding layers here (rather than inside the cache) lets a [`Stage`] borrow
-//! the layer data and the composition index independently. Composition reads
-//! the graph through a shared `&LayerGraph` parameter, so every per-prim build
-//! stays a pure function of `(graph, context, cached indices)`.
+//! Holding layers here (rather than inside the cache) lets a
+//! [`Stage`](crate::usd::Stage) borrow the layer data and the composition index
+//! independently. Composition reads the graph through a shared `&LayerGraph`
+//! parameter, so every per-prim build stays a pure function of
+//! `(graph, context, cached indices)`.
 //!
-//! A composed sublayer stack (the depth-first pre-order walk of a root's sublayer
-//! edges, with offsets composed) is interned in the
-//! [`LayerStackRegistry`](super::layer_stack::LayerStackRegistry) of the
-//! [`layer_stack`](super::layer_stack) module and addressed by a [`LayerStackId`];
-//! only composition roots get an instance, so a sublayer-only layer participates
-//! through its root's members rather than its own stack. The edges are always
-//! derived from each layer's `subLayers` metadata by
-//! [`recompute_sublayers`](LayerGraph::recompute_sublayers): both an ordinary
-//! `subLayers` authoring edit and the public
+//! A composed sublayer stack (the depth-first pre-order walk of a root's
+//! sublayer edges, with offsets composed) is interned in the
+//! [`LayerStackRegistry`] of the [`layer_stack`](super::layer_stack) module and
+//! addressed by a [`LayerStackId`]; only composition roots get an instance, so
+//! a sublayer-only layer participates through its root's members rather than
+//! its own stack. The edges are always derived from each layer's `subLayers`
+//! metadata by [`recompute_sublayers`](LayerGraph::recompute_sublayers): both
+//! an ordinary `subLayers` authoring edit and the public
 //! [`Stage::insert_layer`](crate::usd::Stage::insert_layer) /
 //! [`remove_layer`](crate::usd::Stage::remove_layer) route through it, so
 //! editing `subLayers` updates the edges and the metadata stays the single
-//! source of truth — no DFS on every query, and no edge that fails to persist on
-//! save.
+//! source of truth — no DFS on every query, and no edge that fails to persist
+//! on save.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
@@ -104,7 +105,7 @@ pub struct LayerStackIdentifier {
     pub session_layer: Option<String>,
     /// The [`identity`](crate::ar::Resolver::identity) token of the resolver
     /// the stack's asset paths resolve through, the registry's
-    /// [`ar::Dispatcher`](crate::ar::Dispatcher): the configuration they
+    /// [`ar::Dispatcher`]: the configuration they
     /// resolve under.
     pub resolver: String,
 }
@@ -148,26 +149,26 @@ pub(crate) struct LayerNode {
     /// The location anchoring the layer's relative asset paths, fixed with
     /// its identifier.
     anchor: Option<ResolvedPath>,
-    /// This layer's context-free [`SublayerEdges`]: its `subLayers` resolved against
-    /// the empty expression-variable set, so literal sublayers resolve and `${VAR}`
-    /// sublayers drop out. Shared by every stack with no expression sublayer, where
-    /// the members are context-independent; a stack with an expression sublayer
-    /// re-resolves its subtree against the stack's variables in
-    /// [`compose_stack_edges`](LayerGraph::compose_stack_edges) instead, so these are
-    /// not duplicated per stack instance.
+    /// This layer's context-free [`SublayerEdges`]: its `subLayers` resolved
+    /// against the empty expression-variable set, so literal sublayers resolve
+    /// and `${VAR}` sublayers drop out. Shared by every stack with no
+    /// expression sublayer, where the members are context-independent; a stack
+    /// with an expression sublayer re-resolves its subtree against the stack's
+    /// variables in [`compose_stack_edges`](LayerGraph::compose_stack_edges)
+    /// instead, so these are not duplicated per stack instance.
     pub children: SublayerEdges,
     /// Whether this layer authors at least one expression-valued (`${VAR}`)
-    /// `subLayers` entry — a purely local property of its own `subLayers`, not its
-    /// composed subtree. Recomputed by
+    /// `subLayers` entry — a purely local property of its own `subLayers`, not
+    /// its composed subtree. Recomputed by
     /// [`build_sublayer_edges`](LayerGraph::build_sublayer_edges), it lets
-    /// [`has_expr_sublayer`](LayerGraph::has_expr_sublayer) decide whether a stack's
-    /// members depend on the expression-variable context by reading a bool per
-    /// member rather than re-decoding `subLayers`.
+    /// [`has_expr_sublayer`](LayerGraph::has_expr_sublayer) decide whether a
+    /// stack's members depend on the expression-variable context by reading a
+    /// bool per member rather than re-decoding `subLayers`.
     pub has_expr_sublayer: bool,
-    /// The structurally valid authored `layerRelocates` pairs `(source, target)`
-    /// in this layer's own namespace. Stack queries apply duplicate-source and
-    /// conflict rules for the ambient layer stack. Empty when the layer authors
-    /// none.
+    /// The structurally valid authored `layerRelocates` pairs
+    /// `(source, target)` in this layer's own namespace. Stack queries apply
+    /// duplicate-source and conflict rules for the ambient layer stack. Empty
+    /// when the layer authors none.
     pub relocates: RelocateList,
 }
 
@@ -272,9 +273,9 @@ pub(crate) enum Reclaim {
 pub(crate) enum ExternalStack {
     /// The stack is composed and ready; compose the arc against this handle.
     Ready(LayerStackId),
-    /// No instance exists yet for this `(target, source)`; the arc must record a
-    /// [`Demand`](super::Demand) so the load barrier mints it (and opens any
-    /// `${VAR}` sublayers the context resolves), after which the query re-runs.
+    /// No instance exists yet for this `(target, source)`; the arc must record
+    /// a [`Demand`] so the load barrier mints it (and opens any `${VAR}`
+    /// sublayers the context resolves), after which the query re-runs.
     Demand,
 }
 
@@ -318,12 +319,12 @@ impl LayerGraph {
     /// Builds the graph from collected layers in strength order (session layers
     /// first, then the root layer and the rest). The recoverable layer-stack
     /// errors it detects (sublayer cycles, invalid relocates) are stored on the
-    /// graph and read back through [`errors`](Self::errors).
-    /// An empty graph that opens layers through `registry`. Layers join via
+    /// graph and read back through [`errors`](Self::errors). An empty graph
+    /// that opens layers through `registry`. Layers join via
     /// [`ensure_layer`](Self::ensure_layer); [`finalize`](Self::finalize) wires
-    /// the sublayer DAG once they are all added. The stage builds a graph this way
-    /// so it can attach a change sink to each layer as it joins;
-    /// [`from_layers`](Self::from_layers) is the all-at-once convenience.
+    /// the sublayer DAG once they are all added. The stage builds a graph this
+    /// way so it can attach a change sink to each layer as it joins;
+    /// `from_layers` is the all-at-once convenience.
     pub(crate) fn new(registry: sdf::LayerRegistry) -> Self {
         let state = GraphState {
             nodes: HashMap::new(),
@@ -358,11 +359,11 @@ impl LayerGraph {
     }
 
     /// Set the session/root layers and wire the sublayer DAG from each layer's
-    /// authored `subLayers` metadata (resolving relocates), after the layers have
-    /// been added. `root` is the stage root layer's id and `session_layer_count`
-    /// the number of distinct session layers at the front of the collection. The
-    /// post-add half of construction, shared by [`from_layers`](Self::from_layers)
-    /// and the stage builder, which adds layers one at a time.
+    /// authored `subLayers` metadata (resolving relocates), after the layers
+    /// have been added. `root` is the stage root layer's id and
+    /// `session_layer_count` the number of distinct session layers at the front
+    /// of the collection. The post-add half of construction, shared by
+    /// `from_layers` and the stage builder, which adds layers one at a time.
     ///
     /// `session_count` counts only the distinct session-region layers that
     /// survive into [`order`](GraphState::order), so
@@ -471,11 +472,11 @@ impl LayerGraph {
         self.stacks.ripe_for_sweep()
     }
 
-    /// Removes every layer-stack instance `marks` did not reach — extended
-    /// here with the stacks pending sublayer demands reference and the
-    /// eagerly minted sublayer-DAG roots whose root is not muted, and closed over variable-source
-    /// ancestry by the registry ([`LayerStackRegistry::sweep`]) — and retires
-    /// the removed stacks' sublayer diagnostics with them, so
+    /// Removes every layer-stack instance `marks` did not reach — extended here
+    /// with the stacks pending sublayer demands reference and the eagerly
+    /// minted sublayer-DAG roots whose root is not muted, and closed over
+    /// variable-source ancestry by the registry ([`LayerStackRegistry::sweep`])
+    /// — and retires the removed stacks' sublayer diagnostics with them, so
     /// [`errors`](Self::errors) and
     /// [`requeue_failed_sublayers`](Self::requeue_failed_sublayers) never
     /// resurrect a reclaimed stack. The next arc deriving a reclaimed key
@@ -599,8 +600,8 @@ impl LayerGraph {
         kept.extend(clips);
         let mut unused: HashSet<LayerId> = self.order.iter().copied().filter(|id| !kept.contains(id)).collect();
         if reclaim == Reclaim::Muted {
-            // Every muted layer is a seed. The walk skips a muted child, which is
-            // a seed of its own.
+            // Every muted layer is a seed. The walk skips a muted child, which
+            // is a seed of its own.
             let mut reach: HashSet<LayerId> = self.muted.keys().copied().collect();
             self.keep_sublayers(&mut reach, self.muted.keys().copied().collect());
             let all = unused.len() + demoted.len();
@@ -764,16 +765,16 @@ impl LayerGraph {
         }
     }
 
-    /// Mints a root-sourced stack instance for every sublayer-DAG root that lacks
-    /// one — a reference/payload target interned eagerly by `from_layers` rather
-    /// than through the demand path. The stacks are keyed `{root, Root}` and
-    /// seeded by the root stack's composed variables: a stack whose variable
-    /// source is the root composes under the root stack's set (C++
+    /// Mints a root-sourced stack instance for every sublayer-DAG root that
+    /// lacks one — a reference/payload target interned eagerly by `from_layers`
+    /// rather than through the demand path. The stacks are keyed `{root, Root}`
+    /// and seeded by the root stack's composed variables: a stack whose
+    /// variable source is the root composes under the root stack's set (C++
     /// `PcpLayerStackIdentifier` with no explicit override source), so a
     /// var-authoring stage root reaches into every such target. Run once at
-    /// [`finalize`](Self::finalize): a production target loads after finalize and
-    /// is minted by [`intern_external`](Self::intern_external) under its own
-    /// context, so it never reaches here, and an edit-time recompose never
+    /// [`finalize`](Self::finalize): a production target loads after finalize
+    /// and is minted by [`intern_external`](Self::intern_external) under its
+    /// own context, so it never reaches here, and an edit-time recompose never
     /// re-mints a never-queried instance for a contextual-only target. The
     /// minted ids are recorded as permanent sweep marks
     /// ([`sweep_stacks`](Self::sweep_stacks)): the layers stay open for the
@@ -853,9 +854,10 @@ impl LayerGraph {
     }
 
     /// Records that an on-demand open of `asset_path` failed, so composition
-    /// stops demanding it and reports it — [`MalformedLayer`](CompositionDiagnostic::MalformedLayer)
-    /// at a reference/payload arc, a per-referrer sublayer diagnostic at each
-    /// stack rebuild. Called from the stage's load barriers.
+    /// stops demanding it and reports it —
+    /// [`MalformedLayer`](CompositionDiagnostic::MalformedLayer) at a
+    /// reference/payload arc, a per-referrer sublayer diagnostic at each stack
+    /// rebuild. Called from the stage's load barriers.
     pub(crate) fn mark_load_failed(&mut self, asset_path: &str, failure: LoadFailure) {
         self.state.failed_loads.insert(asset_path.to_string(), failure);
     }
@@ -895,22 +897,23 @@ impl LayerGraph {
 
     /// Whether the load barrier must (re)open `root`'s sublayers for a
     /// reference/payload demanded under the context of the stack `context`: the
-    /// inherited context selects a contextual stack that is not yet built, so its
-    /// `${VAR}` sublayers — possibly nested below a literal sublayer an earlier
-    /// context left unopened — need loading. A context-free arc, a target with no
-    /// `${VAR}` sublayer (a keying-only demand the barrier interns without
-    /// reloading), or a context already built needs no reopen.
+    /// inherited context selects a contextual stack that is not yet built, so
+    /// its `${VAR}` sublayers — possibly nested below a literal sublayer an
+    /// earlier context left unopened — need loading. A context-free arc, a
+    /// target with no `${VAR}` sublayer (a keying-only demand the barrier
+    /// interns without reloading), or a context already built needs no reopen.
     ///
-    /// The stage's own root layer is never reopened: its stack is already loaded,
-    /// and the layer may be in-memory or carry unsaved edits a disk re-read would
-    /// discard. A back-reference to it interns from the loaded graph, and any
-    /// `${VAR}` sublayer its carried context newly selects loads through the
-    /// mint's [`SublayerDemand`]s instead.
+    /// The stage's own root layer is never reopened: its stack is already
+    /// loaded, and the layer may be in-memory or carry unsaved edits a disk
+    /// re-read would discard. A back-reference to it interns from the loaded
+    /// graph, and any `${VAR}` sublayer its carried context newly selects loads
+    /// through the mint's [`SublayerDemand`]s instead.
     //
-    // TODO: retire this whole-tree reopen in favor of `SublayerDemand` coverage —
-    // the demand-driven loader opens a context's unresolved selections
-    // individually (nested-below-literal ones converge across recompose rounds),
-    // which should make the reload redundant once that coverage is proven.
+    // TODO: retire this whole-tree reopen in favor of `SublayerDemand` coverage
+    // — the demand-driven loader opens a context's unresolved selections
+    // individually (nested-below-literal ones converge across recompose
+    // rounds), which should make the reload redundant once that coverage is
+    // proven.
     pub(crate) fn needs_contextual_open(&self, root: LayerId, context: LayerStackId) -> bool {
         self.root != Some(root)
             && !self.stacks.expression_variables(context).is_empty()
@@ -1103,17 +1106,17 @@ impl LayerGraph {
         ids
     }
 
-    /// The identifiers of the stage's root layer stack (session layers, the root
-    /// layer, and its sublayers) in strength order. Backs C++
+    /// The identifiers of the stage's root layer stack (session layers, the
+    /// root layer, and its sublayers) in strength order. Backs C++
     /// `UsdStage::GetLayerStack`.
     pub(crate) fn root_layer_stack_identifiers(&self) -> Vec<String> {
         self.identifiers_of(self.root_layer_stack().iter().map(|&(id, _)| id))
     }
 
-    /// The stage's root layer stack (registry instance 0): session layers (identity
-    /// offset) followed by the root layer and its sublayers with their effective
-    /// offsets (spec 10.3.1). The set of layers a top-level prim index scans for
-    /// local opinions.
+    /// The stage's root layer stack (registry instance 0): session layers
+    /// (identity offset) followed by the root layer and its sublayers with
+    /// their effective offsets (spec 10.3.1). The set of layers a top-level
+    /// prim index scans for local opinions.
     pub(crate) fn root_layer_stack(&self) -> &[(LayerId, LayerOffset)] {
         self.stacks.members(LayerStackId::ROOT)
     }
@@ -1146,8 +1149,8 @@ impl LayerGraph {
     /// Re-derives every node's structurally valid relocate pairs from its
     /// current layer data, replacing [`relocates`](GraphDiagnostics::relocates)
     /// with the recoverable relocate diagnostics (C++
-    /// `PcpErrorInvalidAuthoredRelocates` and conflict diagnostics). Run once at
-    /// construction and again whenever a `subLayers`/`layerRelocates` edit
+    /// `PcpErrorInvalidAuthoredRelocates` and conflict diagnostics). Run once
+    /// at construction and again whenever a `subLayers`/`layerRelocates` edit
     /// lands.
     ///
     /// Returns the layers whose cached relocate pairs changed, so a mute toggle
@@ -1218,15 +1221,16 @@ impl LayerGraph {
             .filter(|&id| self.handle(id) == handle)
     }
 
-    /// The layer interned under the resolver-anchored identifier `anchored`,
-    /// or — when nothing is interned there — under the authored `asset_path`'s
+    /// The layer interned under the resolver-anchored identifier `anchored`, or
+    /// — when nothing is interned there — under the authored `asset_path`'s
     /// [`in_memory_identifier`](crate::ar::Resolver::in_memory_identifier).
-    /// Anchoring wins so a relative path against a filesystem-backed layer never
-    /// resolves to an unrelated layer interned under the bare string, while an
-    /// in-memory layer keyed under that literal name (no filesystem anchor) still
-    /// resolves. The layer comes paired with whether the anchored identifier
-    /// matched. The shared lookup behind [`find_relative`](Self::find_relative)
-    /// and [`resolve_sublayer`](Self::resolve_sublayer).
+    /// Anchoring wins so a relative path against a filesystem-backed layer
+    /// never resolves to an unrelated layer interned under the bare string,
+    /// while an in-memory layer keyed under that literal name (no filesystem
+    /// anchor) still resolves. The layer comes paired with whether the anchored
+    /// identifier matched. The shared lookup behind
+    /// [`find_relative`](Self::find_relative) and
+    /// [`resolve_sublayer`](Self::resolve_sublayer).
     fn anchored_or_bare(&self, anchored: &str, asset_path: &str) -> Option<(LayerId, bool)> {
         match self.composing_id(anchored) {
             Some(id) => Some((id, true)),
@@ -1269,14 +1273,14 @@ impl LayerGraph {
     /// Resolves `asset_path` as authored in `anchor`, anchoring it through the
     /// resolver to a canonical identifier, then looking that up exactly (C++
     /// `SdfLayer::FindRelativeToLayer`). The resolver owns anchoring and
-    /// canonicalization, so a `..` path or a symlinked leaf resolves to the same
-    /// canonical identifier the load path (`LayerRegistry::open_sublayers`)
-    /// interned the layer under — the lookup is an exact registry hit that agrees
-    /// with the load path by construction.
+    /// canonicalization, so a `..` path or a symlinked leaf resolves to the
+    /// same canonical identifier the load path
+    /// (`LayerRegistry::open_sublayers`) interned the layer under — the lookup
+    /// is an exact registry hit that agrees with the load path by construction.
     ///
     /// The anchored identifier — the asset USD resolves a relative path to — is
-    /// tried first. Only when no layer is interned there does it fall back to the
-    /// bare authored string, which lets an in-memory layer keyed under that
+    /// tried first. Only when no layer is interned there does it fall back to
+    /// the bare authored string, which lets an in-memory layer keyed under that
     /// literal name (with no filesystem location to anchor against) resolve.
     /// Anchoring first means a relative path against a filesystem-backed layer
     /// never resolves to an unrelated layer that merely happens to be interned
@@ -1327,7 +1331,8 @@ mod tests {
     use crate::ar;
     use crate::vt::Value;
 
-    /// Author through a layer's `edit` API and commit, for building test fixtures.
+    /// Author through a layer's `edit` API and commit, for building test
+    /// fixtures.
     pub(crate) fn edit_layer(layer: &mut sdf::Layer, f: impl FnOnce(&mut sdf::LayerEdit<'_>)) {
         layer
             .edit(|e| {
@@ -1350,10 +1355,10 @@ mod tests {
     impl LayerGraph {
         /// Build a graph from `layers` in one step: intern each, then
         /// [`finalize`](Self::finalize). The first `session_layer_count` layers
-        /// are the session layers; the next is the root. A test convenience — the
-        /// stage builds its graph through [`new`](Self::new) +
-        /// [`ensure_layer`](Self::ensure_layer) so it can attach a change sink to
-        /// each layer as it joins.
+        /// are the session layers; the next is the root. A test convenience —
+        /// the stage builds its graph through [`new`](Self::new) +
+        /// [`ensure_layer`](Self::ensure_layer) so it can attach a change sink
+        /// to each layer as it joins.
         pub(crate) fn from_layers(
             layers: Vec<sdf::Layer>,
             session_layer_count: usize,
@@ -1376,12 +1381,13 @@ mod tests {
             graph
         }
 
-        /// The id of a loaded layer whose identifier ends with the path component
-        /// `leaf` (its file name), or `None`. A test convenience for locating a
-        /// layer in a stack built from on-disk assets, where the identifier is the
-        /// full resolved path rather than the authored leaf; production code keys
-        /// layers by canonical identifier ([`id_of`](Self::id_of)) or anchors an
-        /// authored path first ([`find_relative`](Self::find_relative)).
+        /// The id of a loaded layer whose identifier ends with the path
+        /// component `leaf` (its file name), or `None`. A test convenience for
+        /// locating a layer in a stack built from on-disk assets, where the
+        /// identifier is the full resolved path rather than the authored leaf;
+        /// production code keys layers by canonical identifier
+        /// ([`id_of`](Self::id_of)) or anchors an authored path first
+        /// ([`find_relative`](Self::find_relative)).
         pub(crate) fn find_by_leaf(&self, leaf: &str) -> Option<LayerId> {
             self.order
                 .iter()
@@ -1393,14 +1399,15 @@ mod tests {
     impl LayerGraph {
         /// Mints the layer stack each demand resolves against, once its target
         /// layer is interned: `id_of` the demanded asset, then
-        /// [`intern_external`](Self::intern_external) under the demand's context.
-        /// The demand drain the test harnesses run in place of the stage's load
-        /// barrier (whose own mint loop additionally re-checks contextual opens for
-        /// targets that joined mid-pass); their fixtures load every layer up front,
-        /// so a demand for a loaded target only ever needs interning, and one for
-        /// a target no fixture holds is an asset that does not resolve. Returns
-        /// whether anything changed, a new instance or a first recorded failure,
-        /// so the caller re-runs the composition pass that recorded the demands.
+        /// [`intern_external`](Self::intern_external) under the demand's
+        /// context. The demand drain the test harnesses run in place of the
+        /// stage's load barrier (whose own mint loop additionally re-checks
+        /// contextual opens for targets that joined mid-pass); their fixtures
+        /// load every layer up front, so a demand for a loaded target only ever
+        /// needs interning, and one for a target no fixture holds is an asset
+        /// that does not resolve. Returns whether anything changed, a new
+        /// instance or a first recorded failure, so the caller re-runs the
+        /// composition pass that recorded the demands.
         pub(crate) fn intern_demanded(&mut self, demands: &[Demand]) -> bool {
             let mut progressed = false;
             for demand in demands {
@@ -1422,8 +1429,8 @@ mod tests {
             self.stacks.member_set(id).is_some()
         }
 
-        /// The number of stack instances the registry currently holds, for tests
-        /// asserting reclamation keeps the registry bounded.
+        /// The number of stack instances the registry currently holds, for
+        /// tests asserting reclamation keeps the registry bounded.
         pub(crate) fn live_stack_count(&self) -> usize {
             self.stacks.instance_count()
         }
@@ -1634,8 +1641,8 @@ mod tests {
 
     /// Removing a source's authored variables flips its variable source back to
     /// its seed's, re-keying future arcs: the previously minted contextual
-    /// target instance is stranded — still interned and rebuilt in place — while
-    /// new arcs resolve the Root-sourced instance.
+    /// target instance is stranded — still interned and rebuilt in place —
+    /// while new arcs resolve the Root-sourced instance.
     #[test]
     fn vars_source_flip() {
         let (mut graph, src_stack, old_t) = flipped_source_graph();
@@ -1818,8 +1825,8 @@ mod tests {
 
     /// A back-reference to the stage root layer does not collapse to ROOT when
     /// session layers are present: the identities differ (the ROOT instance
-    /// carries the session region), so a `{root layer, Root}` instance is minted
-    /// without the session layers.
+    /// carries the session region), so a `{root layer, Root}` instance is
+    /// minted without the session layers.
     #[test]
     fn backref_no_session_collapse() {
         let session = sdf::Layer::new_in_memory("session.usda");
@@ -1866,9 +1873,10 @@ mod tests {
     }
 
     /// The stage's own root layer is never contextually reopened: a
-    /// context-bearing back-reference to a root with a `${VAR}` sublayer interns
-    /// from the loaded graph instead of demanding a disk re-read, which would
-    /// fail for an in-memory root and discard unsaved edits for a dirty one.
+    /// context-bearing back-reference to a root with a `${VAR}` sublayer
+    /// interns from the loaded graph instead of demanding a disk re-read, which
+    /// would fail for an in-memory root and discard unsaved edits for a dirty
+    /// one.
     #[test]
     fn root_never_reopened() {
         let mut root = sdf::Layer::new_in_memory("root.usda");
@@ -1892,7 +1900,8 @@ mod tests {
     /// resolves to the layer interned under the canonical (absolute) identifier
     /// the load path would have produced; an unrelated leaf resolves to `None`.
     /// On-disk files are used so the resolver canonicalizes the `./` and bare
-    /// spellings to the same absolute identifier the sublayer is interned under.
+    /// spellings to the same absolute identifier the sublayer is interned
+    /// under.
     #[test]
     fn find_relative_resolves_authored() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1923,11 +1932,11 @@ mod tests {
         assert_eq!(graph.find_relative("missing.usda", root_id), None);
     }
 
-    /// When anchoring finds no interned layer, resolution falls back to the bare
-    /// authored string, so an in-memory graph keyed by literal identifiers still
-    /// composes. A directory-bearing parent (`/proj/root.usda`) anchors the bare
-    /// `sub.usda` to `/proj/sub.usda`; with nothing interned there, the fallback
-    /// matches the child interned under the literal `sub.usda`.
+    /// When anchoring finds no interned layer, resolution falls back to the
+    /// bare authored string, so an in-memory graph keyed by literal identifiers
+    /// still composes. A directory-bearing parent (`/proj/root.usda`) anchors
+    /// the bare `sub.usda` to `/proj/sub.usda`; with nothing interned there,
+    /// the fallback matches the child interned under the literal `sub.usda`.
     #[test]
     fn find_relative_falls_back_to_bare_interned() {
         let mut root = sdf::Layer::new_in_memory("/proj/root.usda");
@@ -1950,10 +1959,11 @@ mod tests {
     }
 
     /// When both the anchored target and an unrelated layer interned under the
-    /// bare authored string are present, the anchored identifier wins: a relative
-    /// sublayer resolves to the asset USD anchors it to, not to the colliding
-    /// bare-named layer. On-disk files give the parent a real location so its
-    /// relative `sub.usda` canonicalizes to the interned anchored layer.
+    /// bare authored string are present, the anchored identifier wins: a
+    /// relative sublayer resolves to the asset USD anchors it to, not to the
+    /// colliding bare-named layer. On-disk files give the parent a real
+    /// location so its relative `sub.usda` canonicalizes to the interned
+    /// anchored layer.
     #[test]
     fn find_relative_prefers_anchored_over_bare_collision() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1990,8 +2000,8 @@ mod tests {
 
     /// A leading `./` is normalized before resolution, so a dot-relative entry
     /// resolves to a bare-interned child. Anchoring `./sub.usda` against
-    /// `/proj/root.usda` yields `/proj/sub.usda`; with nothing interned there, the
-    /// normalized bare `sub.usda` matches via the fallback.
+    /// `/proj/root.usda` yields `/proj/sub.usda`; with nothing interned there,
+    /// the normalized bare `sub.usda` matches via the fallback.
     #[test]
     fn find_relative_strips_dot() {
         let mut root = sdf::Layer::new_in_memory("/proj/root.usda");
@@ -2019,9 +2029,10 @@ mod tests {
     }
 
     /// `find_relative` follows the resolver's canonicalization rather than raw
-    /// path matching: a resolver that aliases an authored `link.usda` to a fixed
-    /// canonical leaf resolves the authored name to the layer interned under that
-    /// different leaf — what a symlinked or repository-aliased sublayer needs.
+    /// path matching: a resolver that aliases an authored `link.usda` to a
+    /// fixed canonical leaf resolves the authored name to the layer interned
+    /// under that different leaf — what a symlinked or repository-aliased
+    /// sublayer needs.
     #[test]
     fn find_relative_follows_resolver_canonicalization() {
         let registry = sdf::LayerRegistry::new(Box::new(LinkResolver {
@@ -2159,10 +2170,10 @@ mod tests {
         }
     }
 
-    /// A resolver whose `create_identifier` aliases an authored `link.usda` to a
-    /// fixed canonical leaf, modeling a symlinked or repository-aliased asset the
-    /// resolver canonicalizes away. Every other path falls through to the default
-    /// filesystem behavior.
+    /// A resolver whose `create_identifier` aliases an authored `link.usda` to
+    /// a fixed canonical leaf, modeling a symlinked or repository-aliased asset
+    /// the resolver canonicalizes away. Every other path falls through to the
+    /// default filesystem behavior.
     struct LinkResolver {
         inner: ar::DefaultResolver,
     }

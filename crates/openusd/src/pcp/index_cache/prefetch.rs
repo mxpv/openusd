@@ -209,8 +209,9 @@ struct Expansion {
 }
 
 /// What an [`Expansion`] read of a prim's status, for the prim's
-/// [`PrimRecord`]: as much as the walk the prefetch runs ahead of reads, so
-/// the prefetch reports no failure that walk would not.
+/// [`PrimRecord`](crate::pcp::instancing::PrimRecord): as much as the walk the
+/// prefetch runs ahead of reads, so the prefetch reports no failure that walk
+/// would not.
 enum ExpansionStatus {
     /// What the prim's opinions say of its own status ([`OwnStatus::read`]),
     /// `None` where nothing composes, for a walk that reads it

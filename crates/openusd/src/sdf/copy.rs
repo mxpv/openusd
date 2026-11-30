@@ -333,7 +333,7 @@ impl vt::Value {
     /// namespace, and an empty prim path is the defaultPrim selector — both
     /// are left untouched; every other value kind is cloned unchanged.
     ///
-    /// The path-rewriting core behind [`copy_spec`](crate::sdf::copy_spec),
+    /// The path-rewriting core behind [`copy_spec`],
     /// exposed so callers building a custom copy value policy (flatten, namespace
     /// editing, rename) can remap paths with their own mapping rather than the
     /// default root-to-root prefix swap.

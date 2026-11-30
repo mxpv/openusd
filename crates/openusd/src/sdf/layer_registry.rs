@@ -897,7 +897,7 @@ impl LayerRegistry {
     }
 
     /// Opens the layer at `identifier` — a canonical identifier, as
-    /// [`create_identifier`](Self::create_identifier) produces — together with
+    /// [`create_identifier`](crate::ar::Resolver::create_identifier) produces — together with
     /// its sublayer stack, root (strongest) layer first. Taking the identifier
     /// rather than an asset path keeps a search-path identifier (`lib/x.usda`,
     /// resolved through the search directories) from being re-anchored here.

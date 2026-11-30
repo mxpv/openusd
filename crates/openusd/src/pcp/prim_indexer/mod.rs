@@ -17,8 +17,8 @@
 //! `_AddClassBasedArc`), and a class brought in through a reference is mirrored
 //! into the referencing namespace by implied-class propagation (C++
 //! `_EvalImpliedClasses` → `_EvalImpliedClassTree`) driven by the queue: an
-//! `EvalImpliedClasses` task carries a node's class-based children one level up,
-//! repeating until the class reaches the root namespace.
+//! `EvalImpliedClasses` task carries a node's class-based children one level
+//! up, repeating until the class reaches the root namespace.
 //!
 //! An arc whose target is not a root prim is composed as its own sub-index,
 //! including the opinions above the target, then grafted under the arc (C++
@@ -31,40 +31,41 @@
 //! re-evaluates at the child path.
 //!
 //! Variant sets resolve through a second band of queue tasks
-//! (`EvalNodeVariantSets` → `EvalNodeVariantAuthored` → `EvalNodeVariantFallback`
-//! → `EvalNodeVariantNoneFound`), weaker than every arc task so the strongest
-//! variant selection is known before a variant grafts (C++ `_EvalNodeVariantSets`
-//! and friends). The authored/fallback tasks break ties by live node strength,
-//! so [`take_best_task`](Indexer::take_best_task) selects the next task with a
-//! graph-aware comparator rather than a fixed `Ord`. Selecting a variant grafts
-//! the `{set=sel}` site and re-enqueues its own arc and nested-variant tasks,
-//! then retries any pending fallback tasks (C++ `RetryVariantTasks`). A nested
-//! sub-build skips variants (C++ `evaluateVariantsAndDynamicPayloads == false`),
-//! so when its graph is grafted the top-level build re-evaluates every grafted
-//! node's local variant sets and the variant sets authored above it through a
-//! parallel ancestral band (`EvalNodeAncestralVariantSets` and friends, C++
+//! (`EvalNodeVariantSets` → `EvalNodeVariantAuthored` →
+//! `EvalNodeVariantFallback` → `EvalNodeVariantNoneFound`), weaker than every
+//! arc task so the strongest variant selection is known before a variant grafts
+//! (C++ `_EvalNodeVariantSets` and friends). The authored/fallback tasks break
+//! ties by live node strength, so [`take_best_task`](Indexer::take_best_task)
+//! selects the next task with a graph-aware comparator rather than a fixed
+//! `Ord`. Selecting a variant grafts the `{set=sel}` site and re-enqueues its
+//! own arc and nested-variant tasks, then retries any pending fallback tasks
+//! (C++ `RetryVariantTasks`). A nested sub-build skips variants (C++
+//! `evaluateVariantsAndDynamicPayloads == false`), so when its graph is grafted
+//! the top-level build re-evaluates every grafted node's local variant sets and
+//! the variant sets authored above it through a parallel ancestral band
+//! (`EvalNodeAncestralVariantSets` and friends, C++
 //! `_EvalNodeAncestralVariantSets` / `_AddAncestralVariantArc`), stronger than
 //! the local variant band but weaker than implied classes. The selection itself
-//! is composed by `_ComposeVariantSelection`: the set path is first translated to
-//! the strongest node it namespace-maps to, then that node's subtree is searched
-//! strong-to-weak, so a stronger frame's selection only wins where the mapping
-//! reaches it.
+//! is composed by `_ComposeVariantSelection`: the set path is first translated
+//! to the strongest node it namespace-maps to, then that node's subtree is
+//! searched strong-to-weak, so a stronger frame's selection only wins where the
+//! mapping reaches it.
 //!
 //! Specializes compose as globally-weak class-based arcs (C++
 //! `_EvalNodeSpecializes` / `_EvalImpliedSpecializes`). A specializes node is
-//! added as an inert placeholder where it is authored and copied under the local
-//! root (`_PropagateNodeToRoot`); a specializes authored across a reference is
-//! carried to every namespace level by the implied-class mechanism (since
-//! specializes are class-based), and each level's placeholder is copied to the
-//! root too. The copies are ordered among themselves by the C++
-//! `PcpCompareSiblingNodeStrength` comparison, placing the globally-weak band after every
-//! other opinion (spec 10.4.1). Propagation is add-if-absent on site, so the
-//! first placeholder to reach a root site claims the copy and fixes its origin;
-//! the copy carries the strongest origin because the seed scan
-//! ([`scan_and_enqueue`](Indexer::scan_and_enqueue)) enqueues only expressed-arc
-//! tasks for the seeded ancestor graph (C++ `AddTasksForRootNode`), so the
-//! seed's propagated specializes come with the seed rather than
-//! re-implied in a different order.
+//! added as an inert placeholder where it is authored and copied under the
+//! local root (`_PropagateNodeToRoot`); a specializes authored across a
+//! reference is carried to every namespace level by the implied-class mechanism
+//! (since specializes are class-based), and each level's placeholder is copied
+//! to the root too. The copies are ordered among themselves by the C++
+//! `PcpCompareSiblingNodeStrength` comparison, placing the globally-weak band
+//! after every other opinion (spec 10.4.1). Propagation is add-if-absent on
+//! site, so the first placeholder to reach a root site claims the copy and
+//! fixes its origin; the copy carries the strongest origin because the seed
+//! scan ([`scan_and_enqueue`](Indexer::scan_and_enqueue)) enqueues only
+//! expressed-arc tasks for the seeded ancestor graph (C++
+//! `AddTasksForRootNode`), so the seed's propagated specializes come with the
+//! seed rather than re-implied in a different order.
 //!
 //! Implied-class tasks drain descendant-before-ancestor and otherwise
 //! strongest-first (C++ `Task::PriorityOrder`'s `EvalImpliedClasses` case), so
@@ -72,23 +73,24 @@
 //!
 //! The indexer is the sole composition path ([`Indexer::build`] returns `None`
 //! only for a genuine cycle or an unestablished seed, which compose to an empty
-//! prim index). It composes the root local site; reference, payload, and inherit
-//! arcs to either a root-level or a sub-root target (with the ancestral sub-index
-//! and duplicate-node skipping); internal references and `defaultPrim` targets;
-//! ancestral reference/payload/inherit propagation through the parent-graph seed;
-//! implied classes; local and ancestral variant sets (authored and fallback
-//! selections, nested variants, a variant set on a sub-root arc target, and the
-//! cross-frame selection composition); specializes (direct, local, and implied
-//! across a reference chain — including nested specializes chains and a referenced
-//! target with local overrides — copied to the root, plus ancestral specializes a
-//! child inherits through the seed-deepened parent graph, whose propagated copies
-//! re-evaluate their arcs at the deepened path); and relocates (`eval_node_relocations`
-//! composes a relocation source as a sub-index and grafts it, with the
-//! prohibited-prim elision for salted earth, and `eval_implied_relocations`
-//! grafts the implied relocate up to the grandparent). Known gaps with their
-//! reasons are tracked inline and in the [`pcp` module docs](super):
-//! specializes/inherit authored inside a selected variant, and
-//! relationship/connection target remapping through relocates.
+//! prim index). It composes the root local site; reference, payload, and
+//! inherit arcs to either a root-level or a sub-root target (with the ancestral
+//! sub-index and duplicate-node skipping); internal references and
+//! `defaultPrim` targets; ancestral reference/payload/inherit propagation
+//! through the parent-graph seed; implied classes; local and ancestral variant
+//! sets (authored and fallback selections, nested variants, a variant set on a
+//! sub-root arc target, and the cross-frame selection composition); specializes
+//! (direct, local, and implied across a reference chain — including nested
+//! specializes chains and a referenced target with local overrides — copied to
+//! the root, plus ancestral specializes a child inherits through the
+//! seed-deepened parent graph, whose propagated copies re-evaluate their arcs
+//! at the deepened path); and relocates (`eval_node_relocations` composes a
+//! relocation source as a sub-index and grafts it, with the prohibited-prim
+//! elision for salted earth, and `eval_implied_relocations` grafts the implied
+//! relocate up to the grandparent). Known gaps with their reasons are tracked
+//! inline and in the [`pcp` module docs](super): specializes/inherit authored
+//! inside a selected variant, and relationship/connection target remapping
+//! through relocates.
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, hash_map};
@@ -130,9 +132,10 @@ pub(crate) type BuildResult<T> = Result<T, QueryError>;
 /// The expression-variable names a prim build's `${VAR}` evaluations read,
 /// keyed by the stack whose composed variables they resolved against — the
 /// payload of [`BuildOutput::expr_var_deps`], registered with the cached prim's
-/// dependencies at the [`IndexStore::insert`](super::index_store::IndexStore::insert)
-/// seam. Owns the recording mechanic so every collection site shares one
-/// shape: per-stack accumulation that never stores an empty name set.
+/// dependencies at the
+/// [`IndexStore::insert`](super::index_store::IndexStore::insert) seam. Owns
+/// the recording mechanic so every collection site shares one shape: per-stack
+/// accumulation that never stores an empty name set.
 #[derive(Default)]
 pub(crate) struct ExprVarDeps(HashMap<LayerStackId, HashSet<String>>);
 
@@ -163,8 +166,8 @@ impl IntoIterator for ExprVarDeps {
     }
 }
 
-/// The nearest namespace ancestor of `path` (inclusive) whose final component is
-/// a variant selection, or `None` if there is none (C++
+/// The nearest namespace ancestor of `path` (inclusive) whose final component
+/// is a variant selection, or `None` if there is none (C++
 /// `_FindContainingVariantSelection`).
 fn find_containing_variant_selection(path: &Path) -> Option<Path> {
     path.ancestors().find(Path::is_variant_selection)
@@ -213,8 +216,8 @@ struct Frame<'f> {
     /// The parent graph, searched for an existing node at the (prefix-replaced)
     /// site during duplicate-node skipping.
     graph: &'f PrimIndexGraph,
-    /// The arc that introduced this sub-build, used to label a cross-frame cycle
-    /// chain ([`cycle_error`](Indexer::cycle_error)).
+    /// The arc that introduced this sub-build, used to label a cross-frame
+    /// cycle chain ([`cycle_error`](Indexer::cycle_error)).
     arc: ArcType,
     /// The layer the requested site resolves in (the sub-build ambient's
     /// representative), naming the cross-frame cycle chain's site.
@@ -227,12 +230,13 @@ struct Frame<'f> {
     previous: Option<&'f Frame<'f>>,
 }
 
-/// Walks the parent frame chain (C++ `PcpPrimIndex_StackFrameIterator`), yielding
-/// each frame paired with a target path deepened into that frame's namespace: a
-/// site at the current build's root maps to the frame's requested path, a deeper
-/// site has its current-root prefix replaced (C++ `ReplacePrefix` across the
-/// stack frame). The cross-frame duplicate-node search and cycle check share this
-/// deepening and apply their own predicate to each pair.
+/// Walks the parent frame chain (C++ `PcpPrimIndex_StackFrameIterator`),
+/// yielding each frame paired with a target path deepened into that frame's
+/// namespace: a site at the current build's root maps to the frame's requested
+/// path, a deeper site has its current-root prefix replaced (C++
+/// `ReplacePrefix` across the stack frame). The cross-frame duplicate-node
+/// search and cycle check share this deepening and apply their own predicate to
+/// each pair.
 struct FrameSites<'f> {
     search: Path,
     current_root: Path,
@@ -259,11 +263,11 @@ impl<'f> Iterator for FrameSites<'f> {
 
 /// A queued unit of composition work on one node (C++ `Pcp_PrimIndexer::Task`).
 ///
-/// [`take_best_task`](Indexer::take_best_task) drains the highest-priority task:
-/// stronger [`kind`](Self::kind) first (C++ `Task::Type`), then a per-kind
-/// tiebreak. The order-independent reference/payload/inherit tasks tiebreak on
-/// node index; the variant tasks carry a [`variant`](Self::variant) set and
-/// tiebreak on live node strength then `(vset_path, vset_num)` (C++
+/// [`take_best_task`](Indexer::take_best_task) drains the highest-priority
+/// task: stronger [`kind`](Self::kind) first (C++ `Task::Type`), then a
+/// per-kind tiebreak. The order-independent reference/payload/inherit tasks
+/// tiebreak on node index; the variant tasks carry a [`variant`](Self::variant)
+/// set and tiebreak on live node strength then `(vset_path, vset_num)` (C++
 /// `Task::PriorityOrder`).
 #[derive(Clone, PartialEq, Eq)]
 struct Task {
@@ -330,17 +334,19 @@ enum TaskKind {
     EvalNodeVariantAuthored,
     /// Find the variant sets authored at a node's site.
     EvalNodeVariantSets,
-    /// The ancestral analog of [`EvalNodeVariantNoneFound`](Self::EvalNodeVariantNoneFound):
-    /// a fallback search for a variant set authored above the node came up empty.
+    /// The ancestral analog of
+    /// [`EvalNodeVariantNoneFound`](Self::EvalNodeVariantNoneFound): a fallback
+    /// search for a variant set authored above the node came up empty.
     EvalNodeAncestralVariantNoneFound,
     /// Evaluate the fallback selection for an ancestral variant set.
     EvalNodeAncestralVariantFallback,
     /// Evaluate the authored selection for an ancestral variant set.
     EvalNodeAncestralVariantAuthored,
     /// Find the variant sets authored at a node's namespace ancestors, then
-    /// re-expand them at the node's depth (C++ `_EvalNodeAncestralVariantSets`).
-    /// Stronger than the local variant band but weaker than implied classes, so a
-    /// sub-index's ancestral variant selection resolves after its arc structure.
+    /// re-expand them at the node's depth (C++
+    /// `_EvalNodeAncestralVariantSets`). Stronger than the local variant band
+    /// but weaker than implied classes, so a sub-index's ancestral variant
+    /// selection resolves after its arc structure.
     EvalNodeAncestralVariantSets,
     /// Propagate a node's class-based children one level up toward the root.
     EvalImpliedClasses,
@@ -357,8 +363,8 @@ enum TaskKind {
     EvalNodePayloads,
     /// Evaluate the references authored at the node's site.
     EvalNodeReferences,
-    /// Propagate a relocate arc up to the grandparent (C++ `EvalImpliedRelocations`,
-    /// task bit `1<<1`).
+    /// Propagate a relocate arc up to the grandparent (C++
+    /// `EvalImpliedRelocations`, task bit `1<<1`).
     EvalImpliedRelocations,
     /// Add a relocate arc back to the source for a node at a relocation target
     /// (C++ `EvalRelocations`, task bit `1<<0`, the strongest task).
@@ -413,7 +419,8 @@ pub(crate) struct BuildOutput {
     pub(crate) expr_var_deps: ExprVarDeps,
     /// How many nodes of shared data this build copied to add its own to the
     /// graph it was seeded with, 0 when it still shares the seed's or had no
-    /// seed. The cache totals these ([`IndexCache::graph_stats`](super::IndexCache::graph_stats)).
+    /// seed. The cache totals these
+    /// ([`IndexCache::graph_stats`](super::IndexCache::graph_stats)).
     pub(crate) nodes_copied: usize,
 }
 
@@ -444,14 +451,14 @@ struct Inputs<'a> {
 /// root `L` site scans together with the prim path, set per (sub-)build.
 struct Site {
     /// Handle to the layer stack the root `L` site scans (the stage root layer
-    /// stack for a stage prim, or a referenced asset's sublayer stack for an arc
-    /// target). Resolve to members through [`Inputs::stack`]. When this is
+    /// stack for a stage prim, or a referenced asset's sublayer stack for an
+    /// arc target). Resolve to members through [`Inputs::stack`]. When this is
     /// [`LayerStackId::ROOT`] the build composes against the stage root layer
     /// stack — the only case where the cached `seeds` apply.
     ambient: LayerStackId,
     /// The path this build composes — the graph's local-root site path. Set at
-    /// the start of [`build`](Indexer::build) and used as the current-graph root
-    /// in cross-frame duplicate-node lookups.
+    /// the start of [`build`](Indexer::build) and used as the current-graph
+    /// root in cross-frame duplicate-node lookups.
     path: Path,
 }
 
@@ -486,15 +493,15 @@ pub(crate) struct Indexer<'a, 'f> {
     /// The graph grown so far.
     output: PrimIndexGraph,
     /// Open composition tasks. The highest-priority task is selected on each
-    /// drain by [`take_best_task`](Self::take_best_task) (C++ `Pcp_PrimIndexer`'s
-    /// `Task::PriorityOrder` heap) rather than a fixed `Ord`, because variant
-    /// tasks break ties by live node strength, which a standalone `Ord` cannot
-    /// see.
+    /// drain by [`take_best_task`](Self::take_best_task) (C++
+    /// `Pcp_PrimIndexer`'s `Task::PriorityOrder` heap) rather than a fixed
+    /// `Ord`, because variant tasks break ties by live node strength, which a
+    /// standalone `Ord` cannot see.
     tasks: Vec<Task>,
     /// `(node, kind)` pairs already enqueued for an implied-class or
-    /// implied-specializes task (C++ `taskUniq`): implied propagation re-reaches
-    /// the same node from several arcs, so the task is deduplicated to avoid
-    /// redundant work. Keyed by kind so a node can carry one of each.
+    /// implied-specializes task (C++ `taskUniq`): implied propagation
+    /// re-reaches the same node from several arcs, so the task is deduplicated
+    /// to avoid redundant work. Keyed by kind so a node can carry one of each.
     implied_seen: HashSet<(NodeId, TaskKind)>,
     /// Whether this build's root (local) node may contribute its own specs (C++
     /// `rootNodeShouldContributeSpecs`). A relocation source is composed as a
@@ -504,8 +511,9 @@ pub(crate) struct Indexer<'a, 'f> {
     /// Recoverable composition errors collected during the build (C++
     /// `Pcp_PrimIndexer`'s `allErrors`). An arc whose target cannot be resolved
     /// records its error here and contributes nothing, so the rest of the prim
-    /// still composes; the cache retains these as stage composition diagnostics.
-    /// Errors from nested sub-builds are merged in at their call sites.
+    /// still composes; the cache retains these as stage composition
+    /// diagnostics. Errors from nested sub-builds are merged in at their call
+    /// sites.
     errors: Diagnostics,
     /// Whether this build dropped a cycle-closing arc, set where the arc is
     /// dropped. A sub-root reference whose graft kept nothing is reported as
@@ -518,25 +526,26 @@ pub(crate) struct Indexer<'a, 'f> {
     /// Whether this build met a payload (see
     /// [`BuildOutput::reads_load_rule`]), in this build or one nested in it.
     reads_load_rule: bool,
-    /// [`Demand`]s a reference/payload arc raised for a target layer that is not
-    /// yet loaded. Returned in [`BuildOutput`] (like [`errors`](Self::errors)) —
-    /// a non-empty list means the build is incomplete and its graph must not be
-    /// cached; the cache loads these and recomposes. Nested sub-builds merge
-    /// theirs up at their call sites.
+    /// [`Demand`]s a reference/payload arc raised for a target layer that is
+    /// not yet loaded. Returned in [`BuildOutput`] (like
+    /// [`errors`](Self::errors)) — a non-empty list means the build is
+    /// incomplete and its graph must not be cached; the cache loads these and
+    /// recomposes. Nested sub-builds merge theirs up at their call sites.
     pending_loads: Vec<Demand>,
-    /// The expression-variable names this build's `${VAR}` evaluations read, per
-    /// resolving stack (see [`BuildOutput::expr_var_deps`]). Accumulated as an
-    /// owned field like [`errors`](Self::errors), so a build stays a pure
+    /// The expression-variable names this build's `${VAR}` evaluations read,
+    /// per resolving stack (see [`BuildOutput::expr_var_deps`]). Accumulated as
+    /// an owned field like [`errors`](Self::errors), so a build stays a pure
     /// function of its `&`-inputs.
     expr_var_deps: ExprVarDeps,
     /// The cached parent graph this build was seeded from, when it was: the
     /// one whose node data the output shares until it adds a node.
     seed: Option<&'a PrimIndexGraph>,
     /// Invalid-opinion-at-relocation-source errors deferred until the build
-    /// finishes, paired with the relocate node they were detected on. A relocate
-    /// composed under a culled branch (an empty ancestral reference at the
-    /// relocation target) reports no error, so only entries whose node survives
-    /// (is not culled) are kept — matching C++'s per-contributing-arc reporting.
+    /// finishes, paired with the relocate node they were detected on. A
+    /// relocate composed under a culled branch (an empty ancestral reference at
+    /// the relocation target) reports no error, so only entries whose node
+    /// survives (is not culled) are kept — matching C++'s per-contributing-arc
+    /// reporting.
     pending_relocation_diagnostics: Vec<(NodeId, CompositionDiagnostic)>,
 }
 
@@ -608,16 +617,19 @@ impl<'a, 'f> Indexer<'a, 'f> {
 
     /// Composes `path` into a prim index graph, returning the graph and the
     /// recoverable composition errors collected along the way (an arc whose
-    /// target cannot be resolved is recorded and skipped, so the rest of the prim
-    /// still composes). The graph is `None` when the seed cannot be established or
-    /// the runaway nesting backstop trips, which the cache treats as an empty prim
-    /// index. A composition cycle is likewise recorded as [`CompositionDiagnostic::ArcCycle`] and
-    /// the cycle-closing arc dropped (by [`class_arc_is_cycle`](Self::class_arc_is_cycle)
-    /// for inherits/specializes and [`arc_target_in_bounds`](Self::arc_target_in_bounds)
-    /// for references/payloads), so the rest of the prim still composes.
+    /// target cannot be resolved is recorded and skipped, so the rest of the
+    /// prim still composes). The graph is `None` when the seed cannot be
+    /// established or the runaway nesting backstop trips, which the cache
+    /// treats as an empty prim index. A composition cycle is likewise recorded
+    /// as [`CompositionDiagnostic::ArcCycle`] and the cycle-closing arc dropped
+    /// (by [`class_arc_is_cycle`](Self::class_arc_is_cycle) for
+    /// inherits/specializes and
+    /// [`arc_target_in_bounds`](Self::arc_target_in_bounds) for
+    /// references/payloads), so the rest of the prim still composes.
     pub(crate) fn build(mut self, path: &Path) -> BuildResult<BuildOutput> {
-        // Backstop pathological growth that site-identity cycle detection cannot
-        // catch — an unbounded chain of ever-deeper sites that never repeats.
+        // Backstop pathological growth that site-identity cycle detection
+        // cannot catch — an unbounded chain of ever-deeper sites that never
+        // repeats.
         if self.frame_depth > MAX_DEPTH {
             return Ok(self.finish(None));
         }
@@ -636,17 +648,19 @@ impl<'a, 'f> Indexer<'a, 'f> {
         //     contribute, C++ `rootNodeShouldContributeSpecs`);
         //   * a prim inside an instance (spec 11.3.3): an instance descendant's
         //     local opinions and the arcs they spawn are discarded, so the
-        //     subtree composes only from the shared arcs the instance brings in.
+        //     subtree composes only from the shared arcs the instance brings
+        //     in.
         if !self.root_contributes || self.inputs.ctx.within_instance() {
             let local_root = self.output.local_root();
             if local_root.is_valid() {
                 self.output.mark(local_root, NodeFlags::INERT);
-                // A relocate source / salted-earth root is restricted at its own
-                // depth so its ancestral opinions still contribute (the spooky
-                // ancestors a relocation pulls through, C++
-                // `rootNodeShouldContributeSpecs == false` → restriction depth =
-                // the source path's element count). An instance descendant is
-                // fully suppressed instead, so it keeps the depth-0 inert default.
+                // A relocate source / salted-earth root is restricted at its
+                // own depth so its ancestral opinions still contribute (the
+                // spooky ancestors a relocation pulls through, C++
+                // `rootNodeShouldContributeSpecs == false` → restriction
+                // depth = the source path's element count). An instance
+                // descendant is fully suppressed instead, so it keeps the
+                // depth-0 inert default.
                 if !self.root_contributes {
                     self.output
                         .set_restriction_depth(local_root, path.element_count() as u16);
@@ -662,8 +676,9 @@ impl<'a, 'f> Indexer<'a, 'f> {
             return Ok(self.finish_built());
         }
 
-        // Recompute `has_specs` at the seeded paths and enqueue the spec-bearing
-        // nodes' expressed-arc tasks (the root node and every seeded ancestral one).
+        // Recompute `has_specs` at the seeded paths and enqueue the
+        // spec-bearing nodes' expressed-arc tasks (the root node and every
+        // seeded ancestral one).
         self.scan_and_enqueue();
 
         // Drain the queue. Each handler may append nodes and enqueue further
@@ -702,7 +717,8 @@ impl<'a, 'f> Indexer<'a, 'f> {
                 TaskKind::EvalNodeAncestralVariantFallback => {
                     self.eval_node_fallback_variant(task.node, &task.variant, true)?;
                 }
-                // Placeholders kept only for `retry_variant_tasks`; nothing to do.
+                // Placeholders kept only for `retry_variant_tasks`; nothing to
+                // do.
                 TaskKind::EvalNodeVariantNoneFound | TaskKind::EvalNodeAncestralVariantNoneFound => {}
                 TaskKind::EvalUnresolvedPrimPath => self.eval_unresolved_prim_path(task.node),
             }
@@ -724,14 +740,15 @@ impl<'a, 'f> Indexer<'a, 'f> {
         Ok(self.finish_built())
     }
 
-    /// Builds the initial graph for `path` (C++ `_BuildInitialPrimIndexFromAncestor`
-    /// plus the root-node setup). Returns `false` to abandon the prim.
+    /// Builds the initial graph for `path` (C++
+    /// `_BuildInitialPrimIndexFromAncestor` plus the root-node setup). Returns
+    /// `false` to abandon the prim.
     ///
-    /// A root prim (parent is the pseudo-root) seeds an empty graph with just its
-    /// local site. A child prim takes its already-composed parent's graph with
-    /// every site path deepened by the child name, so the references and payloads
-    /// an ancestor introduced re-evaluate at this prim's depth.
-    /// A representative layer id for the synthetic, inert tree root. The root
+    /// A root prim (parent is the pseudo-root) seeds an empty graph with just
+    /// its local site. A child prim takes its already-composed parent's graph
+    /// with every site path deepened by the child name, so the references and
+    /// payloads an ancestor introduced re-evaluate at this prim's depth. A
+    /// representative layer id for the synthetic, inert tree root. The root
     /// never contributes opinions, so any ambient member serves; this keeps its
     /// `same_site`/dump identity sensible.
     fn root_layer_id(&self) -> LayerId {
@@ -768,8 +785,8 @@ impl<'a, 'f> Indexer<'a, 'f> {
         // re-evaluates through the queue (C++ `AddTasksForRootNode`'s recursive
         // `_ScanArcs`). Deepening keeps each node's full site layer stack; the
         // set of layers that author a spec changes at the deeper path, so
-        // `scan_and_enqueue` recomputes `has_specs` for every node that had one,
-        // inert placeholders included.
+        // `scan_and_enqueue` recomputes `has_specs` for every node that had
+        // one, inert placeholders included.
         self.output = if self.frame.is_none() && self.site.ambient == LayerStackId::ROOT {
             let Some(parent_index) = self.inputs.seeds.parent else {
                 return Ok(false);
@@ -808,9 +825,10 @@ impl<'a, 'f> Indexer<'a, 'f> {
         self.output.add_child(NodeId::INVALID, local_root);
     }
 
-    /// Whether duplicate-node skipping is in force for this build, taken from the
-    /// frame the arc that spawned it created (C++ `previousFrame->skipDuplicateNodes`).
-    /// The top-level build has no frame and never skips.
+    /// Whether duplicate-node skipping is in force for this build, taken from
+    /// the frame the arc that spawned it created (C++
+    /// `previousFrame->skipDuplicateNodes`). The top-level build has no frame
+    /// and never skips.
     fn frame_skip(&self) -> bool {
         self.frame.is_some_and(|f| f.skip)
     }
@@ -847,9 +865,10 @@ impl<'a, 'f> Indexer<'a, 'f> {
     }
 
     /// Composes the ancestral parent of a sub-index in the same ambient,
-    /// reusing the current frame chain (C++ `_BuildInitialPrimIndexFromAncestor`'s
-    /// else-branch `Pcp_BuildPrimIndex(parentSite, …, previousFrame)`). Returns
-    /// the composed graph (`None` when the parent cannot be composed — a cycle /
+    /// reusing the current frame chain (C++
+    /// `_BuildInitialPrimIndexFromAncestor`'s else-branch
+    /// `Pcp_BuildPrimIndex(parentSite, …, previousFrame)`). Returns the
+    /// composed graph (`None` when the parent cannot be composed — a cycle /
     /// unestablished seed) and the sub-build's recoverable errors, which the
     /// caller merges into its own.
     fn compose_ancestral_subindex(&self, parent: &Path) -> BuildResult<BuildOutput> {
@@ -858,11 +877,11 @@ impl<'a, 'f> Indexer<'a, 'f> {
 
     /// Composes an arc target as its own sub-index, including the ancestral
     /// opinions above the target (C++ `_AddArc`'s `includeAncestralOpinions`
-    /// branch). A fresh [`Frame`] threads this graph back to the nested build so
-    /// duplicate-node skipping can reach the nodes already composed here. Returns
-    /// the composed graph (`None` when the target cannot be composed — a cycle /
-    /// unestablished seed) and the sub-build's recoverable errors, which the
-    /// caller merges into its own.
+    /// branch). A fresh [`Frame`] threads this graph back to the nested build
+    /// so duplicate-node skipping can reach the nodes already composed here.
+    /// Returns the composed graph (`None` when the target cannot be composed —
+    /// a cycle / unestablished seed) and the sub-build's recoverable errors,
+    /// which the caller merges into its own.
     fn compose_subindex(
         &self,
         target: &Path,
@@ -895,19 +914,21 @@ impl<'a, 'f> Indexer<'a, 'f> {
         self.reads_load_rule |= out.reads_load_rule;
         // A layer demanded only inside the sub-build is still needed to compose
         // this prim, so carry the demand up even when the sub-build's graph is
-        // `None` (the sub-build was itself left incomplete by the missing layer).
+        // `None` (the sub-build was itself left incomplete by the missing
+        // layer).
         self.pending_loads.extend(out.pending_loads);
-        // A variable read only inside the sub-build (an ancestral arc's `${VAR}`
-        // asset path, a nested variant selection) is still this prim's
+        // A variable read only inside the sub-build (an ancestral arc's
+        // `${VAR}` asset path, a nested variant selection) is still this prim's
         // dependency: editing it must resync this prim, whose cached entry is
         // where the merged map registers.
         self.expr_var_deps.merge(out.expr_var_deps);
-        // A dependency the sub-build recorded is still this prim's, so carry it up
-        // before the graph is grafted: a muted target it skipped (loaded-but-empty
-        // by `LayerId`, never-loaded by canonical identifier) and any layer whose
-        // `defaultPrim` it consulted. Adopting the sub-build's handle when this
-        // graph has none keeps the two sharing one allocation — the seed path
-        // takes that branch and then adopts the graph itself.
+        // A dependency the sub-build recorded is still this prim's, so carry it
+        // up before the graph is grafted: a muted target it skipped
+        // (loaded-but-empty by `LayerId`, never-loaded by canonical identifier)
+        // and any layer whose `defaultPrim` it consulted. Adopting the
+        // sub-build's handle when this graph has none keeps the two sharing one
+        // allocation — the seed path takes that branch and then adopts the
+        // graph itself.
         if let Some(sub) = out.graph.as_ref().and_then(PrimIndexGraph::non_site_deps_shared) {
             if self.output.non_site_deps_shared().is_some() {
                 let merged = self.output.non_site_deps_mut();
@@ -921,8 +942,8 @@ impl<'a, 'f> Indexer<'a, 'f> {
         out.graph
     }
 
-    /// Composes an arc target as its own ancestral sub-index and grafts it under
-    /// `parent` (C++ `_AddArc`'s `includeAncestralOpinions` branch +
+    /// Composes an arc target as its own ancestral sub-index and grafts it
+    /// under `parent` (C++ `_AddArc`'s `includeAncestralOpinions` branch +
     /// `InsertChildSubgraph`). The grafted subtree's implied classes still need
     /// to cascade up the new arc, and its variants were skipped in the nested
     /// build, so [`add_grafted_subtree_tasks`](Self::add_grafted_subtree_tasks)
@@ -966,8 +987,9 @@ impl<'a, 'f> Indexer<'a, 'f> {
 
     /// Whether a node at the arc target site `(layer_stack, site_path)` already
     /// exists in this graph or a parent frame's graph (C++ `_AddArc`'s
-    /// `skipDuplicateNodes` search). Adding a duplicate would introduce the same
-    /// site twice; class arcs and arcs composed inside a skip sub-build skip it.
+    /// `skipDuplicateNodes` search). Adding a duplicate would introduce the
+    /// same site twice; class arcs and arcs composed inside a skip sub-build
+    /// skip it.
     ///
     /// The current graph is searched at the target path; each parent frame is
     /// searched at the path the site takes once deepened by the suffix that
@@ -1028,24 +1050,24 @@ impl<'a, 'f> Indexer<'a, 'f> {
 
         // Every node reached through a specializes arc is globally weak (spec
         // 10.4.1), so a specializes graft marks the whole grafted subtree
-        // `HAS_SPECIALIZES`; the source composed it as an ordinary sub-index, so
-        // its nodes do not carry the flag yet.
+        // `HAS_SPECIALIZES`; the source composed it as an ordinary sub-index,
+        // so its nodes do not carry the flag yet.
         let weak = arc == ArcType::Specialize;
         let root_depth = depth.unwrap_or_else(|| self.node(parent).path().prim_element_count() as u16);
         let mut remap: Vec<Option<NodeId>> = vec![None; source.len()];
         let mut grafted_root = NodeId::INVALID;
         self.output.reserve(source.len());
-        // The arena is append-only, so a node's parent always precedes it and is
-        // already remapped when its turn comes.
+        // The arena is append-only, so a node's parent always precedes it and
+        // is already remapped when its turn comes.
         for node in source.nodes() {
             let sid = node.id().idx();
             if sid == synthetic.idx() {
                 continue;
             }
-            // The local root becomes the arc node, taking the arc's identity and
-            // the parent site's strength metadata; every other node keeps its own
-            // arc and metadata, with its parent and origin remapped into this
-            // graph.
+            // The local root becomes the arc node, taking the arc's identity
+            // and the parent site's strength metadata; every other node keeps
+            // its own arc and metadata, with its parent and origin remapped
+            // into this graph.
             let (struct_parent, node_map, node_arc, node_sibling, node_depth, node_origin) = if sid == local_root.idx()
             {
                 (parent, root_map.clone(), arc, sibling, root_depth, Some(origin))
@@ -1090,19 +1112,19 @@ impl<'a, 'f> Indexer<'a, 'f> {
         Some(grafted_root)
     }
 
-    /// Recomputes `has_specs` at the path of each seeded node that had a spec at
-    /// the parent's path, leaving the rest false, and enqueues the expressed-arc
-    /// tasks for the non-inert spec-bearing nodes (C++ `_ConvertNodeForChild`,
-    /// then `AddTasksForRootNode` → `_AddTasksForNodeRecursively`, restricted to
-    /// the ported tasks). A node with no spec at its path authors no arc, so it
-    /// gets no task.
+    /// Recomputes `has_specs` at the path of each seeded node that had a spec
+    /// at the parent's path, leaving the rest false, and enqueues the
+    /// expressed-arc tasks for the non-inert spec-bearing nodes (C++
+    /// `_ConvertNodeForChild`, then `AddTasksForRootNode` →
+    /// `_AddTasksForNodeRecursively`, restricted to the ported tasks). A node
+    /// with no spec at its path authors no arc, so it gets no task.
     ///
     /// Only the expressed-arc tasks are enqueued, not implied-class/specializes
-    /// propagation: the seed is the already-composed ancestor graph
-    /// (C++ `_BuildInitialPrimIndexFromAncestor`), whose implied classes and
-    /// propagated specializes copies come with it. The implied
-    /// tasks are added per-arc by [`add_tasks_for_node`](Self::add_tasks_for_node)
-    /// as arcs are newly composed (C++ keeps them off the root-node task list).
+    /// propagation: the seed is the already-composed ancestor graph (C++
+    /// `_BuildInitialPrimIndexFromAncestor`), whose implied classes and
+    /// propagated specializes copies come with it. The implied tasks are added
+    /// per-arc by [`add_tasks_for_node`](Self::add_tasks_for_node) as arcs are
+    /// newly composed (C++ keeps them off the root-node task list).
     fn scan_and_enqueue(&mut self) {
         for i in 0..self.output.len() {
             let node = NodeId(i as u32);
@@ -1129,17 +1151,18 @@ impl<'a, 'f> Indexer<'a, 'f> {
             if has_specs {
                 self.add_expressed_arc_tasks(node);
             }
-            // Relocations are evaluated regardless of whether the node authors a
-            // spec (C++ `CanContributeSpecs` does not require `HasSpecs`).
+            // Relocations are evaluated regardless of whether the node authors
+            // a spec (C++ `CanContributeSpecs` does not require `HasSpecs`).
             self.enqueue_relocations(node);
         }
     }
 
-    /// Enqueues a node's expressed-arc tasks (C++ `_AddTasksForNodeRecursively`'s
-    /// task loop, restricted to the ported tasks): references, payloads,
-    /// inherits, specializes, and — at the top level — the node's own variant
-    /// sets. The implied-class/specializes tasks are added separately by
-    /// [`add_tasks_for_node`](Self::add_tasks_for_node) when an arc is composed.
+    /// Enqueues a node's expressed-arc tasks (C++
+    /// `_AddTasksForNodeRecursively`'s task loop, restricted to the ported
+    /// tasks): references, payloads, inherits, specializes, and — at the top
+    /// level — the node's own variant sets. The implied-class/specializes tasks
+    /// are added separately by [`add_tasks_for_node`](Self::add_tasks_for_node)
+    /// when an arc is composed.
     ///
     /// A task is enqueued only for a field some layer of the node's stack
     /// authors at its site: a task reading no field composes nothing.
@@ -1162,8 +1185,8 @@ impl<'a, 'f> Indexer<'a, 'f> {
 
     /// Which [`EXPRESSED_ARCS`] fields the layers of `node`'s stack author at
     /// its site, bit `i` for entry `i`
-    /// ([`AbstractData::field_mask`](crate::sdf::AbstractData::field_mask)). The
-    /// layers before the node's first spec author none.
+    /// ([`AbstractData::field_mask`](crate::sdf::AbstractData::field_mask)).
+    /// The layers before the node's first spec author none.
     fn authored_arc_fields(&self, node: NodeId) -> u32 {
         let fields = EXPRESSED_ARCS.map(|(_, field)| field);
         let n = self.node(node);
@@ -1178,10 +1201,11 @@ impl<'a, 'f> Indexer<'a, 'f> {
     }
 
     /// Enqueues a newly-composed node's implied-class/specializes propagation
-    /// ([`add_implied_tasks_for_node`](Self::add_implied_tasks_for_node)) and its
-    /// expressed-arc tasks ([`add_expressed_arc_tasks`](Self::add_expressed_arc_tasks)),
-    /// the full task set for an arc node (C++ `AddTasksForNode`, restricted to
-    /// the ported tasks).
+    /// ([`add_implied_tasks_for_node`](Self::add_implied_tasks_for_node)) and
+    /// its expressed-arc tasks
+    /// ([`add_expressed_arc_tasks`](Self::add_expressed_arc_tasks)), the full
+    /// task set for an arc node (C++ `AddTasksForNode`, restricted to the
+    /// ported tasks).
     fn add_tasks_for_node(&mut self, node: NodeId) {
         self.add_implied_tasks_for_node(node);
         self.add_expressed_arc_tasks(node);
@@ -1196,8 +1220,9 @@ impl<'a, 'f> Indexer<'a, 'f> {
     /// (`_FindStartingNodeForImpliedClasses`); a non-class node that picked up
     /// class-based children (from a referenced subtree) propagates them from
     /// itself. A grafted subtree carrying specializes needs them copied to the
-    /// root; only the top-level build does this (C++ `evaluateImpliedSpecializes`),
-    /// a nested sub-build defers it until its graph is grafted.
+    /// root; only the top-level build does this (C++
+    /// `evaluateImpliedSpecializes`), a nested sub-build defers it until its
+    /// graph is grafted.
     fn add_implied_tasks_for_node(&mut self, node: NodeId) {
         if is_class_based_arc(self.node(node).arc()) {
             let start = self.find_starting_node_for_implied_classes(node);
@@ -1219,13 +1244,13 @@ impl<'a, 'f> Indexer<'a, 'f> {
     /// The nested build already evaluated references, payloads, inherits, and
     /// specializes on the subtree, but skipped all variants
     /// (`evaluateVariantsAndDynamicPayloads == false`); since the arc included
-    /// ancestral opinions, the top-level build must (re-)evaluate both the local
-    /// variant sets and the variant sets authored above each grafted node (C++
-    /// `_EvalNodeAncestralVariantSets`).
+    /// ancestral opinions, the top-level build must (re-)evaluate both the
+    /// local variant sets and the variant sets authored above each grafted node
+    /// (C++ `_EvalNodeAncestralVariantSets`).
     fn add_grafted_subtree_tasks(&mut self, root: NodeId) {
         self.add_implied_tasks_for_node(root);
-        // Relocations are evaluated on every grafted node, including in a nested
-        // sub-build (unlike variants, which the top-level build defers).
+        // Relocations are evaluated on every grafted node, including in a
+        // nested sub-build (unlike variants, which the top-level build defers).
         for id in self.subtree_nodes(root) {
             self.enqueue_relocations(id);
         }
@@ -1234,9 +1259,10 @@ impl<'a, 'f> Indexer<'a, 'f> {
         }
         // C++ `_AddTasksForNodeRecursively` visits every node in the grafted
         // subtree, inert ones included: a relocate source is inert at its own
-        // site yet still feeds the ancestral variant sets above it. The handlers
-        // gate per node (local sets need a contributing site, ancestral sets a
-        // permissive restriction depth), so enqueuing unconditionally is safe.
+        // site yet still feeds the ancestral variant sets above it. The
+        // handlers gate per node (local sets need a contributing site,
+        // ancestral sets a permissive restriction depth), so enqueuing
+        // unconditionally is safe.
         for id in self.subtree_nodes(root) {
             self.tasks.push(Task::new(TaskKind::EvalNodeVariantSets, id));
             self.tasks.push(Task::new(TaskKind::EvalNodeAncestralVariantSets, id));
@@ -1287,20 +1313,20 @@ impl<'a, 'f> Indexer<'a, 'f> {
     }
 
     /// Removes and returns the highest-priority open task (C++
-    /// `Pcp_PrimIndexer`'s `Task::PriorityOrder` pop). Selection is a linear scan
-    /// because the per-prim task count is small and variant ties consult live
-    /// node strength (see [`task_priority_cmp`](Self::task_priority_cmp)).
+    /// `Pcp_PrimIndexer`'s `Task::PriorityOrder` pop). Selection is a linear
+    /// scan because the per-prim task count is small and variant ties consult
+    /// live node strength (see [`task_priority_cmp`](Self::task_priority_cmp)).
     fn take_best_task(&mut self) -> Option<Task> {
         let best = (0..self.tasks.len()).max_by(|&i, &j| self.task_priority_cmp(&self.tasks[i], &self.tasks[j]))?;
         Some(self.tasks.swap_remove(best))
     }
 
     /// Orders two tasks by drain priority — the greater task drains first (C++
-    /// `Task::PriorityOrder`, inverted because that comparator sorts weak-first).
-    /// Stronger task kind wins. Within a kind, the authored/fallback variant
-    /// tasks break ties by live node strength (a stronger node's selection wins),
-    /// then a lower `vset_num` for the same node; every other kind tiebreaks on
-    /// node index.
+    /// `Task::PriorityOrder`, inverted because that comparator sorts
+    /// weak-first). Stronger task kind wins. Within a kind, the
+    /// authored/fallback variant tasks break ties by live node strength (a
+    /// stronger node's selection wins), then a lower `vset_num` for the same
+    /// node; every other kind tiebreaks on node index.
     fn task_priority_cmp(&self, a: &Task, b: &Task) -> Ordering {
         if a.kind != b.kind {
             return a.kind.cmp(&b.kind);
@@ -1368,8 +1394,8 @@ impl<'a, 'f> Indexer<'a, 'f> {
         }
     }
 
-    /// Composes the references or payloads authored at `node`'s site and adds an
-    /// arc for each, the payloads' only when the prim's are included (C++
+    /// Composes the references or payloads authored at `node`'s site and adds
+    /// an arc for each, the payloads' only when the prim's are included (C++
     /// `_EvalNodeReferences` / `_EvalNodePayloads`). Both resolve to a uniform
     /// `(asset, prim, offset)` list and share the arc-add loop.
     fn eval_arcs(&mut self, node: NodeId, kind: TaskKind) -> BuildResult<()> {
@@ -1380,8 +1406,8 @@ impl<'a, 'f> Indexer<'a, 'f> {
         if self.node(node).is_inert() {
             return Ok(());
         }
-        // The expression variables in scope for `${VAR}` asset paths authored at
-        // `node` are its own stack's composed set (C++
+        // The expression variables in scope for `${VAR}` asset paths authored
+        // at `node` are its own stack's composed set (C++
         // `node.GetLayerStack()->GetExpressionVariables()`).
         let node_stack = self.node(node).layer_stack_id();
         let expr_vars = self.inputs.stack.stack_variables(node_stack);
@@ -1488,8 +1514,9 @@ impl<'a, 'f> Indexer<'a, 'f> {
         self.output.node(id)
     }
 
-    /// A node's site identity — its layer-stack handle and representative layer —
-    /// the pair every added/grafted node is created from, read in one arena lookup.
+    /// A node's site identity — its layer-stack handle and representative layer
+    /// — the pair every added/grafted node is created from, read in one arena
+    /// lookup.
     fn node_site(&self, node: NodeId) -> (LayerStackId, LayerId) {
         let n = self.node(node);
         (n.layer_stack_id(), n.layer_id())
@@ -1511,11 +1538,11 @@ mod tests {
         session_stack(layers, 0)
     }
 
-    /// Runs the raw indexer on `prim`, draining demands the way the stage's load
-    /// barrier does: a first-touch `(target, context)` pair returns a [`Demand`]
-    /// for its not-yet-interned stack, so mint and re-run until a pass demands
-    /// nothing new (the fixtures load every layer up front, so a demand only ever
-    /// needs interning).
+    /// Runs the raw indexer on `prim`, draining demands the way the stage's
+    /// load barrier does: a first-touch `(target, context)` pair returns a
+    /// [`Demand`] for its not-yet-interned stack, so mint and re-run until a
+    /// pass demands nothing new (the fixtures load every layer up front, so a
+    /// demand only ever needs interning).
     pub(super) fn build_full(stack: &mut LayerGraph, prim: &str) -> BuildOutput {
         let ctx = CompositionContext::default();
         loop {
@@ -1596,13 +1623,13 @@ mod tests {
         );
     }
 
-    /// A variable authored on a **sublayer** of the referencing stack is ignored
-    /// when resolving a reference's `${VAR}` asset path — a stack's expression
-    /// variables come from its root, not its sublayers (C++ `PcpExpressionVariables`).
-    /// The root itself authoring it does resolve the reference. Guards the stack's
-    /// stored composed set (`LayerGraph::stack_variables`, the set the
-    /// arc path evaluates against) against the sublayer semantics diverging from
-    /// stack membership.
+    /// A variable authored on a **sublayer** of the referencing stack is
+    /// ignored when resolving a reference's `${VAR}` asset path — a stack's
+    /// expression variables come from its root, not its sublayers (C++
+    /// `PcpExpressionVariables`). The root itself authoring it does resolve the
+    /// reference. Guards the stack's stored composed set
+    /// (`LayerGraph::stack_variables`, the set the arc path evaluates against)
+    /// against the sublayer semantics diverging from stack membership.
     #[test]
     fn sublayer_var_ignored_reference() {
         let target =
@@ -1615,8 +1642,8 @@ mod tests {
                 .nodes()
                 .any(|n| n.layer_id() == target_id && n.has_specs())
         };
-        // V authored on the sublayer is ignored, so the reference expression does not
-        // resolve and target.usd is not brought in.
+        // V authored on the sublayer is ignored, so the reference expression
+        // does not resolve and target.usd is not brought in.
         assert!(
             !referenced(
                 "#usda 1.0\n(\n    subLayers = [@sub.usd@]\n)\ndef \"Model\" (\n    references = @`${V}`@\n) {}\n",
@@ -1766,9 +1793,9 @@ mod tests {
     }
 
     /// A child build rescans the inert specializes placeholder its parent's
-    /// graph seeds, so the placeholder deepened to a site with no spec drops the
-    /// flag the parent's site earned (C++ `_ConvertNodeForChild`) and is culled
-    /// with the rest of its spec-less subtree.
+    /// graph seeds, so the placeholder deepened to a site with no spec drops
+    /// the flag the parent's site earned (C++ `_ConvertNodeForChild`) and is
+    /// culled with the rest of its spec-less subtree.
     #[test]
     fn inert_seed_rescanned() {
         let mut s = stack(
@@ -1801,9 +1828,10 @@ def "World" (
         );
     }
 
-    /// Composes `path` and every namespace ancestor as the cache does, returning
-    /// the target prim's composition graph — a graph-returning wrapper over the
-    /// shared [`build_with_fallbacks`](crate::pcp::prim_index::tests::build_with_fallbacks).
+    /// Composes `path` and every namespace ancestor as the cache does,
+    /// returning the target prim's composition graph — a graph-returning
+    /// wrapper over the shared
+    /// [`build_with_fallbacks`](crate::pcp::prim_index::tests::build_with_fallbacks).
     pub(super) fn compose_chain(s: &mut LayerGraph, path: &str) -> PrimIndexGraph {
         crate::pcp::prim_index::tests::build_with_fallbacks(s, path, crate::pcp::VariantFallbackMap::new())
             .graph()

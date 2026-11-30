@@ -468,7 +468,7 @@ impl Stage {
     /// interpreted — creations and set fields authoring their recorded values,
     /// removals and erasures applied destructively. The whole
     /// replay drains as a single edit, delivering one
-    /// [`CommittedChange`](super::CommittedChange) to the stage's sinks and
+    /// [`CommittedChange`] to the stage's sinks and
     /// invalidating composition for every path it touched.
     ///
     /// `mode` selects where and in which namespace the diff lands — exact
@@ -488,7 +488,7 @@ impl Stage {
     /// applied. An operation that fails mid-batch rolls the overlay back, so the
     /// live layer — and any cached composition state — is left untouched.
     ///
-    /// `apply_diff` fires this stage's own [`CommittedChange`](super::CommittedChange).
+    /// `apply_diff` fires this stage's own [`CommittedChange`].
     /// A bidirectional mirror that feeds those changes back to the origin must
     /// tag or suppress the echo itself — that is an application-level concern
     /// this method does not arbitrate.

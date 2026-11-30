@@ -93,11 +93,11 @@ struct RetiredRoot {
 /// [`PrimIndex::mark_instance_local_inert`]) and the namespace re-anchored onto
 /// the prototype root (see [`PrimIndex::rebase_root`]). Its descendants compose
 /// in place by deepening that graph, and every sharing instance's proxies
-/// redirect onto the prototype namespace through [`IndexCache::redirect_anchor`],
-/// so identical instances compose once. Materializing the root is what keeps a
-/// query on `/__Prototype_N` itself free of the seeding instance's root-level
-/// overrides (spec 11.3.3 permits overriding property values at an instance
-/// root).
+/// redirect onto the prototype namespace through
+/// [`IndexCache::redirect_anchor`], so identical instances compose once.
+/// Materializing the root is what keeps a query on `/__Prototype_N` itself free
+/// of the seeding instance's root-level overrides (spec 11.3.3 permits
+/// overriding property values at an instance root).
 pub(super) struct Prototype {
     /// The instancing key its instances share.
     key: InstanceKey,
@@ -221,9 +221,9 @@ impl<T> Answer<T> {
 impl PrototypeRegistry {
     /// Registers an instance against its prototype: dedups by `key`, recording
     /// the instance the first time a key is seen and minting `/__Prototype_N`.
-    /// Returns the prototype path and whether this call minted it (so the caller
-    /// knows to materialize its index, seeding from the `composed` that minted
-    /// it — the prototype's canonical instance). The minting call stores
+    /// Returns the prototype path and whether this call minted it (so the
+    /// caller knows to materialize its index, seeding from the `composed` that
+    /// minted it — the prototype's canonical instance). The minting call stores
     /// `key`, whose load rules and mask are the prototype's relative ones; a
     /// cache hit's existing entry already holds an identical key.
     ///
@@ -234,8 +234,8 @@ impl PrototypeRegistry {
     fn register(&mut self, key: InstanceKey, composed: &Path) -> (Path, bool) {
         if let Some(root) = self.by_key.get(&key) {
             let root = root.clone();
-            // The reverse index answers "already registered here?" in one lookup,
-            // and the two are written together below.
+            // The reverse index answers "already registered here?" in one
+            // lookup, and the two are written together below.
             if self.by_instance.get(composed) != Some(&root) {
                 let prototype = self.by_root.get_mut(&root).expect("key index points to a prototype");
                 prototype.instances.push(composed.clone());
@@ -356,11 +356,11 @@ impl PrototypeRegistry {
     /// A nested instance is registered inside its enclosing prototype's
     /// namespace, so an affected root is itself a path to sweep: each newly
     /// affected root rejoins the worklist and a whole nesting chain drops
-    /// together. A root is enqueued only on its first insertion into `affected`,
-    /// which both terminates the sweep and puts its scan count at the change set
-    /// plus the affected roots. The closure is computed in full before anything
-    /// is removed, since the table entries are the edges to the deeper
-    /// prototypes.
+    /// together. A root is enqueued only on its first insertion into
+    /// `affected`, which both terminates the sweep and puts its scan count at
+    /// the change set plus the affected roots. The closure is computed in full
+    /// before anything is removed, since the table entries are the edges to the
+    /// deeper prototypes.
     fn remove_affected(&mut self, changed: &[Path]) -> Vec<RetiredPrototype> {
         let mut affected = sdf::PathSet::default();
         let mut worklist: Vec<&Path> = changed.iter().collect();
@@ -443,8 +443,8 @@ pub(super) struct RetiredPrototype {
     pub(super) instances: Vec<Path>,
     /// The settlement round deciding its instances' groups last failed in.
     pub(super) failed_in: Option<u64>,
-    /// Who the transfer of its work, and what that registers, is reported
-    /// for ([`IndexStore::retire_prototypes`](super::index_store::IndexStore::retire_prototypes)).
+    /// Who the transfer of its work, and what that registers, is reported for
+    /// ([`IndexStore::retire_prototypes`](super::index_store::IndexStore::retire_prototypes)).
     pub(super) owner: Option<Owner>,
 }
 
@@ -502,14 +502,14 @@ pub(super) fn prototype_root_index(
 /// ([`PrimIndex::instance_local_nodes`]).
 ///
 /// The nodes are walked strong to weak, skipping culled subtrees, and a node
-/// joins the key when it is instanceable
-/// ([`PrimIndex::instanceable_nodes`]). A node without specs adds nothing to the
-/// prototype, so two instances whose implied arcs differ only in such nodes —
-/// an ancestor's class implied down to each instance's own path, say — still
-/// share. Below an instanceable node the walk stops, since the node's site
-/// already determines what lies under it, unless the index has a payload
-/// ([`PrimIndex::has_payloads`], C++ `PcpPrimIndex::HasAnyPayloads`), whose
-/// inclusion can differ between instances.
+/// joins the key when it is instanceable ([`PrimIndex::instanceable_nodes`]). A
+/// node without specs adds nothing to the prototype, so two instances whose
+/// implied arcs differ only in such nodes — an ancestor's class implied down to
+/// each instance's own path, say — still share. Below an instanceable node the
+/// walk stops, since the node's site already determines what lies under it,
+/// unless the index has a payload ([`PrimIndex::has_payloads`], C++
+/// `PcpPrimIndex::HasAnyPayloads`), whose inclusion can differ between
+/// instances.
 ///
 /// Each arc keeps its site path as composed, variant selections included, and
 /// the resolved selection set is folded in as well (see [`InstanceKey`]).
@@ -558,8 +558,8 @@ impl IndexCache {
     /// does not recompute every key.
     ///
     /// Pure analysis over the change list (no composition), so it stays
-    /// rayon-friendly: see [`PrototypeRegistry::remove_affected`]. A layer-stack
-    /// edit instead drops the affected prototypes through
+    /// rayon-friendly: see [`PrototypeRegistry::remove_affected`]. A
+    /// layer-stack edit instead drops the affected prototypes through
     /// [`Self::invalidate_layers`].
     ///
     /// Returns the roots it retired, sorted, less the private ones
@@ -571,12 +571,12 @@ impl IndexCache {
     /// path could subsume it. An instance composes under another prototype,
     /// though its own index read nothing the change touched.
     pub(crate) fn invalidate_prototypes(&mut self, changed: &[Path]) -> Vec<Path> {
-        // A prototype's whole namespace composes in place now (the root from its
-        // materialized index, descendants by deepening it; see
-        // [`Self::redirect_anchor`]), so each affected root's entire subtree must
-        // be dropped, not just the root spec.
-        // The dropped roots owned redirections and eligibility answers of their
-        // own, so those memos go with them.
+        // A prototype's whole namespace composes in place now (the root from
+        // its materialized index, descendants by deepening it; see
+        // [`Self::redirect_anchor`]), so each affected root's entire subtree
+        // must be dropped, not just the root spec. The dropped roots owned
+        // redirections and eligibility answers of their own, so those memos go
+        // with them.
         self.clear_population_memos();
         let retired = self.prototypes.remove_affected(changed);
         // A private root was announced to no one, so neither its retirement
@@ -638,11 +638,11 @@ impl IndexCache {
     ///
     /// Recorded on the path's [`PrimRecord`], which makes the recursion O(1)
     /// amortized — the ancestors settle first, so each is a hit by the time a
-    /// deeper query asks. As in
-    /// [`Self::effective_path`], a result reached while a build demanded a
-    /// not-yet-loaded layer is provisional and left unmemoized, and a path in an
-    /// unregistered synthetic prototype namespace is never memoized at all,
-    /// since registering that prototype changes the answer without an edit.
+    /// deeper query asks. As in [`Self::effective_path`], a result reached
+    /// while a build demanded a not-yet-loaded layer is provisional and left
+    /// unmemoized, and a path in an unregistered synthetic prototype namespace
+    /// is never memoized at all, since registering that prototype changes the
+    /// answer without an edit.
     ///
     /// Terminates because every step moves to a strictly shorter path: the
     /// parent recursion by construction, and the existence check only through
@@ -770,24 +770,25 @@ impl IndexCache {
     /// A `/__Prototype_N` root is never an instance, whatever its composed
     /// `instanceable` opinion says. The opinion is routinely `true` there: an
     /// asset commonly authors `instanceable = true` on the very prim its
-    /// referencing layer targets, so the opinion arrives on the instanceable arc
-    /// itself and is shared content the prototype must keep. It describes the
-    /// instances that share this prototype, not the prototype, which stands
+    /// referencing layer targets, so the opinion arrives on the instanceable
+    /// arc itself and is shared content the prototype must keep. It describes
+    /// the instances that share this prototype, not the prototype, which stands
     /// outside the instance namespace as the single composition those instances
     /// redirect onto. Exempting the root here is also what lets
     /// [`Self::redirect_anchor`] compose plain prototype content in place: were
-    /// the root an instance, its own descendants would redirect back through it.
-    /// A *nested* instance inside a prototype namespace is not a prototype root,
-    /// so it still resolves as an instance and mints its own prototype.
+    /// the root an instance, its own descendants would redirect back through
+    /// it. A *nested* instance inside a prototype namespace is not a prototype
+    /// root, so it still resolves as an instance and mints its own prototype.
     ///
-    /// Reads `instanceable` off the index that actually composes `path` — for an
-    /// instance proxy that is the shared `/__Prototype_N` index, reached through
-    /// [`Self::effective_path`], not a throwaway per-instance copy. So checking
-    /// instance-ness while walking a deep proxy subtree composes the shared
-    /// subtree once instead of a literal index per instance. `effective_path`
-    /// re-enters `is_instance` on the parent to find the enclosing instance
-    /// ([`Self::enclosing_instance`]), but each step moves to a shorter path
-    /// and bottoms out at the root, so the recursion terminates.
+    /// Reads `instanceable` off the index that actually composes `path` — for
+    /// an instance proxy that is the shared `/__Prototype_N` index, reached
+    /// through [`Self::effective_path`], not a throwaway per-instance copy. So
+    /// checking instance-ness while walking a deep proxy subtree composes the
+    /// shared subtree once instead of a literal index per instance.
+    /// `effective_path` re-enters `is_instance` on the parent to find the
+    /// enclosing instance ([`Self::enclosing_instance`]), but each step moves
+    /// to a shorter path and bottoms out at the root, so the recursion
+    /// terminates.
     pub(crate) fn is_instance(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<bool, QueryError> {
         if path.is_abs_root() || self.is_prototype(path) {
             return Ok(false);
@@ -814,12 +815,12 @@ impl IndexCache {
         Ok(instance)
     }
 
-    /// Composes `instance`'s shared subtree, registers it against its prototype,
-    /// and materializes the prototype's index on first use, returning the
-    /// prototype path. The first instance registered for a key becomes canonical
-    /// and seeds the prototype; later instances with the same key reuse the
-    /// already-materialized prototype, so its subtree is composed only once
-    /// (spec 11.3.3). Composing the index here (and computing its
+    /// Composes `instance`'s shared subtree, registers it against its
+    /// prototype, and materializes the prototype's index on first use,
+    /// returning the prototype path. The first instance registered for a key
+    /// becomes canonical and seeds the prototype; later instances with the same
+    /// key reuse the already-materialized prototype, so its subtree is composed
+    /// only once (spec 11.3.3). Composing the index here (and computing its
     /// [`InstanceKey`]) is the cache's job; the dedup is the
     /// [`PrototypeRegistry`]'s.
     ///
@@ -863,7 +864,8 @@ impl IndexCache {
         // minting registration made `composed` this prototype's canonical
         // instance, so its index is the one the prototype materializes from.
         // The namespace it fills is empty, since an unregistered synthetic path
-        // composes and memoizes nothing (`IndexCache::in_unregistered_prototype`).
+        // composes and memoizes nothing
+        // (`IndexCache::in_unregistered_prototype`).
         if minted {
             self.materialize_prototype(graph, &composed, &prototype);
         }
@@ -882,13 +884,13 @@ impl IndexCache {
     /// nested in it register too (C++ `_ComposeSubtreesInParallel` over each
     /// prototype `Usd_InstanceCache` adds).
     ///
-    /// The owner is, in order: the owner of the outstanding work covering
-    /// the instance ([`IndexStore::claim`](super::index_store::IndexStore::claim)),
+    /// The owner is, in order: the owner of the outstanding work covering the
+    /// instance ([`IndexStore::claim`](super::index_store::IndexStore::claim)),
     /// the owner of the unit settlement is settling, then the current owner.
     /// While temporary load rules are installed
-    /// ([`set_private`](Self::set_private)), nothing is credited, and a
-    /// root they mint stays private. Real work that reaches a private root
-    /// later is credited as if it had minted it.
+    /// ([`set_private`](Self::set_private)), nothing is credited, and a root
+    /// they mint stays private. Real work that reaches a private root later is
+    /// credited as if it had minted it.
     fn credit(&mut self, instance: &Path, composed: &Path, prototype: &Path, minted: bool) {
         let Some(current) = self.store.owner() else {
             return;
@@ -932,10 +934,9 @@ impl IndexCache {
     /// The prototype root's child context is seeded as a namespace root, with
     /// no instance depth — a prototype root is not an instance (see
     /// [`Self::is_instance`]) — so a descendant built by deepening this graph
-    /// composes as prototype content. Every
-    /// instance proxy redirects onto this namespace through
-    /// [`Self::redirect_anchor`], so the prototype subtree is the one place a set
-    /// of identical instances' descendants compose.
+    /// composes as prototype content. Every instance proxy redirects onto this
+    /// namespace through [`Self::redirect_anchor`], so the prototype subtree is
+    /// the one place a set of identical instances' descendants compose.
     fn materialize_prototype(&mut self, graph: &LayerGraph, canonical: &Path, prototype: &Path) {
         let (index, context, nodes_copied) = prototype_root_index(self.cached(canonical), canonical, prototype);
         self.count_copy(nodes_copied);
@@ -1072,7 +1073,8 @@ impl IndexCache {
         self.minted.retain(|(_, credited)| *credited != owner);
     }
 
-    /// Whether any prototype root is private ([`set_private`](Self::set_private)).
+    /// Whether any prototype root is private
+    /// ([`set_private`](Self::set_private)).
     pub(crate) fn has_private(&self) -> bool {
         !self.private_roots.is_empty()
     }
@@ -1197,18 +1199,18 @@ impl IndexCache {
             .collect()
     }
 
-    /// Returns `true` if `path` is an instance proxy — a strict descendant of an
-    /// instance prim standing in for a prim in that instance's shared prototype
-    /// (spec 11.3.3). This holds both in the ordinary instance namespace
-    /// (`/A/child`) and inside a prototype namespace under a *nested* instance
-    /// (`/__Prototype_N/.../NestedInstance/child`): each has an enclosing
-    /// instance. Prototype content not under a nested instance has no enclosing
-    /// instance (a prototype root is never one; see [`Self::is_instance`]), so it
-    /// is in a prototype, not a proxy.
+    /// Returns `true` if `path` is an instance proxy — a strict descendant of
+    /// an instance prim standing in for a prim in that instance's shared
+    /// prototype (spec 11.3.3). This holds both in the ordinary instance
+    /// namespace (`/A/child`) and inside a prototype namespace under a *nested*
+    /// instance (`/__Prototype_N/.../NestedInstance/child`): each has an
+    /// enclosing instance. Prototype content not under a nested instance has no
+    /// enclosing instance (a prototype root is never one; see
+    /// [`Self::is_instance`]), so it is in a prototype, not a proxy.
     ///
-    /// A proxy stands in for a real prim in the shared prototype, so a path under
-    /// an instance that composes to no prim (e.g. a misspelled child) is not a
-    /// proxy — mirroring the existence check on [`Self::is_instance`] /
+    /// A proxy stands in for a real prim in the shared prototype, so a path
+    /// under an instance that composes to no prim (e.g. a misspelled child) is
+    /// not a proxy — mirroring the existence check on [`Self::is_instance`] /
     /// `Prim::is_valid`.
     pub(crate) fn is_instance_proxy(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<bool, QueryError> {
         if path.is_abs_root() || self.is_prototype(path) {
@@ -1220,10 +1222,10 @@ impl IndexCache {
         self.has_spec(graph, path)
     }
 
-    /// Returns the prim in the shared prototype an instance proxy stands in for:
-    /// a proxy `instance/tail` maps to `/__Prototype_N/tail` (spec 11.3.3).
-    /// `None` when `path` is not an instance proxy (including a path under an
-    /// instance that composes to no prim).
+    /// Returns the prim in the shared prototype an instance proxy stands in
+    /// for: a proxy `instance/tail` maps to `/__Prototype_N/tail` (spec
+    /// 11.3.3). `None` when `path` is not an instance proxy (including a path
+    /// under an instance that composes to no prim).
     pub(crate) fn prim_in_prototype(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<Option<Path>, QueryError> {
         if !self.is_instance_proxy(graph, path)? {
             return Ok(None);
@@ -1272,11 +1274,11 @@ impl IndexCache {
         Ok(enclosing)
     }
 
-    /// Maps a prim path to the path that actually composes it. An instance proxy
-    /// — a strict descendant of an instance prim — is redirected into the shared
-    /// prototype's namespace, so identical instances share one composed subtree
-    /// (spec 11.3.3). Other paths — the prototype namespace itself, an instance
-    /// root, and non-instanced prims — pass through unchanged.
+    /// Maps a prim path to the path that actually composes it. An instance
+    /// proxy — a strict descendant of an instance prim — is redirected into the
+    /// shared prototype's namespace, so identical instances share one composed
+    /// subtree (spec 11.3.3). Other paths — the prototype namespace itself, an
+    /// instance root, and non-instanced prims — pass through unchanged.
     fn redirect_prim(&mut self, graph: &LayerView<'_>, prim: &Path) -> Result<Path, QueryError> {
         match self.redirect_anchor(graph, prim)? {
             Some((origin, target)) => Ok(prim.replace_prefix(&origin, &target).unwrap_or_else(|| prim.clone())),
@@ -1290,17 +1292,18 @@ impl IndexCache {
     ///
     /// `prim` redirects onto the nearest enclosing instance's prototype, so
     /// identical instances share one composed subtree. This is uniform across
-    /// namespaces: an ordinary instance proxy (`/A/tail` → `/__Prototype_N/tail`,
-    /// including the canonical instance's own descendants) and a nested instance
-    /// proxy *inside* a prototype (`/__Prototype_1/Nested/tail`, where `Nested`
-    /// is itself an instance → the nested prototype) both map onto the prototype
-    /// they stand in for.
+    /// namespaces: an ordinary instance proxy (`/A/tail` →
+    /// `/__Prototype_N/tail`, including the canonical instance's own
+    /// descendants) and a nested instance proxy *inside* a prototype
+    /// (`/__Prototype_1/Nested/tail`, where `Nested` is itself an instance →
+    /// the nested prototype) both map onto the prototype they stand in for.
     ///
     /// A prim with no enclosing instance composes in place: an instance *root*
-    /// (spec 11.3.3 lets it override property values), the prototype root and its
-    /// plain content (a prototype root is never an instance, so never an enclosing
-    /// one; see [`Self::is_instance`] — the shared subtree lives there, composed by
-    /// deepening the materialized index), and every non-instanced prim.
+    /// (spec 11.3.3 lets it override property values), the prototype root and
+    /// its plain content (a prototype root is never an instance, so never an
+    /// enclosing one; see [`Self::is_instance`] — the shared subtree lives
+    /// there, composed by deepening the materialized index), and every
+    /// non-instanced prim.
     pub(super) fn redirect_anchor(
         &mut self,
         graph: &LayerView<'_>,

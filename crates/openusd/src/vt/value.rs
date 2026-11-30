@@ -154,7 +154,7 @@ pub enum Value {
     Relocates(RelocateList),
     VariantSelectionMap(HashMap<String, String>),
     /// A sample map, ordered as a
-    /// [`TimeSampleMap`](TimeSampleMap) is.
+    /// [`TimeSampleMap`] is.
     TimeSamples(TimeSampleMap),
     /// A spline: what an attribute's `spline` field holds.
     Spline(ts::Spline),

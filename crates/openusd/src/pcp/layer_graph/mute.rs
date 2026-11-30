@@ -27,8 +27,8 @@ pub(crate) struct MuteChange {
     pub(crate) changed: String,
     /// The keys the prim indices that skipped the toggled entry's target
     /// registered under: a loaded layer's
-    /// [`location`](super::GraphState::location) and every name the graph knows it
-    /// by, one of which it may have been pending under before it loaded, or
+    /// [`location`](super::GraphState::location) and every name the graph knows
+    /// it by, one of which it may have been pending under before it loaded, or
     /// the key a pending mute is kept under.
     pub(crate) keys: Vec<String>,
     /// The stacks whose cached prim indices the change can invalidate: those
@@ -42,14 +42,15 @@ pub(crate) struct MuteChange {
 }
 
 impl LayerGraph {
-    /// Mutes the layer with the given identifier so it contributes no opinions to
-    /// composition (C++ `PcpCache::RequestLayerMuting`), recomposing the
-    /// muting-dependent graph state. Returns what changed (see [`MuteChange`]), or
-    /// `None` when nothing did: the identifier was already muted, or it resolves to
-    /// the root layer, which cannot be muted ("would lead to empty layer stacks").
+    /// Mutes the layer with the given identifier so it contributes no opinions
+    /// to composition (C++ `PcpCache::RequestLayerMuting`), recomposing the
+    /// muting-dependent graph state. Returns what changed (see [`MuteChange`]),
+    /// or `None` when nothing did: the identifier was already muted, or it
+    /// resolves to the root layer, which cannot be muted ("would lead to empty
+    /// layer stacks").
     ///
-    /// The layer need not be loaded; the canonical identifier is stored and takes
-    /// effect the moment a later edit interns a matching layer (see
+    /// The layer need not be loaded; the canonical identifier is stored and
+    /// takes effect the moment a later edit interns a matching layer (see
     /// [`rebuild_sublayer_stacks`](Self::rebuild_sublayer_stacks), which
     /// re-materializes the interned muted ids).
     pub(crate) fn mute_layer(&mut self, identifier: String) -> Option<MuteChange> {
@@ -81,9 +82,9 @@ impl LayerGraph {
     }
 
     /// Unmutes the layer with the given identifier, restoring its opinions and
-    /// recomposing. Returns what changed (see [`MuteChange`]), or `None` when the
-    /// identifier was not muted. The identifier is canonicalized the same way
-    /// muting canonicalized it and resolved to the layer's identity, so any
+    /// recomposing. Returns what changed (see [`MuteChange`]), or `None` when
+    /// the identifier was not muted. The identifier is canonicalized the same
+    /// way muting canonicalized it and resolved to the layer's identity, so any
     /// spelling of one layer unmutes it, whichever spelling muted it.
     pub(crate) fn unmute_layer(&mut self, identifier: &str) -> Option<MuteChange> {
         let anchor = self.anchor_location(self.root);
@@ -149,19 +150,20 @@ impl LayerGraph {
     /// contains it. Muting a not-yet-loaded layer changes no composed index.
     ///
     /// A composed prim index is affected by toggling the layer exactly when one
-    /// of its nodes resolves against a layer stack containing it, and a sublayer
-    /// stack contains a layer iff its root layer does, so the set's members are
-    /// the stack roots whose nodes a dependent index would list. Both the
-    /// identifier lookup and the subtree edges are independent of the muted set,
-    /// so the set is identical whether computed before muting or after unmuting.
+    /// of its nodes resolves against a layer stack containing it, and a
+    /// sublayer stack contains a layer iff its root layer does, so the set's
+    /// members are the stack roots whose nodes a dependent index would list.
+    /// Both the identifier lookup and the subtree edges are independent of the
+    /// muted set, so the set is identical whether computed before muting or
+    /// after unmuting.
     ///
-    /// The stage root layer stack is the one stack that is not a single sublayer
-    /// subtree: it glues the session layers (and their subtrees) onto the root
-    /// layer's subtree. A toggle anywhere in it can change every prim that
-    /// composes locally against it, and such a prim always retains the root layer
-    /// in its composition (the root layer is never muted), so when a session
-    /// layer is in the set the root layer is added as the anchor a dependent
-    /// index is found through.
+    /// The stage root layer stack is the one stack that is not a single
+    /// sublayer subtree: it glues the session layers (and their subtrees) onto
+    /// the root layer's subtree. A toggle anywhere in it can change every prim
+    /// that composes locally against it, and such a prim always retains the
+    /// root layer in its composition (the root layer is never muted), so when a
+    /// session layer is in the set the root layer is added as the anchor a
+    /// dependent index is found through.
     fn mute_fanout(&self, id: LayerId) -> HashSet<LayerId> {
         let mut affected = self.ancestors_including(id);
         if let Some(root) = self.root
@@ -174,19 +176,20 @@ impl LayerGraph {
 
     /// Every layer whose `subLayers` subtree contains `target`, including
     /// `target` itself. Derived from the sublayer edges, which `subLayers`
-    /// metadata is the single source of truth for and which muting never alters,
-    /// so the result does not depend on the current muted set. A `${VAR}` sublayer
-    /// is absent from the context-free [`LayerNode::children`], so the edges only a
-    /// stack's variables resolve are supplied by
+    /// metadata is the single source of truth for and which muting never
+    /// alters, so the result does not depend on the current muted set. A
+    /// `${VAR}` sublayer is absent from the context-free
+    /// [`LayerNode::children`], so the edges only a stack's variables resolve
+    /// are supplied by
     /// [`expression_ancestry_edges`](Self::expression_ancestry_edges).
     ///
     /// [`LayerNode::children`]: super::LayerNode::children
     fn ancestors_including(&self, target: LayerId) -> HashSet<LayerId> {
         let mut found = HashSet::from([target]);
         let expr_edges = self.expression_ancestry_edges();
-        // The sublayer DAG holds one node per loaded layer, so growing the set to
-        // a fixpoint — add any layer with a child already in it, until it stops
-        // growing — is cheaper than materializing a reverse-edge index.
+        // The sublayer DAG holds one node per loaded layer, so growing the set
+        // to a fixpoint — add any layer with a child already in it, until it
+        // stops growing — is cheaper than materializing a reverse-edge index.
         let mut growing = true;
         while growing {
             growing = false;
@@ -207,14 +210,16 @@ impl LayerGraph {
         found
     }
 
-    /// The sublayer edges only a stack's expression variables resolve, keyed by the
-    /// parent layer — the supplement the context-free [`LayerNode::children`] omit, so
-    /// [`ancestors_including`](Self::ancestors_including) still finds a stack root whose
-    /// `${VAR}` sublayer selects the target. Each stack's subtree is resolved against
-    /// its own variables (the root stack's structural variables for the stage root
-    /// stack's root and session regions, a seed for a target), read regardless of
-    /// muting so the ancestor set is identical across the interned stacks before a
-    /// mute and after the matching unmute.
+    /// The sublayer edges only a stack's expression variables resolve, keyed by
+    /// the parent layer — the supplement the context-free
+    /// [`LayerNode::children`] omit, so
+    /// [`ancestors_including`](Self::ancestors_including) still finds a stack
+    /// root whose `${VAR}` sublayer selects the target. Each stack's subtree is
+    /// resolved against its own variables (the root stack's structural
+    /// variables for the stage root stack's root and session regions, a seed
+    /// for a target), read regardless of muting so the ancestor set is
+    /// identical across the interned stacks before a mute and after the
+    /// matching unmute.
     ///
     /// [`LayerNode::children`]: super::LayerNode::children
     fn expression_ancestry_edges(&self) -> HashMap<LayerId, Vec<LayerId>> {
@@ -222,12 +227,13 @@ impl LayerGraph {
         if !self.sublayers.any_expr {
             return edges;
         }
-        // The roots of every stack whose subtree can hold an expression edge: the
-        // stage root stack — both its root region and its session region, each
-        // resolved against the structural root-stack variables so a session
-        // sublayer sees the stage root's variables too — and every interned
-        // target stack, resolved against its stored composed set (the same set
-        // its `${VAR}` sublayer edges resolved against on the last rebuild).
+        // The roots of every stack whose subtree can hold an expression edge:
+        // the stage root stack — both its root region and its session region,
+        // each resolved against the structural root-stack variables so a
+        // session sublayer sees the stage root's variables too — and every
+        // interned target stack, resolved against its stored composed set (the
+        // same set its `${VAR}` sublayer edges resolved against on the last
+        // rebuild).
         let structural = self.root_stack_structural_vars();
         let mut specs: Vec<(LayerId, &HashMap<String, Value>)> = Vec::new();
         if let Some(root) = self.root {
@@ -257,12 +263,12 @@ impl LayerGraph {
         edges
     }
 
-    /// Seeds the muted set from `identifiers` (open-time muting), then recomposes
-    /// once — cheaper than a `mute_layer` per identifier, which would recompose on
-    /// each. Canonicalizes each against the root layer and drops any that names the
-    /// root (which cannot be muted); the spellings of one layer collapse onto its
-    /// identity, so [`muted_layers`](Self::muted_layers) lists each muted layer
-    /// once.
+    /// Seeds the muted set from `identifiers` (open-time muting), then
+    /// recomposes once — cheaper than a `mute_layer` per identifier, which
+    /// would recompose on each. Canonicalizes each against the root layer and
+    /// drops any that names the root (which cannot be muted); the spellings of
+    /// one layer collapse onto its identity, so
+    /// [`muted_layers`](Self::muted_layers) lists each muted layer once.
     pub(crate) fn set_muted_identifiers(&mut self, identifiers: impl IntoIterator<Item = String>) {
         let root_anchor = self.anchor_location(self.root).cloned();
         // Sorted, so the spelling a layer two of them name is reported under
@@ -288,10 +294,11 @@ impl LayerGraph {
         self.recompose_for_mute();
     }
 
-    /// Whether the layer named by this identifier is muted, matching by canonical
-    /// identifier anchored against the root layer (C++ `PcpCache::IsLayerMuted`),
-    /// so any spelling of one layer reads alike — including, for a loaded layer,
-    /// its identifier and its real path (see [`id_of`](super::GraphState::id_of)).
+    /// Whether the layer named by this identifier is muted, matching by
+    /// canonical identifier anchored against the root layer (C++
+    /// `PcpCache::IsLayerMuted`), so any spelling of one layer reads alike —
+    /// including, for a loaded layer, its identifier and its real path (see
+    /// [`id_of`](super::GraphState::id_of)).
     pub(crate) fn is_layer_muted(&self, identifier: &str) -> bool {
         self.has_muted_layers()
             && self
@@ -369,9 +376,9 @@ impl LayerGraph {
     /// the layer anchored at `anchor`, names (see
     /// [`muted_identity`](Self::muted_identity); C++
     /// `Pcp_MutedLayers::IsLayerMuted`), or `None` when it names no muted
-    /// layer. Unlike [`is_muted`](super::GraphState::is_muted), this matches before
-    /// the layer is interned, so the on-demand loader can recognize a muted
-    /// sublayer and skip opening it.
+    /// layer. Unlike [`is_muted`](super::GraphState::is_muted), this matches
+    /// before the layer is interned, so the on-demand loader can recognize a
+    /// muted sublayer and skip opening it.
     pub(crate) fn muted_asset_id(&self, asset_path: &str, anchor: Option<&ResolvedPath>) -> Option<String> {
         if !self.has_muted_layers() {
             return None;
@@ -379,14 +386,14 @@ impl LayerGraph {
         self.muted_identity(asset_path, anchor)
     }
 
-    /// The layers of every composed stack — the effectively-present set the stage
-    /// filters muted collection diagnostics against (see
-    /// [`retain_contributing`](Self::retain_contributing)). Read from
-    /// the composed stacks (muting has pruned their muted subtrees), so it is a
+    /// The layers of every composed stack — the effectively-present set the
+    /// stage filters muted collection diagnostics against (see
+    /// [`retain_contributing`](Self::retain_contributing)). Read from the
+    /// composed stacks (muting has pruned their muted subtrees), so it is a
     /// pure function of the muted set and the live stacks. Like the rest of the
-    /// lazily composed state, the set reflects the composition performed so far:
-    /// reclamation removes an unreferenced stack's members, and recomposition
-    /// re-derives them.
+    /// lazily composed state, the set reflects the composition performed so
+    /// far: reclamation removes an unreferenced stack's members, and
+    /// recomposition re-derives them.
     fn effective_layers(&self) -> HashSet<LayerId> {
         self.stacks.member_layers()
     }
@@ -448,44 +455,45 @@ impl LayerGraph {
         ids
     }
 
-    /// Refreshes every muting-dependent piece of graph state after the muted set
-    /// changes: the sublayer stacks (rebuilding re-resolves the muted ids), the
-    /// sublayer-cycle diagnostics (a cycle through a muted layer no longer
+    /// Refreshes every muting-dependent piece of graph state after the muted
+    /// set changes: the sublayer stacks (rebuilding re-resolves the muted ids),
+    /// the sublayer-cycle diagnostics (a cycle through a muted layer no longer
     /// composes), and the relocates, whose validation and conflict scopes both
-    /// drop muted layers. Returns the layers whose cached relocate pairs changed
-    /// (from [`recompute_relocates`](Self::recompute_relocates)).
+    /// drop muted layers. Returns the layers whose cached relocate pairs
+    /// changed (from [`recompute_relocates`](Self::recompute_relocates)).
     fn recompose_for_mute(&mut self) -> HashSet<LayerId> {
         // A mute toggles the muted set rather than the sublayer edges, so the
-        // edge-diff scoping `build_sublayer_edges` uses does not apply; re-resolve
-        // every instance (an unmuted layer rejoins stacks whose members no longer
-        // list it, which a member-set scope would miss). `rebuild_sublayer_stacks`
-        // refreshes the muted set and recomputes the root's session-seeded members,
-        // so muting a session layer that supplies a root `${VAR}` sublayer's variable
-        // re-resolves that sublayer out of (or into, among interned layers) the root
-        // stack. The vars deltas a mute can emit are discarded, and that costs
-        // neither invalidation nor notice.
+        // edge-diff scoping `build_sublayer_edges` uses does not apply;
+        // re-resolve every instance (an unmuted layer rejoins stacks whose
+        // members no longer list it, which a member-set scope would miss).
+        // `rebuild_sublayer_stacks` refreshes the muted set and recomputes the
+        // root's session-seeded members, so muting a session layer that
+        // supplies a root `${VAR}` sublayer's variable re-resolves that
+        // sublayer out of (or into, among interned layers) the root stack. The
+        // vars deltas a mute can emit are discarded, and that costs neither
+        // invalidation nor notice.
         //
         // Only a session-layer toggle can move any stack's composed *values*: a
         // stack's variables come from its own root layer overlaid by the
-        // referrer's (`expr::stack_variables`), sublayers contribute
-        // none, and a muted root still feeds its own — so
-        // `session_expression_variables` is the single muting-sensitive input,
-        // and the stage root layer can never be muted. `mute_fanout` answers such
-        // a toggle with the root layer, which every prim composing against the
-        // root layer stack retains, and `drop_index_victims` retires the
-        // prototypes those drops touch. So the asset-path channel `Changes::apply`
-        // publishes for a composed-variable move could name only indices the mute
-        // has already dropped.
+        // referrer's (`expr::stack_variables`), sublayers contribute none, and
+        // a muted root still feeds its own — so `session_expression_variables`
+        // is the single muting-sensitive input, and the stage root layer can
+        // never be muted. `mute_fanout` answers such a toggle with the root
+        // layer, which every prim composing against the root layer stack
+        // retains, and `drop_index_victims` retires the prototypes those drops
+        // touch. So the asset-path channel `Changes::apply` publishes for a
+        // composed-variable move could name only indices the mute has already
+        // dropped.
         let _ = self.rebuild_sublayer_stacks(None, &HashSet::new());
         self.recompute_cycle_diagnostics();
         self.recompute_relocates()
     }
 
     /// Moves every pending mute that now names a loaded layer into
-    /// [`muted`](super::GraphState::muted), at the start of every stack rebuild, so a
-    /// layer muted before it was loaded takes effect the moment a later edit
-    /// interns it. The root is never present: its identifier is rejected before
-    /// any entry is recorded (see [`is_root`](Self::is_root)).
+    /// [`muted`](super::GraphState::muted), at the start of every stack
+    /// rebuild, so a layer muted before it was loaded takes effect the moment a
+    /// later edit interns it. The root is never present: its identifier is
+    /// rejected before any entry is recorded (see [`is_root`](Self::is_root)).
     pub(super) fn resolve_muted_ids(&mut self) {
         if self.pending_mutes.is_empty() {
             return;
@@ -536,10 +544,11 @@ impl LayerGraph {
         }
     }
 
-    /// Whether `named`, the layer a mute names ([`named_layer`](Self::named_layer)),
-    /// is the root layer, which cannot be muted ("would lead to empty layer
-    /// stacks"). The single authority for rejecting a request to mute the
-    /// root, regardless of the spelling the caller supplied.
+    /// Whether `named`, the layer a mute names
+    /// ([`named_layer`](Self::named_layer)), is the root layer, which cannot be
+    /// muted ("would lead to empty layer stacks"). The single authority for
+    /// rejecting a request to mute the root, regardless of the spelling the
+    /// caller supplied.
     fn is_root(&self, named: Option<LayerId>) -> bool {
         self.root.is_some_and(|root| named == Some(root))
     }
@@ -558,13 +567,14 @@ impl LayerGraph {
     /// packaged layers name by one path. Keyed by the composition
     /// identifier, a mute names the one layer the path loads.
     ///
-    /// `anchor` is the layer the path is anchored against: the root layer for the
-    /// mute/unmute/query API, the arc's authoring layer for a reference/payload
-    /// target. Keying the muted set on this makes two spellings of one layer
-    /// collapse to a single entry and lets a not-yet-loaded target match the
-    /// identifier it will be interned under. The result is a pure function of
-    /// `(path, anchor)`, independent of which layers are currently loaded — so the
-    /// same physical layer never keys under different strings by load order.
+    /// `anchor` is the layer the path is anchored against: the root layer for
+    /// the mute/unmute/query API, the arc's authoring layer for a
+    /// reference/payload target. Keying the muted set on this makes two
+    /// spellings of one layer collapse to a single entry and lets a
+    /// not-yet-loaded target match the identifier it will be interned under.
+    /// The result is a pure function of `(path, anchor)`, independent of which
+    /// layers are currently loaded — so the same physical layer never keys
+    /// under different strings by load order.
     ///
     /// The path is anchored by [`sdf::absolute_path_with`] over the package
     /// listings the store holds, as composition anchors.
@@ -615,8 +625,8 @@ mod tests {
         assert_eq!(ids, vec![root, sub, leaf], "unmuting restores the subtree");
     }
 
-    /// Muting the root layer is rejected: `mute_layer` reports no change and the
-    /// root stack is unchanged.
+    /// Muting the root layer is rejected: `mute_layer` reports no change and
+    /// the root stack is unchanged.
     #[test]
     fn muted_root_ignored() {
         let mut graph = chain_graph();
@@ -628,8 +638,8 @@ mod tests {
         assert_eq!(graph.root_layer_stack().len(), 3);
     }
 
-    /// Muting a layer in a sublayer cycle clears the cycle diagnostic, since the
-    /// muted branch no longer composes; unmuting brings it back.
+    /// Muting a layer in a sublayer cycle clears the cycle diagnostic, since
+    /// the muted branch no longer composes; unmuting brings it back.
     #[test]
     fn muted_cycle_clears_error() {
         let mut root = sdf::Layer::new_in_memory("root.usda");
@@ -658,8 +668,8 @@ mod tests {
     }
 
     /// Muting a session layer that supplies a root `${VAR}` sublayer's variable
-    /// re-resolves the root edges: the sublayer it selected drops, rather than the
-    /// muted layer continuing to resolve it.
+    /// re-resolves the root edges: the sublayer it selected drops, rather than
+    /// the muted layer continuing to resolve it.
     #[test]
     fn mute_session_drops_sublayer() {
         let mut session = sdf::Layer::new_in_memory("session.usda");
@@ -684,11 +694,12 @@ mod tests {
         );
     }
 
-    /// Every target stack is keyed by its variable source, even when the carried
-    /// variables cannot change its members — here the target's only expression
-    /// sublayer is muted. The two sources intern distinct instances with equal
-    /// members, and each instance carries its own composed expression variables
-    /// (the context an asset attribute inside the target evaluates against).
+    /// Every target stack is keyed by its variable source, even when the
+    /// carried variables cannot change its members — here the target's only
+    /// expression sublayer is muted. The two sources intern distinct instances
+    /// with equal members, and each instance carries its own composed
+    /// expression variables (the context an asset attribute inside the target
+    /// evaluates against).
     #[test]
     fn muted_expr_sublayer_per_context() {
         let root = sdf::Layer::new_in_memory("root.usda");
@@ -767,10 +778,10 @@ mod tests {
         );
     }
 
-    /// A `${VAR}` sublayer selected by a reference target's own variable appears
-    /// in the expression ancestry edges: the edge resolves against the target
-    /// stack's composed variables (its root's own overlaid by the seed), so mute
-    /// fanout can find the target root from the selected sublayer.
+    /// A `${VAR}` sublayer selected by a reference target's own variable
+    /// appears in the expression ancestry edges: the edge resolves against the
+    /// target stack's composed variables (its root's own overlaid by the seed),
+    /// so mute fanout can find the target root from the selected sublayer.
     #[test]
     fn target_own_var_ancestry_edge() {
         let root = sdf::Layer::new_in_memory("root.usda");
@@ -824,8 +835,9 @@ mod tests {
         assert_eq!(unused, HashSet::from([target]), "the swept stack's root leaves");
     }
 
-    /// Relocate conflicts are scoped to the stack being composed. A layer that is
-    /// weak in one stack can still contribute when referenced as its own stack.
+    /// Relocate conflicts are scoped to the stack being composed. A layer that
+    /// is weak in one stack can still contribute when referenced as its own
+    /// stack.
     #[test]
     fn mute_keeps_relocate_scope() {
         let reloc = |id: &str, source: &str, target: &str| {
@@ -850,9 +862,10 @@ mod tests {
         let s1_id = graph.id_of("s1.usda").unwrap();
         let s2_id = graph.id_of("s2.usda").unwrap();
         // The sub-stack handles are minted on demand at the load barrier in
-        // production; these direct relocate queries compose nothing, so mint them
-        // via `intern_external` under the root context. The handles stay valid
-        // across the mute below (the registry refreshes instances in place).
+        // production; these direct relocate queries compose nothing, so mint
+        // them via `intern_external` under the root context. The handles stay
+        // valid across the mute below (the registry refreshes instances in
+        // place).
         let combo_stack = graph.intern_external(combo_id, LayerStackId::ROOT).0;
         let s1_stack = graph.intern_external(s1_id, LayerStackId::ROOT).0;
         let s2_stack = graph.intern_external(s2_id, LayerStackId::ROOT).0;

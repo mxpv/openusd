@@ -203,7 +203,7 @@ impl fmt::Debug for SharedBuffer {
 /// are fixed for as long as the source lives. The trait is sealed since every
 /// view relies on that promise; the sources are `&'static [u8]`, `Vec<u8>`,
 /// `Arc<[u8]>` and, with the `mmap` feature, a read-only file mapping, whose
-/// promise is the one [`DefaultResolver::map_files`] has its caller make.
+/// promise is the one `DefaultResolver::map_files` has its caller make.
 pub trait SharedSource: sealed::Sealed + Send + Sync {
     /// The whole of the source's bytes.
     fn bytes(&self) -> &[u8];

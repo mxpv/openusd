@@ -56,7 +56,8 @@ pub(crate) struct GraphState {
     /// rooted there, not from this prefix, so a session sublayer loaded at
     /// runtime composes without joining it.
     pub(super) order: Vec<LayerId>,
-    /// Number of open-time session layers at the front of [`order`](Self::order).
+    /// Number of open-time session layers at the front of
+    /// [`order`](Self::order).
     pub(super) session_layer_count: usize,
     /// The root layer's id (the first non-session layer), if any.
     pub(super) root: Option<LayerId>,
@@ -64,15 +65,15 @@ pub(crate) struct GraphState {
     /// when materializing the stacks (C++ `PcpLayerStack::_BuildLayerStack`). A
     /// muted layer and its whole sublayer subtree are pruned from every stack,
     /// and a layer reclamation frees them; one freed stays muted through
-    /// [`pending_mutes`](Self::pending_mutes). Keyed by identity, so
-    /// every spelling of one layer — its identifier, or the real path of one
-    /// found through a search directory — mutes, unmutes and reads as the same
-    /// entry. Each maps to the spelling
-    /// [`muted_layers`](LayerGraph::muted_layers) reports it under: the canonical
-    /// identifier the mute asked for it by (C++ `Pcp_MutedLayers` keeps the
-    /// request), or the spelling of the pending mute it took over. Never
-    /// holds the root layer, which cannot be muted ("would lead to empty
-    /// layer stacks"). Empty by default, leaving composition unchanged.
+    /// [`pending_mutes`](Self::pending_mutes). Keyed by identity, so every
+    /// spelling of one layer — its identifier, or the real path of one found
+    /// through a search directory — mutes, unmutes and reads as the same entry.
+    /// Each maps to the spelling [`muted_layers`](LayerGraph::muted_layers)
+    /// reports it under: the canonical identifier the mute asked for it by (C++
+    /// `Pcp_MutedLayers` keeps the request), or the spelling of the pending
+    /// mute it took over. Never holds the root layer, which cannot be muted
+    /// ("would lead to empty layer stacks"). Empty by default, leaving
+    /// composition unchanged.
     pub(super) muted: HashMap<LayerId, String>,
     /// Canonical identifiers muted while no loaded layer answers to them (C++
     /// `Pcp_MutedLayers` keeps every request as a string; here a request that
@@ -93,8 +94,8 @@ pub(crate) struct GraphState {
     /// mute is kept under in [`pending_mutes`](Self::pending_mutes), so each
     /// still reads as the same mute.
     pub(super) freed_aliases: HashMap<String, String>,
-    /// Whether any node keeps structurally valid authored relocates. The indexer
-    /// reads this to gate its relocate passes without rescanning.
+    /// Whether any node keeps structurally valid authored relocates. The
+    /// indexer reads this to gate its relocate passes without rescanning.
     pub(super) has_relocates: bool,
     /// The diagnostics this graph owns outright — see [`GraphDiagnostics`].
     /// The per-stack sublayer buckets are not here: they belong to
@@ -109,21 +110,22 @@ pub(crate) struct GraphState {
     /// Anchored asset paths whose on-demand open failed, each mapped to what
     /// went wrong ([`LoadFailure`]). Consulted at the reference/payload demand
     /// point so a target that cannot be opened is reported
-    /// [`MalformedLayer`](CompositionDiagnostic::MalformedLayer) once (with the arc's site
-    /// context and the failure's reason) rather than re-demanded every pass —
-    /// without it the demanding prim's index would never cache — and at
-    /// sublayer-demand derivation
+    /// [`MalformedLayer`](CompositionDiagnostic::MalformedLayer) once (with the
+    /// arc's site context and the failure's reason) rather than re-demanded
+    /// every pass — without it the demanding prim's index would never cache —
+    /// and at sublayer-demand derivation
     /// ([`file_stack_discoveries`](LayerGraph::file_stack_discoveries)), which
     /// regenerates a failed entry's per-referrer diagnostic instead of a
     /// demand. Written only at the stage's load barrier through `&mut self`;
     /// read during composition, and cleared when an edit changes the layers so
     /// a now-readable asset is retried.
     pub(super) failed_loads: HashMap<String, LoadFailure>,
-    /// Every composed layer stack against this graph — the stage root stack, plus
-    /// each reference/payload target's stack under whatever variable sources have
-    /// reached it (see [`LayerStackRegistry`]). The graph composes a stack's members
-    /// (it owns the layers) through [`build_stack_members`](LayerGraph::build_stack_members)
-    /// and hands them to the registry, which owns the storage and interning. A
+    /// Every composed layer stack against this graph — the stage root stack,
+    /// plus each reference/payload target's stack under whatever variable
+    /// sources have reached it (see [`LayerStackRegistry`]). The graph composes
+    /// a stack's members (it owns the layers) through
+    /// [`build_stack_members`](LayerGraph::build_stack_members) and hands them
+    /// to the registry, which owns the storage and interning. A
     /// [`LayerStackId`] is an index into it.
     pub(super) stacks: LayerStackRegistry,
     /// The sublayer-resolution subsystem: what the `subLayers` walks derive and
@@ -215,9 +217,9 @@ impl GraphState {
         self.muted.contains_key(&id)
     }
 
-    /// Resolves a [`LayerStackId`] back to its members (the `(layer id, effective
-    /// offset)` pairs in strength order) from the registry. Empty for a stack whose
-    /// root is unknown or muted.
+    /// Resolves a [`LayerStackId`] back to its members (the
+    /// `(layer id, effective offset)` pairs in strength order) from the
+    /// registry. Empty for a stack whose root is unknown or muted.
     pub(crate) fn layer_stack(&self, id: LayerStackId) -> &[(LayerId, LayerOffset)] {
         self.stacks.members(id)
     }
@@ -228,8 +230,8 @@ impl GraphState {
     }
 
     /// The strongest (representative) layer of the stack `id` — its
-    /// [`layer_stack`](Self::layer_stack)'s first member — or [`LayerId::INVALID`]
-    /// when the stack is empty (an unknown or muted root).
+    /// [`layer_stack`](Self::layer_stack)'s first member — or
+    /// [`LayerId::INVALID`] when the stack is empty (an unknown or muted root).
     pub(crate) fn layer_stack_root(&self, id: LayerStackId) -> LayerId {
         self.stacks.members(id).first().map_or(LayerId::INVALID, |&(li, _)| li)
     }
@@ -250,14 +252,15 @@ impl GraphState {
     /// The composed expression variables of the layer stack `id` (C++
     /// `PcpExpressionVariables`, stored on the stack like C++
     /// `PcpLayerStack::GetExpressionVariables`): its root layer's own
-    /// `expressionVariables` overlaid by the inherited overrides — the arc's seed
-    /// for a target, the session root's own for the stage root stack. This is the
-    /// single set the stack's `${VAR}` sublayer paths, reference/payload asset
-    /// paths, and value-time asset attributes all resolve against; a sublayer of
-    /// the root contributes nothing. The same value the stack's members were
-    /// resolved with ([`build_stack_members`](LayerGraph::build_stack_members)), so
-    /// membership and asset-path resolution never diverge. Panics on an unminted
-    /// handle — composition only reads stacks the graph has built.
+    /// `expressionVariables` overlaid by the inherited overrides — the arc's
+    /// seed for a target, the session root's own for the stage root stack. This
+    /// is the single set the stack's `${VAR}` sublayer paths, reference/payload
+    /// asset paths, and value-time asset attributes all resolve against; a
+    /// sublayer of the root contributes nothing. The same value the stack's
+    /// members were resolved with
+    /// ([`build_stack_members`](LayerGraph::build_stack_members)), so
+    /// membership and asset-path resolution never diverge. Panics on an
+    /// unminted handle — composition only reads stacks the graph has built.
     pub(crate) fn stack_variables(&self, id: LayerStackId) -> &HashMap<String, Value> {
         self.stacks.expression_variables(id)
     }
@@ -272,8 +275,9 @@ impl GraphState {
     }
 
     /// The relocation source for `target` if a layer in `ambient` relocates a
-    /// prim onto it (C++ `GetIncrementalRelocatesTargetToSource`). The strongest
-    /// layer wins a collision; a deletion relocate has no target and is skipped.
+    /// prim onto it (C++ `GetIncrementalRelocatesTargetToSource`). The
+    /// strongest layer wins a collision; a deletion relocate has no target and
+    /// is skipped.
     pub(crate) fn relocation_source(&self, ambient: LayerStackId, target: &Path) -> Option<Path> {
         self.incremental_relocate_entries(ambient)
             .into_iter()
@@ -284,9 +288,9 @@ impl GraphState {
 
     /// The relocation [`MapFunction`] applying at `path` in the layer stack
     /// `ambient` (C++ `PcpLayerStack::GetExpressionForRelocatesAtPath`): every
-    /// relocate whose source lies at or below `path`, chained, plus the `(/, /)`
-    /// identity catch-all. `None` when no relocate affects `path`. `exclude_source`
-    /// drops the relocate whose source is exactly that path.
+    /// relocate whose source lies at or below `path`, chained, plus the
+    /// `(/, /)` identity catch-all. `None` when no relocate affects `path`.
+    /// `exclude_source` drops the relocate whose source is exactly that path.
     pub(crate) fn relocates_expression_at(
         &self,
         ambient: LayerStackId,
@@ -337,11 +341,12 @@ impl GraphState {
     /// resolver-produced form), or failing that the layer whose resolved real
     /// path is `identifier`, or `None` (C++ `SdfLayer::Find`: by identifier,
     /// then by real path). An authored relative path must be anchored to its
-    /// canonical identifier first (see [`find_relative`](LayerGraph::find_relative));
-    /// this is the registry lookup the anchored path then resolves through, and
-    /// the authoring surface keys a layer this way. The real-path alias is what
-    /// lets a layer found through a search directory — interned under the
-    /// search path — be named by the file it resolved to.
+    /// canonical identifier first (see
+    /// [`find_relative`](LayerGraph::find_relative)); this is the registry
+    /// lookup the anchored path then resolves through, and the authoring
+    /// surface keys a layer this way. The real-path alias is what lets a layer
+    /// found through a search directory — interned under the search path — be
+    /// named by the file it resolved to.
     pub(crate) fn id_of(&self, identifier: &str) -> Option<LayerId> {
         self.by_identifier
             .get(identifier)
@@ -387,11 +392,11 @@ impl GraphState {
             .copied()
     }
 
-    /// The layer stack a reference/payload arc to external `root` should compose
-    /// against, given the arc-carrying stack `context`. Every target stack is
-    /// keyed by the source of the arc-carrying stack's composed expression
-    /// variables (C++ `primIndex.cpp` builds the target identifier from
-    /// `GetExpressionVariables().GetSource()`), so this is a plain
+    /// The layer stack a reference/payload arc to external `root` should
+    /// compose against, given the arc-carrying stack `context`. Every target
+    /// stack is keyed by the source of the arc-carrying stack's composed
+    /// expression variables (C++ `primIndex.cpp` builds the target identifier
+    /// from `GetExpressionVariables().GetSource()`), so this is a plain
     /// `(root, source)` lookup on its interned id. Read-only: the indexer runs
     /// against `&LayerGraph` and cannot mint, so a not-yet-built stack returns
     /// [`ExternalStack::Demand`] for the load barrier to resolve through
@@ -411,8 +416,8 @@ impl GraphState {
 
     /// Chains the per-layer authored relocates of `ambient` into a single
     /// source→target map (C++ `GetRelocatesSourceToTarget`): a target that is
-    /// itself a relocation source follows on to the final target, and a relocate
-    /// authored *under* another's target contributes a combined
+    /// itself a relocation source follows on to the final target, and a
+    /// relocate authored *under* another's target contributes a combined
     /// pre-relocation-source → final-target pair so a single map application
     /// reaches the final location through nested relocates.
     pub(crate) fn combined_relocates(&self, ambient: LayerStackId) -> RelocateList {
@@ -433,11 +438,11 @@ impl GraphState {
         // another's target `t1` (from `s1 → t1`) means content moved to `t1` is
         // moved on. Express that as a pair from the pre-relocation source
         // (`s1` + the suffix of `s2` below `t1`) straight to `t2`, so one map
-        // application covers the whole chain. Iterated to a fixpoint over chains
-        // of any depth; bounded by the relocate count.
+        // application covers the whole chain. Iterated to a fixpoint over
+        // chains of any depth; bounded by the relocate count.
         // TODO(perf): this is O(relocates⁴) with the linear `.any` membership
-        // scans (a `sdf::PathSet` of seen sources would cut it); relocate counts
-        // are tiny in practice, and the per-ambient cache TODO at
+        // scans (a `sdf::PathSet` of seen sources would cut it); relocate
+        // counts are tiny in practice, and the per-ambient cache TODO at
         // `IndexCache::compose_property_paths` would amortize it away.
         for _ in 0..pairs.len() {
             let mut added: Vec<(Path, Path)> = Vec::new();
@@ -467,8 +472,8 @@ impl GraphState {
         pairs
     }
 
-    /// Whether any layer is muted at all. A cheap gate so the per-arc mute check
-    /// skips its anchoring work on the common unmuted stage.
+    /// Whether any layer is muted at all. A cheap gate so the per-arc mute
+    /// check skips its anchoring work on the common unmuted stage.
     pub(crate) fn has_muted_layers(&self) -> bool {
         !self.muted.is_empty() || !self.pending_mutes.is_empty()
     }
@@ -512,8 +517,8 @@ impl GraphState {
 
     /// The `(root, source)` resolve policy shared by the read path
     /// ([`external_stack_id`](Self::external_stack_id)) and the mint path
-    /// ([`intern_target_stack`](LayerGraph::intern_target_stack)): collapse to the
-    /// root stack when the identity is the root stack's own
+    /// ([`intern_target_stack`](LayerGraph::intern_target_stack)): collapse to
+    /// the root stack when the identity is the root stack's own
     /// ([`collapses_to_root`](Self::collapses_to_root)), else the interned
     /// `(root, source)` instance, else [`ExternalStack::Demand`]. A key whose
     /// instance a sweep reclaimed simply misses the lookup, so it demands and
@@ -534,9 +539,9 @@ impl GraphState {
     /// stack's identity (C++ `PcpLayerStackIdentifier` with the root's null
     /// override source): the target is the stage root layer, no session layers
     /// separate the two, and the variables' source is the root. A carried
-    /// [`VarsSource::Instance`] — a back-reference through a stack that authored
-    /// its own variables — instead mints a contextual instance rooted at the
-    /// stage root layer, keeping the outer variables in force.
+    /// [`VarsSource::Instance`] — a back-reference through a stack that
+    /// authored its own variables — instead mints a contextual instance rooted
+    /// at the stage root layer, keeping the outer variables in force.
     fn collapses_to_root(&self, root: LayerId, source: VarsSource) -> bool {
         self.session_layer_count == 0 && self.root == Some(root) && source == VarsSource::Root
     }

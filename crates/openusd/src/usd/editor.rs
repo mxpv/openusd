@@ -42,7 +42,7 @@
 //! silently merging.
 //!
 //! In both shapes the structural move is [`copy_spec_within`](crate::sdf::copy_spec_within)
-//! plus [`Layer::remove_spec`](crate::sdf::Layer::remove_spec). A rename then
+//! plus [`LayerEdit::remove_spec`](crate::sdf::LayerEdit::remove_spec). A rename then
 //! returns the new name to the old one's place in the owner's child list. A
 //! reparent removes the ancestors of its source it leaves as inert `over`s in
 //! each layer it moved the source out of, as C++ applies each reparent under

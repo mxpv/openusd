@@ -158,8 +158,8 @@ impl IndexCache {
                     let step = match (field, mode.visits_time_samples()) {
                         (SampleField::Unusable, _) => Step::Continue,
                         // A default-time walk resolves from `default` alone, so
-                        // the opinion is only reported as the authored one it is;
-                        // this site's `default` is still probed below.
+                        // the opinion is only reported as the authored one it
+                        // is; this site's `default` is still probed below.
                         (_, false) => {
                             resolver.on_unresolved_samples(&site);
                             Step::Continue
@@ -295,7 +295,7 @@ impl IndexCache {
     /// A value that composes comes back with its composition still open: the
     /// layer stack is the weakest tier `pcp` has, and `usd` closes what it
     /// composed over the schema fallback
-    /// ([`prim_resolve::close_composition`]). A time-varying source that
+    /// ([`Composing::close`]). A time-varying source that
     /// answers without a value is [`TimedValue::NoValue`], which the fallback
     /// does not answer.
     ///
@@ -361,9 +361,9 @@ impl IndexCache {
     }
 
     /// Resolves the cacheable value source for an attribute (the source half of
-    /// [`Self::value_at`]), so a [`Stage::attribute_query`] can replay it across
-    /// time codes. A source no one layer's samples or spline stand in for —
-    /// value clips, or a value that composes — resolves as
+    /// [`Self::value_at`]), so a [`Stage::attribute_query`] can replay it
+    /// across time codes. A source no one layer's samples or spline stand in
+    /// for — value clips, or a value that composes — resolves as
     /// [`AttributeValueSource::PerTime`], and the query falls back to
     /// `value_at` per call. `declared` is whether a schema declares the
     /// attribute ([`Self::ensure_attr_index`]).
@@ -400,15 +400,15 @@ impl IndexCache {
         Ok(Gated::Answer(self.stamp_source(source, attr_path, Some(prim))))
     }
 
-    /// Pairs a freshly resolved `source` with the stamp a cached view replays it
-    /// under, read in the same borrow that produced it so no edit can slip
+    /// Pairs a freshly resolved `source` with the stamp a cached view replays
+    /// it under, read in the same borrow that produced it so no edit can slip
     /// between the answer and its validity token.
     ///
     /// `prim` is the composed prim the walk resolved from, or `None` when it
     /// never reached one (the attribute has no spec anywhere) — that answer
-    /// still depends on the queried prim's composition, so it is stamped against
-    /// the queried path's own entry, and stays unmemoizable while none is
-    /// cached.
+    /// still depends on the queried prim's composition, so it is stamped
+    /// against the queried path's own entry, and stays unmemoizable while none
+    /// is cached.
     fn stamp_source(&self, source: AttributeValueSource, attr_path: &Path, prim: Option<Path>) -> StampedValueSource {
         let queried = attr_path.prim_path();
         let prim = prim.unwrap_or_else(|| queried.clone());
@@ -465,9 +465,10 @@ impl IndexCache {
     /// time. `None` when the source that answers is not a `timeSamples`
     /// opinion.
     ///
-    /// Reports the map of whichever source [`Self::value_at`] resolves the value
-    /// from, because both run [`Self::resolve_property`]: a stronger `default`
-    /// hides a weaker layer's samples here exactly as it does in the read.
+    /// Reports the map of whichever source [`Self::value_at`] resolves the
+    /// value from, because both run [`Self::resolve_property`]: a stronger
+    /// `default` hides a weaker layer's samples here exactly as it does in the
+    /// read.
     ///
     /// Two source shapes own no map and report `None`: a value-clip set, which
     /// answers with a schedule, and a composing `default`, whose value is
@@ -518,14 +519,14 @@ impl IndexCache {
             .map(|resolved| resolved.count()))
     }
 
-    /// Whether an attribute's value may vary over time, the introspection behind
-    /// [`Attribute::might_be_time_varying`]. True when the winning value
+    /// Whether an attribute's value may vary over time, the introspection
+    /// behind [`Attribute::might_be_time_varying`]. True when the winning value
     /// source has more than one composed sample, when it is a single
-    /// `timeSamples` sample of a type that composes over weaker values, or
-    /// when it is a value-clip set whose schedule alone can vary the value
-    /// ([`ClipSet::may_be_time_varying`]). Such a set answers from its
-    /// schedule and manifest, and opens its clips only to generate a manifest
-    /// it does not author.
+    /// `timeSamples` sample of a type that composes over weaker values, or when
+    /// it is a value-clip set whose schedule alone can vary the value
+    /// ([`ClipSet::may_be_time_varying`](crate::pcp::clip::ClipSet::may_be_time_varying)).
+    /// Such a set answers from its schedule and manifest, and opens its clips
+    /// only to generate a manifest it does not author.
     ///
     /// [`Attribute::might_be_time_varying`]: crate::usd::Attribute::might_be_time_varying
     pub(crate) fn value_might_be_time_varying(
@@ -539,8 +540,8 @@ impl IndexCache {
     }
 
     /// The composed sample times of whichever source [`Self::value_at`] would
-    /// resolve from, plus whether that source is a clip set whose schedule alone
-    /// can vary the value. `declared` is whether a schema declares the
+    /// resolve from, plus whether that source is a clip set whose schedule
+    /// alone can vary the value. `declared` is whether a schema declares the
     /// attribute ([`Self::ensure_attr_index`]).
     fn sample_times(
         &mut self,
@@ -576,8 +577,8 @@ impl IndexCache {
     ///
     /// TODO(perf): the sets are recomposed per query rather than memoized, so a
     /// `${VAR}` in a set's asset paths is re-parsed and re-evaluated on every
-    /// clip read. A per-(prim, revision) cache of the returned `Vec` at this seam
-    /// would bound both.
+    /// clip read. A per-(prim, revision) cache of the returned `Vec` at this
+    /// seam would bound both.
     fn clip_sets_for(&mut self, graph: &LayerView<'_>, anchor: &Path) -> Result<Vec<ResolvedClipSet>, QueryError> {
         self.ensure_index(graph, anchor)?;
         let mut errors = Diagnostics::default();
@@ -589,8 +590,8 @@ impl IndexCache {
     /// Generates a manifest layer for the clip set named `clip_set` composed on
     /// `prim` (C++ `UsdClipsAPI::GenerateClipManifest`), declaring every
     /// attribute the set's clips carry time samples for. `write_blocks` authors
-    /// a value block at each clip's activation time for the attributes that clip
-    /// has no samples for.
+    /// a value block at each clip's activation time for the attributes that
+    /// clip has no samples for.
     ///
     /// `None` for the pseudo-root, when no set of that name resolves on
     /// `prim`, and while a clip it names is still to open, which the stage's
@@ -783,10 +784,10 @@ impl AttributeValueSource {
 /// An [`AttributeValueSource`] with the stamp that says how long replaying it
 /// stays correct — what [`IndexCache::resolve_value_source`] hands back.
 ///
-/// A cached view (`usd::AttributeQuery`) keeps all four together and replays the
-/// source only while the stamp still validates; resolving and stamping happen in
-/// one borrow, so no edit can land between the answer and the token that guards
-/// it.
+/// A cached view (`usd::AttributeQuery`) keeps all four together and replays
+/// the source only while the stamp still validates; resolving and stamping
+/// happen in one borrow, so no edit can land between the answer and the token
+/// that guards it.
 ///
 /// The default — no value, no revision — is what a query on a prim the stage
 /// does not hold resolves to (`Stage::masked`): such a prim composes no index,
@@ -827,18 +828,18 @@ struct ClipTier<'a> {
     /// (spec 12.3.4.5).
     ///
     /// Composed on the first site that consults clips rather than ahead of the
-    /// walk, so a read a stronger opinion answers raises none of the diagnostics
-    /// composing them would. Once that site is reached every clip-bearing
-    /// ancestor composes, since a nearer set overriding a further one is decided
-    /// per property rather than per anchor.
+    /// walk, so a read a stronger opinion answers raises none of the
+    /// diagnostics composing them would. Once that site is reached every
+    /// clip-bearing ancestor composes, since a nearer set overriding a further
+    /// one is decided per property rather than per anchor.
     anchors: Option<Vec<(Path, Vec<ResolvedClipSet>)>>,
     /// The `(anchor, set)` positions already offered to the resolver.
     ///
     /// One layer stack can reach the walk through several nodes — a variant
     /// branch beside its own root, an arc grafted twice — and a set introduced
     /// in that stack applies at each of them. A set is one source and answers
-    /// the same wherever it is reached, so it is consulted at the strongest site
-    /// it matches and not again.
+    /// the same wherever it is reached, so it is consulted at the strongest
+    /// site it matches and not again.
     offered: HashSet<(usize, usize)>,
     store: &'a IndexStore,
     cache: &'a mut ClipCache,
@@ -1119,9 +1120,9 @@ impl OpinionResolver for ValueAtResolver<'_> {
 
     fn on_default(&mut self, value: Cow<'_, Value>, site: &OpinionSite<'_>) -> Step {
         // At the default time a typed read passes over an opinion of a kind it
-        // does not accept and reads on, as C++ `UsdAttribute::Get<T>` does. Only
-        // the initial value is chosen this way. A value that composes is kept
-        // whatever its kind, and once composition has started every weaker
+        // does not accept and reads on, as C++ `UsdAttribute::Get<T>` does.
+        // Only the initial value is chosen this way. A value that composes is
+        // kept whatever its kind, and once composition has started every weaker
         // input goes to the composer, which may turn it into the composed kind.
         if self.time.is_none()
             && self.composing.is_empty()
@@ -1200,11 +1201,11 @@ impl OpinionResolver for SourceResolver<'_> {
     /// layer.
     ///
     /// TODO(perf): the asset site copies two strings for every sampled
-    /// attribute, where the per-time read builds one only for a value that turns
-    /// out to hold asset paths. The samples are not yet interpolated here, so
-    /// the same guard does not apply; carrying the site's `layer` and stack id
-    /// instead and resolving them when a replayed value first needs them would
-    /// pay the copies only where they are read.
+    /// attribute, where the per-time read builds one only for a value that
+    /// turns out to hold asset paths. The samples are not yet interpolated
+    /// here, so the same guard does not apply; carrying the site's `layer` and
+    /// stack id instead and resolving them when a replayed value first needs
+    /// them would pay the copies only where they are read.
     fn on_sample_kinds(&mut self, kinds: &[vt::ValueKind], site: &OpinionSite<'_>) -> Option<Step> {
         // A map is replayed from its layer only where the samples are what
         // resolution reports: a value composition rewrites — one that draws on
@@ -1280,7 +1281,7 @@ impl OpinionResolver for SourceResolver<'_> {
 /// A composed value is a function of time, so this asks its question of one: a
 /// source can block at one time, compose at another and be passed over at a
 /// third, and only a per-time series says which. Every source folds into
-/// [`SampleSeries`], and the times it answers with are that series'.
+/// [`Series`], and the times it answers with are that series'.
 struct SampleTimesResolver {
     /// What the sources so far compose to over time. Its finite times are the
     /// answer, and whether any of them is still open decides how far the walk
@@ -1392,8 +1393,8 @@ impl OpinionResolver for SampleTimesResolver {
             return Step::Stop;
         }
         // A map supplying no value is not a value source, so it contributes no
-        // times — the same judgement the value read and the resolve info make of
-        // it. It still answers, blocking weaker sources.
+        // times — the same judgement the value read and the resolve info make
+        // of it. It still answers, blocking weaker sources.
         // TODO: C++ names such a map the source and lists its times, as this
         // walk lists the times of a clip set that blocks the value. A layer
         // flattened from such a set writes its blocks as samples, and reopened
@@ -1482,8 +1483,8 @@ impl OpinionResolver for SampleTimesResolver {
             return Ok(Step::Continue);
         };
         self.answered = true;
-        // A clip set supplies a value per stage time like any other source, read
-        // from the samples its times were read from.
+        // A clip set supplies a value per stage time like any other source,
+        // read from the samples its times were read from.
         Ok(self.fold(Series::sampled(supplied)))
     }
 }
@@ -1635,11 +1636,11 @@ impl OpinionResolver for InfoResolver<'_> {
     }
 
     fn on_withheld(&mut self, kind: Withheld, _site: &OpinionSite<'_>) -> Step {
-        // A blocked `default` answers, withholding the value: resolution reverts
-        // to whatever follows the authored tiers. A blocked `timeSamples` field
-        // withholds samples alone, so the walk carries on and this site's own
-        // `default`, or a weaker opinion, may still answer. Either way the
-        // opinion is on record.
+        // A blocked `default` answers, withholding the value: resolution
+        // reverts to whatever follows the authored tiers. A blocked
+        // `timeSamples` field withholds samples alone, so the walk carries on
+        // and this site's own `default`, or a weaker opinion, may still answer.
+        // Either way the opinion is on record.
         self.resolution.authored = true;
         match kind {
             Withheld::DefaultBlock => {
@@ -1717,8 +1718,8 @@ mod tests {
         collected_stack, fresh_cache, manifest_dir, parse_named_layer, settled_value_at, single_layer_stack,
     };
 
-    /// An asset attribute's `${VAR}` inside a referenced target resolves against
-    /// the variable authored on the referencing root. The target has no
+    /// An asset attribute's `${VAR}` inside a referenced target resolves
+    /// against the variable authored on the referencing root. The target has no
     /// expression sublayers, so only the contextual instance the arc minted
     /// carries the variable to value-resolution time.
     #[test]
@@ -1960,8 +1961,8 @@ mod tests {
     /// `resolve_value_source` must agree with `value_at` here: clip0 (active
     /// over stage `[0, 10)`) authors only at clip-time 50, yet holds `50.0` at
     /// stage 5, so the source is `Clips` (deferring to `value_at`) and must not
-    /// collapse to the reference's weaker `999.0` time sample — the divergence a
-    /// discrete sample-time gate would cache.
+    /// collapse to the reference's weaker `999.0` time sample — the divergence
+    /// a discrete sample-time gate would cache.
     #[test]
     fn value_source_clips_held_manifestless() -> Result<()> {
         let root = format!("{}/fixtures/clip_manifestless_held/root.usda", manifest_dir());

@@ -4,8 +4,8 @@
 //! of (source, target) path pairs plus an optional whole-namespace root
 //! identity. Mapping finds the longest matching prefix and applies
 //! [`Path::replace_prefix`], then enforces the bidirectional-invertibility rule
-//! (C++ `PcpMapFunction::_Map`) that drops a result shadowed by a closer inverse
-//! match.
+//! (C++ `PcpMapFunction::_Map`) that drops a result shadowed by a closer
+//! inverse match.
 //!
 //! This is the foundation for all namespace remapping in USD composition: each
 //! arc (reference, inherit, variant, etc.) produces a map function that
@@ -53,18 +53,19 @@ impl PathMap {
 /// [`Path::new`] before building a mapping.
 ///
 /// Stores explicit (source, target) path pairs for longest-prefix matching plus
-/// a `has_root_identity` flag (the `/ → /` catch-all that lets paths outside the
-/// explicit domain map to themselves). Storing the root identity as a flag —
-/// rather than a `(/, /)` pair — matches C++ and keeps the invertibility check
-/// (`_HasBetterTargetMatch`) correct: a path that maps only via the identity is
-/// dropped when a real pair's target shadows it.
+/// a `has_root_identity` flag (the `/ → /` catch-all that lets paths outside
+/// the explicit domain map to themselves). Storing the root identity as a flag
+/// — rather than a `(/, /)` pair — matches C++ and keeps the invertibility
+/// check (`_HasBetterTargetMatch`) correct: a path that maps only via the
+/// identity is dropped when a real pair's target shadows it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MapFunction {
     path_map: PathMap,
     /// Whether the whole-namespace identity `/ → /` is part of this mapping.
     has_root_identity: bool,
-    /// Layer time offset associated with this mapping. Composes multiplicatively
-    /// with other offsets when [`compose`](Self::compose) is called.
+    /// Layer time offset associated with this mapping. Composes
+    /// multiplicatively with other offsets when [`compose`](Self::compose) is
+    /// called.
     time_offset: sdf::LayerOffset,
 }
 
@@ -88,15 +89,15 @@ impl MapFunction {
     }
 
     /// Creates a mapping from the given (source, target) path pairs (C++
-    /// `PcpMapFunction::Create`). A `(/, /)` pair is folded into the root-identity
-    /// flag, and redundant pairs are canonicalized away.
+    /// `PcpMapFunction::Create`). A `(/, /)` pair is folded into the
+    /// root-identity flag, and redundant pairs are canonicalized away.
     pub fn new(pairs: impl Into<Vec<(Path, Path)>>) -> Self {
         Self::from_parts(pairs.into(), false, sdf::LayerOffset::IDENTITY)
     }
 
-    /// Builds a mapping from raw pairs, an initial root-identity flag, and a time
-    /// offset: extracts any explicit `(/, /)` pair into the flag, then drops
-    /// redundant pairs (C++ `_Canonicalize`).
+    /// Builds a mapping from raw pairs, an initial root-identity flag, and a
+    /// time offset: extracts any explicit `(/, /)` pair into the flag, then
+    /// drops redundant pairs (C++ `_Canonicalize`).
     // The empty and single-pair arms sit either side of a guarded arm whose
     // order decides the result, so they stay spelled out separately.
     #[allow(clippy::match_same_arms)]
@@ -124,8 +125,8 @@ impl MapFunction {
         }
     }
 
-    /// Drops redundant pairs — those the remaining (more general) pairs plus the
-    /// root identity already imply (C++ `PcpMapFunction::Create` /
+    /// Drops redundant pairs — those the remaining (more general) pairs plus
+    /// the root identity already imply (C++ `PcpMapFunction::Create` /
     /// `_Canonicalize`). For example `(/A, /A)` is redundant once the root
     /// identity is present, and an entry equal to what a shorter-prefix entry
     /// maps it to carries no information. Removing them keeps
@@ -159,9 +160,9 @@ impl MapFunction {
     /// Creates a single-pair mapping without the root identity.
     ///
     /// Paths outside the explicit domain return `None` from
-    /// [`Self::map_source_to_target`]. Used for external references and payloads
-    /// where the mapping crosses layer stack boundaries and the domain is
-    /// restricted to the referenced prim's namespace (spec 10.3.2.1.1).
+    /// [`Self::map_source_to_target`]. Used for external references and
+    /// payloads where the mapping crosses layer stack boundaries and the domain
+    /// is restricted to the referenced prim's namespace (spec 10.3.2.1.1).
     pub fn from_pair(source: Path, target: Path) -> Self {
         Self {
             path_map: PathMap::Single((source, target)),
@@ -170,8 +171,8 @@ impl MapFunction {
         }
     }
 
-    /// Creates a mapping with one explicit pair plus the root identity, so paths
-    /// outside the explicit domain map to themselves.
+    /// Creates a mapping with one explicit pair plus the root identity, so
+    /// paths outside the explicit domain map to themselves.
     ///
     /// The standard mapping for arcs within the same layer stack: inherits,
     /// specializes, internal references, variants, and relocates.
@@ -242,9 +243,10 @@ impl MapFunction {
     /// Maps a path from the source namespace to the target namespace (C++
     /// `PcpMapFunction::MapSourceToTarget`, without the invertibility check).
     ///
-    /// This is the bare prefix mapping the indexer and value resolution use. The
-    /// stricter, invertibility-checked translation used for relationship and
-    /// connection targets is [`translate_to_target`](Self::translate_to_target).
+    /// This is the bare prefix mapping the indexer and value resolution use.
+    /// The stricter, invertibility-checked translation used for relationship
+    /// and connection targets is
+    /// [`translate_to_target`](Self::translate_to_target).
     pub fn map_source_to_target(&self, path: &Path) -> Option<Path> {
         self.map_impl(path, false, false)
     }
@@ -255,14 +257,14 @@ impl MapFunction {
         self.map_impl(path, true, false)
     }
 
-    /// Translates a relationship/connection target to the root namespace through
-    /// this node's map (C++ `PcpTranslatePathFromNodeToRoot` →
+    /// Translates a relationship/connection target to the root namespace
+    /// through this node's map (C++ `PcpTranslatePathFromNodeToRoot` →
     /// `MapSourceToTarget` with the full `_Map` invertibility check). Unlike
-    /// [`map_source_to_target`](Self::map_source_to_target), the result is dropped
-    /// when some other entry's target shadows it (C++ `_HasBetterTargetMatch`) —
-    /// the rule that makes a class target naming the class's own instance image
-    /// fail to translate, and keeps a relocated class target at its pre-relocation
-    /// path.
+    /// [`map_source_to_target`](Self::map_source_to_target), the result is
+    /// dropped when some other entry's target shadows it (C++
+    /// `_HasBetterTargetMatch`) — the rule that makes a class target naming the
+    /// class's own instance image fail to translate, and keeps a relocated
+    /// class target at its pre-relocation path.
     ///
     /// Map functions never carry variant selections, so a selection-bearing
     /// path — a relative target anchored at a variant-qualified site —
@@ -307,10 +309,10 @@ impl MapFunction {
         Some(result)
     }
 
-    /// Index of the entry whose source (or target, when `invert`) is the longest
-    /// prefix of `path` with at least `min_elems` path elements (C++
-    /// `_GetBestSourceMatch` / `_GetBestTargetMatch`). A block (empty target) is
-    /// never matched on the target side.
+    /// Index of the entry whose source (or target, when `invert`) is the
+    /// longest prefix of `path` with at least `min_elems` path elements (C++
+    /// `_GetBestSourceMatch` / `_GetBestTargetMatch`). A block (empty target)
+    /// is never matched on the target side.
     fn best_prefix(path: &Path, pairs: &[(Path, Path)], invert: bool, min_elems: usize) -> Option<usize> {
         let mut best: Option<usize> = None;
         let mut best_elems = 0usize;
@@ -330,8 +332,8 @@ impl MapFunction {
         best
     }
 
-    /// Whether another entry maps `result` back more closely than `best` did, so
-    /// the forward mapping is not one-to-one bidirectional (C++
+    /// Whether another entry maps `result` back more closely than `best` did,
+    /// so the forward mapping is not one-to-one bidirectional (C++
     /// `_HasBetterTargetMatch`). The root identity is never counted here (it is
     /// not an explicit pair), so a path mapped only via the identity is dropped
     /// when any pair's target shadows it.
@@ -380,11 +382,12 @@ impl MapFunction {
         let mut pairs: Vec<(Path, Path)> = Vec::new();
 
         // Half 1: inner's output range carried through self (C++ `Compose`'s
-        // `scratchPair.second = MapSourceToTarget(pair.second)`). An inner target
-        // that does not map through `self` — it escaped `self`'s domain, e.g. a
-        // relocate to a prim outside an outer reference — becomes a *block* (empty
-        // target) rather than being dropped, so the inner source stays unmappable
-        // instead of falling back to a shorter pair. An inner block stays a block.
+        // `scratchPair.second = MapSourceToTarget(pair.second)`). An inner
+        // target that does not map through `self` — it escaped `self`'s domain,
+        // e.g. a relocate to a prim outside an outer reference — becomes a
+        // *block* (empty target) rather than being dropped, so the inner source
+        // stays unmappable instead of falling back to a shorter pair. An inner
+        // block stays a block.
         for (inner_src, inner_tgt) in inner.path_map.as_slice() {
             let composed_tgt = if inner_tgt.is_empty() {
                 inner_tgt.clone()
@@ -407,16 +410,16 @@ impl MapFunction {
         Self::from_parts(pairs, has_root_identity, time_offset)
     }
 
-    /// True iff the path portion is the identity (root identity only, no explicit
-    /// pairs), regardless of time offset.
+    /// True iff the path portion is the identity (root identity only, no
+    /// explicit pairs), regardless of time offset.
     fn path_is_identity(&self) -> bool {
         self.path_map.as_slice().is_empty() && self.has_root_identity
     }
 
     /// Returns the inverse mapping (swaps source and target in each pair).
     ///
-    /// The root identity is preserved (C++ `GetInverse`); the time offset is left
-    /// as identity because the inverse is unused in time-offset-sensitive
+    /// The root identity is preserved (C++ `GetInverse`); the time offset is
+    /// left as identity because the inverse is unused in time-offset-sensitive
     /// contexts and inverting a `scale = 0` offset is undefined.
     pub fn inverse(&self) -> MapFunction {
         let pairs: Vec<_> = self
@@ -431,9 +434,10 @@ impl MapFunction {
     /// Returns this mapping with the root identity added (C++
     /// `PcpMapFunction::AddRootIdentity`).
     ///
-    /// A reference/payload arc maps only its restricted domain. When propagating
-    /// implied classes, a class rooted outside that domain must still map across
-    /// the arc, so the transfer function is given the root identity catch-all.
+    /// A reference/payload arc maps only its restricted domain. When
+    /// propagating implied classes, a class rooted outside that domain must
+    /// still map across the arc, so the transfer function is given the root
+    /// identity catch-all.
     pub fn with_root_identity(&self) -> MapFunction {
         let mut m = self.clone();
         m.has_root_identity = true;
@@ -441,8 +445,8 @@ impl MapFunction {
     }
 
     /// Returns this mapping with every target-side path re-anchored from `from`
-    /// to `to` (prefix replacement); pairs whose target is outside `from` and the
-    /// root identity are left untouched.
+    /// to `to` (prefix replacement); pairs whose target is outside `from` and
+    /// the root identity are left untouched.
     ///
     /// Used when a composed prototype graph is re-rooted from the canonical
     /// instance's namespace onto its `/__Prototype_N` root (spec 11.3.3), so a
@@ -506,8 +510,8 @@ impl MapFunction {
 
     /// Builds the implied-class map for propagating a class arc across this
     /// transfer arc (C++ `PcpMapFunction::ImpliedClass`): the conjugation
-    /// `T ∘ C ∘ T⁻¹`, with the root identity added so a class rooted outside the
-    /// arc's restricted domain still maps.
+    /// `T ∘ C ∘ T⁻¹`, with the root identity added so a class rooted outside
+    /// the arc's restricted domain still maps.
     pub fn implied_class(&self, class_arc: &MapFunction) -> MapFunction {
         if self.is_identity() {
             return class_arc.clone();
@@ -690,11 +694,11 @@ mod tests {
         assert!(matches!(m.path_map, PathMap::Single(_)));
     }
 
-    /// The bijection check (only on [`MapFunction::translate_to_target`]): a path
-    /// that maps via the root identity is dropped when a real pair's target
-    /// shadows it (C++ `_HasBetterTargetMatch`). The bare
-    /// [`map_source_to_target`](MapFunction::map_source_to_target) does not apply
-    /// it.
+    /// The bijection check (only on [`MapFunction::translate_to_target`]): a
+    /// path that maps via the root identity is dropped when a real pair's
+    /// target shadows it (C++ `_HasBetterTargetMatch`). The bare
+    /// [`map_source_to_target`](MapFunction::map_source_to_target) does not
+    /// apply it.
     #[test]
     fn translate_drops_noninvertible_via_root_identity() {
         let m = MapFunction::from_pair_identity(p("/_class_Model"), p("/Model"));

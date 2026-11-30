@@ -15,17 +15,17 @@ use super::build::property_type_conflicts;
 
 impl IndexCache {
     /// Retires the cached answers of the prims a change round named: each is
-    /// stamped with a fresh [`PrimRevision`], and the resolved-target memos the
-    /// round restaled, and the child names of a prim whose `primChildren` it
-    /// changed, are dropped with it.
+    /// stamped with a fresh [`PrimRevision`](crate::pcp::PrimRevision), and the
+    /// resolved-target memos the round restaled, and the child names of a prim
+    /// whose `primChildren` it changed, are dropped with it.
     ///
-    /// The graph is untouched — these prims still compose the way they did, they
-    /// merely resolve different values — so nothing is evicted. A named path
-    /// with no cached entry costs a lookup and nothing else.
+    /// The graph is untouched — these prims still compose the way they did,
+    /// they merely resolve different values — so nothing is evicted. A named
+    /// path with no cached entry costs a lookup and nothing else.
     pub(in crate::pcp) fn restale_values(&mut self, graph: &LayerView<'_>, items: Vec<(Path, ScopedInvalidation)>) {
-        // The property-derived diagnostics of every prim whose composed property
-        // set the round may have moved. Gathered first so the recomputation below
-        // runs against fully restaled entries.
+        // The property-derived diagnostics of every prim whose composed
+        // property set the round may have moved. Gathered first so the
+        // recomputation below runs against fully restaled entries.
         let mut refresh: Vec<Path> = Vec::new();
         // A restale keeps the index, but a clip set's asset paths can
         // resolve elsewhere now.
@@ -60,8 +60,8 @@ impl IndexCache {
     /// that may have changed which property specs it composes, replacing what
     /// the previous composition recorded.
     ///
-    /// A prim the round left uncached needs nothing: its next build reports from
-    /// scratch.
+    /// A prim the round left uncached needs nothing: its next build reports
+    /// from scratch.
     fn refresh_property_type_conflicts(&mut self, graph: &LayerView<'_>, path: &Path) {
         let Some(index) = self.store.index_at(path) else {
             return;
@@ -120,10 +120,10 @@ impl IndexCache {
     /// advancing [`population_epoch`](Self::population_epoch) and retiring the
     /// memos derived from it.
     ///
-    /// Its own seam, separate from [`Self::retire_query_errors`], because the two
-    /// cover different equivalence classes: an edit that changes only a value
-    /// leaves every prim, its ancestry, and its activeness exactly where they
-    /// were, so the redirection and eligibility memos — and a completed
+    /// Its own seam, separate from [`Self::retire_query_errors`], because the
+    /// two cover different equivalence classes: an edit that changes only a
+    /// value leaves every prim, its ancestry, and its activeness exactly where
+    /// they were, so the redirection and eligibility memos — and a completed
     /// population walk — all stay good.
     ///
     /// Called by each operation that can change population, before it drops
@@ -178,16 +178,16 @@ impl IndexCache {
     }
 
     /// Drops every cached index that recorded a failed target, a
-    /// [`MalformedLayer`](CompositionDiagnostic::MalformedLayer) or an
-    /// [`UnresolvedLayer`](CompositionDiagnostic::UnresolvedLayer). Each
-    /// recomposes and demands the target afresh. The arc to a failed target
-    /// was dropped, so these indices carry no dependency on it and an
-    /// ordinary layer-stack invalidation misses them; the stage calls this
-    /// when a target may have become loadable: a retry or a reload cleared
-    /// the graph's recorded load failures, or an asset that did not resolve
-    /// now does. Only a failure whose asset `failed` accepts counts: an edit
-    /// that forgets some assets' failures drops the indices that recorded
-    /// those.
+    /// [`MalformedLayer`](crate::pcp::CompositionDiagnostic::MalformedLayer) or
+    /// an
+    /// [`UnresolvedLayer`](crate::pcp::CompositionDiagnostic::UnresolvedLayer).
+    /// Each recomposes and demands the target afresh. The arc to a failed
+    /// target was dropped, so these indices carry no dependency on it and an
+    /// ordinary layer-stack invalidation misses them; the stage calls this when
+    /// a target may have become loadable: a retry or a reload cleared the
+    /// graph's recorded load failures, or an asset that did not resolve now
+    /// does. Only a failure whose asset `failed` accepts counts: an edit that
+    /// forgets some assets' failures drops the indices that recorded those.
     /// Returns the paths of the indices it drops.
     pub(crate) fn drop_load_failed_indices(&mut self, failed: impl Fn(&str) -> bool) -> Vec<Path> {
         let failed = self.store.paths_with_failed_layer(failed);
@@ -210,16 +210,17 @@ impl IndexCache {
         failed
     }
 
-    /// Spec-tier change consumer (C++ `Pcp_RescanForSpecs`) for one change round's
-    /// inert spec adds and removes, each a `(layer, path)` site. The store
-    /// refreshes every affected index's `has_specs` flags in place per site,
-    /// partitioning the indices into those refreshed in place and those it cannot
-    /// refresh; the latter are dropped for rebuild. The refresh keeps the spec
-    /// run it scanned for each touched node, and each in-place-refreshed index
-    /// splices those runs into its memoized spec stack once, however many of this
-    /// round's sites reached it — so a layer no site named is never re-probed.
-    /// The transient query errors are retired by [`Self::retire_query_errors`] at
-    /// the edit seam; they may reference a dropped prim.
+    /// Spec-tier change consumer (C++ `Pcp_RescanForSpecs`) for one change
+    /// round's inert spec adds and removes, each a `(layer, path)` site. The
+    /// store refreshes every affected index's `has_specs` flags in place per
+    /// site, partitioning the indices into those refreshed in place and those
+    /// it cannot refresh; the latter are dropped for rebuild. The refresh keeps
+    /// the spec run it scanned for each touched node, and each
+    /// in-place-refreshed index splices those runs into its memoized spec stack
+    /// once, however many of this round's sites reached it — so a layer no site
+    /// named is never re-probed. The transient query errors are retired by
+    /// [`Self::retire_query_errors`] at the edit seam; they may reference a
+    /// dropped prim.
     ///
     /// An added or removed spec can change whether a prim exists, so the caller
     /// must already have advanced the population epoch for these sites.
@@ -248,8 +249,9 @@ impl IndexCache {
             appeared,
         } = rescan;
         self.store.remove_all(&rebuild);
-        // An index condemned after an earlier site had already refreshed it kept
-        // its runs out of the map, so the two sets are disjoint by construction.
+        // An index condemned after an earlier site had already refreshed it
+        // kept its runs out of the map, so the two sets are disjoint by
+        // construction.
         let (appeared, refreshed): (Vec<Path>, Vec<Path>) = self
             .store
             .splice_spec_stacks(graph, refreshed)
@@ -301,11 +303,11 @@ impl IndexCache {
     }
 
     /// Drop the cached index of each of `prefixes` and of every namespace
-    /// descendant. Used by [`change::Changes`](crate::pcp::change::Changes) when a
-    /// significant change touches a prefix — the topology may have changed for
-    /// the entire subtree, so every dependent index is invalidated. The
-    /// transient query errors are left to [`Self::retire_query_errors`], as in
-    /// [`Self::drop_indices`].
+    /// descendant. Used by [`change::Changes`](crate::pcp::change::Changes)
+    /// when a significant change touches a prefix — the topology may have
+    /// changed for the entire subtree, so every dependent index is invalidated.
+    /// The transient query errors are left to [`Self::retire_query_errors`], as
+    /// in [`Self::drop_indices`].
     pub(in crate::pcp) fn drop_index_subtrees<'p>(&mut self, prefixes: impl IntoIterator<Item = &'p Path>) {
         self.store.remove_subtrees(prefixes);
     }
@@ -321,15 +323,15 @@ impl IndexCache {
 
     /// Invalidates the cache after a layer-set change restructures only some
     /// prims: retires the query diagnostics and drops just the cached indices
-    /// that read one of the `affected` layers,
-    /// via [`drop_indices_touching_layers`](Self::drop_indices_touching_layers).
+    /// that read one of the `affected` layers, via
+    /// [`drop_indices_touching_layers`](Self::drop_indices_touching_layers).
     /// Used for a layer-muting toggle, a
-    /// `subLayers`/offset/relocate/`timeCodesPerSecond`/`expressionVariables` edit
-    /// (see [`Changes::apply`](crate::pcp::change::Changes::apply)), and a demanded
-    /// layer that introduces relocates; in each case the graph's precomputed
-    /// layer-stack state is rebuilt by the mutation first, so the cache is all that
-    /// remains. Drops exactly the cached indices whose composition reads an
-    /// `affected` layer, leaving the rest warm.
+    /// `subLayers`/offset/relocate/`timeCodesPerSecond`/`expressionVariables`
+    /// edit (see [`Changes::apply`](crate::pcp::change::Changes::apply)), and a
+    /// demanded layer that introduces relocates; in each case the graph's
+    /// precomputed layer-stack state is rebuilt by the mutation first, so the
+    /// cache is all that remains. Drops exactly the cached indices whose
+    /// composition reads an `affected` layer, leaving the rest warm.
     ///
     /// Returns what it invalidated, for the caller to report: the paths whose
     /// indices it dropped, with the prototype roots retired and the instances
@@ -346,9 +348,9 @@ impl IndexCache {
     /// [`Dependencies::indices_for_mute_toggle`](crate::pcp::dependencies::Dependencies::indices_for_mute_toggle))
     /// — those composing against a stack that held one of its affected layers,
     /// plus those that only skipped the target and recorded its canonical
-    /// identifier because it interned no reachable layer.
-    /// Unmuting such a target drops the referrer's stale index so it recomposes and
-    /// the load barrier finally opens the now-unmuted target.
+    /// identifier because it interned no reachable layer. Unmuting such a
+    /// target drops the referrer's stale index so it recomposes and the load
+    /// barrier finally opens the now-unmuted target.
     ///
     /// Returns everything the toggle invalidated — the indices above, the
     /// prototype roots retired with them and the instances that shared
@@ -364,12 +366,14 @@ impl IndexCache {
         self.drop_index_victims(victims)
     }
 
-    /// Drop every cached prim index whose composition reads one of the `affected`
-    /// layers (per [`Dependencies::indices_for_layers`](crate::pcp::dependencies::Dependencies::indices_for_layers))
-    /// — together with its namespace descendants and any prototype the drops touch —
-    /// leaving indices that read none of them cached. Editing a layer can only
-    /// restructure prims that compose against a layer stack containing it (C++
-    /// `PcpChanges` layer-stack fanout), so the rest of the cache stays warm.
+    /// Drop every cached prim index whose composition reads one of the
+    /// `affected` layers (per
+    /// [`Dependencies::indices_for_layers`](crate::pcp::dependencies::Dependencies::indices_for_layers))
+    /// — together with its namespace descendants and any prototype the drops
+    /// touch — leaving indices that read none of them cached. Editing a layer
+    /// can only restructure prims that compose against a layer stack containing
+    /// it (C++ `PcpChanges` layer-stack fanout), so the rest of the cache stays
+    /// warm.
     fn drop_indices_touching_layers(&mut self, graph: &LayerGraph, affected: &HashSet<LayerId>) -> Vec<Path> {
         if affected.is_empty() {
             return Vec::new();
@@ -378,8 +382,9 @@ impl IndexCache {
         self.drop_index_victims(victims)
     }
 
-    /// Drops each victim prim index and the prototypes its drop touches — the tail
-    /// shared by [`drop_indices_touching_layers`](Self::drop_indices_touching_layers),
+    /// Drops each victim prim index and the prototypes its drop touches — the
+    /// tail shared by
+    /// [`drop_indices_touching_layers`](Self::drop_indices_touching_layers),
     /// [`invalidate_muting`](Self::invalidate_muting) and the
     /// `expressionVariables` delta path (`change::apply_vars_deltas`).
     ///
@@ -394,10 +399,10 @@ impl IndexCache {
         victims
     }
 
-    /// Drops the indices at and under `victims` and evicts the prototypes
-    /// whose instances or roots are among them, as the prim-tier path in
-    /// [`Changes::apply`](crate::pcp::change::Changes::apply) does. Returns what
-    /// [`invalidate_prototypes`](Self::invalidate_prototypes) retired: the
+    /// Drops the indices at and under `victims` and evicts the prototypes whose
+    /// instances or roots are among them, as the prim-tier path in
+    /// [`Changes::apply`](crate::pcp::change::Changes::apply) does. Returns
+    /// what [`invalidate_prototypes`](Self::invalidate_prototypes) retired: the
     /// prototype roots, which no walk over `victims` could reach, and the
     /// instances that shared them.
     pub(in crate::pcp) fn drop_retiring(&mut self, victims: &[Path]) -> Vec<Path> {
@@ -447,7 +452,8 @@ mod tests {
     };
     use crate::pcp::index_cache::{Gated, SpecSiteRecord, ValueRead};
 
-    /// Projects a spec stack onto the `(layer, path)` pairs these tests compare.
+    /// Projects a spec stack onto the `(layer, path)` pairs these tests
+    /// compare.
     fn sites(stack: Vec<SpecSiteRecord>) -> Vec<(String, Path)> {
         stack
             .into_iter()
@@ -459,8 +465,8 @@ mod tests {
     /// reference-heavy graph.
     ///
     /// Editing `/Source/Inner.x` restales the prims that actually read it — the
-    /// authored prim and each referrer's copy — and leaves the rest of the cache
-    /// standing, the referrer roots included: each reads `/Source` as an
+    /// authored prim and each referrer's copy — and leaves the rest of the
+    /// cache standing, the referrer roots included: each reads `/Source` as an
     /// ancestor site, and the translated reach names the descendant that
     /// composes the edit rather than sweeping the root's whole subtree.
     #[test]
@@ -606,8 +612,9 @@ mod tests {
         Ok(())
     }
 
-    /// The same seam in the other direction: authoring a conflicting spec onto a
-    /// warm index reports the conflict without waiting for a rebuild or a query.
+    /// The same seam in the other direction: authoring a conflicting spec onto
+    /// a warm index reports the conflict without waiting for a rebuild or a
+    /// query.
     #[test]
     fn conflict_appears_on_add() -> Result<()> {
         let (mut graph, mut cache) = two_layer_stack(
@@ -750,10 +757,10 @@ mod tests {
         Ok(())
     }
 
-    /// Builds a root layer whose `/User` references `@t.usda@` with no prim path,
-    /// so the arc resolves through the target's `defaultPrim`; `/Explicit` names
-    /// the same target prim outright, and `/Other` references nothing. Returns
-    /// the target layer, the one an edit under test authors.
+    /// Builds a root layer whose `/User` references `@t.usda@` with no prim
+    /// path, so the arc resolves through the target's `defaultPrim`;
+    /// `/Explicit` names the same target prim outright, and `/Other` references
+    /// nothing. Returns the target layer, the one an edit under test authors.
     fn default_prim_stack(target: &str) -> (LayerGraph, IndexCache, LayerId) {
         let root = parse_named_layer(
             "root.usda",
@@ -770,8 +777,8 @@ mod tests {
 
     /// Authors `token` (or clears the field when `None`) as `layer`'s
     /// `defaultPrim` through the unvalidated spec-tier setter, and runs one
-    /// change cycle, returning what it resynced. The prior value travels the way
-    /// the stage's layer sink captures it, read before the edit lands.
+    /// change cycle, returning what it resynced. The prior value travels the
+    /// way the stage's layer sink captures it, read before the edit lands.
     fn edit_default_prim(
         graph: &mut LayerGraph,
         cache: &mut IndexCache,
@@ -827,8 +834,8 @@ mod tests {
     }
 
     /// A prim naming the target prim explicitly does not resolve through the
-    /// field, so it keeps its cached index — where C++, fanning out from the old
-    /// default prim's site, resyncs it.
+    /// field, so it keeps its cached index — where C++, fanning out from the
+    /// old default prim's site, resyncs it.
     #[test]
     fn explicit_target_kept() -> Result<()> {
         let (mut graph, mut cache, target) = default_prim_stack(TWO_SOURCE_TARGET);
@@ -869,9 +876,10 @@ mod tests {
         Ok(())
     }
 
-    /// The reverse, and the case C++ reaches only through the placeholder arc it
-    /// grafts: with no default the arc grafts no node at all, so the recorded
-    /// consultation is the only trace that authoring the field must recompose.
+    /// The reverse, and the case C++ reaches only through the placeholder arc
+    /// it grafts: with no default the arc grafts no node at all, so the
+    /// recorded consultation is the only trace that authoring the field must
+    /// recompose.
     #[test]
     fn absent_default_authored() -> Result<()> {
         let (mut graph, mut cache, target) = default_prim_stack("#usda 1.0\ndef \"Source\" { custom double y = 1 }\n");
@@ -907,9 +915,9 @@ mod tests {
         Ok(())
     }
 
-    /// A malformed value reports the same unresolved error an absent field does,
-    /// so the absent-to-malformed edit the equality skip drops leaves behind no
-    /// diagnostic that contradicts the cached index.
+    /// A malformed value reports the same unresolved error an absent field
+    /// does, so the absent-to-malformed edit the equality skip drops leaves
+    /// behind no diagnostic that contradicts the cached index.
     #[test]
     fn malformed_default_unresolved() -> Result<()> {
         let (mut graph, mut cache, target) = default_prim_stack("#usda 1.0\ndef \"Source\" { custom double y = 1 }\n");
@@ -959,11 +967,11 @@ mod tests {
         Ok(())
     }
 
-    /// Every descendant beneath a consumer inherits one `NonSiteDeps` allocation
-    /// rather than copying it. Finalization deduplicates only what a build owns,
-    /// so a descendant that records nothing of its own keeps sharing its
-    /// ancestor's value — without that, the copy-on-write buys nothing and the
-    /// allocation count grows with subtree depth.
+    /// Every descendant beneath a consumer inherits one `NonSiteDeps`
+    /// allocation rather than copying it. Finalization deduplicates only what a
+    /// build owns, so a descendant that records nothing of its own keeps
+    /// sharing its ancestor's value — without that, the copy-on-write buys
+    /// nothing and the allocation count grows with subtree depth.
     #[test]
     fn deep_subtree_shares_deps() -> Result<()> {
         let target = "#usda 1.0
@@ -990,8 +998,9 @@ mod tests {
         Ok(())
     }
 
-    /// A sub-root reference target composes as its own sub-index and is grafted,
-    /// so a consultation inside it must merge up into the grafting graph.
+    /// A sub-root reference target composes as its own sub-index and is
+    /// grafted, so a consultation inside it must merge up into the grafting
+    /// graph.
     #[test]
     fn grafted_subindex_default_dep() -> Result<()> {
         let root = parse_named_layer(
@@ -1029,9 +1038,9 @@ mod tests {
         Ok(())
     }
 
-    /// A materialized prototype is a clone of its canonical instance's index, so
-    /// the record has to ride on the graph to survive: the build-output channel
-    /// a prototype is cached with is empty by construction.
+    /// A materialized prototype is a clone of its canonical instance's index,
+    /// so the record has to ride on the graph to survive: the build-output
+    /// channel a prototype is cached with is empty by construction.
     #[test]
     fn prototype_carries_default_dep() -> Result<()> {
         let root = parse_named_layer(
@@ -1068,9 +1077,10 @@ mod tests {
         Ok(())
     }
 
-    /// A `defaultPrim` edit on a layer no cached index depends on reports nothing
-    /// and evicts nothing: the record answers per layer, so a layer that is
-    /// interned but reached by no composition has no registrations to find.
+    /// A `defaultPrim` edit on a layer no cached index depends on reports
+    /// nothing and evicts nothing: the record answers per layer, so a layer
+    /// that is interned but reached by no composition has no registrations to
+    /// find.
     #[test]
     fn unused_layer_no_resync() -> Result<()> {
         let (mut graph, mut cache, target) = default_prim_stack(TWO_SOURCE_TARGET);
@@ -1089,9 +1099,9 @@ mod tests {
 
     /// An internal reference naming no prim resolves through the *root* layer's
     /// `defaultPrim`, not the session layer's, even though the session layer is
-    /// the root layer stack's strongest member. Editing the session layer's copy
-    /// of the field therefore changes nothing, and editing the root layer's
-    /// recomposes — the pair that pins which layer the record names.
+    /// the root layer stack's strongest member. Editing the session layer's
+    /// copy of the field therefore changes nothing, and editing the root
+    /// layer's recomposes — the pair that pins which layer the record names.
     #[test]
     fn session_default_prim_inert() -> Result<()> {
         let session = parse_named_layer("session.usda", "#usda 1.0\n(\n    defaultPrim = \"Ignored\"\n)\n");
@@ -1133,9 +1143,9 @@ mod tests {
         Ok(())
     }
 
-    /// An `expressionVariables` edit on a referenced layer drops only the indices
-    /// that read it: the referencing prim's index is evicted, while a sibling
-    /// composed solely from the root keeps its cached index — the
+    /// An `expressionVariables` edit on a referenced layer drops only the
+    /// indices that read it: the referencing prim's index is evicted, while a
+    /// sibling composed solely from the root keeps its cached index — the
     /// over-invalidation (dropped-sibling) guard.
     #[test]
     fn expr_var_edit_scoped_drop() -> Result<()> {
@@ -1223,10 +1233,10 @@ mod tests {
         Ok(())
     }
 
-    /// The victim list a drop is given cannot name the prototypes it retires: the
-    /// cascade reaches them through the registry, and a `/__Prototype_N` root is
-    /// in a namespace no instance path prefixes. `drop_index_victims` hands them
-    /// back so a caller reporting the invalidation can name them.
+    /// The victim list a drop is given cannot name the prototypes it retires:
+    /// the cascade reaches them through the registry, and a `/__Prototype_N`
+    /// root is in a namespace no instance path prefixes. `drop_index_victims`
+    /// hands them back so a caller reporting the invalidation can name them.
     #[test]
     fn drop_victims_returns_retired() -> Result<()> {
         let root = format!("{}/fixtures/instancing_nested_chain.usda", manifest_dir());
@@ -1320,8 +1330,8 @@ mod tests {
 
     /// An `over` authored together with a composition arc recomposes despite
     /// the inert specifier: the change record surfaces `references` in
-    /// `info_changed` (only the auto-stamped `specifier` folds into the add), so
-    /// the classifier treats the inert add as significant.
+    /// `info_changed` (only the auto-stamped `specifier` folds into the add),
+    /// so the classifier treats the inert add as significant.
     #[test]
     fn inert_add_with_arc_recomposes() -> Result<()> {
         let (mut graph, mut cache) = in_memory_stack("#usda 1.0\ndef \"Class\" { int x = 5 }\n");
@@ -1331,7 +1341,8 @@ mod tests {
         // Query /Inst before it exists: cached as empty, composing no arc.
         assert!(!cache.has_composition_arc(&graph.read_view(), &inst)?);
 
-        // Author `over "Inst" ( references = </Class> )` through the recording proxy.
+        // Author `over "Inst" ( references = </Class> )` through the recording
+        // proxy.
         let cl = edit_layer(graph.handle(root_id), |l| {
             let data = l.data_mut();
             data.create_spec(inst.clone(), sdf::SpecType::Prim);
@@ -1370,7 +1381,8 @@ mod tests {
         // The reference composes initially.
         assert!(cache.has_composition_arc(&graph.read_view(), &inst)?);
 
-        // Erase the /Inst spec through the recording proxy and drive the removal.
+        // Erase the /Inst spec through the recording proxy and drive the
+        // removal.
         let cl = edit_layer(graph.handle(root_id), |l| {
             l.data_mut().erase_spec(&inst);
             Ok(())
@@ -1418,8 +1430,8 @@ mod tests {
         );
         changes.apply(&mut cache, &mut graph);
 
-        // The refreshed spec stack lists the strong site first and equals a fresh
-        // composition of the same layers.
+        // The refreshed spec stack lists the strong site first and equals a
+        // fresh composition of the same layers.
         let refreshed = cache.prim_stack(&graph.read_view(), &a)?;
         assert_eq!(
             sites(refreshed.clone()),
@@ -1594,14 +1606,14 @@ mod tests {
     }
 
     /// A single change round whose inert spec adds reach the same index through
-    /// several sites stays correct. `/A` composes across three sublayers; adding an
-    /// `over "A"` into two of them in one round produces two `(layer, /A)` sites
-    /// that both reach index `/A`, and the batched rescan must compose the prim
-    /// stack a fresh build would. Both sites reach the same node, which the
-    /// refresh scans once and the splice rewrites once; the debug assert in
-    /// `IndexStore::splice_spec_stacks` checks that result against a full
-    /// rebuild, so this test guards the composed answer the batching must
-    /// preserve.
+    /// several sites stays correct. `/A` composes across three sublayers;
+    /// adding an `over "A"` into two of them in one round produces two
+    /// `(layer, /A)` sites that both reach index `/A`, and the batched rescan
+    /// must compose the prim stack a fresh build would. Both sites reach the
+    /// same node, which the refresh scans once and the splice rewrites once;
+    /// the debug assert in `IndexStore::splice_spec_stacks` checks that result
+    /// against a full rebuild, so this test guards the composed answer the
+    /// batching must preserve.
     #[test]
     fn spec_refresh_multi_site() -> Result<()> {
         let root = parse_named_layer("root.usd", "#usda 1.0\n(\n    subLayers = [@mid.usd@, @weak.usd@]\n)\n");
@@ -1727,7 +1739,8 @@ mod tests {
 
     /// Authoring a spec at a previously-empty arc target recomposes a dependent
     /// that had culled the arc: the spec-tier rescan drops the dependent so its
-    /// rebuild un-culls the reference, which an in-place `has_specs` flip cannot.
+    /// rebuild un-culls the reference, which an in-place `has_specs` flip
+    /// cannot.
     #[test]
     fn inert_add_unculls_dependent() -> Result<()> {
         // /A references a prim the base layer does not define, so the reference
@@ -1759,8 +1772,8 @@ mod tests {
         .unwrap();
         let mut changes = Changes::new();
         changes.did_change(&cache, &graph, &[LayerChanges::plain(base_id, &cl)]);
-        // The inert add routes through the spec tier (not a significant fanout),
-        // so the rescan's un-cull path is what recomposes /A.
+        // The inert add routes through the spec tier (not a significant
+        // fanout), so the rescan's un-cull path is what recomposes /A.
         assert!(
             changes
                 .cache
@@ -1780,8 +1793,8 @@ mod tests {
     /// `has_specs` in place.
     #[test]
     fn inert_add_unculls_inherit() -> Result<()> {
-        // /A inherits a class the layer does not define, so the inherit is culled
-        // until the class is authored.
+        // /A inherits a class the layer does not define, so the inherit is
+        // culled until the class is authored.
         let root = parse_named_layer("root.usd", "#usda 1.0\ndef \"A\" ( inherits = </_class_Foo> ) {}\n");
         let mut graph = LayerGraph::from_layers(vec![root], 0, sdf::LayerRegistry::default());
         let root_id = graph.id_of("root.usd").unwrap();
@@ -1844,10 +1857,10 @@ mod tests {
         Ok(())
     }
 
-    /// A descendant under an empty ancestral variant selection carries no variant
-    /// node and reports no live composition arc. The parent's local variant arc
-    /// is culled when its `{set=sel}` site authors nothing and erased from the
-    /// parent's graph, which the descendant seeds from.
+    /// A descendant under an empty ancestral variant selection carries no
+    /// variant node and reports no live composition arc. The parent's local
+    /// variant arc is culled when its `{set=sel}` site authors nothing and
+    /// erased from the parent's graph, which the descendant seeds from.
     #[test]
     fn empty_ancestral_variant_culled() -> Result<()> {
         // /A selects a variant its set never authors; /A/Child is authored
@@ -1867,15 +1880,16 @@ mod tests {
         Ok(())
     }
 
-    /// Removing the final spec at an inherit target re-culls it. The contributing
-    /// node loses its last spec, so the spec-tier rescan rebuilds and the now-empty
-    /// target is culled and erased, its site recorded — the same representation
-    /// as an always-empty target, which keeps a later re-add on the rebuild path
-    /// rather than an in-place flip that would skip grafting.
+    /// Removing the final spec at an inherit target re-culls it. The
+    /// contributing node loses its last spec, so the spec-tier rescan rebuilds
+    /// and the now-empty target is culled and erased, its site recorded — the
+    /// same representation as an always-empty target, which keeps a later
+    /// re-add on the rebuild path rather than an in-place flip that would skip
+    /// grafting.
     #[test]
     fn inert_remove_reculls_inherit() -> Result<()> {
-        // /A inherits a class that exists only as an inert `over`, so the inherit
-        // node contributes a spec.
+        // /A inherits a class that exists only as an inert `over`, so the
+        // inherit node contributes a spec.
         let (mut graph, mut cache) =
             in_memory_stack("#usda 1.0\ndef \"A\" ( inherits = </_class_Foo> ) {}\nover \"_class_Foo\" {}\n");
         let root_id = graph.root_id().unwrap();
@@ -1900,8 +1914,9 @@ mod tests {
         );
         changes.apply(&mut cache, &mut graph);
 
-        // The emptied inherit composes as a culled node, just like an always-empty
-        // target — the rescan rebuilt rather than flipping `has_specs` in place.
+        // The emptied inherit composes as a culled node, just like an
+        // always-empty target — the rescan rebuilt rather than flipping
+        // `has_specs` in place.
         assert!(!cache.has_composition_arc(&graph.read_view(), &a)?);
         let index = cache.store.index_at(&a).expect("index rebuilt on query");
         assert!(
@@ -1948,9 +1963,9 @@ mod tests {
 
     /// Removing an inert `over` carrying `active = false` reactivates the prim:
     /// the change record carries the removed `active` field, so the classifier
-    /// treats the removal as significant, the subtree recomposes from the weaker
-    /// `def`, and `active` resolves to its default — the subtree is not left
-    /// inactive after the opinion is gone.
+    /// treats the removal as significant, the subtree recomposes from the
+    /// weaker `def`, and `active` resolves to its default — the subtree is not
+    /// left inactive after the opinion is gone.
     #[test]
     fn inert_remove_of_active_reactivates() -> Result<()> {
         // A strong layer deactivates /World with an inert over; the weak layer
@@ -1972,7 +1987,8 @@ mod tests {
                 .any(|c| c.as_str() == "Child"))
         };
 
-        // The over is in effect: `active` resolves false, the child still composes.
+        // The over is in effect: `active` resolves false, the child still
+        // composes.
         assert_eq!(
             cache.resolve_field(&graph.read_view(), &world, sdf::FieldKey::Active.as_str())?,
             Some(Value::Bool(false))
@@ -2050,7 +2066,8 @@ mod tests {
     fn relocate_error_clears_and_dedups() -> Result<()> {
         let (mut graph, mut cache) = in_memory_stack("#usda 1.0\ndef \"A\" {}\n");
 
-        // Author an invalid relocate, then the same edit twice: still exactly one.
+        // Author an invalid relocate, then the same edit twice: still exactly
+        // one.
         let invalid = "#usda 1.0\n(\n    relocates = { </A/B/C>: </A> }\n)\ndef \"A\" {}\n";
         let _ = relocate_edit(&mut graph, &mut cache, invalid);
         let errors = relocate_edit(&mut graph, &mut cache, invalid);

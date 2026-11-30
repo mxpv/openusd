@@ -20,8 +20,8 @@
 //! resolved path-membership predicate built from those opinions, in either
 //! of the two membership languages: the relationship-linking opinions
 //! resolve into a rule map, and a pattern-based `membershipExpression`
-//! ([`sdf::PathExpression`](crate::sdf::PathExpression)) resolves into a
-//! compiled [`CollectionEvaluator`](super::CollectionEvaluator). The `mode`
+//! ([`sdf::PathExpression`]) resolves into a
+//! compiled [`CollectionEvaluator`]. The `mode`
 //! attribute picks between them; under the default `automatic` mode a
 //! non-empty rule map wins.
 

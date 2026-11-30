@@ -138,11 +138,11 @@ impl IndexCache {
     }
 
     /// Registers each marked anchor's clip sets again as they resolve now
-    /// ([`ClipCache::refresh`]). An anchor the work set holds keeps its
-    /// registrations until it settles; one with no index that left the work
-    /// set (retired) forgets them; one whose sets fail to resolve reads no
-    /// clip, and keeps none. A busy store stops the pass, every anchor it had
-    /// not reached kept.
+    /// ([`ClipCache::refresh`](crate::pcp::clip::ClipCache::refresh)). An
+    /// anchor the work set holds keeps its registrations until it settles; one
+    /// with no index that left the work set (retired) forgets them; one whose
+    /// sets fail to resolve reads no clip, and keeps none. A busy store stops
+    /// the pass, every anchor it had not reached kept.
     fn refresh_clip_sources(&mut self, graph: &LayerView<'_>) -> Result<(), QueryError> {
         // TODO(perf): a variable change marks every anchor its stack reaches,
         // whether or not a set there evaluates an expression.
@@ -168,10 +168,11 @@ impl IndexCache {
         Ok(())
     }
 
-    /// Takes the walk work's steps ([`IndexStore::queue_walk`]), each for
-    /// its owner, until none is left that can progress: a step that
-    /// demanded a layer waits for the load, and one that failed waits for
-    /// the next round. A busy store stops the pass, every walk kept.
+    /// Takes the walk work's steps
+    /// ([`IndexStore::queue_walk`](crate::pcp::index_store::IndexStore::queue_walk)),
+    /// each for its owner, until none is left that can progress: a step that
+    /// demanded a layer waits for the load, and one that failed waits for the
+    /// next round. A busy store stops the pass, every walk kept.
     ///
     /// The prims of one round compose ahead of its steps
     /// ([`speculate`](Self::speculate)), and what the round caches is
@@ -244,9 +245,9 @@ impl IndexCache {
         Ok(Some(children))
     }
 
-    /// Stamps the demands raised since there were `before` of them with
-    /// the active owner ([`Demand::owner`]), for the stage to report what
-    /// loading their targets causes for.
+    /// Stamps the demands raised since there were `before` of them with the
+    /// active owner ([`Demand::owner`](crate::pcp::Demand::owner)), for the
+    /// stage to report what loading their targets causes for.
     fn note_demands(&mut self, before: usize) {
         if let Some(owner) = self.active {
             for demand in &mut self.pending_loads[before..] {

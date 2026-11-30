@@ -1,14 +1,16 @@
 //! Lazily-built cache of per-prim composition indices.
 //!
-//! The [`IndexCache`] is the primary interface between [`Stage`](crate::usd::Stage)
-//! and the composition engine. It caches one [`PrimEntry`] per composed prim —
-//! the [`PrimIndex`] plus the [`CompositionContext`] its children inherit — so
-//! ancestor composition is never recomputed.
+//! The [`IndexCache`] is the primary interface between
+//! [`Stage`](crate::usd::Stage) and the composition engine. It caches one
+//! [`PrimEntry`](crate::pcp::prim_index::PrimEntry) per composed prim — the
+//! [`PrimIndex`] plus the
+//! [`CompositionContext`](crate::pcp::prim_index::CompositionContext) its
+//! children inherit — so ancestor composition is never recomputed.
 //!
-//! Relocates (`layerRelocates`) are composed by the indexer as `ArcType::Relocate`
-//! nodes; the cache applies each node's layer-stack relocates while folding the
-//! child-name list (`compute_prim_child_names`), renaming or hiding relocated
-//! sources and exposing targets in place.
+//! Relocates (`layerRelocates`) are composed by the indexer as
+//! `ArcType::Relocate` nodes; the cache applies each node's layer-stack
+//! relocates while folding the child-name list (`compute_prim_child_names`),
+//! renaming or hiding relocated sources and exposing targets in place.
 
 mod build;
 mod invalidate;
@@ -46,23 +48,24 @@ pub(crate) use prim::OwnStatus;
 pub use stack::{SpecSiteRecord, Standing};
 pub(crate) use value::{AttributeValueSource, Gated, StampedValueSource, ValueRead};
 
-/// What [`IndexCache::edit_target_node_info`] reports for an arc node: the target
-/// layer, the node's spec-to-scene mapping, and the value identity of the layer
-/// stack it composes in, so an edit target resolves the same (possibly
-/// contextual) stack wherever it is installed.
+/// What [`IndexCache::edit_target_node_info`] reports for an arc node: the
+/// target layer, the node's spec-to-scene mapping, and the value identity of
+/// the layer stack it composes in, so an edit target resolves the same
+/// (possibly contextual) stack wherever it is installed.
 type EditTargetNodeInfo = (LayerId, MapFunction, StackIdentity);
 
 /// Lazily-built composition graph.
 ///
-/// Caches a [`PrimEntry`] per composed prim. When a prim is queried for the
-/// first time, its index is built using the parent's cached context (if
-/// available). During depth-first traversal, parents are always composed before
-/// children, so the context chain is always populated.
+/// Caches a [`PrimEntry`](crate::pcp::prim_index::PrimEntry) per composed prim.
+/// When a prim is queried for the first time, its index is built using the
+/// parent's cached context (if available). During depth-first traversal,
+/// parents are always composed before children, so the context chain is always
+/// populated.
 ///
 /// An optional [`VariantFallbackMap`] provides fallback selections for variant
-/// sets that have no authored opinion. Authored selections always take priority;
-/// fallbacks are tried in order, and a set with no applicable fallback stays
-/// unselected.
+/// sets that have no authored opinion. Authored selections always take
+/// priority; fallbacks are tried in order, and a set with no applicable
+/// fallback stays unselected.
 ///
 /// Recoverable composition errors are retained in
 /// [`Self::composition_errors`], while operational failures are returned to the
@@ -102,11 +105,11 @@ pub struct IndexCache {
     /// [`Self::invalidate_layers`] on a layer-stack edit.
     pub(super) prototypes: PrototypeRegistry,
     /// One [`PrimRecord`] per queried path: where the prim composes, whether
-    /// the population reaches it, whether it is an instance, and its own
-    /// status inputs (spec 11.3.3). The population and instancing answers are defined over
-    /// the parent's, so a top-down traversal computes each prim's in O(1),
-    /// and a query reads its answer with one lookup. An answer that depends
-    /// on a layer still loading, or that names an unregistered prototype
+    /// the population reaches it, whether it is an instance, and its own status
+    /// inputs (spec 11.3.3). The population and instancing answers are defined
+    /// over the parent's, so a top-down traversal computes each prim's in O(1),
+    /// and a query reads its answer with one lookup. An answer that depends on
+    /// a layer still loading, or that names an unregistered prototype
     /// namespace, is not recorded ([`Self::provisional`]). Cleared wholesale
     /// with the population ([`Self::invalidate_population`]) and whenever
     /// prototypes are invalidated ([`Self::invalidate_prototypes`]).
@@ -120,7 +123,7 @@ pub struct IndexCache {
     pub(super) registered: sdf::PathMap<Path>,
     /// Advanced whenever the composed population may differ — see
     /// [`Self::invalidate_population`]. Distinct from
-    /// [`revision`](Self::revision), which every edit batch advances: a
+    /// [`edit_epoch`](Self::edit_epoch), which every edit batch advances: a
     /// value-only edit changes what an attribute resolves to but cannot change
     /// which prims exist, so it must not retire the memos above or a completed
     /// population walk.
@@ -134,7 +137,7 @@ pub struct IndexCache {
     copies: u64,
     /// Nodes those copies held.
     nodes_copied: u64,
-    /// One-shot errors from layer collection that the [`LayerGraph`](super::layer_graph::LayerGraph)
+    /// One-shot errors from layer collection that the [`LayerGraph`]
     /// cannot regenerate (e.g. `UnresolvedSublayer`). Set once at construction;
     /// never cleared, since nothing recomputes them.
     collection_diagnostics: Diagnostics,
@@ -150,10 +153,11 @@ pub struct IndexCache {
     query_diagnostics: Diagnostics,
     /// [`Demand`]s a build raised for a target layer that is not yet loaded,
     /// returned up from the indexer (via `BuildOutput`) and accumulated here
-    /// across the builds run in a pass. [`Stage::with_cache`](crate::usd::Stage)
-    /// drains it, opens the layers, and recomposes. A plain `Vec` mutated through
-    /// `&mut self` — pcp keeps no interior mutability. `pub(super)` so the
-    /// instancing pass can detect a demand fired mid-redirect (see
+    /// across the builds run in a pass.
+    /// [`Stage::with_cache`](crate::usd::Stage) drains it, opens the layers,
+    /// and recomposes. A plain `Vec` mutated through `&mut self` — pcp keeps no
+    /// interior mutability. `pub(super)` so the instancing pass can detect a
+    /// demand fired mid-redirect (see
     /// [`effective_path`](Self::effective_path)).
     pub(super) pending_loads: Vec<Demand>,
     /// Where the last [`prefetch`](Self::prefetch) of each root, under
@@ -196,11 +200,11 @@ pub struct IndexCache {
 
 impl IndexCache {
     /// Creates a new composition cache. The layer data lives in a separate
-    /// [`LayerGraph`] owned by the [`Stage`](crate::usd::Stage) and passed to each
-    /// query. `collection_diagnostics` are the one-shot errors from layer collection
-    /// the graph cannot regenerate (e.g. `UnresolvedSublayer`); per-prim build
-    /// errors join them as indices are composed. The regenerable layer-graph
-    /// diagnostics (sublayer cycles, invalid relocates) live on the
+    /// [`LayerGraph`] owned by the [`Stage`](crate::usd::Stage) and passed to
+    /// each query. `collection_diagnostics` are the one-shot errors from layer
+    /// collection the graph cannot regenerate (e.g. `UnresolvedSublayer`);
+    /// per-prim build errors join them as indices are composed. The regenerable
+    /// layer-graph diagnostics (sublayer cycles, invalid relocates) live on the
     /// [`LayerGraph`] and are read through [`LayerGraph::errors`].
     pub(crate) fn new(
         variant_fallbacks: VariantFallbackMap,
@@ -238,10 +242,10 @@ impl IndexCache {
         }
     }
 
-    /// Hands the [`Demand`]s the builds run so far raised (for target layers not
-    /// yet loaded) to `buf`, taking `buf`'s storage in exchange. The stage's
-    /// query loop passes a buffer it reuses across passes, so the two queues
-    /// ping-pong without reallocating: it opens the returned layers and
+    /// Hands the [`Demand`]s the builds run so far raised (for target layers
+    /// not yet loaded) to `buf`, taking `buf`'s storage in exchange. The
+    /// stage's query loop passes a buffer it reuses across passes, so the two
+    /// queues ping-pong without reallocating: it opens the returned layers and
     /// recomposes until a pass demands nothing.
     pub(crate) fn swap_pending_loads(&mut self, buf: &mut Vec<Demand>) {
         mem::swap(&mut self.pending_loads, buf);
@@ -358,8 +362,9 @@ impl IndexCache {
         self.store.reset_ownership_lost();
     }
 
-    /// The [`PrimRevision`] stamped on the cached prim at `path`, or `None` when
-    /// no index is cached there — which no cached answer validates against.
+    /// The [`PrimRevision`] stamped on the cached prim at `path`, or `None`
+    /// when no index is cached there — which no cached answer validates
+    /// against.
     pub(crate) fn prim_revision(&self, path: &Path) -> Option<PrimRevision> {
         self.store.revision_at(path)
     }
@@ -384,9 +389,9 @@ impl IndexCache {
         self.population_epoch
     }
 
-    /// The current type-opinion epoch, which advances once per change batch that
-    /// authored `typeName`, `apiSchemas`, or the root's `fallbackPrimTypes` in
-    /// the stage's root or session layer.
+    /// The current type-opinion epoch, which advances once per change batch
+    /// that authored `typeName`, `apiSchemas`, or the root's
+    /// `fallbackPrimTypes` in the stage's root or session layer.
     ///
     /// A memo of composed schema identities stamps this *and*
     /// [`population_epoch`](Self::population_epoch): those fields are what the
@@ -463,9 +468,9 @@ impl IndexCache {
     /// children build after their parents). When the build was left uncached
     /// because it demanded a not-yet-loaded layer, an empty index is returned:
     /// the query reads empty results and the stage's query loop discards them,
-    /// recomposing once the demanded layer is loaded. Absence is therefore always
-    /// the transient demanded-layer case — never a logic error — under the
-    /// loop's guarantee that a demanded build is retried.
+    /// recomposing once the demanded layer is loaded. Absence is therefore
+    /// always the transient demanded-layer case — never a logic error — under
+    /// the loop's guarantee that a demanded build is retried.
     pub(super) fn cached(&self, path: &Path) -> &PrimIndex {
         self.store.cached(path)
     }
@@ -561,7 +566,8 @@ mod tests {
     use super::*;
 
     impl IndexCache {
-        /// Every cached prim's stamp, for a test asserting how far an edit restaled.
+        /// Every cached prim's stamp, for a test asserting how far an edit
+        /// restaled.
         pub(super) fn prim_revisions(&self) -> Vec<(Path, PrimRevision)> {
             self.store.revisions()
         }
@@ -650,10 +656,10 @@ mod tests {
         }
     }
 
-    /// Run `f` as one atomic transaction on `layer` and return the recorded change
-    /// list, the test-side spelling of an [`sdf::Layer`] edit. Captures the record
-    /// the way any observer would — through an `after_commit` sink — since `edit`
-    /// itself returns only whether anything changed.
+    /// Run `f` as one atomic transaction on `layer` and return the recorded
+    /// change list, the test-side spelling of an [`sdf::Layer`] edit. Captures
+    /// the record the way any observer would — through an `after_commit` sink —
+    /// since `edit` itself returns only whether anything changed.
     pub(super) fn edit_layer(
         layer: &sdf::LayerHandle,
         f: impl FnOnce(&mut sdf::LayerEdit<'_>) -> Result<(), sdf::AuthoringError>,

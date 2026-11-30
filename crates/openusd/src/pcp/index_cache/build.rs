@@ -23,12 +23,12 @@ use super::prim::OwnStatus;
 use super::stack::DefiningKind;
 
 impl IndexCache {
-    /// Caches a fully composed `prim` at `path` with the `context` its
-    /// children inherit and the `registration` of its dependencies (see
-    /// [`IndexStore::insert`]). Shared by the built prims and the
-    /// materialized prototypes, which have no spec to build from and so no
-    /// errors and no variable dependencies: a variable edit evicts a
-    /// prototype through its instances' registrations.
+    /// Caches a fully composed `prim` at `path` with the `context` its children
+    /// inherit and the `registration` of its dependencies (see
+    /// [`IndexStore::insert`](crate::pcp::index_store::IndexStore::insert)).
+    /// Shared by the built prims and the materialized prototypes, which have no
+    /// spec to build from and so no errors and no variable dependencies: a
+    /// variable edit evicts a prototype through its instances' registrations.
     pub(in crate::pcp) fn cache_index(
         &mut self,
         path: &Path,
@@ -96,9 +96,10 @@ impl IndexCache {
             !self.is_indexed(path),
             "build_index on a cached path would re-register empty expression-variable deps",
         );
-        // Snapshot the demand queue so a reference/payload arc to a not-yet-loaded
-        // layer — demanded by this build or by an ancestor composed below — is
-        // detected after the build and keeps the incomplete index out of the cache.
+        // Snapshot the demand queue so a reference/payload arc to a
+        // not-yet-loaded layer — demanded by this build or by an ancestor
+        // composed below — is detected after the build and keeps the incomplete
+        // index out of the cache.
         let pending_before = self.pending_loads.len();
         // Compose ancestors first so the parent's `CompositionContext` (and
         // its `within_instance` flag, spec 11.3.3) is available. Composition
@@ -191,7 +192,7 @@ impl IndexCache {
     }
 
     /// Queues `demands` for the stage's load loop, counting each that waits
-    /// on a layer in the [`Tally`].
+    /// on a layer in the [`Tally`](crate::pcp::Tally).
     fn raise(&mut self, demands: Vec<Demand>) {
         self.tally.demands += demands.iter().filter(|demand| demand.waits()).count() as u64;
         self.pending_loads.extend(demands);
@@ -239,7 +240,7 @@ impl IndexCache {
     /// populating no children, whose descendants the walk does not compose.
     /// A prim the walk then does not build, one the population does not
     /// reach, leaves its build unused. Each build composed counts in the
-    /// [`Tally`].
+    /// [`Tally`](crate::pcp::Tally).
     ///
     /// It runs only with threads to share the builds
     /// ([`tf::par::is_parallel`]).
@@ -347,9 +348,9 @@ impl IndexCache {
         } = built;
         self.count_copy(nodes_copied);
         self.raise(demands);
-        // A reference/payload arc demanded a layer that is not yet loaded — here,
-        // or in an ancestor that then seeded this build incompletely —
-        // so this index is incomplete: leave `path` uncached for the stage's query
+        // A reference/payload arc demanded a layer that is not yet loaded —
+        // here, or in an ancestor that then seeded this build incompletely — so
+        // this index is incomplete: leave `path` uncached for the stage's query
         // loop to load and recompose. Returning before `cache_index` keeps a
         // partial index — and the transient errors composed without the missing
         // layer — out of the cache entirely.
@@ -357,10 +358,10 @@ impl IndexCache {
             return Ok(());
         }
         // This prim is an instance when its composition declares
-        // `instanceable = true` and has an instanceable node; its descendants then
-        // inherit `within_instance`. A nested instance therefore re-arms the
-        // flag for its own subtree. The answer is recorded on the entry below,
-        // where a later `Prim::is_instance` reads it.
+        // `instanceable = true` and has an instanceable node; its descendants
+        // then inherit `within_instance`. A nested instance therefore re-arms
+        // the flag for its own subtree. The answer is recorded on the entry
+        // below, where a later `Prim::is_instance` reads it.
         let is_instance = instanceable?;
         let child_context = child_context(prim.index(), path, parent_ctx, is_instance);
         // The prim's errors and the inconsistent property types its build
@@ -372,7 +373,8 @@ impl IndexCache {
         Ok(())
     }
 
-    /// Ensures a path and all its ancestors are cached (built on the fly if needed).
+    /// Ensures a path and all its ancestors are cached (built on the fly if
+    /// needed).
     fn precache_path(&mut self, graph: &LayerView<'_>, path: &Path) {
         let to_build: Vec<Path> = path
             .ancestors_below_root()
@@ -509,12 +511,12 @@ impl Builds<'_> {
 /// What a walk of a settlement pass composed of its prims, by path. An
 /// entry the cache drops may change what any of them composes. The table
 /// holds while the cache has dropped none since it was stamped
-/// ([`IndexStore::evictions`]).
+/// ([`IndexStore::evictions`](crate::pcp::index_store::IndexStore::evictions)).
 pub(super) struct WalkTable<T> {
     /// What was composed, by prim.
     pub(super) entries: sdf::PathTable<T>,
-    /// [`IndexStore::evictions`] when [`entries`](Self::entries) were
-    /// composed.
+    /// [`IndexStore::evictions`](crate::pcp::index_store::IndexStore::evictions)
+    /// when [`entries`](Self::entries) were composed.
     at: u64,
 }
 
@@ -931,9 +933,9 @@ mod tests {
         Ok(())
     }
 
-    /// The dependency nodes an index registers at a site, collected — the tests'
-    /// view of [`PrimIndex::dependency_nodes_at`], which appends into a caller's
-    /// buffer so a change round can reuse one.
+    /// The dependency nodes an index registers at a site, collected — the
+    /// tests' view of [`PrimIndex::dependency_nodes_at`], which appends into a
+    /// caller's buffer so a change round can reuse one.
     fn nodes_at_site(
         index: &PrimIndex,
         prim: &Path,
@@ -969,10 +971,10 @@ mod tests {
         Ok(())
     }
 
-    /// Identity is the whole diagnostic, not the property it names: one property
-    /// with a defining attribute and two conflicting relationship specs in
-    /// different layers yields two diagnostics that share a variant and a
-    /// property path.
+    /// Identity is the whole diagnostic, not the property it names: one
+    /// property with a defining attribute and two conflicting relationship
+    /// specs in different layers yields two diagnostics that share a variant
+    /// and a property path.
     #[test]
     fn distinct_conflicts_survive() -> Result<()> {
         let root = "#usda 1.0\n(\n    subLayers = [@mid.usd@]\n)\ndef \"P\" (\n    references = @ref.usd@</R>\n) {\n    custom double x = 1\n}\n";
@@ -1204,15 +1206,15 @@ mod tests {
         Ok(())
     }
 
-    /// A relocate under a reference: the referenced stack relocates `/Model/Rig`
-    /// to `/Model/Scope`, so composing `/Ref/Scope` grafts an implied relocate
-    /// placeholder onto the grandparent.
+    /// A relocate under a reference: the referenced stack relocates
+    /// `/Model/Rig` to `/Model/Scope`, so composing `/Ref/Scope` grafts an
+    /// implied relocate placeholder onto the grandparent.
     fn referenced_relocate_stack() -> (LayerGraph, IndexCache) {
         relocate_stack("#usda 1.0\ndef \"Ref\" (\n    references = @model.usd@</Model>\n) {}\n")
     }
 
-    /// [`referenced_relocate_stack`] with the referrer marked instanceable, so a
-    /// read through the proxy materializes a prototype.
+    /// [`referenced_relocate_stack`] with the referrer marked instanceable, so
+    /// a read through the proxy materializes a prototype.
     fn instanced_relocate_stack() -> (LayerGraph, IndexCache) {
         relocate_stack(
             "#usda 1.0\ndef \"Inst\" (\n    references = @model.usd@</Model>\n    instanceable = true\n) {}\n",
@@ -1249,10 +1251,10 @@ mod tests {
     }
 
     /// A cross-hierarchy relocation source is registered as a dependency of the
-    /// relocated prim even though its node is inert. `/Source/Inner` relocates to
-    /// `/Dest/Moved`; the source's ancestors (`/Source`) are not ancestors of the
-    /// target, so only the source-site registration lets an edit at `/Source/Inner`
-    /// invalidate `/Dest/Moved`.
+    /// relocated prim even though its node is inert. `/Source/Inner` relocates
+    /// to `/Dest/Moved`; the source's ancestors (`/Source`) are not ancestors
+    /// of the target, so only the source-site registration lets an edit at
+    /// `/Source/Inner` invalidate `/Dest/Moved`.
     #[test]
     fn relocate_source_registers_dependency() -> Result<()> {
         let root = format!("{}/fixtures/relocate_cross_hierarchy/root.usda", manifest_dir());
@@ -1272,8 +1274,8 @@ mod tests {
     }
 
     /// A recoverable composition error on an ancestor must not erase a
-    /// descendant's own opinions. `/A` references a missing layer — an error the
-    /// cache records and continues past — yet `/A/B`'s local opinion still
+    /// descendant's own opinions. `/A` references a missing layer — an error
+    /// the cache records and continues past — yet `/A/B`'s local opinion still
     /// composes, rather than the child caching an empty index.
     #[test]
     fn ancestor_error_keeps_child_opinions() -> Result<()> {
@@ -1310,8 +1312,8 @@ mod tests {
 
     /// A prim's recoverable build error is keyed by its path and replaced on
     /// rebuild, so dropping and recomposing the index (as a layer-stack edit
-    /// does via a scoped drop + re-query) does not duplicate it, and a prim that
-    /// composes cleanly leaves no stale error behind.
+    /// does via a scoped drop + re-query) does not duplicate it, and a prim
+    /// that composes cleanly leaves no stale error behind.
     #[test]
     fn prim_errors_replace_on_rebuild() -> Result<()> {
         let (mut graph, mut cache) =
@@ -1337,7 +1339,8 @@ mod tests {
             "rebuilding replaces the prim's error, not appends"
         );
 
-        // A prim with no error leaves no entry, so its (absent) errors can't go stale.
+        // A prim with no error leaves no entry, so its (absent) errors can't go
+        // stale.
         let (clean_graph, mut clean_cache) = in_memory_stack("#usda 1.0\ndef \"A\" {}\n");
         clean_cache.ensure_index(&clean_graph.read_view(), &a)?;
         assert!(
@@ -1532,9 +1535,9 @@ mod tests {
     /// is evaluated against the composed expression variables, with the
     /// referencing layer stack overriding the referenced one (C++
     /// `PcpExpressionVariables`). The root sets `TARGET = "right.usda"`,
-    /// overriding mid.usda's local `TARGET = "wrong.usda"`, so `/Model` resolves
-    /// through mid to right.usda — collection must load right.usda for the arc
-    /// to compose rather than the locally-named wrong.usda.
+    /// overriding mid.usda's local `TARGET = "wrong.usda"`, so `/Model`
+    /// resolves through mid to right.usda — collection must load right.usda for
+    /// the arc to compose rather than the locally-named wrong.usda.
     #[test]
     fn expr_vars_compose_across_reference() -> Result<()> {
         let root = format!("{}/fixtures/expr_vars_compose/root.usda", manifest_dir());
@@ -1613,11 +1616,11 @@ mod tests {
         Ok(())
     }
 
-    /// Reading a deep instance-proxy value composes the shared prototype subtree
-    /// once: the instance-ness check on an intermediate proxy prim redirects to
-    /// the shared `/__Prototype_N` index instead of composing a throwaway literal
-    /// index per instance, so no intermediate proxy path is ever indexed (spec
-    /// 11.3.3).
+    /// Reading a deep instance-proxy value composes the shared prototype
+    /// subtree once: the instance-ness check on an intermediate proxy prim
+    /// redirects to the shared `/__Prototype_N` index instead of composing a
+    /// throwaway literal index per instance, so no intermediate proxy path is
+    /// ever indexed (spec 11.3.3).
     #[test]
     fn proxy_descendants_share_prototype() -> Result<()> {
         let root = format!("{}/fixtures/instancing_deep.usda", manifest_dir());
@@ -1675,11 +1678,12 @@ mod tests {
         Ok(())
     }
 
-    /// A nested instance inside a prototype namespace mints its own prototype and
-    /// its descendants redirect onto it: both an outer proxy (`/A/Nested/Leaf`)
-    /// and the prototype-namespace path (`/__Prototype_1/Nested/Leaf`) resolve
-    /// through the nested prototype, so the nested descendant never composes in
-    /// place under the outer prototype (spec 11.3.3).
+    /// A nested instance inside a prototype namespace mints its own prototype
+    /// and its descendants redirect onto it: both an outer proxy
+    /// (`/A/Nested/Leaf`) and the prototype-namespace path
+    /// (`/__Prototype_1/Nested/Leaf`) resolve through the nested prototype, so
+    /// the nested descendant never composes in place under the outer prototype
+    /// (spec 11.3.3).
     #[test]
     fn nested_prototype_proxy_redirects() -> Result<()> {
         let root = format!("{}/fixtures/instancing_nested_in_prototype.usda", manifest_dir());
@@ -1710,16 +1714,17 @@ mod tests {
             TimedValue::Value(vt::Value::Double(3.0))
         );
 
-        // Both redirect to the nested prototype; neither the prototype-namespace
-        // nested descendant nor the outer proxy is composed in place.
+        // Both redirect to the nested prototype; neither the
+        // prototype-namespace nested descendant nor the outer proxy is composed
+        // in place.
         assert!(cache.is_indexed(&sdf::path("/__Prototype_2/Leaf")?));
         assert!(!cache.is_indexed(&sdf::path("/__Prototype_1/Nested/Leaf")?));
         assert!(!cache.is_indexed(&sdf::path("/A/Nested/Leaf")?));
 
-        // The nested instance reached via the instance namespace (/A/Nested) and
-        // via the prototype namespace (/__Prototype_1/Nested) is the same shared
-        // composition, so both resolve to one nested prototype — exactly two
-        // prototypes total, not three.
+        // The nested instance reached via the instance namespace (/A/Nested)
+        // and via the prototype namespace (/__Prototype_1/Nested) is the same
+        // shared composition, so both resolve to one nested prototype — exactly
+        // two prototypes total, not three.
         assert_eq!(
             cache.prototype_of(&graph.read_view(), &sdf::path("/A/Nested")?)?,
             cache.prototype_of(&graph.read_view(), &sdf::path("/__Prototype_1/Nested")?)?,
@@ -1731,8 +1736,8 @@ mod tests {
     /// A nested instance has one registry identity — its prim inside the
     /// enclosing prototype — whatever route reached it (spec 11.3.3). Querying
     /// through each outer instance's proxy and through the prototype namespace,
-    /// in any order and on a fresh cache each time, registers that one instance,
-    /// while the outer prototype keeps reporting both of its own.
+    /// in any order and on a fresh cache each time, registers that one
+    /// instance, while the outer prototype keeps reporting both of its own.
     #[test]
     fn nested_identity_query_order() -> Result<()> {
         let root = format!("{}/fixtures/instancing_nested_in_prototype.usda", manifest_dir());
@@ -1813,8 +1818,8 @@ mod tests {
     }
 
     /// A nested instance whose reference targets a sub-root prim composes from
-    /// its prim inside the enclosing prototype (spec 11.3.3): seeding the nested
-    /// prototype from the outer proxy's own namespace instead leaves its
+    /// its prim inside the enclosing prototype (spec 11.3.3): seeding the
+    /// nested prototype from the outer proxy's own namespace instead leaves its
     /// descendants with no contributing specs.
     #[test]
     fn nested_subroot_proxy() -> Result<()> {
@@ -1858,9 +1863,10 @@ mod tests {
     /// A reference nested inside the prototype (below the instanceable arc) is
     /// shared (spec 11.3.3): its opinions reach the instance through the direct
     /// instanceable arc, so they survive in the instance's child names and
-    /// descendants. The structural trunk partition keeps it shared on two counts:
-    /// the arc is authored on the prim it targets rather than above the instance,
-    /// and its parent (the prototype root) is not on the instance trunk.
+    /// descendants. The structural trunk partition keeps it shared on two
+    /// counts: the arc is authored on the prim it targets rather than above the
+    /// instance, and its parent (the prototype root) is not on the instance
+    /// trunk.
     #[test]
     fn nested_reference_in_prototype_shared() -> Result<()> {
         let root = format!("{}/fixtures/instancing_nested_reference.usda", manifest_dir());
@@ -1873,9 +1879,9 @@ mod tests {
             "/World/Inst resolves as an instance"
         );
 
-        // Child names come from the shared prototype: ProtoChild from /Proto and
-        // OtherChild from the nested /Other reference (the leaked case the flat
-        // depth proxy dropped).
+        // Child names come from the shared prototype: ProtoChild from /Proto
+        // and OtherChild from the nested /Other reference (the leaked case the
+        // flat depth proxy dropped).
         let children = cache.prim_children(&graph.read_view(), &inst)?;
         assert!(
             children.iter().any(|t| t.as_str() == "ProtoChild"),
@@ -1922,26 +1928,27 @@ mod tests {
     /// An instanceable prim reached through a reference on a non-root prim
     /// materializes the same prototype as one reached through a reference on a
     /// root prim (spec 11.3.3): the depth of the prim carrying the outer
-    /// reference does not change what composes. The instanceable arc is authored
-    /// in the referenced namespace, so its namespace depth is shallower than the
-    /// nested instance's stage depth and must be told apart from the outer
-    /// reference by where its arc was introduced relative to the instance.
+    /// reference does not change what composes. The instanceable arc is
+    /// authored in the referenced namespace, so its namespace depth is
+    /// shallower than the nested instance's stage depth and must be told apart
+    /// from the outer reference by where its arc was introduced relative to the
+    /// instance.
     #[test]
     fn ancestral_reference_prototype() -> Result<()> {
         let root = format!("{}/fixtures/instancing_ancestral_reference.usda", manifest_dir());
         let (graph, mut cache) = single_layer_stack(&root);
         let interp = |_: &sdf::TimeSampleMap, _: f64| None;
 
-        // The instance one level below the root and the instance at the root are
-        // the same shared composition, so they share a single prototype.
+        // The instance one level below the root and the instance at the root
+        // are the same shared composition, so they share a single prototype.
         let shallow = cache.prototype_of(&graph.read_view(), &sdf::path("/Shallow/A")?)?;
         let deep = cache.prototype_of(&graph.read_view(), &sdf::path("/Deep/G/A")?)?;
         assert_eq!(shallow, deep, "nesting the referencing prim must not change the key");
         let proto = deep.expect("nested instance resolves a prototype");
         assert_eq!(cache.prototypes(), vec![proto.clone()]);
 
-        // The prototype materializes: the instanceable arc stayed shared, so the
-        // referenced subtree is there rather than an empty root.
+        // The prototype materializes: the instanceable arc stayed shared, so
+        // the referenced subtree is there rather than an empty root.
         assert_eq!(
             cache.prim_children(&graph.read_view(), &proto)?,
             vec![Token::from("ProtoChild")]
@@ -1981,11 +1988,11 @@ mod tests {
         Ok(())
     }
 
-    /// A prototype root whose shared content carries `instanceable = true` — the
-    /// opinion an asset authors on the prim its referencing layer targets — is
-    /// still not an instance (spec 11.3.3). The opinion describes the prims that
-    /// share the prototype, so the prototype keeps it as content but mints no
-    /// prototype of its own and composes its plain content in place.
+    /// A prototype root whose shared content carries `instanceable = true` —
+    /// the opinion an asset authors on the prim its referencing layer targets —
+    /// is still not an instance (spec 11.3.3). The opinion describes the prims
+    /// that share the prototype, so the prototype keeps it as content but mints
+    /// no prototype of its own and composes its plain content in place.
     #[test]
     fn prototype_root_instanceable() -> Result<()> {
         let root = format!(
@@ -1999,8 +2006,8 @@ mod tests {
             .prototype_of(&graph.read_view(), &sdf::path("/World/Place")?)?
             .expect("the referencing prim is an instance");
 
-        // The opinion resolves true on the prototype root, yet the root is not an
-        // instance and so mints nothing further.
+        // The opinion resolves true on the prototype root, yet the root is not
+        // an instance and so mints nothing further.
         assert_eq!(
             cache.cached(&proto).resolve_field(
                 FieldKey::Instanceable.as_str(),
@@ -2019,7 +2026,8 @@ mod tests {
         assert_eq!(cache.prototype_of(&graph.read_view(), &proto)?, None);
         assert_eq!(cache.prototypes(), vec![proto.clone()]);
 
-        // Its content composes in place rather than redirecting back through it.
+        // Its content composes in place rather than redirecting back through
+        // it.
         assert_eq!(
             cache.prim_children(&graph.read_view(), &proto)?,
             vec![Token::from("BodyChild")]

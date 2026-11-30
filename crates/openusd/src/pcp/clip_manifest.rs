@@ -5,8 +5,8 @@
 //! A clip set that authors no `manifestAssetPath` still resolves through a
 //! manifest — one synthesized here from the clips its `active` schedule names —
 //! so every clip set is gated the same way. The same generator backs the
-//! authoring utility on [`ClipsAPI`](crate::usd::ClipsAPI), which can also write
-//! the value blocks that let value resolution skip opening a clip.
+//! authoring utility on [`ClipsAPI`](crate::usd::ClipsAPI), which can also
+//! write the value blocks that let value resolution skip opening a clip.
 
 use std::collections::HashSet;
 use std::ptr;
@@ -119,9 +119,9 @@ pub(crate) struct ClipSetKey {
 /// with the `typeName` and variability a manifest declaration copies. Paths are
 /// returned in the layer's sorted order, so generation is deterministic.
 ///
-/// An attribute with no authored `typeName` is skipped: a declaration needs one,
-/// and every writer here authors it (C++ `Usd_GenerateClipManifest` skips such a
-/// spec for the same reason).
+/// An attribute with no authored `typeName` is skipped: a declaration needs
+/// one, and every writer here authors it (C++ `Usd_GenerateClipManifest` skips
+/// such a spec for the same reason).
 //
 // TODO(perf): this materializes and sorts every path in the layer before
 // filtering to the `clip_prim_path` subtree, so a clip carrying a whole shot's

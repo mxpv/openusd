@@ -61,10 +61,11 @@ impl IndexCache {
     /// status as C++ `Usd_PrimData::_ComposeAndCacheFlags` does, read in one
     /// borrow after one redirection onto the index that composes the prim.
     ///
-    /// What the prim's opinions say is recorded on its [`PrimRecord`] under
-    /// the rule [`Self::is_populated`] follows, and the load rules decide its
-    /// payload on each call. The rules are keyed by the prim's own path, not
-    /// by the index it reads through.
+    /// What the prim's opinions say is recorded on its
+    /// [`PrimRecord`](crate::pcp::instancing::PrimRecord) under the rule
+    /// [`Self::is_populated`] follows, and the load rules decide its payload on
+    /// each call. The rules are keyed by the prim's own path, not by the index
+    /// it reads through.
     pub(crate) fn own_status(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<Option<OwnStatus>, QueryError> {
         let own = match self.records.get(path).and_then(|record| record.own.known().copied()) {
             Some(hit) => hit,
@@ -193,7 +194,8 @@ impl IndexCache {
 
     /// Like [`Self::has_spec`], but assumes `path` has already been redirected
     /// through [`Self::effective_path`]. Callers that redirected the path
-    /// themselves (e.g. [`Self::value_at`]) use this to avoid redirecting twice.
+    /// themselves (e.g. [`Self::value_at`]) use this to avoid redirecting
+    /// twice.
     pub(in crate::pcp) fn has_spec_at(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<bool, QueryError> {
         if path.is_property() {
             return Ok(self
@@ -233,17 +235,17 @@ impl IndexCache {
     }
 
     /// Captures the target layer identifier and namespace mapping of the
-    /// strongest node on `prim_path` whose arc satisfies `matches`, for building
-    /// an arc-based edit target (C++ `UsdEditTarget(UsdPrim, ...)`).
+    /// strongest node on `prim_path` whose arc satisfies `matches`, for
+    /// building an arc-based edit target (C++ `UsdEditTarget(UsdPrim, ...)`).
     ///
-    /// Considers only nodes that author a spec and are not permission-denied, in
-    /// strength order. Returns `None` when none match. The mapping is the node's
-    /// `map_to_root`, and for a node whose site sits inside a variant it is
-    /// composed over the node-path qualifier pair `{site → stripped site}` (C++
-    /// `_ComposeMappingForNode`) — map functions never carry variant selections,
-    /// so the qualifier must be re-attached for the edit target to author at the
-    /// variant-qualified spec path. Oriented spec → scene, queried in reverse for
-    /// authoring.
+    /// Considers only nodes that author a spec and are not permission-denied,
+    /// in strength order. Returns `None` when none match. The mapping is the
+    /// node's `map_to_root`, and for a node whose site sits inside a variant it
+    /// is composed over the node-path qualifier pair `{site → stripped site}`
+    /// (C++ `_ComposeMappingForNode`) — map functions never carry variant
+    /// selections, so the qualifier must be re-attached for the edit target to
+    /// author at the variant-qualified spec path. Oriented spec → scene,
+    /// queried in reverse for authoring.
     ///
     /// An instance-proxy path redirects to its shared prototype (the same
     /// [`effective_path`](Self::effective_path) redirection value resolution
@@ -263,14 +265,15 @@ impl IndexCache {
         };
         Ok(index.nodes().find_map(|node| {
             (matches(node.arc()) && node.has_specs()).then(|| {
-                // A node inside a variant stores its specs at the qualified site
-                // path; compose the qualifier onto the map so the edit target
-                // reaches it (C++ `_ComposeMappingForNode`). The qualifier pair
-                // adapts the storage location only, so the arc map's root
-                // identity survives the composition — composing would otherwise
-                // drop it, since the pair itself carries none — keeping paths
-                // outside the arc's explicit domain visible to the target, as
-                // they are for every other arc whose map has the root identity.
+                // A node inside a variant stores its specs at the qualified
+                // site path; compose the qualifier onto the map so the edit
+                // target reaches it (C++ `_ComposeMappingForNode`). The
+                // qualifier pair adapts the storage location only, so the arc
+                // map's root identity survives the composition — composing
+                // would otherwise drop it, since the pair itself carries none —
+                // keeping paths outside the arc's explicit domain visible to
+                // the target, as they are for every other arc whose map has the
+                // root identity.
                 let mapping = if node.path().has_variant_selection() {
                     let composed = node.map_to_root().compose(&MapFunction::from_pair(
                         node.path().clone(),
@@ -284,18 +287,19 @@ impl IndexCache {
                 } else {
                     node.map_to_root().clone()
                 };
-                // The layer stack the node composes in, captured by value identity
-                // so the edit target authors into it exactly rather than
-                // re-inferring it from layer membership — a contextual instance's
-                // `${VAR}`-resolved members reach a relocate plan unchanged. The
-                // value form resolves on any equal-input stage, where a graph-local
-                // handle would name an unrelated instance.
+                // The layer stack the node composes in, captured by value
+                // identity so the edit target authors into it exactly rather
+                // than re-inferring it from layer membership — a contextual
+                // instance's `${VAR}`-resolved members reach a relocate plan
+                // unchanged. The value form resolves on any equal-input stage,
+                // where a graph-local handle would name an unrelated instance.
                 (node.layer_id(), mapping, graph.stack_identity(node.layer_stack_id()))
             })
         }))
     }
 
-    /// Resolves a field value from the strongest opinion across all composition nodes.
+    /// Resolves a field value from the strongest opinion across all composition
+    /// nodes.
     ///
     /// Layer metadata authored on the pseudo-root is resolved directly from
     /// the root layer and does not compose with sublayers or arcs. The
@@ -416,9 +420,10 @@ impl IndexCache {
     ///
     /// The seam a value read after its walk shares: a sample map through the
     /// provenance its resolver carries out, and a value replayed from a cached
-    /// [`AttributeValueSource::TimeSamples`] through the stage. A clip resolves
-    /// against its own layer inside the clip cache instead, and merges its
-    /// diagnostics here through [`Self::record_clip_diagnostics`].
+    /// [`AttributeValueSource::TimeSamples`](crate::pcp::AttributeValueSource::TimeSamples)
+    /// through the stage. A clip resolves against its own layer inside the clip
+    /// cache instead, and merges its diagnostics into the same query
+    /// diagnostics.
     pub(crate) fn resolve_asset_values(
         &mut self,
         graph: &LayerGraph,
@@ -451,7 +456,8 @@ impl IndexCache {
 
     /// Resolves the `clipSets` strength-ordering list-op on the prim at `path`,
     /// folding the list-op edits across every contributing layer (spec 12.2.6).
-    /// `None` when `clipSets` is unauthored (clip sets fall back to name order).
+    /// `None` when `clipSets` is unauthored (clip sets fall back to name
+    /// order).
     pub fn clip_sets_list_op(
         &mut self,
         graph: &LayerView<'_>,
@@ -468,10 +474,10 @@ impl IndexCache {
     /// The names of a prim whose index is not instanceable, which is no
     /// instance wherever the population reaches, are memoized on the cached
     /// entry of the prim whose index composes them
-    /// ([`PrimEntry::children`]). The instance proxies standing for one
-    /// prototype prim compose its names once, and a change to the population
-    /// keeps them. A [`provisional`](Self::provisional) answer is not
-    /// memoized.
+    /// ([`PrimEntry::children`](crate::pcp::prim_index::PrimEntry::children)).
+    /// The instance proxies standing for one prototype prim compose its names
+    /// once, and a change to the population keeps them. A
+    /// [`provisional`](Self::provisional) answer is not memoized.
     pub fn prim_children(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<Vec<Token>, QueryError> {
         let pending_before = self.pending_loads.len();
         let at = &self.effective_path(graph, path)?;
@@ -523,14 +529,15 @@ impl IndexCache {
         self.ensure_index(graph, path)?;
 
         // An instance prim's children come only from its composition arcs;
-        // opinions authored at the instance's own namespace — the local root and
-        // the ancestral arcs the instance is nested under — are discarded
-        // (spec 11.3.3). The instance prim's own index is otherwise left intact.
+        // opinions authored at the instance's own namespace — the local root
+        // and the ancestral arcs the instance is nested under — are discarded
+        // (spec 11.3.3). The instance prim's own index is otherwise left
+        // intact.
         let drop_local = self.is_instance(graph, path)?;
 
         let index = self.cached(path);
-        // The instance-local partition is keyed by the prim's own namespace depth
-        // ([`PrimIndex::instance_local_nodes`]).
+        // The instance-local partition is keyed by the prim's own namespace
+        // depth ([`PrimIndex::instance_local_nodes`]).
         let local = drop_local.then(|| {
             let depth = path.prim_element_count() as u16;
             index.instance_local_nodes(depth, depth)
@@ -562,8 +569,9 @@ impl IndexCache {
         self.ensure_index(graph, path)?;
         let index = self.cached(path);
         let mut names: Vec<Token> = Vec::new();
-        // The strongest site listing each name, by position in `names`. The fold
-        // runs weakest to strongest, and each listing replaces the one before.
+        // The strongest site listing each name, by position in `names`. The
+        // fold runs weakest to strongest, and each listing replaces the one
+        // before.
         let mut strongest: Vec<(&Path, LayerId)> = Vec::new();
         let mut position: HashMap<Token, usize> = HashMap::new();
         fold_property_children(index, graph, |name, node, site| {
@@ -589,16 +597,18 @@ impl IndexCache {
     }
 
     /// Composes a prim's property names across its composition index, folding
-    /// `propertyChildren` weakest-to-strongest (C++ `_ComposePrimPropertyNames`).
+    /// `propertyChildren` weakest-to-strongest (C++
+    /// `_ComposePrimPropertyNames`).
     ///
     /// Nodes are visited weakest first (the reverse of strength order), and
-    /// within each node its contributing layers weakest first; each layer appends
-    /// its not-yet-seen names in authored order, so a name keeps its weakest
-    /// position. `propertyOrder` is not applied — USD value resolution ignores
-    /// `reorder properties` — so composed property order follows authoring order
-    /// alone. The recursive build already grafts inherit/specialize/reference
-    /// targets with their subtrees, so this single structural walk covers class
-    /// properties with no separate target rediscovery.
+    /// within each node its contributing layers weakest first; each layer
+    /// appends its not-yet-seen names in authored order, so a name keeps its
+    /// weakest position. `propertyOrder` is not applied — USD value resolution
+    /// ignores `reorder properties` — so composed property order follows
+    /// authoring order alone. The recursive build already grafts
+    /// inherit/specialize/reference targets with their subtrees, so this single
+    /// structural walk covers class properties with no separate target
+    /// rediscovery.
     fn composed_property_names(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<Vec<Token>, QueryError> {
         self.ensure_index(graph, path)?;
 
@@ -719,13 +729,13 @@ fn fold_property_children<'a>(
 ///
 /// The composition graph is walked weakest-to-strongest. At each contributing
 /// node, the relocates authored in that node's layer stack are applied to the
-/// names contributed so far (`relocates::apply_child_relocates`) — a child renamed
-/// within the same parent keeps the source's position, a child relocated to a
-/// different parent is removed, and a child relocated in from elsewhere is
-/// appended in the normative element order (spec §8.2) — and then the node's own `primChildren` /
-/// `primOrder` compose over the running order (mirroring C++
-/// `_ComposePrimChildNamesAtNode`). Every relocation source becomes a
-/// prohibited name, removed from the final order.
+/// names contributed so far (`relocates::apply_child_relocates`) — a child
+/// renamed within the same parent keeps the source's position, a child
+/// relocated to a different parent is removed, and a child relocated in from
+/// elsewhere is appended in the normative element order (spec §8.2) — and then
+/// the node's own `primChildren` / `primOrder` compose over the running order
+/// (mirroring C++ `_ComposePrimChildNamesAtNode`). Every relocation source
+/// becomes a prohibited name, removed from the final order.
 ///
 /// Within a node, the contributing layers fold weakest-first: each appends
 /// its not-yet-seen names in authored order, then its `primOrder` opinion

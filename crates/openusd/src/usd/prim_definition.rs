@@ -18,7 +18,7 @@ use super::{SchemaInfo, SchemaRegistry, Schematics, schema_registry};
 /// [`SchemaRegistry::build_composed_prim_definition`](super::SchemaRegistry::build_composed_prim_definition)
 /// relies on.
 ///
-/// Definitions come from [`SchemaRegistry`](super::SchemaRegistry): one per
+/// Definitions come from [`SchemaRegistry`]: one per
 /// registered concrete type and applied API schema, plus composed ones built
 /// on demand for a prim's particular type and `apiSchemas` list.
 #[derive(Debug, Clone, Default)]

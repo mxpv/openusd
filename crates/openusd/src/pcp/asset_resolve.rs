@@ -42,9 +42,11 @@ pub(crate) struct AssetSite {
     /// against; a named layer that failed to resolve still anchors on its
     /// identifier, since that is what [`sdf::Layer::real_path`] falls back to.
     anchor: Option<ar::ResolvedPath>,
-    /// Identifier of the source layer, for [`CompositionDiagnostic::InvalidExpression`].
+    /// Identifier of the source layer, for
+    /// [`CompositionDiagnostic::InvalidExpression`].
     source_layer: String,
-    /// The layer stack whose composed variables an expression evaluates against.
+    /// The layer stack whose composed variables an expression evaluates
+    /// against.
     stack: LayerStackId,
     /// The path queried in the source layer.
     query_path: Path,
@@ -55,8 +57,8 @@ impl AssetSite {
     /// by a node composing in `stack` — the graph-backed case, which resolves
     /// the anchor and identifier through `graph`.
     ///
-    /// Copies the layer's resolved location and identifier, so build it only for
-    /// a value that actually holds asset paths.
+    /// Copies the layer's resolved location and identifier, so build it only
+    /// for a value that actually holds asset paths.
     pub(super) fn in_graph(graph: &LayerGraph, stack: LayerStackId, layer: LayerId, query_path: &Path) -> Self {
         Self {
             anchor: graph.anchor_location(Some(layer)).cloned(),
@@ -69,12 +71,12 @@ impl AssetSite {
     /// The site of a value read out of the clip or manifest `layer`.
     ///
     /// A clip reads such a layer outside any layer stack, so it anchors on its
-    /// own resolved location and names itself. `stack` is the layer stack of the
-    /// node that *introduced the clips*, not anything about the clip itself:
-    /// that is where a clip-sourced expression's variables come from (C++
-    /// `UsdStage::_GetAssetPathContext` takes the layer from the active clip and
-    /// the node from where the clips were introduced). The manifest reads
-    /// against the same stack, one set having one introducing node.
+    /// own resolved location and names itself. `stack` is the layer stack of
+    /// the node that *introduced the clips*, not anything about the clip
+    /// itself: that is where a clip-sourced expression's variables come from
+    /// (C++ `UsdStage::_GetAssetPathContext` takes the layer from the active
+    /// clip and the node from where the clips were introduced). The manifest
+    /// reads against the same stack, one set having one introducing node.
     pub(super) fn in_clip(layer: &sdf::Layer, stack: LayerStackId, query_path: &Path) -> Self {
         Self {
             anchor: layer.anchor_location(),
@@ -175,8 +177,8 @@ pub(super) fn evaluate_values(
 }
 
 /// Names the site every expression failure was authored at and records it as
-/// [`CompositionDiagnostic::InvalidExpression`], as a reference or payload arc's asset path
-/// does.
+/// [`CompositionDiagnostic::InvalidExpression`], as a reference or payload
+/// arc's asset path does.
 ///
 /// No variable dependency is recorded: the read carries no prim index to
 /// register one against, so no per-variable invalidation could name it.

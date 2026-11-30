@@ -584,7 +584,7 @@ impl Prim {
     /// C++ `UsdPrim::IsA`.
     ///
     /// Derivation is read from the stage's
-    /// [`SchemaRegistry`](super::SchemaRegistry), so a query against an
+    /// [`SchemaRegistry`], so a query against an
     /// abstract ancestor (`Boundable`, `Imageable`) answers for the concrete
     /// types under it, and a type resolved through `fallbackPrimTypes` answers
     /// for the type it resolved to.
@@ -743,7 +743,7 @@ impl Prim {
     /// the definition they compose to. Mirrors C++ `UsdPrim::GetPrimTypeInfo`.
     ///
     /// Shared with every prim of the same type, and valid for as long as the
-    /// stage's [`SchemaRegistry`](super::SchemaRegistry) lives.
+    /// stage's [`SchemaRegistry`] lives.
     pub fn prim_type_info(&self) -> Result<Arc<PrimTypeInfo>> {
         self.stage.prim_type_info(&self.path)
     }
@@ -1008,7 +1008,7 @@ impl Prim {
     /// Returns a handle to this prim's composition index (C++
     /// `UsdPrim::GetPrimIndex`), through which the composition graph and composed
     /// child names + prohibited names are reachable. See
-    /// [`PrimIndexRef`](crate::usd::PrimIndexRef).
+    /// [`PrimIndexRef`].
     pub fn prim_index(&self) -> PrimIndexRef {
         PrimIndexRef::new(&self.stage, self.path.clone())
     }

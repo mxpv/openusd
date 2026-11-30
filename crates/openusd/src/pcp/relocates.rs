@@ -55,17 +55,18 @@ impl RelocateOccurrence {
     }
 }
 
-/// Follows `path` to its final location through a set of relocates, applying the
-/// longest matching source prefix at each step until it reaches a fixed point.
+/// Follows `path` to its final location through a set of relocates, applying
+/// the longest matching source prefix at each step until it reaches a fixed
+/// point.
 ///
 /// This is the chaining a relocate undergoes when an ancestor (or the relocated
 /// prim itself) is in turn relocated — e.g. `/A` maps onward to `/C` given both
 /// `/A -> /B` and `/B -> /C`, and `…/SubRig/Anim` becomes `…/SubRig2/Anim` once
 /// `/…/SubRig -> /…/SubRig2`. The pair whose source equals `skip_source` is
-/// ignored so a relocate's own endpoints chain only through *other* renames, not
-/// themselves. Choosing the longest source prefix at each step makes the result
-/// independent of the relocate list's order; the step count is bounded by the
-/// number of relocates, so a cyclic (invalid) set cannot loop forever.
+/// ignored so a relocate's own endpoints chain only through *other* renames,
+/// not themselves. Choosing the longest source prefix at each step makes the
+/// result independent of the relocate list's order; the step count is bounded
+/// by the number of relocates, so a cyclic (invalid) set cannot loop forever.
 pub(crate) fn chain_through_relocates(path: &Path, relocates: &[(Path, Path)], skip_source: Option<&Path>) -> Path {
     let mut current = path.clone();
     for _ in 0..relocates.len() {
@@ -107,7 +108,7 @@ fn shift_through_nearest_ancestor(endpoint: &Path, renames: &[(Path, Path)]) -> 
 /// `pairs` are the node layer stack's as-authored relocates; `parent` is the
 /// node's path. Renames keep the source name's position, removes drop it, and
 /// cross-hierarchy targets are appended in the normative element order (spec
-/// 11.3.1's `path_element_sorted`, [`sdf::element_cmp`](crate::sdf::element_cmp)).
+/// 11.3.1's `path_element_sorted`, [`sdf::element_cmp`]).
 /// Every relocation source under `parent` is recorded in `prohibited`.
 pub(crate) fn apply_child_relocates(
     parent: &Path,
@@ -150,9 +151,9 @@ pub(crate) fn apply_child_relocates(
             match relocations.get(&name) {
                 Some(Some(new_name)) => {
                     name_set.remove(&name);
-                    // A weaker node may already contribute the new name (a "shadow"
-                    // child across a reference); the relocation silently drops it
-                    // (C++ `_ComposePrimChildNamesAtNode`).
+                    // A weaker node may already contribute the new name (a
+                    // "shadow" child across a reference); the relocation
+                    // silently drops it (C++ `_ComposePrimChildNamesAtNode`).
                     if name_set.insert(new_name.clone()) {
                         retained.push(new_name.clone());
                     }
@@ -174,9 +175,9 @@ pub(crate) fn apply_child_relocates(
 }
 
 /// Validates each layer's authored `layerRelocates` against the
-/// [`LayerGraph`](super::LayerGraph): structurally valid pairs `(source,
-/// target)` are returned keyed by layer id (layers without valid relocates are
-/// omitted), and each invalid pair becomes a
+/// [`LayerGraph`](super::LayerGraph): structurally valid pairs
+/// `(source, target)` are returned keyed by layer id (layers without valid
+/// relocates are omitted), and each invalid pair becomes a
 /// [`CompositionDiagnostic::InvalidRelocate`] reported in authored order (C++
 /// `PcpErrorInvalidAuthoredRelocates`). Conflicts are scoped to a single layer
 /// stack via
@@ -187,8 +188,9 @@ pub(crate) fn validate_layer_relocates(graph: &LayerView<'_>) -> (LayerRelocates
     // Conflict diagnostics are computed over the layer-stack scopes below.
     let mut all: Vec<AuthoredRelocate> = Vec::new();
     for id in graph.listed_ids() {
-        // A muted layer contributes nothing, including its authored relocates and
-        // their diagnostics, and neither does a layer held only for value clips.
+        // A muted layer contributes nothing, including its authored relocates
+        // and their diagnostics, and neither does a layer held only for value
+        // clips.
         if graph.is_muted(id) || graph.is_clip_only(id) {
             continue;
         }
@@ -207,8 +209,9 @@ pub(crate) fn validate_layer_relocates(graph: &LayerView<'_>) -> (LayerRelocates
     }
 
     // With no valid relocates there is nothing to scope or conflict-check, so
-    // skip computing the per-layer-stack scopes (O(n²) for a deep sublayer chain).
-    // Any invalid-relocate diagnostics gathered above are still returned.
+    // skip computing the per-layer-stack scopes (O(n²) for a deep sublayer
+    // chain). Any invalid-relocate diagnostics gathered above are still
+    // returned.
     if all.is_empty() {
         return (HashMap::new(), errors);
     }
@@ -253,9 +256,9 @@ fn detect_relocate_conflicts(all: &[AuthoredRelocate], scopes: &[Vec<usize>], er
     // strongest occurrence of a given source contributes to composition, so a
     // weaker duplicate-source occurrence must not appear as a conflict
     // participant against a survivor. Drop those with the shared
-    // `duplicate_source_mask` rule — every `all` entry is structurally valid, so
-    // each is eligible — leaving the survivors whose same-target and pairwise
-    // conflicts are the errors reported below.
+    // `duplicate_source_mask` rule — every `all` entry is structurally valid,
+    // so each is eligible — leaving the survivors whose same-target and
+    // pairwise conflicts are the errors reported below.
     let scopes: Vec<Vec<usize>> = scopes
         .iter()
         .map(|scope| {
@@ -299,9 +302,10 @@ fn detect_relocate_conflicts(all: &[AuthoredRelocate], scopes: &[Vec<usize>], er
 
     // Pairwise conflicts, emitted sorted by (source, reason, conflict source) —
     // `RelocateConflictReason`'s declaration order is the tie-break order.
-    // TODO(perf): O(n^2) over the layer stack's relocates; runs once at extraction
-    // (not a query hot path) and n is small, but a group-by-source/prefix index
-    // would make it near-linear if a stack ever authors many relocates.
+    // TODO(perf): O(n^2) over the layer stack's relocates; runs once at
+    // extraction (not a query hot path) and n is small, but a
+    // group-by-source/prefix index would make it near-linear if a stack ever
+    // authors many relocates.
     let mut pairwise: Vec<(usize, usize, RelocateConflictReason)> = Vec::new();
     for scope in &scopes {
         for &i in scope {
@@ -367,13 +371,13 @@ pub(crate) struct BatchRelocate {
 }
 
 /// The source path of the first relocate Pcp would reject as authored, treating
-/// `relocates` as one layer stack's pairs classified by `status` (index-aligned),
-/// or `None` if Pcp would accept them all. A pair is rejected when it is
-/// structurally invalid (see [`relocate_invalid_reason`]) or conflicts with
-/// another pair: two non-empty targets coincide, a target is another's source,
-/// a source is another's target, or a source/target is strictly nested in
-/// another pair's source. Lets a writer reject a batch up front rather than
-/// author relocates Pcp would silently drop.
+/// `relocates` as one layer stack's pairs classified by `status`
+/// (index-aligned), or `None` if Pcp would accept them all. A pair is rejected
+/// when it is structurally invalid (see [`relocate_invalid_reason`]) or
+/// conflicts with another pair: two non-empty targets coincide, a target is
+/// another's source, a source is another's target, or a source/target is
+/// strictly nested in another pair's source. Lets a writer reject a batch up
+/// front rather than author relocates Pcp would silently drop.
 ///
 /// Only a [`fresh`](BatchRelocate::fresh) pair that is not a
 /// [`dropped_seed`](BatchRelocate::dropped_seed) is blamed — the batch answers
@@ -397,8 +401,8 @@ pub(crate) fn first_unrepresentable_relocate(
 /// is `b`'s source, `a`'s source is `b`'s target, or `a`'s target/source is a
 /// strict descendant of `b`'s source. The single definition of the pairwise
 /// rule, shared by [`analyze_relocate_occurrences`] and
-/// [`detect_relocate_conflicts`]. Same-target collisions are handled separately,
-/// since several sources sharing one target all drop together.
+/// [`detect_relocate_conflicts`]. Same-target collisions are handled
+/// separately, since several sources sharing one target all drop together.
 fn relocate_pair_conflicts(sa: &Path, ta: &Path, sb: &Path, tb: &Path) -> Vec<RelocateConflictReason> {
     let mut reasons = Vec::new();
     if !ta.is_empty() && ta == sb {
@@ -506,8 +510,8 @@ pub(crate) fn analyze_relocate_occurrences(pairs: &[(Path, Path)]) -> Vec<Reloca
 ///
 /// A deletion relocate (empty target) is always valid. Otherwise: a root prim
 /// cannot be a relocate source, and the target must not equal, be an ancestor
-/// of, or be a descendant of the source — the moved prim would otherwise contain
-/// or be contained by its own destination.
+/// of, or be a descendant of the source — the moved prim would otherwise
+/// contain or be contained by its own destination.
 fn relocate_invalid_reason(source: &Path, target: &Path) -> Option<InvalidRelocateReason> {
     if target.is_empty() {
         return None;
@@ -569,10 +573,10 @@ pub(crate) fn effective_relocates(
     // Shift each endpoint through a single ancestor rename: when an ancestor
     // prim is relocated, a relocate authored below it sits under the renamed
     // parent in composed namespace (e.g. `…/Rig/SubRig/Anim` becomes
-    // `…/Rig2/SubRig/Anim` once `Rig` is relocated to `Rig2`). Matching C++
-    // USD relocates, sources are not transitively re-chained: a relocate's
-    // authored source keeps its as-authored depth (C++ `_ConformLegacyRelocates`
-    // is a no-op in USD mode), so only the nearest applicable ancestor rename is
+    // `…/Rig2/SubRig/Anim` once `Rig` is relocated to `Rig2`). Matching C++ USD
+    // relocates, sources are not transitively re-chained: a relocate's authored
+    // source keeps its as-authored depth (C++ `_ConformLegacyRelocates` is a
+    // no-op in USD mode), so only the nearest applicable ancestor rename is
     // folded in.
     let snapshot = result.clone();
     for entry in &mut result {
@@ -595,8 +599,8 @@ fn collect_stack_maps(
 ) -> Vec<(LayerStackId, MapFunction)> {
     let mut maps: Vec<(LayerStackId, MapFunction)> = Vec::new();
 
-    // Walk up ancestors. Each node's layer stack is filtered independently, so a
-    // relocate dropped in the root stack can still contribute when that same
+    // Walk up ancestors. Each node's layer stack is filtered independently, so
+    // a relocate dropped in the root stack can still contribute when that same
     // layer is referenced as its own stack.
     for (p, cached_index) in indices.ancestors(path) {
         if p.is_abs_root() {
@@ -769,8 +773,8 @@ mod tests {
 
     /// A weaker duplicate-source occurrence never contributes to the layer
     /// stack's effective relocates, so it cannot make a surviving relocate look
-    /// conflicting: `/W/A -> /W/D` loses to the stronger `/W/A -> /W/C` and must
-    /// not raise a target-is-source conflict against `/W/D -> /W/E`.
+    /// conflicting: `/W/A -> /W/D` loses to the stronger `/W/A -> /W/C` and
+    /// must not raise a target-is-source conflict against `/W/D -> /W/E`.
     #[test]
     fn duplicate_source_not_conflict() {
         let (all, scopes) = conflict_scope(&[("/W/A", "/W/C"), ("/W/A", "/W/D"), ("/W/D", "/W/E")]);
@@ -833,7 +837,8 @@ mod tests {
         assert_eq!(reason("/A", "/B"), Some(InvalidRelocateReason::RootPrimSource));
         // Disjoint move — the ordinary valid case.
         assert_eq!(reason("/Rig/Model", "/Group/Model"), None);
-        // Deletion relocate (empty target) keeps its source as a prohibited name.
+        // Deletion relocate (empty target) keeps its source as a prohibited
+        // name.
         assert_eq!(reason("/Rig/Model", ""), None);
     }
 

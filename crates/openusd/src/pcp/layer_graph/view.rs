@@ -186,7 +186,7 @@ impl<'a> LayerRead<'a> {
 
     /// The `defaultPrim` token authored on `layer`, if any. Raw metadata: the
     /// caller decides which layer to ask and what the token means (see
-    /// [`sdf::default_prim_path`](crate::sdf::default_prim_path)).
+    /// [`sdf::default_prim_path`]).
     /// `None` for an id naming no layer here, like
     /// [`try_identifier`](LayerGraph::try_identifier): a queued edit reaches
     /// this holding an id that may have outlived its layer.

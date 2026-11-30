@@ -16,9 +16,10 @@ use crate::pcp::{CompositionDiagnostic, LayerId};
 use super::{BuildResult, Indexer};
 
 impl<'a, 'f> Indexer<'a, 'f> {
-    /// Resolves a reference or payload to its target layer stack, adds the target
-    /// node under `parent`, and enqueues that node's own reference/payload tasks
-    /// (C++ `_AddArc` for an arc without ancestral opinions).
+    /// Resolves a reference or payload to its target layer stack, adds the
+    /// target node under `parent`, and enqueues that node's own
+    /// reference/payload tasks (C++ `_AddArc` for an arc without ancestral
+    /// opinions).
     ///
     /// Targets outside the ported set — internal references, `defaultPrim`
     /// resolution, sub-root targets, unresolved layers, empty targets — abandon
@@ -33,12 +34,12 @@ impl<'a, 'f> Indexer<'a, 'f> {
     ) -> BuildResult<()> {
         let is_internal = asset_path.is_empty();
         let parent_path = self.node(parent).path().clone();
-        // A reference/payload prim path must be a plain prim path — one carrying
-        // a variant selection is invalid (C++ `_EvalRefOrPayloadArcs`'s
-        // `PcpErrorInvalidPrimPath` validation). The text parser rejects it at
-        // read time; binary input reaches composition unchecked, and an
-        // unchecked selection would land on the arc map's source side, which
-        // map functions never carry.
+        // A reference/payload prim path must be a plain prim path — one
+        // carrying a variant selection is invalid (C++
+        // `_EvalRefOrPayloadArcs`'s `PcpErrorInvalidPrimPath` validation). The
+        // text parser rejects it at read time; binary input reaches composition
+        // unchecked, and an unchecked selection would land on the arc map's
+        // source side, which map functions never carry.
         if prim_path.has_variant_selection() {
             self.errors.report(CompositionDiagnostic::InvalidPrimPath {
                 arc,
@@ -62,15 +63,14 @@ impl<'a, 'f> Indexer<'a, 'f> {
             context
         } else {
             let Some(layer_index) = self.inputs.stack.composing_id(asset_path) else {
-                // The target is not loaded.
-                // A muted target contributes nothing and is never opened: drop
-                // the arc (it then composes as if absent) and record both the
-                // muted reference as a diagnostic and the matched canonical
-                // identifier as the dependency trace an unmute fans out through
-                // (the target never interns, so there is no `LayerId` to key on,
-                // unlike a loaded target whose muted root empties its stack).
-                // Checked before the load demand so a muted target's file is not
-                // read.
+                // The target is not loaded. A muted target contributes nothing
+                // and is never opened: drop the arc (it then composes as if
+                // absent) and record both the muted reference as a diagnostic
+                // and the matched canonical identifier as the dependency trace
+                // an unmute fans out through (the target never interns, so
+                // there is no `LayerId` to key on, unlike a loaded target whose
+                // muted root empties its stack). Checked before the load demand
+                // so a muted target's file is not read.
                 if let Some(canonical) = self.inputs.stack.muted_target(asset_path) {
                     self.output.non_site_deps_mut().muted_unloaded.push(canonical);
                     self.errors.report(CompositionDiagnostic::MutedAssetPath {
@@ -156,11 +156,11 @@ impl<'a, 'f> Indexer<'a, 'f> {
             }
         };
 
-        // A muted target root drops out of its own `sublayer_stack`, leaving the
-        // stack empty. Skip the arc rather than indexing the empty stack, recording
-        // both the muted target (so unmuting it can find this index to recompose —
-        // a skipped arc grafts no node, so the recorded id is the only other trace
-        // of the dependency) and the diagnostic.
+        // A muted target root drops out of its own `sublayer_stack`, leaving
+        // the stack empty. Skip the arc rather than indexing the empty stack,
+        // recording both the muted target (so unmuting it can find this index
+        // to recompose — a skipped arc grafts no node, so the recorded id is
+        // the only other trace of the dependency) and the diagnostic.
         let Some(rep) = self.inputs.stack.layer_stack(target_stack).first().map(|&(li, _)| li) else {
             if let Some(layer_index) = external_target {
                 self.output.non_site_deps_mut().muted_external.push(layer_index);
@@ -185,8 +185,8 @@ impl<'a, 'f> Indexer<'a, 'f> {
                 self.output.non_site_deps_mut().default_prim.push(target_root);
             }
             let Some(p) = self.resolve_default_prim(target_root)? else {
-                // An unusable target `defaultPrim` is recoverable: record it and
-                // skip the arc; the prim's other opinions still compose.
+                // An unusable target `defaultPrim` is recoverable: record it
+                // and skip the arc; the prim's other opinions still compose.
                 self.errors.report(CompositionDiagnostic::UnresolvedDefaultPrim {
                     layer_id: self.inputs.stack.layer(target_root).identifier().to_owned(),
                     arc,
@@ -199,16 +199,18 @@ impl<'a, 'f> Indexer<'a, 'f> {
             prim_path.clone()
         };
 
-        // A duplicate site reached inside a skip sub-build is skipped, keeping a
-        // class reached both directly and through this arc from grafting twice.
+        // A duplicate site reached inside a skip sub-build is skipped, keeping
+        // a class reached both directly and through this arc from grafting
+        // twice.
         if self.frame_skip() && self.find_duplicate(target_stack, &source) {
             return Ok(());
         }
-        // A reference/payload that lands back on an active ancestor site closes a
-        // composition cycle (C++ `_CheckForCycle`): record it and skip just this
-        // arc, leaving the chain composed so far intact, rather than abandoning the
-        // whole prim. The reference diamond `GroupRoot → A → B → A` keeps its
-        // `[GroupRoot, GroupA, GroupB]` stack and drops only the closing `B → A`.
+        // A reference/payload that lands back on an active ancestor site closes
+        // a composition cycle (C++ `_CheckForCycle`): record it and skip just
+        // this arc, leaving the chain composed so far intact, rather than
+        // abandoning the whole prim. The reference diamond
+        // `GroupRoot → A → B → A` keeps its `[GroupRoot, GroupA, GroupB]` stack
+        // and drops only the closing `B → A`.
         if !self.arc_target_in_bounds(parent, target_stack, &source) {
             self.hit_cycle = true;
             self.errors.report(CompositionDiagnostic::ArcCycle(self.cycle_error(
@@ -219,9 +221,10 @@ impl<'a, 'f> Indexer<'a, 'f> {
             )));
             return Ok(());
         }
-        // Referencing a prim that is a relocation source — or a child of one — is
-        // prohibited (C++ `PcpErrorArcToProhibitedChild`, "CANNOT reference"): the
-        // target is empty after relocation. Drop the arc and report it.
+        // Referencing a prim that is a relocation source — or a child of one —
+        // is prohibited (C++ `PcpErrorArcToProhibitedChild`, "CANNOT
+        // reference"): the target is empty after relocation. Drop the arc and
+        // report it.
         if let Some((reloc_source, reloc_layer)) = self.prohibiting_relocation_source(target_stack, &source) {
             self.errors.report(CompositionDiagnostic::ProhibitedRelocationSource {
                 arc,
@@ -244,7 +247,8 @@ impl<'a, 'f> Indexer<'a, 'f> {
         let mut map =
             MapFunction::from_pair(source.clone(), parent_path.strip_variant_selections()).with_time_offset(arc_offset);
         // Opinions reached across this arc land at their post-relocation paths
-        // (folded before the root identity, matching C++ `_CreateMapExpressionForArc`).
+        // (folded before the root identity, matching C++
+        // `_CreateMapExpressionForArc`).
         map = self.fold_relocates_into(map, parent);
         if is_internal {
             // Internal references keep full namespace visibility outside the
@@ -253,9 +257,9 @@ impl<'a, 'f> Indexer<'a, 'f> {
         }
 
         // A sub-root target needs the opinions above it: compose it as its own
-        // ancestral sub-index and graft it under the parent. A `None` result means
-        // the target could not be composed — e.g. its own ancestral chain closes a
-        // cycle — leaving the reference prim path unresolved (C++
+        // ancestral sub-index and graft it under the parent. A `None` result
+        // means the target could not be composed — e.g. its own ancestral chain
+        // closes a cycle — leaving the reference prim path unresolved (C++
         // `PcpErrorUnresolvedPrimPath`).
         if !source.is_root_prim() {
             let grafted = self.compose_and_graft(
@@ -337,9 +341,9 @@ impl<'a, 'f> Indexer<'a, 'f> {
         }
     }
 
-    /// Resolves `layer`'s `defaultPrim` to the prim path an arc naming no target
-    /// prim composes against (C++ `_GetDefaultPrimPath`), or `None` when the
-    /// field is absent, holds a non-token value, or names no prim.
+    /// Resolves `layer`'s `defaultPrim` to the prim path an arc naming no
+    /// target prim composes against (C++ `_GetDefaultPrimPath`), or `None` when
+    /// the field is absent, holds a non-token value, or names no prim.
     ///
     /// The three cases share one answer deliberately. A caller cannot tell them
     /// apart from the result, and neither can the change machinery, which
@@ -382,8 +386,8 @@ mod tests {
 
     /// An internal default reference (`references = <>`) resolves `defaultPrim`
     /// from the root layer, not the stronger session layer that authors none
-    /// (spec 12.2.7). With the session at `target_stack[0]`, reading the session
-    /// would find no `defaultPrim` and drop the reference.
+    /// (spec 12.2.7). With the session at `target_stack[0]`, reading the
+    /// session would find no `defaultPrim` and drop the reference.
     #[test]
     fn internal_default_ref_skips_session() {
         let mut s = session_stack(
@@ -421,9 +425,9 @@ mod tests {
     }
 
     /// The task queue composes a reference diamond: `/Root` references `A` and
-    /// `B`, both of which reference `C`. The shared target `C` is reached by two
-    /// arc paths, so it contributes a node on each — the no-dedup behavior that
-    /// distinguishes the queue from the recursive indexer's global set.
+    /// `B`, both of which reference `C`. The shared target `C` is reached by
+    /// two arc paths, so it contributes a node on each — the no-dedup behavior
+    /// that distinguishes the queue from the recursive indexer's global set.
     #[test]
     fn reference_diamond_two_targets() {
         let mut s = multi_stack(&[
@@ -457,7 +461,8 @@ mod tests {
         ]);
         let ctx = CompositionContext::default();
         let ambient = LayerStackId::ROOT;
-        // Seed the child build with the parent's composed index, as the cache does.
+        // Seed the child build with the parent's composed index, as the cache
+        // does.
         let root_index = PrimIndex::build_with_context(&Path::new("/Root").unwrap(), s.read_view().shared(), &ctx)
             .expect("root index build");
         let seeds = Seeds {

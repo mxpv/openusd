@@ -5,7 +5,7 @@
 //! plain O(1) keyed access *plus* exact subtree operations — [`subtree`] for an
 //! iterator over a path and all its namespace descendants (C++
 //! `FindSubtreeRange`) and [`remove_subtree`] to erase one — without the O(n)
-//! `has_prefix` scan a flat [`HashMap`] would need.
+//! `has_prefix` scan a flat [`HashMap`](std::collections::HashMap) would need.
 //!
 //! Subtree extraction is why a sorted map does not suffice: lexicographic [`Path`]
 //! order is not subtree-contiguous, because a sibling sharing the string prefix

@@ -3,7 +3,7 @@
 //! These methods walk the prim's composition graph in strength order and apply
 //! the per-field resolution rules (spec section 12). See the
 //! [module-level docs](super) for the composition overview and
-//! [`graph`](super::graph) for the underlying node arena.
+//! [`prim_graph`](super::prim_graph) for the underlying node arena.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -33,7 +33,7 @@ struct Opinion<'a> {
     /// The contributing node, strongest-to-weakest in the walk.
     node: Node<'a>,
     /// Id of the contributing layer, as yielded by
-    /// [`Node::layers`](super::prim_graph::Node::layers) and used with
+    /// [`SpecSite::layer`](super::prim_graph::SpecSite::layer) and used with
     /// [`LayerRead::layer`](super::LayerRead::layer) — not a position within
     /// the node's layer stack.
     layer: LayerId,
@@ -508,12 +508,11 @@ fn close_value(value: Value) -> Value {
 }
 
 /// A live contributing spec site: a [`SpecSite`](super::prim_graph::SpecSite)
-/// whose node still contributes opinions (inert and culled nodes filtered
-/// out), paired with the path to query in the contributing layer. The shared
-/// output of [`PrimIndex::contributing_sites`], so
-/// [`opinions`](PrimIndex::opinions) and
-/// [`strongest_opinion`](PrimIndex::strongest_opinion) apply the same node
-/// filter and query-path resolution and cannot drift.
+/// whose node still contributes opinions (inert and culled nodes filtered out),
+/// paired with the path to query in the contributing layer. The shared output
+/// of [`PrimIndex::contributing_sites`], so [`opinions`](PrimIndex::opinions)
+/// and [`opinions_in_layer_time`](PrimIndex::opinions_in_layer_time) apply the
+/// same node filter and query-path resolution and cannot drift.
 struct ContributingSite<'a> {
     /// The contributing node, strongest-to-weakest in the walk.
     node: Node<'a>,
@@ -540,14 +539,15 @@ pub(crate) enum InvalidTargetKind {
 
 /// A relationship/connection target dropped during target composition (C++
 /// `PcpBuildFilteredTargetIndex`'s invalid-target reporting). Carries the
-/// node-namespace paths and arc context the diagnostic names. One node's invalid
-/// contribution does not affect another's: the path is dropped from the
+/// node-namespace paths and arc context the diagnostic names. One node's
+/// invalid contribution does not affect another's: the path is dropped from the
 /// contributing node's list-op only, so a valid stronger opinion for the same
 /// path survives.
 pub(crate) struct InvalidTarget {
     /// Whether the drop is an out-of-scope or an instance-target error.
     pub kind: InvalidTargetKind,
-    /// The dropped target/connection path, in the contributing node's namespace.
+    /// The dropped target/connection path, in the contributing node's
+    /// namespace.
     pub target: Path,
     /// The owning property path, in the contributing node's namespace.
     pub property: Path,
@@ -561,8 +561,8 @@ pub(crate) struct InvalidTarget {
     pub arc_root: Path,
     /// The composed (root-namespace) target, for an `Instance` drop. A `delete`
     /// of this composed path retracts the error (C++
-    /// `_RemoveTargetPathErrorsForPath`); `None` for an `External` drop, which a
-    /// delete never matches.
+    /// `_RemoveTargetPathErrorsForPath`); `None` for an `External` drop, which
+    /// a delete never matches.
     pub composed: Option<Path>,
 }
 
@@ -572,10 +572,12 @@ impl PrimIndex {
     /// Most fields use strongest-opinion-wins (spec 12.2). Five field classes
     /// have special rules:
     ///
-    /// - `specifier`: precedence by `def`/`class`/`over` with direct-inherit handling
+    /// - `specifier`: precedence by `def`/`class`/`over` with direct-inherit
+    ///   handling
     /// - `variability`: weakest authored opinion wins
     /// - `custom`: any-true (logical OR across all authored opinions)
-    /// - dictionaries: recursive merge of stronger and weaker dictionary opinions
+    /// - dictionaries: recursive merge of stronger and weaker dictionary
+    ///   opinions
     /// - list ops: list edits folded across all contributing opinions (12.2.6),
     ///   for the fields [`sdf::folds_list_ops`] accepts — a field composed by
     ///   dedicated machinery (arcs, targets, clips, values) keeps its raw
@@ -583,12 +585,12 @@ impl PrimIndex {
     /// - path expressions: `%_` weaker references composed across opinions,
     ///   each mapped into the root namespace through its node
     ///
-    /// When `prop_suffix` is `None`, queries use the node's path directly (zero-copy).
-    /// When `Some`, appends the suffix to form a property path for each node.
-    /// A [`Value::ValueBlock`] blocks opinions from weaker layers.
+    /// When `prop_suffix` is `None`, queries use the node's path directly
+    /// (zero-copy). When `Some`, appends the suffix to form a property path for
+    /// each node. A [`Value::ValueBlock`] blocks opinions from weaker layers.
     ///
     /// A composition the layer stack could not finish comes back open, for
-    /// [`close_composition`] to settle against whatever the tier below offers.
+    /// [`Composing::close`] to settle against whatever the tier below offers.
     ///
     /// `assets` and `errors` are as [`Self::resolve_strongest`] takes them.
     pub(crate) fn resolve_field(
@@ -732,11 +734,12 @@ impl PrimIndex {
     /// that does not translate is dropped as
     /// [`External`](InvalidTargetKind::External); a target whose
     /// `(target, property)` is in `instance_targets` (a class target naming a
-    /// different instance of that class, precomputed cross-prim by the cache) is
-    /// dropped as [`Instance`](InvalidTargetKind::Instance). Both drops apply to
-    /// the contributing node's list-op only, so a valid stronger opinion for the
-    /// same path survives the merge. A `delete` of a composed path retracts a
-    /// matching `Instance` error (C++ `_RemoveTargetPathErrorsForPath`).
+    /// different instance of that class, precomputed cross-prim by the cache)
+    /// is dropped as [`Instance`](InvalidTargetKind::Instance). Both drops
+    /// apply to the contributing node's list-op only, so a valid stronger
+    /// opinion for the same path survives the merge. A `delete` of a composed
+    /// path retracts a matching `Instance` error (C++
+    /// `_RemoveTargetPathErrorsForPath`).
     pub(crate) fn resolve_path_list_op_validated(
         &self,
         field: FieldKey,
@@ -747,8 +750,9 @@ impl PrimIndex {
         let mut ops = Vec::new();
         let mut invalid = Vec::new();
         let mut deleted_composed = sdf::PathSet::default();
-        // An explicit opinion replaces everything weaker, so weaker opinions never
-        // contribute and are not validated — only their stronger survivors are.
+        // An explicit opinion replaces everything weaker, so weaker opinions
+        // never contribute and are not validated — only their stronger
+        // survivors are.
         let mut seen_explicit = false;
         for opinion in self.opinions(field.as_str(), stack.shared(), prop_suffix) {
             let Opinion {
@@ -765,7 +769,8 @@ impl PrimIndex {
                 _ => continue,
             };
             let is_explicit = list_op.is_explicit();
-            // The node's map to the root namespace (C++ `PcpNodeRef::GetMapToRoot`).
+            // The node's map to the root namespace (C++
+            // `PcpNodeRef::GetMapToRoot`).
             let map = node.map_to_root();
             let arc = node.arc();
             let arc_root = node
@@ -801,8 +806,8 @@ impl PrimIndex {
                 if ty.contributes() {
                     return authored(path);
                 }
-                // Deletes and reorders translate silently; a deleted composed path
-                // also retracts a matching instance error below.
+                // Deletes and reorders translate silently; a deleted composed
+                // path also retracts a matching instance error below.
                 let mapped = map.translate_to_target(&query_path.make_absolute(&path));
                 if ty == sdf::ListOpType::Deleted
                     && let Some(deleted) = &mapped
@@ -815,8 +820,8 @@ impl PrimIndex {
             ops.push(op);
         }
         // A delete of a composed target retracts the instance error for it (C++
-        // `_RemoveTargetPathErrorsForPath`); an external drop has no composed path
-        // and is never matched.
+        // `_RemoveTargetPathErrorsForPath`); an external drop has no composed
+        // path and is never matched.
         invalid.retain(|inv| inv.composed.as_ref().is_none_or(|c| !deleted_composed.contains(c)));
         Ok((sdf::ListOp::compose_all(&ops), invalid))
     }
@@ -825,7 +830,8 @@ impl PrimIndex {
     /// strongest first, each translated into the stage root namespace. A bare
     /// `PathVec` (no list-op envelope) is treated as an explicit replacement of
     /// weaker opinions; a `ValueBlock` stops the walk. Shared by
-    /// [`resolve_path_list_op_validated`](Self::resolve_path_list_op_validated) and
+    /// [`resolve_path_list_op_validated`](Self::resolve_path_list_op_validated)
+    /// and
     /// [`resolve_path_list_op_deleted`](Self::resolve_path_list_op_deleted).
     fn collect_path_list_ops(
         &self,
@@ -865,15 +871,16 @@ impl PrimIndex {
         stack: &LayerView<'_>,
         prop_suffix: Option<&str>,
     ) -> Result<Vec<Path>, QueryError> {
-        // `collect_path_list_ops` yields strongest first; deletions accumulate as
-        // the C++ applies them, weakest to strongest, and an explicit opinion
-        // clears the accumulated deletions.
+        // `collect_path_list_ops` yields strongest first; deletions accumulate
+        // as the C++ applies them, weakest to strongest, and an explicit
+        // opinion clears the accumulated deletions.
         let ops = self.collect_path_list_ops(field, stack, prop_suffix)?;
         let mut deleted = Vec::new();
         for op in ops.iter().rev() {
-            // An explicit opinion fully replaces the composed result and carries
-            // no residual deletions (C++ `IsExplicit()`; see `ListOp::combined_with`),
-            // so it discards weaker deletions and contributes none of its own.
+            // An explicit opinion fully replaces the composed result and
+            // carries no residual deletions (C++ `IsExplicit()`; see
+            // `ListOp::combined_with`), so it discards weaker deletions and
+            // contributes none of its own.
             if op.is_explicit() {
                 deleted.clear();
                 continue;
@@ -938,10 +945,11 @@ impl PrimIndex {
     }
 
     /// Iterates the live contributing spec sites in strength order, strongest
-    /// first — each [`live_spec_sites`](Self::live_spec_sites) entry paired with
-    /// its query path. The shared query-path resolution behind both
-    /// [`opinions`](Self::opinions) and [`strongest_opinion`](Self::strongest_opinion),
-    /// so the two cannot drift.
+    /// first — each [`live_spec_sites`](Self::live_spec_sites) entry paired
+    /// with its query path. The shared query-path resolution behind both
+    /// [`opinions`](Self::opinions) and
+    /// [`opinions_in_layer_time`](Self::opinions_in_layer_time), so the two
+    /// cannot drift.
     fn contributing_sites<'a>(
         &'a self,
         prop_suffix: Option<&'a str>,
@@ -956,12 +964,13 @@ impl PrimIndex {
         })
     }
 
-    /// Iterates the opinions for `field` across the composition graph, strongest
-    /// to weakest, each value mapped into the stage's time frame by the
-    /// contributing layer's offset — C++ transforms a field value the moment it
-    /// is read from its layer, before composing it (`_FieldValueToStageXf` in
-    /// `ConsumeAuthored`), so a `timecode` merges and compares against weaker
-    /// opinions in the one frame every consumer resolves in.
+    /// Iterates the opinions for `field` across the composition graph,
+    /// strongest to weakest, each value mapped into the stage's time frame by
+    /// the contributing layer's offset — C++ transforms a field value the
+    /// moment it is read from its layer, before composing it
+    /// (`_FieldValueToStageXf` in `ConsumeAuthored`), so a `timecode` merges
+    /// and compares against weaker opinions in the one frame every consumer
+    /// resolves in.
     ///
     /// A consumer that does its own retiming from
     /// [`Opinion::offset`](Opinion::offset) reads
@@ -978,10 +987,11 @@ impl PrimIndex {
 
     /// Iterates the authored opinions for `field` across the composition graph,
     /// strongest to weakest, each value exactly as its layer holds it — in that
-    /// layer's own time frame — and skipping sites with no opinion for `field`. Reads the
-    /// memoized spec stack through [`contributing_sites`](Self::contributing_sites),
-    /// so each site's contributing layer and root-namespace offset are already
-    /// resolved; only the `try_field` for this `field` happens per query.
+    /// layer's own time frame — and skipping sites with no opinion for `field`.
+    /// Reads the memoized spec stack through
+    /// [`contributing_sites`](Self::contributing_sites), so each site's
+    /// contributing layer and root-namespace offset are already resolved; only
+    /// the `try_field` for this `field` happens per query.
     fn opinions_in_layer_time<'a>(
         &'a self,
         field: &'a str,
@@ -1075,7 +1085,8 @@ impl PrimIndex {
     ///
     /// Walks nodes strongest-to-weakest and returns the first node that authors
     /// time samples, retimed by that node's `map_to_root` offset. A
-    /// [`Value::ValueBlock`] blocks weaker layers, matching [`Self::resolve_strongest`].
+    /// [`Value::ValueBlock`] blocks weaker layers, matching
+    /// [`Self::resolve_strongest`].
     ///
     /// Unlike generic fields, time samples never merge across nodes: the
     /// strongest authored opinion wins as a whole.
@@ -1181,13 +1192,14 @@ impl PrimIndex {
 
     /// Gathers the contributing `clipSets` list-op opinions, strongest first,
     /// stopping at a `ValueBlock`. The `String`/`Token` list-op encodings and
-    /// bare vecs (treated as explicit) are all accepted, since USDC backends may
-    /// decode the field either way (spec 12.2.6).
+    /// bare vecs (treated as explicit) are all accepted, since USDC backends
+    /// may decode the field either way (spec 12.2.6).
     fn clip_sets_ops(&self, stack: &LayerView<'_>) -> Result<Vec<sdf::StringListOp>, QueryError> {
         let mut ops = Vec::new();
         for opinion in self.opinions_in_layer_time(FieldKey::ClipSets.as_str(), stack.shared(), None) {
             match opinion?.value.into_owned() {
-                // Stop weaker opinions while keeping any stronger composed edits.
+                // Stop weaker opinions while keeping any stronger composed
+                // edits.
                 Value::ValueBlock => break,
                 Value::StringListOp(op) => ops.push(op),
                 Value::TokenListOp(op) => ops.push(op.convert(|_, token| Some(String::from(token)))),
@@ -1207,11 +1219,13 @@ impl PrimIndex {
     /// layer that supplied `assetPaths`/`manifestAssetPath`.
     ///
     /// The three asset-valued fields have any `` `${VAR}` `` evaluated against
-    /// the variables in scope at the opinion that supplied them, and a set whose
-    /// expression fails is dropped with [`CompositionDiagnostic::InvalidExpression`] in `errors`.
-    /// C++ diverges here: `clipSetDefinition.cpp` reads all three through plain
-    /// dictionary lookups, and `UsdStage::_MakeResolvedAssetPaths` never descends
-    /// into a `VtDictionary`, so an expression is inert there. The Sdf
+    /// the variables in scope at the opinion that supplied them, and a set
+    /// whose expression fails is dropped with
+    /// [`CompositionDiagnostic::InvalidExpression`](crate::pcp::CompositionDiagnostic::InvalidExpression)
+    /// in `errors`. C++ diverges here: `clipSetDefinition.cpp` reads all three
+    /// through plain dictionary lookups, and
+    /// `UsdStage::_MakeResolvedAssetPaths` never descends into a
+    /// `VtDictionary`, so an expression is inert there. The Sdf
     /// variable-expression documentation promises support in "asset-valued
     /// attributes and metadata", which these are, so the promise is kept here.
     pub(crate) fn resolve_clip_sets(
@@ -1233,10 +1247,11 @@ impl PrimIndex {
         // as they compose) versus the offset of a template set's authoring
         // node (whose schedule is derived later and retimed afterwards).
         let mut explicit_sets: HashSet<String> = HashSet::new();
-        // Where each set's expression-valued asset fields were authored, for the
-        // evaluation pass below. Recorded per field: the three can come from
-        // different opinions, each with its own variables in scope and its own
-        // site to name in a diagnostic. Empty unless a `${VAR}` is authored.
+        // Where each set's expression-valued asset fields were authored, for
+        // the evaluation pass below. Recorded per field: the three can come
+        // from different opinions, each with its own variables in scope and its
+        // own site to name in a diagnostic. Empty unless a `${VAR}` is
+        // authored.
         let mut asset_sites: HashMap<String, ClipAssetSites> = HashMap::new();
         let mut template_offsets: HashMap<String, LayerOffset> = HashMap::new();
         // Offset of the node that supplied `active`, kept so a manifest's own
@@ -1283,19 +1298,20 @@ impl PrimIndex {
                             };
                             // The site an expression in this field evaluates
                             // against, kept for the pass that runs once the set
-                            // is whole. Built here because only the opinion walk
-                            // knows which layer won the field.
+                            // is whole. Built here because only the opinion
+                            // walk knows which layer won the field.
                             let site = || {
                                 sdf::holds_asset_expression(&value)
                                     .then(|| AssetSite::in_graph(stack, node_stack, layer, &query_path))
                             };
-                            // Relative clip asset paths anchor on the layer that
-                            // authored them. Explicit `assetPaths` win over a
-                            // template in parse_set, so they always set the
-                            // anchor, while `templateAssetPath` only sets it when
-                            // no explicit `assetPaths` has been composed — else a
-                            // weaker template layer would mis-anchor the explicit
-                            // paths the stronger layer authored.
+                            // Relative clip asset paths anchor on the layer
+                            // that authored them. Explicit `assetPaths` win
+                            // over a template in parse_set, so they always set
+                            // the anchor, while `templateAssetPath` only sets
+                            // it when no explicit `assetPaths` has been
+                            // composed — else a weaker template layer would
+                            // mis-anchor the explicit paths the stronger layer
+                            // authored.
                             if field == clip::keys::ACTIVE {
                                 active_offsets.insert(set_name.clone(), offset);
                             }
@@ -1513,8 +1529,8 @@ struct ClipAssetSites {
 /// Only the fields a set actually reads are evaluated: a set the composed
 /// `clipSets` ordering excludes contributes nothing, and a `templateAssetPath`
 /// goes unread when [`clip::has_explicit_assets`] answers. Reporting either
-/// would blame an author for a field the set ignores. Precedence is only settled
-/// once the set is whole, which is why this runs as its own pass.
+/// would blame an author for a field the set ignores. Precedence is only
+/// settled once the set is whole, which is why this runs as its own pass.
 ///
 /// A set is dropped when an asset path it reads fails to evaluate, as a
 /// reference arc with a bad asset path is dropped rather than attempted, and
@@ -1537,11 +1553,10 @@ fn evaluate_clip_assets(
         let Some(fields) = sets.get_mut(&name) else { continue };
         // Whichever of the two asset-path forms the set does not read goes
         // unevaluated: a wrongly-typed `assetPaths` is as unread as a template
-        // an explicit set overrides.
-        // Which fields this set reads, asked of the readers themselves: the two
-        // asset-path forms are alternatives, and each scalar one must be a shape
-        // `clip::asset_input` can consume — an array there is ignored, the way a
-        // wrongly-typed `assetPaths` is.
+        // an explicit set overrides. Which fields this set reads, asked of the
+        // readers themselves: the two asset-path forms are alternatives, and
+        // each scalar one must be a shape `clip::asset_input` can consume — an
+        // array there is ignored, the way a wrongly-typed `assetPaths` is.
         let explicit = clip::has_explicit_assets(fields);
         let reads_template = !explicit && clip::asset_input(fields, clip::keys::TEMPLATE_ASSET_PATH).is_some();
         let reads_manifest = clip::asset_input(fields, clip::keys::MANIFEST_ASSET_PATH).is_some();

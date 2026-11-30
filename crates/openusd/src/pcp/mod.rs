@@ -2,7 +2,8 @@
 //!
 //! This module implements USD's composition algorithm, which merges opinions
 //! from multiple layers into a single composed scene graph. It is the Rust
-//! equivalent of [Pixar's PCP module](https://openusd.org/dev/api/pcp_page_front.html).
+//! equivalent of [Pixar's PCP
+//! module](https://openusd.org/dev/api/pcp_page_front.html).
 //!
 //! # LIVERPS strength ordering
 //!
@@ -11,10 +12,14 @@
 //!
 //! 1. **L**ocal — direct opinions in the root layer stack (sublayers)
 //! 2. **I**nherits — opinions from class prims (`inherits = </Class>`)
-//! 3. **V**ariants — opinions from the selected variant (`variants = { string v = "sel" }`)
-//! 4. **R**elocates — non-destructive namespace remapping (`relocates = { </Src>: </Tgt> }`)
-//! 5. **R**eferences — opinions from referenced layers (`references = @model.usd@</Prim>`)
-//! 6. **P**ayloads — like references but deferred (`payload = @heavy.usd@</Prim>`)
+//! 3. **V**ariants — opinions from the selected variant
+//!    (`variants = { string v = "sel" }`)
+//! 4. **R**elocates — non-destructive namespace remapping
+//!    (`relocates = { </Src>: </Tgt> }`)
+//! 5. **R**eferences — opinions from referenced layers
+//!    (`references = @model.usd@</Prim>`)
+//! 6. **P**ayloads — like references but deferred
+//!    (`payload = @heavy.usd@</Prim>`)
 //! 7. **S**pecializes — like inherits but weakest (`specializes = </Base>`)
 //!
 //! Within each arc type, opinions are ordered by layer strength (root layer
@@ -39,7 +44,8 @@
 //! - Child names are folded per composition node: each node's layer-stack
 //!   relocates (chained within the layer stack) rename, remove, or add direct
 //!   children, and every relocation source becomes a prohibited name
-//!   (`IndexCache::compute_prim_child_names` → `relocates::apply_child_relocates`).
+//!   (`IndexCache::compute_prim_child_names` →
+//!   `relocates::apply_child_relocates`).
 //!
 //! # Module structure
 //!
@@ -104,8 +110,9 @@
 //! takes only shared references, making it suitable for future parallel
 //! execution.
 //!
-//! Recoverable composition errors ([`CompositionDiagnostic`]) are retained by the cache and
-//! exposed through [`Stage::composition_errors`](crate::usd::Stage::composition_errors).
+//! Recoverable composition errors ([`CompositionDiagnostic`]) are retained by
+//! the cache and exposed through
+//! [`Stage::composition_errors`](crate::usd::Stage::composition_errors).
 //! Operational failures are returned to the caller.
 //!
 //! # Cache invalidation
@@ -133,11 +140,11 @@
 //!    - Value — the graph is fine and the prim composes different values.
 //!      Nothing is dropped: each affected prim is stamped with a fresh
 //!      `PrimRevision`, which retires the answers cached against it (an
-//!      `AttributeQuery`'s resolved source) and clears the resolved-target memos
-//!      the edit restaled.
-//!    - Type — a prim's schema identity moved, through `typeName`, `apiSchemas`,
-//!      or the stage's `fallbackPrimTypes` (its session and root layers),
-//!      whose reach no path can scope.
+//!      `AttributeQuery`'s resolved source) and clears the resolved-target
+//!      memos the edit restaled.
+//!    - Type — a prim's schema identity moved, through `typeName`,
+//!      `apiSchemas`, or the stage's `fallbackPrimTypes` (its session and root
+//!      layers), whose reach no path can scope.
 //!
 //!    Layer-stack-tier flags (`subLayers`, sublayer offsets,
 //!    `timeCodesPerSecond`, `expressionVariables`, `layerRelocates`) recompose
@@ -186,8 +193,7 @@
 //! `asset` value is evaluated on every read against its opinion's layer stack
 //! (`asset_resolve::resolve_values`) outside any prim index build, so it
 //! records no per-variable dependency a targeted invalidation could follow —
-//! while the
-//! value it resolves to can well be cached, as an
+//! while the value it resolves to can well be cached, as an
 //! [`AttributeQuery`](crate::usd::AttributeQuery) replaying a static value
 //! source does. A clip-sourced value is covered by the same set, since the prim
 //! reading it composes the node that introduced the clips. The stage reports
@@ -207,26 +213,27 @@
 //!
 //! A relationship/connection target translates through the contributing node's
 //! `map_to_root` ([`MapFunction`]) — the bidirectional invertibility check
-//! ([`translate_to_target`](mapping::MapFunction::translate_to_target),
-//! C++ `PcpMapFunction::_Map` / `PcpTranslatePathFromNodeToRoot`) and the
-//! relocates folded into each arc map (C++ `_CreateMapExpressionForArc` /
+//! ([`translate_to_target`](mapping::MapFunction::translate_to_target), C++
+//! `PcpMapFunction::_Map` / `PcpTranslatePathFromNodeToRoot`) and the relocates
+//! folded into each arc map (C++ `_CreateMapExpressionForArc` /
 //! `GetExpressionForRelocatesAtPath`), including nested relocate chains
 //! (`LayerGraph::combined_relocates`) and the *block* a relocate to an
 //! out-of-scope prim leaves in the composed map. There is no separate
 //! relocate-chaining or escaped-source pass for resolved targets; the
-//! deleted-path walk still chains through the prim's effective relocates because
-//! it has no per-node origin.
+//! deleted-path walk still chains through the prim's effective relocates
+//! because it has no per-node origin.
 //!
 //! A relationship/connection authored in a class that targets a *different*
-//! instance of that class is dropped with the "is authored in a class but refers
-//! to an instance of that class" message (C++ `PcpErrorInvalidInstanceTargetPath`);
-//! the *self* instance keeps the generic out-of-scope message, and a self target
-//! reachable through the class's own relocates is kept at its pre-relocation path
-//! (the invertibility check yields all three outcomes). The cross-prim "target
-//! inherits the class" check (C++ `_TargetInClassAndTargetsInstance`) is
+//! instance of that class is dropped with the "is authored in a class but
+//! refers to an instance of that class" message (C++
+//! `PcpErrorInvalidInstanceTargetPath`); the *self* instance keeps the generic
+//! out-of-scope message, and a self target reachable through the class's own
+//! relocates is kept at its pre-relocation path (the invertibility check yields
+//! all three outcomes). The cross-prim "target inherits the class" check (C++
+//! `_TargetInClassAndTargetsInstance`) is
 //! `IndexCache::compute_instance_targets`; the per-node target walk in
-//! `resolve_path_list_op_validated` drops each invalid contribution from its own
-//! node only, so a valid stronger opinion for the same path survives.
+//! `resolve_path_list_op_validated` drops each invalid contribution from its
+//! own node only, so a valid stronger opinion for the same path survives.
 //!
 //! # Expressions in `clips` metadata
 //!
@@ -238,8 +245,8 @@
 //! This diverges from C++, deliberately: `clipSetDefinition.cpp` reads all
 //! three raw, and `UsdStage::_MakeResolvedAssetPaths` never descends into a
 //! `VtDictionary`, so an expression there is inert. The Sdf variable-expression
-//! documentation promises support in asset-valued metadata, which these are, and
-//! an expression in these fields resolves to nothing today — so nothing can
+//! documentation promises support in asset-valued metadata, which these are,
+//! and an expression in these fields resolves to nothing today — so nothing can
 //! depend on the old behaviour. A parity choice, not a gap.
 //!
 //! Only `asset`-typed fields are covered. A `templateAssetPath` authored as a
@@ -260,22 +267,23 @@
 //!
 //! `permission` is `sdf`-level metadata only ([`sdf::Permission`]); composition
 //! and value resolution never read it. C++'s own arc-, prim-, and
-//! target-permission enforcement (`_AddArc`'s privacy check, `_EnforcePermissions`,
-//! `_TargetIsPermitted`) is compiled out for `Usd`-mode `PcpCache`s — the mode
-//! `UsdStage`, and therefore this crate, always uses — so a real stage never
-//! denies an arc or filters a target on `permission`. This is a deliberate
-//! parity choice, not a gap: editing `permission` is an ordinary metadata change
-//! with no composition effect.
+//! target-permission enforcement (`_AddArc`'s privacy check,
+//! `_EnforcePermissions`, `_TargetIsPermitted`) is compiled out for `Usd`-mode
+//! `PcpCache`s — the mode `UsdStage`, and therefore this crate, always uses —
+//! so a real stage never denies an arc or filters a target on `permission`.
+//! This is a deliberate parity choice, not a gap: editing `permission` is an
+//! ordinary metadata change with no composition effect.
 //!
 //! # Ordered prim children
 //!
 //! Child names fold weakest-to-strongest with `primOrder` reapplied per layer
 //! (mirroring C++ `PcpComposeSiteChildNames`). Relocates apply per node during
-//! that fold (`IndexCache::compute_prim_child_names` → `relocates::apply_child_relocates`,
-//! the port of C++ `_ComposePrimChildNamesAtNode`): at each node its layer
-//! stack's relocates rename, remove, or add direct children — a renamed child
-//! keeps the source's position — and every relocation source becomes a prohibited
-//! name removed from the final order.
+//! that fold (`IndexCache::compute_prim_child_names` →
+//! `relocates::apply_child_relocates`, the port of C++
+//! `_ComposePrimChildNamesAtNode`): at each node its layer stack's relocates
+//! rename, remove, or add direct children — a renamed child keeps the source's
+//! position — and every relocation source becomes a prohibited name removed
+//! from the final order.
 //!
 //! # Structural specializes
 //!
@@ -330,11 +338,11 @@
 //!   `TODO(rayon)`). The layers a pass demands are decoded
 //!   together (`sdf::ReadAhead`), each opened on the calling thread.
 //! - Releasing a muted layer's memory: `LayerGraph` keeps a muted layer's node
-//!   interned so unmute is a rebuild; C++ drops its references. The node and its
-//!   backing data are retained for the life of the graph.
-//! - Muted sublayer diagnostics: the loader (`LayerRegistry::open_stack`) reports
-//!   every missing/unreadable sublayer raw, unaware of muting; the stage reports
-//!   only those a muted-aware check finds contributing
+//!   interned so unmute is a rebuild; C++ drops its references. The node and
+//!   its backing data are retained for the life of the graph.
+//! - Muted sublayer diagnostics: the loader (`LayerRegistry::open_stack`)
+//!   reports every missing/unreadable sublayer raw, unaware of muting; the
+//!   stage reports only those a muted-aware check finds contributing
 //!   (`LayerGraph::retain_contributing` over the effective layers, the members
 //!   of every live composed stack) and applies it at report time
 //!   (`Stage::composition_errors`). The effective set is a pure function of the
@@ -346,8 +354,8 @@
 //!   instance — once settlement retires or rebuilds the last prim that owned
 //!   it, the sweep at the end of that edit reclaims it, so a target severed
 //!   from composition (its only arc muted, unloaded, or deleted) stops
-//!   reporting promptly — and recomposition
-//!   re-derives them if the problem still exists.
+//!   reporting promptly — and recomposition re-derives them if the problem
+//!   still exists.
 //!
 //! See <https://openusd.org/release/glossary.html#livrps-strength-ordering>
 
@@ -464,7 +472,8 @@ impl VariantFallbackMap {
 /// 12.3.2): the authored `timeCodesPerSecond`, else `framesPerSecond`, else the
 /// 24.0 default. When a sublayer or reference/payload target has a different
 /// effective rate than the layer that introduces it, the arc retimes by
-/// `introducing / target`, folded into the composed [`sdf::LayerOffset`]'s scale.
+/// `introducing / target`, folded into the composed [`sdf::LayerOffset`]'s
+/// scale.
 pub(crate) fn effective_time_codes_per_second(data: &dyn sdf::AbstractData) -> f64 {
     // Read directly from the layer's `AbstractData`: this must work for any
     // backend (text, crate, in-memory), whereas the `PseudoRootSpec` accessors
@@ -480,16 +489,18 @@ pub(crate) fn effective_time_codes_per_second(data: &dyn sdf::AbstractData) -> f
     let rate = read(FieldKey::TimeCodesPerSecond)
         .or_else(|| read(FieldKey::FramesPerSecond))
         .unwrap_or(24.0);
-    // A non-positive or non-finite authored rate is degenerate. Fall back to the
-    // 24.0 default so the retiming ratio stays finite and positive: the sublayer
-    // offset path folds this scale into the composed offset without re-running
-    // `LayerOffset::sanitized` (the scale > 0 guard), so an `inf`/`NaN`/negative
-    // rate here would otherwise corrupt downstream value resolution.
+    // A non-positive or non-finite authored rate is degenerate. Fall back to
+    // the 24.0 default so the retiming ratio stays finite and positive: the
+    // sublayer offset path folds this scale into the composed offset without
+    // re-running `LayerOffset::sanitized` (the scale > 0 guard), so an
+    // `inf`/`NaN`/negative rate here would otherwise corrupt downstream value
+    // resolution.
     if rate.is_finite() && rate > 0.0 { rate } else { 24.0 }
 }
 
 /// The kind of authored field a variable expression came from, carried by
-/// [`CompositionDiagnostic::InvalidExpression`] to name the failing site in diagnostics.
+/// [`CompositionDiagnostic::InvalidExpression`] to name the failing site in
+/// diagnostics.
 ///
 /// The composition-time kinds mirror C++ `PcpErrorVariableExpressionError`'s
 /// context. [`AssetValue`](Self::AssetValue) has no C++ counterpart there —
@@ -694,13 +705,13 @@ impl From<ClipLoad> for QueryError {
 pub enum CompositionDiagnostic {
     /// A composition arc cycle was detected (C++ `PcpErrorArcCycle`). The arc
     /// closing the cycle is dropped so the rest of the prim still composes;
-    /// `.0.hops` is the chain of arcs from the composing prim to the cycle-closing
-    /// (CANNOT) arc, for the diagnostic.
+    /// `.0.hops` is the chain of arcs from the composing prim to the
+    /// cycle-closing (CANNOT) arc, for the diagnostic.
     #[error("composition arc cycle at {}", .0.composing)]
     ArcCycle(CycleChain),
 
-    /// A layer referenced by a composition arc was not found among loaded layers
-    /// (C++ "Could not open asset … for {arc}").
+    /// A layer referenced by a composition arc was not found among loaded
+    /// layers (C++ "Could not open asset … for {arc}").
     #[error("unresolved {arc:?} layer @{asset_path}@ at {site_path}")]
     UnresolvedLayer {
         /// The asset path that could not be matched.
@@ -714,10 +725,10 @@ pub enum CompositionDiagnostic {
     },
 
     /// A reference/payload target resolved but its layer could not be read or
-    /// parsed (C++ "could not open asset … for {arc}"). The arc is dropped while
-    /// the rest of the prim still composes; `reason` carries the underlying
-    /// read/parse failure, surfaced once the stage's load barrier records the
-    /// target failed.
+    /// parsed (C++ "could not open asset … for {arc}"). The arc is dropped
+    /// while the rest of the prim still composes; `reason` carries the
+    /// underlying read/parse failure, surfaced once the stage's load barrier
+    /// records the target failed.
     #[error("malformed {arc:?} layer @{asset_path}@ at {site_path}: {reason}")]
     MalformedLayer {
         /// The asset path whose target layer could not be read.
@@ -733,8 +744,9 @@ pub enum CompositionDiagnostic {
     },
 
     /// A value clip named by a clip set could not be read (C++ "Unable to open
-    /// clip layer @%s@"). The clip contributes neither declarations to the set's
-    /// manifest nor values, while the rest of the schedule still resolves.
+    /// clip layer @%s@"). The clip contributes neither declarations to the
+    /// set's manifest nor values, while the rest of the schedule still
+    /// resolves.
     #[error("unreadable clip layer @{asset_path}@ for clip set {clip_set:?} at {prim_path}: {reason}")]
     UnreadableClip {
         /// The clip asset path, anchored to the layer that authored the set.
@@ -747,13 +759,14 @@ pub enum CompositionDiagnostic {
         reason: String,
     },
 
-    /// A reference or payload targets a muted layer (C++ `PcpErrorMutedAssetPath`).
-    /// A muted target contributes no opinions, so the arc is dropped while the rest
-    /// of the prim still composes. Recorded whether or not the target was ever
-    /// loaded.
+    /// A reference or payload targets a muted layer (C++
+    /// `PcpErrorMutedAssetPath`). A muted target contributes no opinions, so
+    /// the arc is dropped while the rest of the prim still composes. Recorded
+    /// whether or not the target was ever loaded.
     #[error("muted {arc:?} layer @{asset_path}@ at {site_path}")]
     MutedAssetPath {
-        /// The asset path naming the muted target, anchored to its authoring layer.
+        /// The asset path naming the muted target, anchored to its authoring
+        /// layer.
         asset_path: String,
         /// The composition arc type that introduced this dependency.
         arc: ArcType,
@@ -809,14 +822,14 @@ pub enum CompositionDiagnostic {
     },
 
     /// A reference/payload targets a layer without specifying a prim path, and
-    /// the layer's `defaultPrim` names no prim — it is absent, holds a non-token
-    /// value, or is not a prim path. C++ reports all three as one
+    /// the layer's `defaultPrim` names no prim — it is absent, holds a
+    /// non-token value, or is not a prim path. C++ reports all three as one
     /// `PcpErrorUnresolvedPrimPath` naming `./defaultPrim`.
     ///
     /// One error rather than three because composition treats the three states
     /// identically — the arc is skipped and the prim composes without it — so a
-    /// finer diagnostic would draw a distinction nothing downstream acts on. For
-    /// the same reason the message does not quote the offending value.
+    /// finer diagnostic would draw a distinction nothing downstream acts on.
+    /// For the same reason the message does not quote the offending value.
     #[error("{arc:?} target @{layer_id}@ defaultPrim does not resolve to a prim (at {site_path})")]
     UnresolvedDefaultPrim {
         /// Identifier of the target layer.
@@ -846,12 +859,12 @@ pub enum CompositionDiagnostic {
         message: String,
     },
 
-    /// A composition arc (inherit/specialize/reference/payload/relocate) targets
-    /// a prim that is the source of a relocation — a prohibited child of its
-    /// parent (C++ `PcpErrorArcToProhibitedChild`): allowing it would resurrect the
-    /// opinions the relocation moved away. The arc is dropped. Reported while
-    /// composing the prim that authored the arc (`composing`, stamped by the
-    /// cache).
+    /// A composition arc (inherit/specialize/reference/payload/relocate)
+    /// targets a prim that is the source of a relocation — a prohibited child
+    /// of its parent (C++ `PcpErrorArcToProhibitedChild`): allowing it would
+    /// resurrect the opinions the relocation moved away. The arc is dropped.
+    /// Reported while composing the prim that authored the arc (`composing`,
+    /// stamped by the cache).
     #[error("{arc:?} at {site} targets prohibited relocation source {target}")]
     ProhibitedRelocationSource {
         /// The composition arc type.
@@ -874,8 +887,9 @@ pub enum CompositionDiagnostic {
 
     /// A relationship target or attribute connection authored across a
     /// composition arc names a path outside that arc's namespace scope (C++
-    /// `PcpErrorInvalidExternalTargetPath`). The target cannot translate through
-    /// the arc, so it is dropped. Reported while composing the owning prim.
+    /// `PcpErrorInvalidExternalTargetPath`). The target cannot translate
+    /// through the arc, so it is dropped. Reported while composing the owning
+    /// prim.
     #[error("invalid external target {target} on {property}")]
     InvalidExternalTargetPath {
         /// Whether this is an attribute connection.
@@ -896,11 +910,12 @@ pub enum CompositionDiagnostic {
 
     /// A relationship target or attribute connection authored in a class (an
     /// inherit/specialize node) names an *instance* of that class rather than a
-    /// path within the class (C++ `PcpErrorInvalidInstanceTargetPath`). Pointing
-    /// at a specific instance breaks the invertibility of path translation, so
-    /// the target is dropped. The *self* instance (the one being composed) keeps
-    /// the generic [`InvalidExternalTargetPath`](Self::InvalidExternalTargetPath)
-    /// "outside scope" message instead. Reported while composing the owning prim.
+    /// path within the class (C++ `PcpErrorInvalidInstanceTargetPath`).
+    /// Pointing at a specific instance breaks the invertibility of path
+    /// translation, so the target is dropped. The *self* instance (the one
+    /// being composed) keeps the generic
+    /// [`InvalidExternalTargetPath`](Self::InvalidExternalTargetPath) "outside
+    /// scope" message instead. Reported while composing the owning prim.
     #[error("class target {target} on {property} names an instance of the class")]
     InvalidInstanceTargetPath {
         /// Whether this is an attribute connection.
@@ -915,10 +930,11 @@ pub enum CompositionDiagnostic {
         composing: Path,
     },
 
-    /// A property composes specs of inconsistent types — an attribute spec and a
-    /// relationship spec at the same path (C++ `PcpErrorInconsistentPropertyType`).
-    /// The strongest (defining) spec's type wins; weaker specs of the other type
-    /// are ignored. Reported while composing the owning prim (`.composing`).
+    /// A property composes specs of inconsistent types — an attribute spec and
+    /// a relationship spec at the same path (C++
+    /// `PcpErrorInconsistentPropertyType`). The strongest (defining) spec's
+    /// type wins; weaker specs of the other type are ignored. Reported while
+    /// composing the owning prim (`.composing`).
     #[error("inconsistent spec types for property {property}")]
     InconsistentPropertyType {
         /// The composed property path.
@@ -940,10 +956,10 @@ pub enum CompositionDiagnostic {
     },
 
     /// A layer authors a direct opinion at a relocation source path, which is
-    /// invalid and ignored (C++ `PcpErrorOpinionAtRelocationSource`): once a prim
-    /// is relocated, its source location must be empty. Reported while composing
-    /// the prim that follows the relocation (`composing`); the cache stamps that
-    /// path when collecting the build's errors.
+    /// invalid and ignored (C++ `PcpErrorOpinionAtRelocationSource`): once a
+    /// prim is relocated, its source location must be empty. Reported while
+    /// composing the prim that follows the relocation (`composing`); the cache
+    /// stamps that path when collecting the build's errors.
     #[error("invalid opinion at relocation source {source_path} in layer {layer}")]
     OpinionAtRelocationSource {
         /// The relocation source path carrying the invalid opinion.
@@ -966,8 +982,8 @@ pub enum CompositionDiagnostic {
 
     /// A sublayer resolved but its layer could not be read or parsed. Only the
     /// bad sublayer is dropped; the layer that declared it (and the rest of the
-    /// stack) still composes, matching C++ `SdfLayer`, which opens the parent and
-    /// reports the unreadable sublayer.
+    /// stack) still composes, matching C++ `SdfLayer`, which opens the parent
+    /// and reports the unreadable sublayer.
     #[error("malformed sublayer @{asset_path}@ introduced by @{introduced_by}@: {reason}")]
     MalformedSublayer {
         /// The authored asset path whose layer could not be read.
@@ -978,11 +994,11 @@ pub enum CompositionDiagnostic {
         reason: String,
     },
 
-    /// A layer's `subLayers` form a cycle — a layer includes itself, directly or
-    /// transitively (C++ `PcpErrorSublayerCycle`). Detected while building the
-    /// stage root layer stack; the cyclic sublayer is skipped and the rest of the
-    /// stack still composes. `root_layer` is the layer whose sublayer list
-    /// re-introduces `seen_layer`.
+    /// A layer's `subLayers` form a cycle — a layer includes itself, directly
+    /// or transitively (C++ `PcpErrorSublayerCycle`). Detected while building
+    /// the stage root layer stack; the cyclic sublayer is skipped and the rest
+    /// of the stack still composes. `root_layer` is the layer whose sublayer
+    /// list re-introduces `seen_layer`.
     #[error("sublayer cycle: {root_layer} re-includes {seen_layer}")]
     SublayerCycle {
         /// Identifier of the layer whose `subLayers` closes the cycle.
@@ -1004,8 +1020,8 @@ pub enum CompositionDiagnostic {
 
     /// Two relocations in a layer stack conflict — one's target is another's
     /// source, or one's source/target is a descendant of another's source (C++
-    /// `PcpErrorInvalidConflictingRelocation`). The relocate is dropped; `reason`
-    /// is the specific rule violated.
+    /// `PcpErrorInvalidConflictingRelocation`). The relocate is dropped;
+    /// `reason` is the specific rule violated.
     #[error("conflicting relocation from {source_path} to {target_path}")]
     ConflictingRelocation {
         /// The reported relocate's source.
@@ -1083,13 +1099,14 @@ impl From<sdf::layer_registry::Error> for CompositionDiagnostic {
     /// Lifts a layer-registry load error into a composition error: a sublayer
     /// that failed to resolve while opening a layer stack (the root stack or a
     /// reference/payload target reached on demand) is an
-    /// [`UnresolvedSublayer`](CompositionDiagnostic::UnresolvedSublayer); a sublayer that
-    /// resolved but could not be read is a
-    /// [`MalformedSublayer`](CompositionDiagnostic::MalformedSublayer); a sublayer expression
-    /// that failed to evaluate is an
-    /// [`InvalidExpression`](CompositionDiagnostic::InvalidExpression) with the sublayer
-    /// context — field for field the diagnostic the layer graph regenerates
-    /// for the same entry, so the two copies compare equal and report once.
+    /// [`UnresolvedSublayer`](CompositionDiagnostic::UnresolvedSublayer); a
+    /// sublayer that resolved but could not be read is a
+    /// [`MalformedSublayer`](CompositionDiagnostic::MalformedSublayer); a
+    /// sublayer expression that failed to evaluate is an
+    /// [`InvalidExpression`](CompositionDiagnostic::InvalidExpression) with the
+    /// sublayer context — field for field the diagnostic the layer graph
+    /// regenerates for the same entry, so the two copies compare equal and
+    /// report once.
     fn from(error: sdf::layer_registry::Error) -> Self {
         match error {
             sdf::layer_registry::Error::UnresolvedAsset {
@@ -1157,9 +1174,10 @@ pub enum RelocateConflictReason {
     SourceDescendant,
 }
 
-/// A composition arc cycle ([`CompositionDiagnostic::ArcCycle`]). The chain reads from the
-/// composing prim (`composing`, in the `root_layer`) through each `hops` site;
-/// the last hop is the arc that closes the cycle and is dropped.
+/// A composition arc cycle ([`CompositionDiagnostic::ArcCycle`]). The chain
+/// reads from the composing prim (`composing`, in the `root_layer`) through
+/// each `hops` site; the last hop is the arc that closes the cycle and is
+/// dropped.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CycleChain {
     /// The prim being composed when the cycle was detected (the chain root).
@@ -1171,8 +1189,8 @@ pub struct CycleChain {
     pub hops: Vec<CycleHop>,
 }
 
-/// One arc in a composition cycle chain ([`CycleChain::hops`]): the arc type and
-/// the `(layer, path)` site it reaches.
+/// One arc in a composition cycle chain ([`CycleChain::hops`]): the arc type
+/// and the `(layer, path)` site it reaches.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CycleHop {
     /// The arc reaching this site (selects "references" / "inherits from" / …).
@@ -1200,9 +1218,10 @@ mod tests {
     }
 
     /// `recompute_relocates` re-derives both the cached flag and the per-layer
-    /// relocate pairs from the current layer data. A `layerRelocates` edit reaches
-    /// the graph through `IndexCache::recompute_relocates`, so both must be refreshed
-    /// there or the indexer keeps reading stale relocate state.
+    /// relocate pairs from the current layer data. A `layerRelocates` edit
+    /// reaches the graph through `IndexCache::recompute_relocates`, so both
+    /// must be refreshed there or the indexer keeps reading stale relocate
+    /// state.
     #[test]
     fn recompute_relocate_data_syncs() {
         let plain = layer("root.usd", "#usda 1.0\ndef \"A\" {}\n");
@@ -1215,8 +1234,8 @@ mod tests {
         );
 
         // Author layerRelocates onto the layer (as an in-place edit would) and
-        // refresh the state the way `recompute_relocates` now does. The source is
-        // a non-root prim — a root prim cannot be a relocate source.
+        // refresh the state the way `recompute_relocates` now does. The source
+        // is a non-root prim — a root prim cannot be a relocate source.
         let relocates = layer("root.usd", "#usda 1.0\n(\n    relocates = { </Grp/A>: </Grp/B> }\n)\n").relocates();
         graph
             .handle(id)
@@ -1337,8 +1356,8 @@ mod tests {
         );
         let sub = graph.id_of("sub.usda").expect("sub layer");
         // The sub-stack handle is minted on demand at the load barrier in
-        // production; this direct relocate query composes nothing, so mint it via
-        // `intern_external` under the root context.
+        // production; this direct relocate query composes nothing, so mint it
+        // via `intern_external` under the root context.
         let sub_stack = graph.intern_external(sub, LayerStackId::ROOT).0;
         assert_eq!(
             graph.relocation_source(sub_stack, &Path::new("/World/U").unwrap()),

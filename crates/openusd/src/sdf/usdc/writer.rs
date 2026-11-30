@@ -1,6 +1,6 @@
 //! Binary crate file writer.
 //!
-//! Inverse of [`CrateFile`](super::CrateFile): walks an [`AbstractData`] layer,
+//! Inverse of [`CrateFile`]: walks an [`AbstractData`] layer,
 //! interns tokens/strings/paths/fields/fieldsets, and emits the six
 //! structural sections (`TOKENS`, `STRINGS`, `FIELDS`, `FIELDSETS`, `PATHS`,
 //! `SPECS`) followed by the table of contents, then rewrites the bootstrap
@@ -224,7 +224,7 @@ impl<'w, W: Write + Seek> Packer<'w, W> {
     }
 
     /// Intern a path and all its ancestors so the path tree is complete by the
-    /// time [`encode_paths`] DFSes from the root, with each one's element
+    /// time [`encode_paths`](Self::encode_paths) DFSes from the root, with each one's element
     /// token and its entry in `elements`.
     fn intern_path(&mut self, path: Path) -> u32 {
         if let Some(&index) = self.paths.index.get(&path) {

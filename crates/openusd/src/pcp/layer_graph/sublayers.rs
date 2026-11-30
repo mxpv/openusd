@@ -28,27 +28,28 @@ use super::{LayerGraph, LayerId, LayerNode, LoadFailure, StackIdentity, Sublayer
 /// reflect each stack's latest rebuild.
 #[derive(Default)]
 pub(super) struct SublayerState {
-    /// Whether any node authors an expression-valued (`${VAR}`) `subLayers` entry.
-    /// A false value lets [`LayerGraph::has_expr_sublayer`] short-circuit to
-    /// `false` for the overwhelmingly common stage with no expression sublayers,
-    /// so `LayerGraph::build_stack_members` never scans a stack for them.
-    /// Recomputed with the per-node flags by
+    /// Whether any node authors an expression-valued (`${VAR}`) `subLayers`
+    /// entry. A false value lets [`LayerGraph::has_expr_sublayer`]
+    /// short-circuit to `false` for the overwhelmingly common stage with no
+    /// expression sublayers, so `LayerGraph::build_stack_members` never scans a
+    /// stack for them. Recomputed with the per-node flags by
     /// `LayerGraph::recompute_expr_sublayer_flags`.
     pub(super) any_expr: bool,
-    /// Memoized sublayer-path resolution, `parent layer → (authored sub-path →
-    /// resolved identifier)`, keyed by the entry's authored spelling (`./x` and
-    /// `x` are different entries: the resolver anchors the first and treats the
-    /// second as a search path). `LayerGraph::resolve_edges` anchors each
-    /// relative `subLayers` entry against its parent through the resolver — a
-    /// filesystem canonicalize — and re-runs the whole walk on every
-    /// `LayerGraph::build_sublayer_edges`, i.e. every `subLayers` edit. Only a
-    /// stable identifier is memoized — an absolute one naming an interned layer
-    /// — so it is computed once and reused, and looked up live with
-    /// [`id_of`](super::GraphState::id_of), which misses once the layer leaves the
-    /// graph. A search-path or unresolved entry is never memoized: its
-    /// identifier follows the filesystem beside its parent, so
-    /// `LayerGraph::resolve_sublayer` derives it afresh on every rebuild, as
-    /// C++ `_BuildLayerStack` derives every entry.
+    /// Memoized sublayer-path resolution,
+    /// `parent layer → (authored sub-path → resolved identifier)`, keyed by the
+    /// entry's authored spelling (`./x` and `x` are different entries: the
+    /// resolver anchors the first and treats the second as a search path).
+    /// `LayerGraph::resolve_edges` anchors each relative `subLayers` entry
+    /// against its parent through the resolver — a filesystem canonicalize —
+    /// and re-runs the whole walk on every `LayerGraph::build_sublayer_edges`,
+    /// i.e. every `subLayers` edit. Only a stable identifier is memoized — an
+    /// absolute one naming an interned layer — so it is computed once and
+    /// reused, and looked up live with [`id_of`](super::GraphState::id_of),
+    /// which misses once the layer leaves the graph. A search-path or
+    /// unresolved entry is never memoized: its identifier follows the
+    /// filesystem beside its parent, so `LayerGraph::resolve_sublayer` derives
+    /// it afresh on every rebuild, as C++ `_BuildLayerStack` derives every
+    /// entry.
     resolution: HashMap<LayerId, HashMap<String, String>>,
     /// Sublayer entries that resolved to no loaded layer under the empty
     /// context, keyed by the authoring parent — the table a stack on the
@@ -82,15 +83,16 @@ pub(super) struct SublayerState {
     /// reflect its latest rebuild ([`replace_stack`](Self::replace_stack)).
     pub(super) pending_demands: Vec<SublayerDemand>,
     /// Per-stack sublayer diagnostics: `${VAR}` expression failures
-    /// ([`CompositionDiagnostic::InvalidExpression`] with the sublayer context) and the
-    /// per-referrer load failures of unresolved entries
-    /// ([`CompositionDiagnostic::UnresolvedSublayer`] / [`CompositionDiagnostic::MalformedSublayer`]). Each
-    /// stack's bucket is replaced on its contextual re-resolution — load
-    /// failures re-derived from `LayerGraph::failed_loads` — so a fixed
-    /// expression or a removed entry stops being reported; the load barrier
-    /// appends a freshly discovered failure between rebuilds
-    /// ([`record_failure`](Self::record_failure)). Keyed by stack in mint
-    /// order; [`LayerGraph::stack_errors`] lists them by stack identity.
+    /// ([`CompositionDiagnostic::InvalidExpression`] with the sublayer context)
+    /// and the per-referrer load failures of unresolved entries
+    /// ([`CompositionDiagnostic::UnresolvedSublayer`] /
+    /// [`CompositionDiagnostic::MalformedSublayer`]). Each stack's bucket is
+    /// replaced on its contextual re-resolution — load failures re-derived from
+    /// `LayerGraph::failed_loads` — so a fixed expression or a removed entry
+    /// stops being reported; the load barrier appends a freshly discovered
+    /// failure between rebuilds ([`record_failure`](Self::record_failure)).
+    /// Keyed by stack in mint order; [`LayerGraph::stack_errors`] lists them by
+    /// stack identity.
     pub(super) errors: BTreeMap<LayerStackId, Diagnostics>,
     /// The entries of each stack whose load failed, beside their diagnostics
     /// in [`errors`](Self::errors), replaced and appended with them: what
@@ -200,8 +202,9 @@ impl SublayerState {
 
 /// A composed stack's unresolved `subLayers` entry — `${VAR}`-selected or
 /// literal — naming a layer not yet in the graph. Recorded while a stack's
-/// members are composed (a [`rebuild_sublayer_stacks`](LayerGraph::rebuild_sublayer_stacks)
-/// pass or a mint) and drained by the stage's load barrier
+/// members are composed (a
+/// [`rebuild_sublayer_stacks`](LayerGraph::rebuild_sublayer_stacks) pass or a
+/// mint) and drained by the stage's load barrier
 /// ([`take_sublayer_demands`](LayerGraph::take_sublayer_demands)), which opens
 /// the layer under the demanding stack's composed expression variables and
 /// recomposes — the sublayer analog of a reference/payload [`Demand`].
@@ -341,12 +344,12 @@ impl LayerGraph {
     ///
     /// A layer stack's expression variables come from its root layer, not its
     /// sublayers (C++ `PcpExpressionVariables`), so `children` carry no
-    /// expression-variable context: each layer's `subLayers` resolve independently
-    /// against the empty variable set, a literal sublayer resolving and an
-    /// expression (`${VAR}`) sublayer dropping out. Expression sublayers are
-    /// resolved per-stack against the stack's variables in
-    /// [`compose_stack_edges`](Self::compose_stack_edges); the shared context-free
-    /// `children` feed only the stacks that have none.
+    /// expression-variable context: each layer's `subLayers` resolve
+    /// independently against the empty variable set, a literal sublayer
+    /// resolving and an expression (`${VAR}`) sublayer dropping out. Expression
+    /// sublayers are resolved per-stack against the stack's variables in
+    /// [`compose_stack_edges`](Self::compose_stack_edges); the shared
+    /// context-free `children` feed only the stacks that have none.
     ///
     /// Returns the affected layer set for an edit (the layers whose composed
     /// edges changed, unioned with the edited ones) so the caller can scope
@@ -357,10 +360,10 @@ impl LayerGraph {
         &mut self,
         scope: EdgeScope<'_>,
     ) -> (Option<HashSet<LayerId>>, Vec<StackVarsDelta>) {
-        // The layers whose edges this pass re-resolves, every layer when `None`.
-        // A join changes another layer's edges only through an entry that names
-        // no layer under its anchored identifier. Beside the joined layers, the
-        // parents of such entries re-resolve.
+        // The layers whose edges this pass re-resolves, every layer when
+        // `None`. A join changes another layer's edges only through an entry
+        // that names no layer under its anchored identifier. Beside the joined
+        // layers, the parents of such entries re-resolve.
         let resolved: Option<HashSet<LayerId>> = match scope {
             EdgeScope::All | EdgeScope::Edited(_) => None,
             EdgeScope::Joined(joined) => Some(
@@ -372,27 +375,29 @@ impl LayerGraph {
                     .collect(),
             ),
         };
-        // Refresh the expression-sublayer flags first, so the stack rebuild below
-        // reads them through `has_expr_sublayer` for its `collect_plain` fast-path
-        // gate. A join leaves every other layer's `subLayers` unchanged.
+        // Refresh the expression-sublayer flags first, so the stack rebuild
+        // below reads them through `has_expr_sublayer` for its `collect_plain`
+        // fast-path gate. A join leaves every other layer's `subLayers`
+        // unchanged.
         match scope {
             EdgeScope::All | EdgeScope::Edited(_) => self.recompute_expr_sublayer_flags(None),
             EdgeScope::Joined(joined) => self.recompute_expr_sublayer_flags(Some(joined)),
         }
-        // Edges are resolved into a side buffer so the immutable `resolve_edges`
-        // borrow does not clash with the per-node mutation that applies them.
+        // Edges are resolved into a side buffer so the immutable
+        // `resolve_edges` borrow does not clash with the per-node mutation that
+        // applies them.
         let mut all_edges: Vec<(LayerId, SublayerEdges)> = Vec::new();
-        // Take the resolution cache out so `resolve_edges` (which borrows `self`
-        // immutably) can fill it; it carries forward across rebuilds, so a
-        // `subLayers` edit only resolves paths it has not seen before.
+        // Take the resolution cache out so `resolve_edges` (which borrows
+        // `self` immutably) can fill it; it carries forward across rebuilds, so
+        // a `subLayers` edit only resolves paths it has not seen before.
         let mut resolution = mem::take(&mut self.state.sublayers.resolution);
 
         // Each layer's context-free edges depend only on its own `subLayers`
-        // resolved against the empty variable set, so one per-layer pass builds them
-        // all. The sink collects the entries that resolved to no loaded layer,
-        // which become the per-parent table plain stacks consult for load
-        // demands ([`SublayerState::unresolved_plain`]), and the parents resolved
-        // through the bare fallback.
+        // resolved against the empty variable set, so one per-layer pass builds
+        // them all. The sink collects the entries that resolved to no loaded
+        // layer, which become the per-parent table plain stacks consult for
+        // load demands ([`SublayerState::unresolved_plain`]), and the parents
+        // resolved through the bare fallback.
         let empty = HashMap::new();
         let mut plain_sink = EdgeSink::default();
         for &id in &self.order {
@@ -407,14 +412,15 @@ impl LayerGraph {
         self.state.sublayers.resolution = resolution;
         self.state.sublayers.set_plain_misses(resolved.as_ref(), plain_sink);
 
-        // Apply the composed edges. A full pass (`None`, at finalize or after a load
-        // that can extend a stack with a newly opened member) re-resolves every
-        // stack, so the edges are assigned outright. For an edit, the layers whose
-        // composed edges actually changed — folded together with the authored layers
-        // (`edited`) — scope the stack re-resolution to the affected instances: the
-        // edge diff catches a layer whose own `subLayers` resolution changed, while
-        // `edited` catches an authored `${VAR}` sublayer or `expressionVariables` edit
-        // that shifts a stack's members without changing its plain edges.
+        // Apply the composed edges. A full pass (`None`, at finalize or after a
+        // load that can extend a stack with a newly opened member) re-resolves
+        // every stack, so the edges are assigned outright. For an edit, the
+        // layers whose composed edges actually changed — folded together with
+        // the authored layers (`edited`) — scope the stack re-resolution to the
+        // affected instances: the edge diff catches a layer whose own
+        // `subLayers` resolution changed, while `edited` catches an authored
+        // `${VAR}` sublayer or `expressionVariables` edit that shifts a stack's
+        // members without changing its plain edges.
         let affected = match scope {
             EdgeScope::All => {
                 for (id, edges) in all_edges {
@@ -451,16 +457,17 @@ impl LayerGraph {
     }
 
     /// Resolves `id`'s `subLayers` into `(child, effective offset)` edges,
-    /// evaluating each expression (`${VAR}`) path against `context` — the stack's
-    /// single expression-variable set, or the empty set for the shared context-free
-    /// [`LayerNode::children`]. Reads only `id`'s own `subLayers`/`subLayerOffsets`;
-    /// `id`'s own `expressionVariables` do not contribute — only the stack root's do
-    /// (C++ `PcpExpressionVariables`), and the caller has already folded them into
-    /// `context`. `sink`, when given, receives what the resolution drops: entries
-    /// that resolved to no loaded layer (load-demand candidates), the parent of
-    /// each entry resolved through the bare in-memory fallback, and — when it
-    /// carries the contextual buckets — `${VAR}` evaluation diagnostics and the
-    /// variable names those evaluations read.
+    /// evaluating each expression (`${VAR}`) path against `context` — the
+    /// stack's single expression-variable set, or the empty set for the shared
+    /// context-free [`LayerNode::children`]. Reads only `id`'s own
+    /// `subLayers`/`subLayerOffsets`; `id`'s own `expressionVariables` do not
+    /// contribute — only the stack root's do (C++ `PcpExpressionVariables`),
+    /// and the caller has already folded them into `context`. `sink`, when
+    /// given, receives what the resolution drops: entries that resolved to no
+    /// loaded layer (load-demand candidates), the parent of each entry resolved
+    /// through the bare in-memory fallback, and — when it carries the
+    /// contextual buckets — `${VAR}` evaluation diagnostics and the variable
+    /// names those evaluations read.
     fn resolve_edges(
         &self,
         id: LayerId,
@@ -497,7 +504,8 @@ impl LayerGraph {
                 // `InvalidExpression` diagnostic with the sublayer context (C++
                 // `_BuildLayerStack`) and the variable names the evaluation
                 // read. A successful expression-language `None` selects no
-                // sublayer and stays silent; either outcome resolves to no edge.
+                // sublayer and stays silent; either outcome resolves to no
+                // edge.
                 let mut expr_errors = Diagnostics::default();
                 let mut expr_used = HashSet::new();
                 let record = sink.as_deref_mut().is_some_and(|s| s.contextual.is_some());
@@ -552,21 +560,20 @@ impl LayerGraph {
         edges
     }
 
-    /// Resolves an authored `subLayers` entry `sub_path` against its parent layer
-    /// `parent` to the interned sublayer (the memoizing form of
+    /// Resolves an authored `subLayers` entry `sub_path` against its parent
+    /// layer `parent` to the interned sublayer (the memoizing form of
     /// [`find_relative`](Self::find_relative) for the per-rebuild
     /// [`resolve_edges`](Self::resolve_edges) walk), or `Err` with the anchored
     /// canonical identifier the entry would intern under. The anchored
     /// identifier — the asset USD resolves the relative entry to — is tried
-    /// first; only when no layer is interned there does it fall back to the bare
-    /// authored string, so a filesystem-backed parent never resolves to an
+    /// first; only when no layer is interned there does it fall back to the
+    /// bare authored string, so a filesystem-backed parent never resolves to an
     /// unrelated layer interned under the bare string, while an in-memory layer
     /// keyed under that literal name (no filesystem anchor) still resolves. The
     /// resolver receives the authored spelling, so a leading `./` keeps its
     /// file-relative meaning; the bare fallback looks up the resolver's
-    /// [`in_memory_identifier`](crate::ar::Resolver::in_memory_identifier)
-    /// for it. The sublayer is paired with whether its anchored identifier
-    /// matched.
+    /// [`in_memory_identifier`](crate::ar::Resolver::in_memory_identifier) for
+    /// it. The sublayer is paired with whether its anchored identifier matched.
     ///
     /// An identifier is memoized in `cache` once it is stable — made from an
     /// entry the resolver does not call
@@ -605,10 +612,10 @@ impl LayerGraph {
         Ok(resolved)
     }
 
-    /// Replaces [`cycles`](super::state::GraphDiagnostics::cycles) with the sublayer cycles
-    /// reachable from the root layer through non-muted edges. Run after an edge
-    /// rebuild and after a mute change, since muting a layer breaks any cycle
-    /// running through it.
+    /// Replaces [`cycles`](super::state::GraphDiagnostics::cycles) with the
+    /// sublayer cycles reachable from the root layer through non-muted edges.
+    /// Run after an edge rebuild and after a mute change, since muting a layer
+    /// breaks any cycle running through it.
     pub(super) fn recompute_cycle_diagnostics(&mut self) {
         let mut errors = Diagnostics::default();
         // Detect over the same edges the root stack's members are built from,
@@ -660,47 +667,48 @@ impl LayerGraph {
     }
 
     /// Refreshes the registry's composed stacks from the current edges. Run
-    /// after any edge mutation so [`layer_stack`](super::GraphState::layer_stack) and
-    /// its callers read up-to-date members, keeping every [`LayerStackId`]
-    /// stable so a handle held by a surviving prim index stays valid.
+    /// after any edge mutation so
+    /// [`layer_stack`](super::GraphState::layer_stack) and its callers read
+    /// up-to-date members, keeping every [`LayerStackId`] stable so a handle
+    /// held by a surviving prim index stays valid.
     ///
-    /// The stage root stack (registry instance 0) and every already-interned target
-    /// stack — plain and contextual — are re-resolved in place. A reference/payload
-    /// target a `subLayers` edit cannot have minted yet is left for the demand path
-    /// ([`intern_external`](Self::intern_external)). Work stays proportional to the
-    /// composed stacks rather than the sum over every layer (O(n²) for a deep
-    /// chain): a sublayer-only layer participates through its root's stack, never its
-    /// own.
+    /// The stage root stack (registry instance 0) and every already-interned
+    /// target stack — plain and contextual — are re-resolved in place. A
+    /// reference/payload target a `subLayers` edit cannot have minted yet is
+    /// left for the demand path ([`intern_external`](Self::intern_external)).
+    /// Work stays proportional to the composed stacks rather than the sum over
+    /// every layer (O(n²) for a deep chain): a sublayer-only layer participates
+    /// through its root's stack, never its own.
     ///
     /// With `affected`, the stacks in `unsettled` rebuild as well.
     ///
     /// Returns one [`StackVarsDelta`] per stack whose composed expression
-    /// variables (or their source) changed, in ascending stack order — dependency
-    /// order, so a consumer processing them in sequence sees a source's delta
-    /// before the deltas it cascaded into (the C++ step-5 propagation to stacks
-    /// whose override source resolves here).
+    /// variables (or their source) changed, in ascending stack order —
+    /// dependency order, so a consumer processing them in sequence sees a
+    /// source's delta before the deltas it cascaded into (the C++ step-5
+    /// propagation to stacks whose override source resolves here).
     pub(super) fn rebuild_sublayer_stacks(
         &mut self,
         affected: Option<&HashSet<LayerId>>,
         unsettled: &HashSet<LayerStackId>,
     ) -> Vec<StackVarsDelta> {
-        // Re-resolve the muted identifiers to ids first, so a layer muted before
-        // it was loaded takes effect the moment a later edit interns it and
-        // rebuilds the stacks.
+        // Re-resolve the muted identifiers to ids first, so a layer muted
+        // before it was loaded takes effect the moment a later edit interns it
+        // and rebuilds the stacks.
         self.resolve_muted_ids();
 
         // One delta per stack whose composed expression variables (or their
         // source) changed this pass — the return value, and the membership the
         // targets loop consults to cascade: a stack seeds from its key source's
-        // referent, so a change there must rebuild it even when the edit touched
-        // none of its own layers. A source referent always precedes the stacks
-        // keyed by it, so the single ascending-index pass below reads every seed
-        // after its referent was refreshed.
+        // referent, so a change there must rebuild it even when the edit
+        // touched none of its own layers. A source referent always precedes the
+        // stacks keyed by it, so the single ascending-index pass below reads
+        // every seed after its referent was refreshed.
         let mut vars_deltas: Vec<StackVarsDelta> = Vec::new();
 
         // The stage root stack (session layers at identity offset minus a muted
-        // session subtree, then the root layer and its sublayers) is rebuilt on a
-        // full pass, or when an edited layer is one of its members — an edit
+        // session subtree, then the root layer and its sublayers) is rebuilt on
+        // a full pass, or when an edited layer is one of its members — an edit
         // elsewhere leaves it unchanged. A not-yet-built root (finalize) always
         // rebuilds.
         let rebuild_root = match affected {
@@ -714,16 +722,17 @@ impl LayerGraph {
             }
         };
         if rebuild_root {
-            // Both regions of the stage root stack — the session root's sublayer
-            // subtree and the root layer's — expand against the stack's single
-            // composed expression-variable context (C++ `PcpExpressionVariables`):
-            // the root layer's own variables overlaid by the session root's own,
-            // the session winning, a muted session root contributing none. The
-            // root layer itself is never muted (the Stage API rejects it). Each
-            // region is a member walk from its region root, so a runtime
-            // `subLayers` edit or `${VAR}` re-selection re-resolves session
-            // membership exactly like root membership, and an unresolved entry
-            // in either region files a load demand through the sink.
+            // Both regions of the stage root stack — the session root's
+            // sublayer subtree and the root layer's — expand against the
+            // stack's single composed expression-variable context (C++
+            // `PcpExpressionVariables`): the root layer's own variables
+            // overlaid by the session root's own, the session winning, a muted
+            // session root contributing none. The root layer itself is never
+            // muted (the Stage API rejects it). Each region is a member walk
+            // from its region root, so a runtime `subLayers` edit or `${VAR}`
+            // re-selection re-resolves session membership exactly like root
+            // membership, and an unresolved entry in either region files a load
+            // demand through the sink.
             let session_vars = self.session_expression_variables();
             let stack_vars = match self.root {
                 Some(root) => self.composed_stack_vars(root, &session_vars),
@@ -819,8 +828,9 @@ impl LayerGraph {
         let mut unsettled = !sink.fallbacks.is_empty();
         let members = self.stacks.member_set(stack).expect("a filed stack is minted");
         let (demands, mut errors, used_vars) = sink.drain(stack, members);
-        // The names this composition's `${VAR}` entries read replace the stack's
-        // recorded sublayer dependencies, superseding a fixed or removed entry's.
+        // The names this composition's `${VAR}` entries read replace the
+        // stack's recorded sublayer dependencies, superseding a fixed or
+        // removed entry's.
         self.state.stacks.set_sublayer_var_deps(stack, used_vars);
         let muted = self.has_muted_layers();
         let mut pending = Vec::new();
@@ -920,13 +930,15 @@ impl LayerGraph {
         }
     }
 
-    /// Depth-first cycle scan recording [`CompositionDiagnostic::SublayerCycle`] for any edge
-    /// that re-enters a layer already on the path from the root. Runs on an
-    /// explicit work stack so a deep chain does not overflow the native stack; an
-    /// `Exit` frame pops the layer back out of the `ancestors` path after its
-    /// subtree. `children_of` supplies a layer's resolved edges — the shared
-    /// context-free [`LayerNode::children`], or a stack's expression-resolved edges
-    /// — and a sublayer diamond re-scans off-path rather than looking like a cycle.
+    /// Depth-first cycle scan recording
+    /// [`CompositionDiagnostic::SublayerCycle`] for any edge that re-enters a
+    /// layer already on the path from the root. Runs on an explicit work stack
+    /// so a deep chain does not overflow the native stack; an `Exit` frame pops
+    /// the layer back out of the `ancestors` path after its subtree.
+    /// `children_of` supplies a layer's resolved edges — the shared
+    /// context-free [`LayerNode::children`], or a stack's expression-resolved
+    /// edges — and a sublayer diamond re-scans off-path rather than looking
+    /// like a cycle.
     fn detect_cycles<'e>(
         &self,
         root: LayerId,
@@ -949,13 +961,13 @@ impl LayerGraph {
             };
             ancestors.insert(id);
             work.push(Step::Exit(id));
-            // Iterate forward to record cycle errors in declared order, gathering
-            // the non-cycle children; they are pushed reversed so they pop in
-            // declared order.
+            // Iterate forward to record cycle errors in declared order,
+            // gathering the non-cycle children; they are pushed reversed so
+            // they pop in declared order.
             let mut to_visit = Vec::new();
             for &(child, _) in children_of(id) {
-                // A muted child is pruned from every stack, so a cycle through it
-                // never composes and is not reported.
+                // A muted child is pruned from every stack, so a cycle through
+                // it never composes and is not reported.
                 if self.is_muted(child) {
                     continue;
                 }
@@ -985,22 +997,24 @@ impl LayerGraph {
     /// scanned so an expression sublayer nested below the target root — under a
     /// literal sublayer — is still caught.
     ///
-    /// The walk reads the current [`LayerNode::children`] rather than a registry
-    /// stack's interned members: those members can predate the edit driving a stack
-    /// rebuild (they are replaced only after every stack is recomposed), so scanning
-    /// them would miss a freshly added expression branch and wrongly gate the stack
-    /// onto `collect_plain`. The children (and the per-node flags) are already
-    /// rebuilt by [`build_sublayer_edges`](Self::build_sublayer_edges) before the
-    /// rebuild reads this. Muted layers (and any subtree reached only through them)
-    /// are skipped, matching the composed members: an expression sublayer that
-    /// mutes out contributes nothing, so a demand for a target that only reaches
-    /// one skips the reopen. [`SublayerState::any_expr`] short-circuits the
-    /// common stage with no expression sublayer at all to `O(1)`.
+    /// The walk reads the current [`LayerNode::children`] rather than a
+    /// registry stack's interned members: those members can predate the edit
+    /// driving a stack rebuild (they are replaced only after every stack is
+    /// recomposed), so scanning them would miss a freshly added expression
+    /// branch and wrongly gate the stack onto `collect_plain`. The children
+    /// (and the per-node flags) are already rebuilt by
+    /// [`build_sublayer_edges`](Self::build_sublayer_edges) before the rebuild
+    /// reads this. Muted layers (and any subtree reached only through them) are
+    /// skipped, matching the composed members: an expression sublayer that
+    /// mutes out contributes nothing, so a demand for a target that only
+    /// reaches one skips the reopen. [`SublayerState::any_expr`] short-circuits
+    /// the common stage with no expression sublayer at all to `O(1)`.
     //
-    // TODO(perf): this runs a fresh subtree walk (allocating a work stack + visited
-    // set) per empty-seed stack rebuilt in `rebuild_sublayer_stacks` once any layer
-    // authors an expression sublayer. A transitive per-node "subtree authors one"
-    // flag computed with the local flags would make it an `O(1)` field read.
+    // TODO(perf): this runs a fresh subtree walk (allocating a work stack +
+    // visited set) per empty-seed stack rebuilt in `rebuild_sublayer_stacks`
+    // once any layer authors an expression sublayer. A transitive per-node
+    // "subtree authors one" flag computed with the local flags would make it an
+    // `O(1)` field read.
     pub(crate) fn has_expr_sublayer(&self, root: LayerId) -> bool {
         if !self.sublayers.any_expr {
             return false;
@@ -1021,16 +1035,17 @@ impl LayerGraph {
     }
 
     /// Recomputes the exact [`LayerNode::has_expr_sublayer`] flags and their
-    /// graph-level union [`SublayerState::any_expr`] from each
-    /// layer's own `subLayers`. Run on every edge rebuild so an edit that adds or
-    /// removes the last expression `subLayers` entry is reflected exactly. With
-    /// `only`, refreshes just those layers' flags and folds them into the union,
-    /// for layers that joined with every other layer's `subLayers` unchanged.
+    /// graph-level union [`SublayerState::any_expr`] from each layer's own
+    /// `subLayers`. Run on every edge rebuild so an edit that adds or removes
+    /// the last expression `subLayers` entry is reflected exactly. With `only`,
+    /// refreshes just those layers' flags and folds them into the union, for
+    /// layers that joined with every other layer's `subLayers` unchanged.
     //
-    // TODO(perf): this re-decodes each layer's `subLayers`, which `resolve_edges`
-    // already decodes (and already runs `is_expression` over) in the same
-    // `build_sublayer_edges` pass. Returning the flag from `resolve_edges` and
-    // folding it in as `children` are applied would drop this second decode.
+    // TODO(perf): this re-decodes each layer's `subLayers`, which
+    // `resolve_edges` already decodes (and already runs `is_expression` over)
+    // in the same `build_sublayer_edges` pass. Returning the flag from
+    // `resolve_edges` and folding it in as `children` are applied would drop
+    // this second decode.
     fn recompute_expr_sublayer_flags(&mut self, only: Option<&HashSet<LayerId>>) {
         let root_path = Path::abs_root();
         let store = Rc::clone(&self.store);
@@ -1067,8 +1082,8 @@ impl LayerGraph {
     /// with the graph's shared sublayer-resolution cache threaded through, so a
     /// `subLayers` edit only re-canonicalizes paths it has not seen before.
     /// Returns both so the caller stores them on the stack instance together.
-    /// Read-only queries call [`stack_members_uncached`] directly with a scratch
-    /// cache ([`sublayer_stack`]).
+    /// Read-only queries call [`stack_members_uncached`] directly with a
+    /// scratch cache ([`sublayer_stack`]).
     ///
     /// [`stack_members_uncached`]: Self::stack_members_uncached
     /// [`sublayer_stack`]: Self::sublayer_stack
@@ -1095,20 +1110,22 @@ impl LayerGraph {
         expr::stack_variables(self.read_view().layer(root).data(), seed_vars).unwrap_or_default()
     }
 
-    /// The single member-expansion policy for every "stack rooted at `root` under
-    /// the composed variables `stack_vars`" query, cached
+    /// The single member-expansion policy for every "stack rooted at `root`
+    /// under the composed variables `stack_vars`" query, cached
     /// ([`build_stack_members`](Self::build_stack_members)) or on demand
-    /// ([`sublayer_stack`](Self::sublayer_stack)): resolves `root`'s subtree and
-    /// composes offsets, pruning muted layers, sharing [`collect_sublayers`].
+    /// ([`sublayer_stack`](Self::sublayer_stack)): resolves `root`'s subtree
+    /// and composes offsets, pruning muted layers, sharing
+    /// [`collect_sublayers`].
     ///
-    /// A stack with no expression sublayer ([`has_expr_sublayer`](Self::has_expr_sublayer)
-    /// false) walks the shared context-free [`LayerNode::children`], resolved once
-    /// per `subLayers` edit. A stack with one re-resolves its subtree against
-    /// `stack_vars` ([`compose_stack_edges`](Self::compose_stack_edges)) so every
-    /// `${VAR}` sublayer resolves the same way throughout the stack (C++
+    /// A stack with no expression sublayer
+    /// ([`has_expr_sublayer`](Self::has_expr_sublayer) false) walks the shared
+    /// context-free [`LayerNode::children`], resolved once per `subLayers`
+    /// edit. A stack with one re-resolves its subtree against `stack_vars`
+    /// ([`compose_stack_edges`](Self::compose_stack_edges)) so every `${VAR}`
+    /// sublayer resolves the same way throughout the stack (C++
     /// `PcpExpressionVariables`). `resolution` memoizes sublayer path
-    /// canonicalization — the graph's cache on a rebuild, a scratch map on a read
-    /// query.
+    /// canonicalization — the graph's cache on a rebuild, a scratch map on a
+    /// read query.
     fn stack_members_uncached(
         &self,
         root: LayerId,
@@ -1148,8 +1165,8 @@ impl LayerGraph {
     }
 
     /// Resolves the sublayer edges of the stack rooted at `root` against
-    /// `stack_vars`, the stack's single composed expression-variable set, into a
-    /// per-`LayerId` edge map. Every `${VAR}` sublayer in the stack resolves
+    /// `stack_vars`, the stack's single composed expression-variable set, into
+    /// a per-`LayerId` edge map. Every `${VAR}` sublayer in the stack resolves
     /// against that one set (C++ `PcpExpressionVariables`); a sublayer's own
     /// `expressionVariables` contribute nothing. Unlike the shared context-free
     /// [`LayerNode::children`], these edges carry the stack's variables.
@@ -1177,18 +1194,18 @@ impl LayerGraph {
         edges
     }
 
-    /// The session layer's own `expressionVariables` — the overrides the root stage
-    /// stack composes over the stage root layer's own (C++ `PcpExpressionVariables`
-    /// reads the root and session layers, not their sublayers). Seeds the root
-    /// layer's `${VAR}` sublayer resolution (see
-    /// [`rebuild_sublayer_stacks`](Self::rebuild_sublayer_stacks)). Empty when the
-    /// session root authors none, the common case that keeps the root on the
-    /// sessionless path.
+    /// The session layer's own `expressionVariables` — the overrides the root
+    /// stage stack composes over the stage root layer's own (C++
+    /// `PcpExpressionVariables` reads the root and session layers, not their
+    /// sublayers). Seeds the root layer's `${VAR}` sublayer resolution (see
+    /// [`rebuild_sublayer_stacks`](Self::rebuild_sublayer_stacks)). Empty when
+    /// the session root authors none, the common case that keeps the root on
+    /// the sessionless path.
     ///
-    /// The session root is the first session layer; a muted session root contributes
-    /// nothing, matching the members the root stack drops. The session root is
-    /// `order[0]`, the top of the session region, so muting drops it exactly when it
-    /// is itself muted.
+    /// The session root is the first session layer; a muted session root
+    /// contributes nothing, matching the members the root stack drops. The
+    /// session root is `order[0]`, the top of the session region, so muting
+    /// drops it exactly when it is itself muted.
     fn session_expression_variables(&self) -> HashMap<String, Value> {
         match self.session_layers().first() {
             Some(&session_root) if !self.is_muted(session_root) => {
@@ -1200,14 +1217,16 @@ impl LayerGraph {
         }
     }
 
-    /// The stage root stack's expression variables read regardless of muting: the
-    /// stage root layer's own overlaid by the session root's own (session wins). The
-    /// structural walk [`expression_ancestry_edges`](Self::expression_ancestry_edges)
-    /// resolves the root stage stack's `${VAR}` sublayers against this one set (both
-    /// regions of a single stack, C++ `PcpExpressionVariables`), so muting a layer
-    /// leaves the walk's edges unchanged: the ancestor set is identical before a mute
-    /// and after the matching unmute. The composition context a muted session root
-    /// drops out of is [`stack_variables`](super::GraphState::stack_variables).
+    /// The stage root stack's expression variables read regardless of muting:
+    /// the stage root layer's own overlaid by the session root's own (session
+    /// wins). The structural walk
+    /// [`expression_ancestry_edges`](Self::expression_ancestry_edges) resolves
+    /// the root stage stack's `${VAR}` sublayers against this one set (both
+    /// regions of a single stack, C++ `PcpExpressionVariables`), so muting a
+    /// layer leaves the walk's edges unchanged: the ancestor set is identical
+    /// before a mute and after the matching unmute. The composition context a
+    /// muted session root drops out of is
+    /// [`stack_variables`](super::GraphState::stack_variables).
     pub(super) fn root_stack_structural_vars(&self) -> HashMap<String, Value> {
         let session = match self.session_layers().first() {
             Some(&session_root) => expr::read_variables(self.read_view().layer(session_root).data())
@@ -1221,10 +1240,12 @@ impl LayerGraph {
         }
     }
 
-    /// The context-free members of the stack rooted at `root`, composing offsets and
-    /// pruning muted layers over the shared [`LayerNode::children`]. The fast path
-    /// [`stack_members_uncached`](Self::stack_members_uncached) takes when the stack
-    /// has no expression sublayer ([`has_expr_sublayer`](Self::has_expr_sublayer)).
+    /// The context-free members of the stack rooted at `root`, composing
+    /// offsets and pruning muted layers over the shared
+    /// [`LayerNode::children`]. The fast path
+    /// [`stack_members_uncached`](Self::stack_members_uncached) takes when the
+    /// stack has no expression sublayer
+    /// ([`has_expr_sublayer`](Self::has_expr_sublayer)).
     fn collect_plain(&self, root: LayerId) -> Vec<(LayerId, LayerOffset)> {
         let muted = &self.muted;
         let nodes = &self.nodes;
@@ -1265,23 +1286,24 @@ impl LayerGraph {
         (demands, forgotten)
     }
 
-    /// The layer ids + effective offsets of the root-sourced sublayer stack rooted
-    /// at `root_layer` (spec 10.3.1.1) — its sublayer edges resolved under the
-    /// layer's own `expressionVariables` overlaid by the stage root stack's
-    /// composed set (a stack with no explicit override source composes under the
-    /// root's, C++ `PcpExpressionVariables`), the depth-first pre-order walk with
-    /// offsets composed through nested sublayers. A layer that sublayers itself
-    /// transitively is a cycle and is skipped; an off-path duplicate is expanded
-    /// again. Empty for an unknown layer.
+    /// The layer ids + effective offsets of the root-sourced sublayer stack
+    /// rooted at `root_layer` (spec 10.3.1.1) — its sublayer edges resolved
+    /// under the layer's own `expressionVariables` overlaid by the stage root
+    /// stack's composed set (a stack with no explicit override source composes
+    /// under the root's, C++ `PcpExpressionVariables`), the depth-first
+    /// pre-order walk with offsets composed through nested sublayers. A layer
+    /// that sublayers itself transitively is a cycle and is skipped; an
+    /// off-path duplicate is expanded again. Empty for an unknown layer.
     ///
     /// The query goes through the same expansion policy as a rebuilt stack
     /// ([`stack_members_uncached`](Self::stack_members_uncached)): it reads the
     /// registry's interned `{root_layer, Root}` instance when one exists, and
     /// otherwise composes on demand with a scratch resolution cache — so a
-    /// sublayer diamond whose shared layer resolves `${VAR}` differently per arm
-    /// expands per ancestry here exactly as it does in the interned members. A
-    /// variable a layer inherits only from a parent that sublayers it is not in
-    /// scope — those members appear in the parent's stack, not in the layer's own.
+    /// sublayer diamond whose shared layer resolves `${VAR}` differently per
+    /// arm expands per ancestry here exactly as it does in the interned
+    /// members. A variable a layer inherits only from a parent that sublayers
+    /// it is not in scope — those members appear in the parent's stack, not in
+    /// the layer's own.
     pub(crate) fn sublayer_stack(&self, root_layer: LayerId) -> Cow<'_, [(LayerId, LayerOffset)]> {
         if let Some(id) = self.stacks.lookup_target(root_layer, VarsSource::Root) {
             return Cow::Borrowed(self.stacks.members(id));
@@ -1289,10 +1311,11 @@ impl LayerGraph {
         if !self.nodes.contains_key(&root_layer) {
             return Cow::Borrowed(&[]);
         }
-        // Only a `${VAR}` sublayer reads the stack's variables — the layer's own
-        // seeded by the root stack's composed set; the plain fast path never
-        // touches them. A true `has_expr_sublayer` implies an edge build ran,
-        // which minted the root stack first, so its composed set is present.
+        // Only a `${VAR}` sublayer reads the stack's variables — the layer's
+        // own seeded by the root stack's composed set; the plain fast path
+        // never touches them. A true `has_expr_sublayer` implies an edge build
+        // ran, which minted the root stack first, so its composed set is
+        // present.
         let stack_vars = if self.has_expr_sublayer(root_layer) {
             let seed = self.stacks.expression_variables(LayerStackId::ROOT);
             self.composed_stack_vars(root_layer, seed)
@@ -1304,23 +1327,24 @@ impl LayerGraph {
     }
 
     /// Rebuilds the sublayer edges and relocate data from the current layer
-    /// data, refreshing both [`cycles`](super::state::GraphDiagnostics::cycles) and
-    /// [`relocates`](super::state::GraphDiagnostics::relocates). Called after a
-    /// `subLayers`/`subLayerOffsets` edit, where the graph's edges may be stale.
+    /// data, refreshing both [`cycles`](super::state::GraphDiagnostics::cycles)
+    /// and [`relocates`](super::state::GraphDiagnostics::relocates). Called
+    /// after a `subLayers`/`subLayerOffsets` edit, where the graph's edges may
+    /// be stale.
     ///
-    /// `edited` names the layers whose root metadata the edit authored; together
-    /// with the edges the rebuild finds changed, it scopes the stack re-resolution
-    /// to the instances the change can affect. `None` re-resolves every stack.
-    /// Layers that joined the graph are wired by
+    /// `edited` names the layers whose root metadata the edit authored;
+    /// together with the edges the rebuild finds changed, it scopes the stack
+    /// re-resolution to the instances the change can affect. `None` re-resolves
+    /// every stack. Layers that joined the graph are wired by
     /// [`wire_joined`](Self::wire_joined).
     ///
-    /// Returns the affected layer set the caller drops cached indices against — the
-    /// layers whose composed edges shifted (unioned with `edited`) plus those whose
-    /// relocate pairs changed, so eviction covers exactly the stacks the rebuild
-    /// re-resolved; empty when `edited` is `None` apart from the relocate set (a
-    /// full pass scopes nothing) — together with the [`StackVarsDelta`]s the stack
-    /// rebuild emitted, which only an `expressionVariables` edit's change
-    /// processing consumes.
+    /// Returns the affected layer set the caller drops cached indices against —
+    /// the layers whose composed edges shifted (unioned with `edited`) plus
+    /// those whose relocate pairs changed, so eviction covers exactly the
+    /// stacks the rebuild re-resolved; empty when `edited` is `None` apart from
+    /// the relocate set (a full pass scopes nothing) — together with the
+    /// [`StackVarsDelta`]s the stack rebuild emitted, which only an
+    /// `expressionVariables` edit's change processing consumes.
     pub(crate) fn recompute_sublayers(&mut self, edited: Option<&HashSet<LayerId>>) -> SublayerRecompute {
         let scope = edited.map_or(EdgeScope::All, EdgeScope::Edited);
         let (affected, vars_deltas) = self.build_sublayer_edges(scope);
@@ -1365,17 +1389,18 @@ impl LayerGraph {
         self.stacks.changed_var_names(old, new)
     }
 
-    /// The variable names the stack's `${VAR}` `subLayers` entries read when its
-    /// members were last composed. A variable edit hitting one of these can swap
-    /// the stack's membership, so change processing treats it as significant for
-    /// every prim using the stack (C++ `GetExpressionVariableDependencies`).
+    /// The variable names the stack's `${VAR}` `subLayers` entries read when
+    /// its members were last composed. A variable edit hitting one of these can
+    /// swap the stack's membership, so change processing treats it as
+    /// significant for every prim using the stack (C++
+    /// `GetExpressionVariableDependencies`).
     pub(crate) fn stack_sublayer_var_deps(&self, id: LayerStackId) -> &HashSet<String> {
         self.stacks.sublayer_var_deps(id)
     }
 
     /// Each stack's sublayer errors ([`SublayerState::errors`]), the root
     /// stack's first, then each stack's in the order of its
-    /// [`stack_identity`](Self::stack_identity): its root layer's
+    /// [`stack_identity`](super::GraphState::stack_identity): its root layer's
     /// identifier, then its variable source chain's. The order depends only
     /// on which stacks are composed.
     pub(super) fn stack_errors(&self) -> Vec<(LayerStackId, &Diagnostics)> {
@@ -1403,15 +1428,15 @@ impl LayerGraph {
     }
 }
 
-/// Depth-first pre-order walk of a sublayer subtree, composing each hop's offset
-/// and pruning muted layers, the shared traversal behind every composed stack.
-/// `children_of` supplies a layer's resolved sublayer edges — the shared
-/// context-free [`LayerNode::children`], or a stack's expression-resolved edges —
-/// so both build paths stay locked together. Runs on an explicit work stack so a
-/// deep chain does not overflow the native stack; an `Exit` frame pops the layer
-/// back out of the `ancestors` path after its subtree. A layer that sublayers
-/// itself transitively is a cycle and is skipped; an off-path duplicate (a sublayer
-/// diamond) is expanded again.
+/// Depth-first pre-order walk of a sublayer subtree, composing each hop's
+/// offset and pruning muted layers, the shared traversal behind every composed
+/// stack. `children_of` supplies a layer's resolved sublayer edges — the shared
+/// context-free [`LayerNode::children`], or a stack's expression-resolved edges
+/// — so both build paths stay locked together. Runs on an explicit work stack
+/// so a deep chain does not overflow the native stack; an `Exit` frame pops the
+/// layer back out of the `ancestors` path after its subtree. A layer that
+/// sublayers itself transitively is a cycle and is skipped; an off-path
+/// duplicate (a sublayer diamond) is expanded again.
 fn collect_sublayers<'a>(
     root: LayerId,
     effective: LayerOffset,
@@ -1485,11 +1510,11 @@ mod tests {
     use crate::pcp::layer_graph::tests::{edit_layer, expr_vars, join, set_expr_var};
     use crate::sdf;
 
-    /// A variable authored on a **sublayer** is ignored: a layer stack's expression
-    /// variables come from its root layer, not its sublayers (C++
-    /// `PcpExpressionVariables`). `a` sublayers the root and authors `V`, but `b`'s
-    /// `${V}` sublayer resolves against the stack root's variables (none here), so it
-    /// does not resolve and `leaf` never enters the stack.
+    /// A variable authored on a **sublayer** is ignored: a layer stack's
+    /// expression variables come from its root layer, not its sublayers (C++
+    /// `PcpExpressionVariables`). `a` sublayers the root and authors `V`, but
+    /// `b`'s `${V}` sublayer resolves against the stack root's variables (none
+    /// here), so it does not resolve and `leaf` never enters the stack.
     #[test]
     fn sublayer_var_ignored() {
         let mut root = sdf::Layer::new_in_memory("root.usda");
@@ -1517,10 +1542,10 @@ mod tests {
         );
     }
 
-    /// A `${VAR}` root sublayer resolved by a session variable back onto the root
-    /// is a cycle, and it is reported: the session-seeded root edges feed cycle
-    /// detection, not just member collection, so the diagnostic surfaces rather
-    /// than the edge being silently pruned.
+    /// A `${VAR}` root sublayer resolved by a session variable back onto the
+    /// root is a cycle, and it is reported: the session-seeded root edges feed
+    /// cycle detection, not just member collection, so the diagnostic surfaces
+    /// rather than the edge being silently pruned.
     #[test]
     fn session_var_sublayer_cycle() {
         let mut session = sdf::Layer::new_in_memory("session.usda");
@@ -1616,10 +1641,11 @@ mod tests {
         assert_eq!(demands[0].evaluated, "ghost.usda");
     }
 
-    /// A variable authored on a session **sublayer** is ignored; only the session
-    /// root layer's own reaches the root stack (C++ `PcpExpressionVariables` reads
-    /// the session layer, not its sublayers). The mirror — the session root itself
-    /// authoring the variable — does apply.
+    /// A variable authored on a session **sublayer** is ignored; only the
+    /// session root layer's own reaches the root stack (C++
+    /// `PcpExpressionVariables` reads the session layer, not its sublayers).
+    /// The mirror — the session root itself authoring the variable — does
+    /// apply.
     #[test]
     fn session_sublayer_var_ignored() {
         let sublayer_authored = |on_root: bool| -> bool {
@@ -1655,11 +1681,11 @@ mod tests {
     }
 
     /// A stack uses its **root** layer's own variables. `a` authors `V` and
-    /// sublayers `b`; a stack rooted at `a` resolves `b`'s `${V}` sublayer to `leaf`
-    /// (`a` is that stack's root). A stack rooted at `b` does not: `b` authors no
-    /// variables, and `a` — which merely sublayers `b` — contributes none (C++
-    /// `PcpExpressionVariables`). The result is independent of `b` being interned
-    /// before `a`.
+    /// sublayers `b`; a stack rooted at `a` resolves `b`'s `${V}` sublayer to
+    /// `leaf` (`a` is that stack's root). A stack rooted at `b` does not: `b`
+    /// authors no variables, and `a` — which merely sublayers `b` — contributes
+    /// none (C++ `PcpExpressionVariables`). The result is independent of `b`
+    /// being interned before `a`.
     #[test]
     fn stack_root_var_applies() {
         let root = sdf::Layer::new_in_memory("root.usda");
@@ -1674,8 +1700,8 @@ mod tests {
         });
         let leaf = sdf::Layer::new_in_memory("leaf.usda");
 
-        // `root` sublayers none of them, so `a`/`b`/`leaf` are an orphan subtree;
-        // `b` precedes `a` in collection order.
+        // `root` sublayers none of them, so `a`/`b`/`leaf` are an orphan
+        // subtree; `b` precedes `a` in collection order.
         let graph = LayerGraph::from_layers(vec![root, b, a, leaf], 0, sdf::LayerRegistry::default());
         let a_id = graph.id_of("a.usda").unwrap();
         let b_id = graph.id_of("b.usda").unwrap();
@@ -1694,8 +1720,8 @@ mod tests {
     }
 
     /// A deep single-sublayer chain composes without overflowing the native
-    /// stack: the edge walk, the cycle scan, and the stack collection all run on
-    /// explicit stacks. Each layer sublayers the next; the root's composed
+    /// stack: the edge walk, the cycle scan, and the stack collection all run
+    /// on explicit stacks. Each layer sublayers the next; the root's composed
     /// sublayer stack contains the whole chain. Only the root's stack is
     /// precomputed (the chain has one sublayer-DAG root), so this is O(n).
     #[test]
@@ -1720,8 +1746,8 @@ mod tests {
 
     /// `sublayer_stack` composes a non-precomputed layer's stack on demand: a
     /// layer that is sublayered (so not a sublayer-DAG root, not precomputed)
-    /// still reports its own stack when queried — the case of a layer that is both
-    /// sublayered and used as a reference/payload target.
+    /// still reports its own stack when queried — the case of a layer that is
+    /// both sublayered and used as a reference/payload target.
     #[test]
     fn sublayer_stack_computed_on_demand() {
         let mut root = sdf::Layer::new_in_memory("root.usda");
@@ -1746,8 +1772,8 @@ mod tests {
     /// expression variables inherited across the arc, held on the target's
     /// source-keyed stack instance. The root-sourced
     /// [`sublayer_stack`](LayerGraph::sublayer_stack) (no variables anywhere in
-    /// the root stack) cannot resolve it; the instance interned for an arc from a
-    /// var-authoring source can.
+    /// the root stack) cannot resolve it; the instance interned for an arc from
+    /// a var-authoring source can.
     #[test]
     fn contextual_var_sublayer() {
         let root = sdf::Layer::new_in_memory("root.usda");
@@ -1777,8 +1803,8 @@ mod tests {
     }
 
     /// The same `${VAR}`-sublayer target reached from two sources authoring
-    /// different variables resolves its sublayer independently: each source gets
-    /// its own stack instance with its own resolved member.
+    /// different variables resolves its sublayer independently: each source
+    /// gets its own stack instance with its own resolved member.
     #[test]
     fn contextual_var_sublayer_per_context() {
         let root = sdf::Layer::new_in_memory("root.usda");
@@ -1823,9 +1849,9 @@ mod tests {
         );
     }
 
-    /// The stored composed set is the target root's own variables overlaid by the
-    /// seed (seed winning), and an `expressionVariables` edit on the target root
-    /// refreshes it through the scoped rebuild.
+    /// The stored composed set is the target root's own variables overlaid by
+    /// the seed (seed winning), and an `expressionVariables` edit on the target
+    /// root refreshes it through the scoped rebuild.
     #[test]
     fn stored_composed_refreshed() {
         let root = sdf::Layer::new_in_memory("root.usda");
@@ -1913,10 +1939,11 @@ mod tests {
         );
     }
 
-    /// The arms of a sublayer diamond: `x_arm` and `y_arm` each author a conflicting
-    /// `V` on themselves and sublayer `shared`, whose `${V}` sublayer resolves
-    /// against the stack root's variables — not these sublayer-authored ones. Add
-    /// them under a root that sublayers `[x_arm.usda, y_arm.usda]`.
+    /// The arms of a sublayer diamond: `x_arm` and `y_arm` each author a
+    /// conflicting `V` on themselves and sublayer `shared`, whose `${V}`
+    /// sublayer resolves against the stack root's variables — not these
+    /// sublayer-authored ones. Add them under a root that sublayers
+    /// `[x_arm.usda, y_arm.usda]`.
     fn diamond_arms() -> Vec<sdf::Layer> {
         let mut x_arm = sdf::Layer::new_in_memory("x_arm.usda");
         set_expr_var(&mut x_arm, "V", "x_leaf");
@@ -1937,11 +1964,12 @@ mod tests {
         vec![x_arm, y_arm, shared, x_leaf, y_leaf]
     }
 
-    /// A sublayer diamond whose two arms author conflicting `${V}` values resolves
-    /// to neither leaf: the arms are sublayers, so their `V` is ignored (a stack's
-    /// variables come from its root, C++ `PcpExpressionVariables`) and `shared`'s
-    /// `${V}` has nothing to resolve against. The public `sublayer_stack` query and
-    /// the composed `root_layer_stack` agree, both going through the one stack-level
+    /// A sublayer diamond whose two arms author conflicting `${V}` values
+    /// resolves to neither leaf: the arms are sublayers, so their `V` is
+    /// ignored (a stack's variables come from its root, C++
+    /// `PcpExpressionVariables`) and `shared`'s `${V}` has nothing to resolve
+    /// against. The public `sublayer_stack` query and the composed
+    /// `root_layer_stack` agree, both going through the one stack-level
     /// expansion.
     #[test]
     fn diamond_sublayer_vars_ignored() {
@@ -1966,11 +1994,11 @@ mod tests {
         assert_eq!(queried, ids, "sublayer_stack matches the composed root stack");
     }
 
-    /// Overrides win over the stack root's own variables, but an unrelated override
-    /// leaves the root's variable in place (C++ `PcpExpressionVariables`). A
-    /// reference target authoring `V=a` and a `${V}` sublayer resolves to `b` under
-    /// a source authoring `V=b`, and back to `a` under a source authoring an
-    /// unrelated variable.
+    /// Overrides win over the stack root's own variables, but an unrelated
+    /// override leaves the root's variable in place (C++
+    /// `PcpExpressionVariables`). A reference target authoring `V=a` and a
+    /// `${V}` sublayer resolves to `b` under a source authoring `V=b`, and back
+    /// to `a` under a source authoring an unrelated variable.
     #[test]
     fn override_precedence() {
         let root = sdf::Layer::new_in_memory("root.usda");
@@ -2018,9 +2046,10 @@ mod tests {
     }
 
     /// A `${VAR}` sublayer resolved by a **root**-authored variable back to an
-    /// ancestor is a cycle, and it is reported once. The root authors `BACK=root`
-    /// and sublayers `a`, whose `${BACK}` sublayer resolves to `root.usda`, closing a
-    /// `root → a → root` cycle. Each layer still composes once.
+    /// ancestor is a cycle, and it is reported once. The root authors
+    /// `BACK=root` and sublayers `a`, whose `${BACK}` sublayer resolves to
+    /// `root.usda`, closing a `root → a → root` cycle. Each layer still
+    /// composes once.
     #[test]
     fn root_var_sublayer_cycle() {
         let mut root = sdf::Layer::new_in_memory("root.usda");
@@ -2057,9 +2086,10 @@ mod tests {
         );
     }
 
-    /// Editing the **stack root**'s `expressionVariables` re-resolves its `${V}`
-    /// sublayer: the root is a member of its stack, so the scoped rebuild recomposes
-    /// it. (A sublayer's variables would be ignored; only the root's apply.)
+    /// Editing the **stack root**'s `expressionVariables` re-resolves its
+    /// `${V}` sublayer: the root is a member of its stack, so the scoped
+    /// rebuild recomposes it. (A sublayer's variables would be ignored; only
+    /// the root's apply.)
     #[test]
     fn edit_root_var_rebuilds() {
         let mut root = sdf::Layer::new_in_memory("root.usda");
@@ -2094,9 +2124,9 @@ mod tests {
     }
 
     /// A plain target stack, rebuilt after an edit adds a branch reaching an
-    /// expression sublayer, picks it up: `has_expr_sublayer` gates on the current
-    /// `children`, and the branch's `${V}` resolves against the target root's own
-    /// variable.
+    /// expression sublayer, picks it up: `has_expr_sublayer` gates on the
+    /// current `children`, and the branch's `${V}` resolves against the target
+    /// root's own variable.
     #[test]
     fn plain_target_new_branch() {
         let root = sdf::Layer::new_in_memory("root.usda");
@@ -2125,8 +2155,9 @@ mod tests {
         let ids: Vec<LayerId> = graph.sublayer_stack(target_id).iter().map(|&(id, _)| id).collect();
         assert!(!ids.contains(&leaf), "no expression branch reachable yet: {ids:?}");
 
-        // Add the expression branch under `base` and rebuild with `base` edited: it
-        // is a member of the interned target stack, so that stack rebuilds.
+        // Add the expression branch under `base` and rebuild with `base`
+        // edited: it is a member of the interned target stack, so that stack
+        // rebuilds.
         graph
             .handle(base_id)
             .edit(|e| {
@@ -2145,9 +2176,9 @@ mod tests {
 
     /// A sublayer interned after the first edge build is picked up on the next
     /// rebuild. `resolve_edges` resolves the authored `./leaf.usda` through the
-    /// memoizing [`resolve_sublayer`](LayerGraph::resolve_sublayer) and looks the
-    /// resolved identifier up live, so a target missing at first resolves once it
-    /// is interned — the cache never pins the earlier miss.
+    /// memoizing [`resolve_sublayer`](LayerGraph::resolve_sublayer) and looks
+    /// the resolved identifier up live, so a target missing at first resolves
+    /// once it is interned — the cache never pins the earlier miss.
     #[test]
     fn rebuild_resolves_newly_interned_sublayer() {
         let mut root = sdf::Layer::new_in_memory("root.usda");

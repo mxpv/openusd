@@ -1069,7 +1069,7 @@ impl<'a> Decoder<'a> {
     ///
     /// A dictionary entry, an unregistered value and the items of an
     /// unregistered list op all arrive this way, and each can nest another;
-    /// [`value`](Self::value) refuses one that names itself or nests too
+    /// [`value`](CrateFile::value) refuses one that names itself or nests too
     /// deep.
     fn read_nested_value(&mut self) -> Result<Value, ReadError> {
         self.apply_recursive_offset()?;

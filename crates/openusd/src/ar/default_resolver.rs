@@ -20,8 +20,8 @@ use super::*;
 /// <https://openusd.org/dev/api/class_ar_default_resolver.html>
 ///
 /// A file asset is read into memory unless the resolver was told to map
-/// files ([`map_files`](Self::map_files)), in which case it is served from a
-/// read-only memory mapping and a layer holds no copy of its file.
+/// files (`map_files`, with the `mmap` feature), in which case it is served
+/// from a read-only memory mapping and a layer holds no copy of its file.
 ///
 /// The resolver serves the `file` URI scheme of
 /// [RFC 8089](https://datatracker.ietf.org/doc/html/rfc8089), which the
