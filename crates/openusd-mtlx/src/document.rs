@@ -8,7 +8,7 @@ use std::str::Utf8Error;
 
 use openusd::sdf;
 
-use crate::nodedefs::NodeDef;
+use crate::node_defs::NodeDef;
 
 /// A parsed `.mtlx` document.
 #[derive(Debug, Default)]

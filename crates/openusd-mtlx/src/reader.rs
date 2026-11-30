@@ -12,7 +12,7 @@ use std::str::FromStr;
 use openusd::{gf, sdf, tf, vt};
 
 use crate::document::{self, Document, Graph, Input, Node, Output, ReadError, qualified};
-use crate::nodedefs::{self, Library, Match, NodeDef};
+use crate::node_defs::{self, Library, Match, NodeDef};
 
 mod looks;
 
@@ -254,7 +254,7 @@ impl<'d> Context<'d> {
     /// exactly. `without` is what becomes of a node no nodedef matches at
     /// all, for that warning.
     fn node_def(&mut self, node: &Node, without: &str) -> Option<&'d NodeDef> {
-        let (def, exact) = match nodedefs::find(self.local, node) {
+        let (def, exact) = match node_defs::find(self.local, node) {
             Some(Match::Exact(def)) => (def, true),
             Some(Match::Closest(def)) => (def, false),
             None => {
@@ -289,7 +289,7 @@ impl<'d> Context<'d> {
     /// node with no nodedef, which has no outputs, and where the connection
     /// names none of several.
     fn output_of(&self, node: &Node, output: Option<&str>) -> Option<&'d str> {
-        let (Match::Exact(def) | Match::Closest(def)) = nodedefs::find(self.local, node)?;
+        let (Match::Exact(def) | Match::Closest(def)) = node_defs::find(self.local, node)?;
         match def.outputs.as_slice() {
             [(only, _)] => Some(only),
             outputs => outputs
@@ -543,7 +543,7 @@ impl<'d> Context<'d> {
             // A custom node's graph leaves out a node with no nodedef, as in
             // C++.
             if let Some(def) = implemented
-                && !matches!(nodedefs::find(self.local, node), Some(Match::Exact(_)))
+                && !matches!(node_defs::find(self.local, node), Some(Match::Exact(_)))
             {
                 self.warn(format!(
                     "{}: no nodedef, so it is left out of the node graph implementing {}",

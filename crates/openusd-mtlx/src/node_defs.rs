@@ -9,7 +9,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::iter;
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use crate::document::{self, Included, Input, Node, qualified};
 
@@ -156,31 +156,10 @@ impl NodeDef {
 }
 
 impl Library {
-    /// The standard nodedefs, parsed on first use.
-    pub(crate) fn standard() -> &'static Library {
-        static STANDARD: OnceLock<Library> = OnceLock::new();
-        STANDARD.get_or_init(|| {
-            // TODO(rayon): the libraries are independent and can be parsed
-            // in parallel.
-            let defs = LIBRARIES
-                .iter()
-                .filter_map(|text| document::parse(text, "an embedded library", &mut |_| Ok(Included::Unfound)).ok())
-                .flat_map(|doc| doc.node_defs)
-                // A standard nodedef is never a custom node's.
-                .map(|def| NodeDef {
-                    interface: Vec::new(),
-                    source: None,
-                    ..def
-                })
-                .collect();
-            Self::with_base(defs, None)
-        })
-    }
-
     /// A document's library: its `defs`, inheriting from the standard ones
     /// too.
     pub(crate) fn local(defs: Vec<NodeDef>) -> Self {
-        Self::with_base(defs, Some(Self::standard()))
+        Self::with_base(defs, Some(&STANDARD))
     }
 
     /// A library of `defs`, each one's inherited ports resolved over the
@@ -309,6 +288,27 @@ impl Library {
     }
 }
 
+/// The standard nodedefs, parsed on first use.
+pub(crate) static STANDARD: LazyLock<Library> = LazyLock::new(|| {
+    // TODO(rayon): the libraries are independent and can be parsed in
+    // parallel.
+    let defs = LIBRARIES
+        .iter()
+        .map(|text| {
+            document::parse(text, "an embedded library", &mut |_| Ok(Included::Unfound))
+                .expect("an embedded library parses")
+        })
+        .flat_map(|doc| doc.node_defs)
+        // A standard nodedef is never a custom node's.
+        .map(|def| NodeDef {
+            interface: Vec::new(),
+            source: None,
+            ..def
+        })
+        .collect();
+    Library::with_base(defs, None)
+});
+
 /// The nodedef `node` instantiates, in the order C++ `usdMtlx` looks
 /// (`_GetNodeDef`): what the node resolves to in the document's `local`
 /// library, the nodedef matching it there, the standard nodedef it names,
@@ -318,18 +318,17 @@ pub(crate) fn find<'d>(local: &'d Library, node: &Node) -> Option<Match<'d>> {
     // TODO(perf): a node is looked up once for its own prim and once for
     // each connection reading it; the result depends on the node alone and
     // could be kept per node.
-    let standard = Library::standard();
-    let named = || node.node_def.as_deref().and_then(|name| standard.by_name(name));
+    let named = || node.node_def.as_deref().and_then(|name| STANDARD.by_name(name));
     local
         .declared(node)
         .or_else(|| local.matching(node, true))
         .or_else(named)
-        .or_else(|| standard.matching(node, true))
+        .or_else(|| STANDARD.matching(node, true))
         .map(Match::Exact)
         .or_else(|| {
             local
                 .matching(node, false)
-                .or_else(|| standard.matching(node, false))
+                .or_else(|| STANDARD.matching(node, false))
                 .map(Match::Closest)
         })
 }
@@ -385,7 +384,7 @@ mod tests {
 
     #[test]
     fn standard_parses() {
-        let lib = Library::standard();
+        let lib = &*STANDARD;
         assert!(lib.defs.len() > 700, "{}", lib.defs.len());
         // The default `standard_surface` inherits every port.
         let ss = lib.by_name("ND_standard_surface_surfaceshader").expect("defined");
@@ -475,7 +474,7 @@ mod tests {
         for text in LIBRARIES {
             roxmltree::Document::parse(text).expect("an embedded library parses");
         }
-        let lib = Library::standard();
+        let lib = &*STANDARD;
         for name in [
             "ND_point_light",
             "ND_lama_conductor",

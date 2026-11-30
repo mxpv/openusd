@@ -85,7 +85,7 @@
 //! renderer's work, as it is in C++.
 
 mod document;
-mod nodedefs;
+mod node_defs;
 mod reader;
 
 use std::collections::HashSet;
