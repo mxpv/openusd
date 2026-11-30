@@ -6,6 +6,7 @@
 //! fluent setters take `self` by value and return `Self`, so writes chain in a
 //! single statement that ends with the final handle bound.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::sync::Arc;
 
@@ -970,7 +971,7 @@ impl Attribute {
     /// A value withheld at the queried time, such as a blocked sample, is no
     /// value at all: C++ `UsdAttribute::Get` fails there rather than reading
     /// the fallback.
-    fn finish_composition(&self, value: pcp::TimedValue) -> Result<Option<vt::Value>> {
+    pub(super) fn finish_composition(&self, value: pcp::TimedValue) -> Result<Option<vt::Value>> {
         let mut composing = match value {
             pcp::TimedValue::Value(value) => pcp::Composing::resumed(value),
             pcp::TimedValue::NoValue => return Ok(None),
@@ -1894,8 +1895,9 @@ impl AttributeQuery {
                 site,
             } => {
                 let interpolation = stage.interpolation();
-                let interp =
-                    |map: &sdf::TimeSampleMap, layer_time: f64| interp::evaluate(map, layer_time, interpolation);
+                let interp = |map: Cow<'_, [(f64, vt::Value)]>, layer_time: f64| {
+                    interp::evaluate(map, layer_time, interpolation)
+                };
                 // The layers are read as the stamp check left them: the view
                 // loads nothing, so no opinion can change between that check
                 // and this read.

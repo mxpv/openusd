@@ -5,6 +5,7 @@
 //! in [`usda`], binary in [`usdc`], either one in [`UsdFileFormat`], and
 //! packages in [`usdz`].
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
 use std::{fmt::Debug, mem};
@@ -320,9 +321,9 @@ impl LayerOffset {
         &self,
         samples: &TimeSampleMap,
         time: f64,
-        interp: impl Fn(&TimeSampleMap, f64) -> Option<Value>,
+        interp: impl Fn(Cow<'_, [(f64, Value)]>, f64) -> Option<Value>,
     ) -> Option<Value> {
-        let value = interp(samples, self.inverse().apply(time))?;
+        let value = interp(samples.into(), self.inverse().apply(time))?;
         Some(self.apply_to_value(&value).unwrap_or(value))
     }
 

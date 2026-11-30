@@ -3877,7 +3877,7 @@ impl Stage {
     ) -> Result<pcp::TimedValue> {
         let attr_path = sdf::try_into_path(attr_path)?;
         let interp_type = self.interpolation.get();
-        let interp = |samples: &sdf::TimeSampleMap, t: f64| interp::evaluate(samples, t, interp_type);
+        let interp = |samples: Cow<'_, [(f64, vt::Value)]>, t: f64| interp::evaluate(samples, t, interp_type);
         self.attribute_opinions(&attr_path, |g, c, declared| {
             c.value_at(g, &attr_path, time, &interp, read, declared)
         })
@@ -3937,7 +3937,7 @@ impl Stage {
         // The same policy [`Self::resolve_at`] reads through, so a timed query
         // decides which samples answer exactly as the value read does.
         let interp_type = self.interpolation.get();
-        let interp = |samples: &sdf::TimeSampleMap, t: f64| interp::evaluate(samples, t, interp_type);
+        let interp = |samples: Cow<'_, [(f64, vt::Value)]>, t: f64| interp::evaluate(samples, t, interp_type);
         self.attribute_opinions(attr_path, |g, c, declared| {
             c.resolve_info(g, &stage_id, attr_path, mode, &interp, declared)
         })
@@ -8313,6 +8313,76 @@ def "P" (payload = @./clip.usda@</M>) {}
         assert_eq!(clip_x(&stage)?, Some(5.0));
         set_clip_x(&stage, 7.0)?;
         assert_eq!(clip_x(&stage)?, Some(7.0));
+        Ok(())
+    }
+
+    /// An edit pointing a clip set at another clip after a read is read by
+    /// the next read, and so is the edit pointing it back.
+    #[test]
+    fn clip_asset_edit_rereads() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let stage = Stage::open(&clip_fixture(dir.path(), "clip.usda")?)?;
+        fs::write(
+            dir.path().join("other.usda"),
+            "#usda 1.0\ndef \"M\" {\n    double x.timeSamples = {\n        0: 9,\n    }\n}\n",
+        )?;
+        assert_eq!(clip_x(&stage)?, Some(5.0));
+        let clips = usd::ClipsAPI::from_prim_unchecked(stage.prim("/A")?);
+        clips.set_clip_asset_paths("default", [sdf::AssetPath::new("./other.usda")])?;
+        assert_eq!(clip_x(&stage)?, Some(9.0));
+        clips.set_clip_asset_paths("default", [sdf::AssetPath::new("./clip.usda")])?;
+        assert_eq!(clip_x(&stage)?, Some(5.0));
+        Ok(())
+    }
+
+    /// One relative clip path authored in two directories names a clip in
+    /// each: muting the layer whose opinion wins after a read reads the other
+    /// directory's clip, and unmuting it reads its own again.
+    #[test]
+    fn clip_anchor_mute() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let clips = "(\n    clips = {\n        dictionary default = {\n            \
+                     asset[] assetPaths = [@./clip.usda@]\n            string primPath = \"/M\"\n            \
+                     double2[] active = [(0, 0)]\n        }\n    }\n)";
+        let clip = |value: f64| format!("#usda 1.0\ndef \"M\" {{\n    double x.timeSamples = {{ 0: {value} }}\n}}\n");
+        fs::create_dir(dir.path().join("sub"))?;
+        fs::write(
+            dir.path().join("sub/strong.usda"),
+            format!("#usda 1.0\nover \"A\" {clips} {{}}\n"),
+        )?;
+        fs::write(dir.path().join("sub/clip.usda"), clip(7.0))?;
+        fs::write(
+            dir.path().join("weak.usda"),
+            format!("#usda 1.0\nover \"A\" {clips} {{}}\n"),
+        )?;
+        fs::write(dir.path().join("clip.usda"), clip(5.0))?;
+        let root = dir.path().join("root.usda");
+        fs::write(
+            &root,
+            "#usda 1.0\n(\n    subLayers = [@./sub/strong.usda@, @./weak.usda@]\n)\ndef \"A\" {\n    double x\n}\n",
+        )?;
+        let stage = Stage::open(root.to_str().expect("utf-8 path"))?;
+        assert_eq!(clip_x(&stage)?, Some(7.0));
+        let strong = layer_named(&stage, "strong.usda");
+        stage.mute_layer(strong.as_str());
+        assert_eq!(clip_x(&stage)?, Some(5.0), "the weaker opinion's clip");
+        stage.unmute_layer(&strong);
+        assert_eq!(clip_x(&stage)?, Some(7.0));
+        Ok(())
+    }
+
+    /// Muting a layer held for a clip alone takes it from no layer stack,
+    /// so the clip still sources the value, before and after the mute.
+    #[test]
+    fn clip_layer_mute() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let stage = Stage::open(&clip_fixture(dir.path(), "clip.usda")?)?;
+        assert_eq!(clip_x(&stage)?, Some(5.0));
+        let clip = layer_named(&stage, "clip.usda");
+        stage.mute_layer(clip.as_str());
+        assert_eq!(clip_x(&stage)?, Some(5.0));
+        stage.unmute_layer(&clip);
+        assert_eq!(clip_x(&stage)?, Some(5.0));
         Ok(())
     }
 

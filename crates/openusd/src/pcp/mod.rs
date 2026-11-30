@@ -326,7 +326,7 @@
 //!   feature. Each worker builds the prim's cache entry, the dependencies
 //!   its index registers and the status the traversal reads; the calling
 //!   thread admits the level's prims in order. A prototype composes once
-//!   the traversal reaches its instance (`TODO(rayon)`). A level's
+//!   the traversal reaches its instance. A level's
 //!   dependencies are filed together: a large batch files each group of
 //!   maps and each layer stack's sites on the pool, and a small one files
 //!   prim by prim. Each stack's table files on one thread, and the largest
@@ -396,7 +396,7 @@ pub(crate) use asset_resolve::AssetMode;
 pub(crate) use change::{ApplyOutcome, Changes, LayerChanges};
 pub(crate) use diagnostics::Diagnostics;
 pub(crate) use index_cache::{AttributeValueSource, Gated, IndexCache, StampedValueSource, ValueRead};
-pub(crate) use index_cache::{Descent, Standing};
+pub(crate) use index_cache::{Descent, OutlinedFields, Standing};
 pub use index_cache::{GraphStats, SpecSiteRecord, Tally};
 pub(crate) use index_store::{Owner, PrimRevision};
 pub(crate) use instancing::is_prototype_namespace;
@@ -416,7 +416,7 @@ pub(crate) use prim_index::Demand;
 pub use prim_index::{PrimIndex, PrimIndexView};
 pub(crate) use prim_resolve::Composing;
 pub(crate) use relocates::{BatchRelocate, analyze_relocate_occurrences, first_unrepresentable_relocate};
-pub(crate) use value_resolve::{Resolution, ResolveMode, ResolveSourceKind, TimedValue, spline_value_at};
+pub(crate) use value_resolve::{Interp, Resolution, ResolveMode, ResolveSourceKind, TimedValue, spline_value_at};
 pub use value_resolve::{ResolveNode, ResolveStackIdentity};
 
 /// Maps variant set names to ordered lists of fallback selections.

@@ -21,7 +21,7 @@ use crate::pcp::prim_resolve::{
     self, Composed, Composing, Folded, Series, Supplied, composes_over_weaker, kind_rewrites,
 };
 use crate::pcp::value_resolve::{
-    self, ClipProbe, OpinionResolver, OpinionSite, Resolution, ResolveMode, ResolveNode, ResolveSourceKind,
+    self, ClipProbe, Interp, OpinionResolver, OpinionSite, Resolution, ResolveMode, ResolveNode, ResolveSourceKind,
     ResolvedSite, SampleField, SelectedSite, Step, TimedValue, ValueState, Withheld,
 };
 use crate::pcp::{IncompleteClipManifest, LayerId, QueryError, clip_manifest};
@@ -206,7 +206,9 @@ impl IndexCache {
                         Step::Continue => {}
                     }
                 }
-                if let Some(value) = data.try_field(&site.query_path, FieldKey::Default.as_str())? {
+                if resolver.reads_defaults()
+                    && let Some(value) = data.try_field(&site.query_path, FieldKey::Default.as_str())?
+                {
                     found_opinion = true;
                     let step = match value_resolve::is_block(&value) {
                         true => resolver.on_withheld(Withheld::DefaultBlock, &site),
@@ -241,7 +243,7 @@ impl IndexCache {
         stage: &LayerStackIdentifier,
         attr_path: &Path,
         mode: ResolveMode,
-        interp: &dyn Fn(&sdf::TimeSampleMap, f64) -> Option<Value>,
+        interp: &Interp<'_>,
         declared: bool,
     ) -> Result<Gated<Resolution>, QueryError> {
         // Nothing authored, nothing blocked: what a prim the stage does not
@@ -313,7 +315,7 @@ impl IndexCache {
         graph: &LayerView<'_>,
         attr_path: &Path,
         time: Option<f64>,
-        interp: &dyn Fn(&sdf::TimeSampleMap, f64) -> Option<Value>,
+        interp: &Interp<'_>,
         read: ValueRead,
         declared: bool,
     ) -> Result<Gated<TimedValue>, QueryError> {
@@ -766,7 +768,7 @@ impl AttributeValueSource {
         path: &Path,
         offset: LayerOffset,
         time: f64,
-        interp: &dyn Fn(&sdf::TimeSampleMap, f64) -> Option<Value>,
+        interp: &Interp<'_>,
     ) -> Result<Option<Value>, QueryError> {
         // A source is replayed under the stamp that vouches for its layer; one
         // the stage could not stamp may outlive it, and then reads no value.
@@ -1047,7 +1049,7 @@ struct ValueAtResolver<'a> {
     /// The stage time to resolve at, or `None` for the default time — which
     /// reaches neither of the time-varying tiers, since the walk skips them.
     time: Option<f64>,
-    interp: &'a dyn Fn(&sdf::TimeSampleMap, f64) -> Option<Value>,
+    interp: &'a Interp<'a>,
     composing: Composing,
     /// The expression failures met resolving an `asset` path in a source.
     errors: Diagnostics,
@@ -1499,7 +1501,7 @@ struct InfoResolver<'a> {
     time: Option<f64>,
     /// The stage's interpolation policy, so a numeric query decides which
     /// samples answer exactly as the value read does.
-    interp: &'a dyn Fn(&sdf::TimeSampleMap, f64) -> Option<Value>,
+    interp: &'a Interp<'a>,
     resolution: Resolution,
     /// Whether the query asks what composed into the value. A proximal one does
     /// not — it answers which source would answer — so it records no link, as
@@ -1608,6 +1610,28 @@ impl OpinionResolver for InfoResolver<'_> {
             spec,
             value.flatten().map(Cow::Owned),
         )
+    }
+
+    /// A query that names no time judges a map by whether any sample is not
+    /// a block, which the samples' kinds tell without the samples. Where the
+    /// format answers the kinds without decoding a value, it does not report
+    /// a malformed sample; a read at a time decodes, and reports, the samples
+    /// it interpolates.
+    fn reads_sample_kinds(&self) -> bool {
+        self.time.is_none()
+    }
+
+    /// Answers as [`on_time_samples`](Self::on_time_samples) answers a map
+    /// at no time: a map of blocks blocks the value, and any other is the
+    /// source.
+    fn on_sample_kinds(&mut self, kinds: &[vt::ValueKind], site: &OpinionSite<'_>) -> Option<Step> {
+        self.resolution.authored = true;
+        if kinds.iter().all(|kind| value_resolve::is_block_kind(*kind)) {
+            self.block(ResolveSourceKind::TimeSamples);
+            return Some(Step::Stop);
+        }
+        let spec = Some(site.spec_record(self.graph));
+        Some(self.answer(ResolveSourceKind::TimeSamples, site, spec, None))
     }
 
     fn on_spline(&mut self, spline: &ts::Spline, site: &OpinionSite<'_>) -> Step {
@@ -1772,8 +1796,9 @@ mod tests {
         let (mut graph, mut cache) = single_layer_stack(&root);
         open_clips(&mut graph, &mut cache, "/Model.size")?;
         // Exact-match sampler: each clip authors a single sample at its frame.
-        let interp =
-            |samples: &sdf::TimeSampleMap, t: f64| samples.iter().find(|(time, _)| *time == t).map(|(_, v)| v.clone());
+        let interp = |samples: Cow<'_, [(f64, Value)]>, t: f64| {
+            samples.iter().find(|(time, _)| *time == t).map(|(_, v)| v.clone())
+        };
 
         let size = |cache: &mut IndexCache, t: f64| {
             cache
@@ -1843,12 +1868,12 @@ mod tests {
     }
 
     /// Exact-match sampler: a clip resolves only at a frame it authors.
-    fn exact(samples: &sdf::TimeSampleMap, t: f64) -> Option<Value> {
+    fn exact(samples: Cow<'_, [(f64, Value)]>, t: f64) -> Option<Value> {
         samples.iter().find(|(time, _)| *time == t).map(|(_, v)| v.clone())
     }
 
     /// Linear sampler over `float` samples, held outside the sample range.
-    fn lerp(samples: &sdf::TimeSampleMap, t: f64) -> Option<Value> {
+    fn lerp(samples: Cow<'_, [(f64, Value)]>, t: f64) -> Option<Value> {
         let as_f = |v: &Value| match v {
             Value::Float(f) => *f as f64,
             Value::Double(d) => *d,
@@ -2115,7 +2140,7 @@ mod tests {
         );
         let graph = LayerGraph::from_layers(vec![root, reference], 0, sdf::LayerRegistry::default());
         let mut cache = fresh_cache();
-        let interp = |_: &sdf::TimeSampleMap, _: f64| None;
+        let interp = |_: Cow<'_, [(f64, vt::Value)]>, _: f64| None;
         assert_eq!(
             cache
                 .value_at(

@@ -430,6 +430,7 @@ pub(crate) struct Rescanned {
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
     use std::collections::HashMap;
     use std::sync::Arc;
 
@@ -1190,7 +1191,7 @@ mod tests {
     fn nested_chain_invalidates() -> Result<()> {
         let root = format!("{}/fixtures/instancing_nested_chain.usda", manifest_dir());
         let (graph, mut cache) = single_layer_stack(&root);
-        let interp = |_: &sdf::TimeSampleMap, _: f64| None;
+        let interp = |_: Cow<'_, [(f64, Value)]>, _: f64| None;
 
         assert_eq!(
             cache
@@ -1241,7 +1242,7 @@ mod tests {
     fn drop_victims_returns_retired() -> Result<()> {
         let root = format!("{}/fixtures/instancing_nested_chain.usda", manifest_dir());
         let (graph, mut cache) = single_layer_stack(&root);
-        let interp = |_: &sdf::TimeSampleMap, _: f64| None;
+        let interp = |_: Cow<'_, [(f64, Value)]>, _: f64| None;
 
         cache
             .value_at(

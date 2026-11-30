@@ -800,6 +800,8 @@ fn child_context(
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
+
     use crate::{Result, vt};
 
     use crate::pcp::asset_resolve::AssetMode;
@@ -1149,7 +1151,7 @@ mod tests {
     #[test]
     fn prototype_relocate_translates() -> Result<()> {
         let (graph, mut cache) = instanced_relocate_stack();
-        let interp = |_: &sdf::TimeSampleMap, _: f64| None;
+        let interp = |_: Cow<'_, [(f64, vt::Value)]>, _: f64| None;
         cache.ensure_index(&graph.read_view(), &sdf::path("/Inst")?)?;
         // Reading through the proxy mints and materializes the prototype.
         cache
@@ -1376,7 +1378,7 @@ mod tests {
 
         let a = sdf::path("/A")?;
         cache.ensure_index(&graph.read_view(), &a)?;
-        let interp = |_: &sdf::TimeSampleMap, _: f64| None;
+        let interp = |_: Cow<'_, [(f64, vt::Value)]>, _: f64| None;
         assert_eq!(
             cache
                 .value_at(
@@ -1583,7 +1585,7 @@ mod tests {
     fn instances_share_prototype() -> Result<()> {
         let root = format!("{}/fixtures/instancing_shared.usda", manifest_dir());
         let (graph, mut cache) = single_layer_stack(&root);
-        let interp = |_: &sdf::TimeSampleMap, _: f64| None;
+        let interp = |_: Cow<'_, [(f64, vt::Value)]>, _: f64| None;
 
         // Query /A first so it mints /__Prototype_1 for its key.
         let size = |cache: &mut IndexCache, p: &str| {
@@ -1631,7 +1633,7 @@ mod tests {
     fn proxy_descendants_share_prototype() -> Result<()> {
         let root = format!("{}/fixtures/instancing_deep.usda", manifest_dir());
         let (graph, mut cache) = single_layer_stack(&root);
-        let interp = |_: &sdf::TimeSampleMap, _: f64| None;
+        let interp = |_: Cow<'_, [(f64, vt::Value)]>, _: f64| None;
         let v = |cache: &mut IndexCache, p: &str| {
             cache
                 .value_at(
@@ -1694,7 +1696,7 @@ mod tests {
     fn nested_prototype_proxy_redirects() -> Result<()> {
         let root = format!("{}/fixtures/instancing_nested_in_prototype.usda", manifest_dir());
         let (graph, mut cache) = single_layer_stack(&root);
-        let interp = |_: &sdf::TimeSampleMap, _: f64| None;
+        let interp = |_: Cow<'_, [(f64, vt::Value)]>, _: f64| None;
         let v = |cache: &mut IndexCache, p: &str| {
             cache
                 .value_at(
@@ -1784,7 +1786,7 @@ mod tests {
     fn child_shares_node_data() -> Result<()> {
         let root = format!("{}/fixtures/instancing_nested_chain.usda", manifest_dir());
         let (graph, mut cache) = single_layer_stack(&root);
-        let interp = |_: &sdf::TimeSampleMap, _: f64| None;
+        let interp = |_: Cow<'_, [(f64, vt::Value)]>, _: f64| None;
 
         let (deep, leaf) = (sdf::path("/Deep")?, sdf::path("/Deep/Leaf")?);
         cache.ensure_index(&graph.read_view(), &leaf)?;
@@ -1831,7 +1833,7 @@ mod tests {
     fn nested_subroot_proxy() -> Result<()> {
         let root = format!("{}/fixtures/instancing_nested_subroot.usda", manifest_dir());
         let (graph, mut cache) = single_layer_stack(&root);
-        let interp = |_: &sdf::TimeSampleMap, _: f64| None;
+        let interp = |_: Cow<'_, [(f64, vt::Value)]>, _: f64| None;
 
         // /A mints /__Prototype_1 for /Outer; the nested instance mints
         // /__Prototype_2 for /Library/Inner, and the outer proxy's descendant
@@ -1899,7 +1901,7 @@ mod tests {
         );
 
         // The nested reference's opinions resolve on the shared descendant.
-        let interp = |_: &sdf::TimeSampleMap, _: f64| None;
+        let interp = |_: Cow<'_, [(f64, vt::Value)]>, _: f64| None;
         assert_eq!(
             cache
                 .value_at(
@@ -1943,7 +1945,7 @@ mod tests {
     fn ancestral_reference_prototype() -> Result<()> {
         let root = format!("{}/fixtures/instancing_ancestral_reference.usda", manifest_dir());
         let (graph, mut cache) = single_layer_stack(&root);
-        let interp = |_: &sdf::TimeSampleMap, _: f64| None;
+        let interp = |_: Cow<'_, [(f64, vt::Value)]>, _: f64| None;
 
         // The instance one level below the root and the instance at the root
         // are the same shared composition, so they share a single prototype.
@@ -2006,7 +2008,7 @@ mod tests {
             manifest_dir()
         );
         let (graph, mut cache) = single_layer_stack(&root);
-        let interp = |_: &sdf::TimeSampleMap, _: f64| None;
+        let interp = |_: Cow<'_, [(f64, vt::Value)]>, _: f64| None;
 
         let proto = cache
             .prototype_of(&graph.read_view(), &sdf::path("/World/Place")?)?
@@ -2074,7 +2076,7 @@ mod tests {
     #[test]
     fn root_inerts_instance_overrides() -> Result<()> {
         let (graph, mut cache, proto) = prototype_of_a("instancing_root_override.usda")?;
-        let interp = |_: &sdf::TimeSampleMap, _: f64| None;
+        let interp = |_: Cow<'_, [(f64, vt::Value)]>, _: f64| None;
 
         let value = |cache: &mut IndexCache, name: &str| -> Result<TimedValue> {
             Ok(cache
@@ -2099,7 +2101,7 @@ mod tests {
     #[test]
     fn root_keeps_variant_opinions() -> Result<()> {
         let (graph, mut cache, proto) = prototype_of_a("instancing_variant_root.usda")?;
-        let interp = |_: &sdf::TimeSampleMap, _: f64| None;
+        let interp = |_: Cow<'_, [(f64, vt::Value)]>, _: f64| None;
 
         assert_eq!(
             cache

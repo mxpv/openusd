@@ -27,6 +27,8 @@
 //! [`Value::None`], evaluation returns `None`. A block as the later sample of
 //! the pair, or a pair less than `1e-6` apart, holds the earlier value.
 
+use std::borrow::Cow;
+
 use crate::gf;
 use crate::pcp::value_resolve::is_block;
 use crate::sdf;
@@ -57,38 +59,49 @@ pub enum InterpolationType {
 /// sample and a negative one the first. Returns `None` when the list is
 /// empty or when the sample the query answers from is blocked
 /// (`Value::ValueBlock` / `Value::None`).
-pub fn evaluate(samples: &[(f64, Value)], time: f64, mode: InterpolationType) -> Option<Value> {
-    if samples.is_empty() {
-        return None;
+///
+/// An owned list gives up the sample a query answers with, where a borrowed
+/// one is copied from.
+pub fn evaluate<'a>(samples: impl Into<Cow<'a, [(f64, Value)]>>, time: f64, mode: InterpolationType) -> Option<Value> {
+    let samples = samples.into();
+    let (at, next) = bracket(&samples, time)?;
+    if let Some(next) = next {
+        let (t_lo, v_lo) = &samples[at];
+        let (t_hi, v_hi) = &samples[next];
+        // A block as the later sample, or a pair less than `1e-6` apart, falls
+        // back to held, as in C++ `Usd_Interpolator::GetInterpolatingSamples`.
+        let held = mode == InterpolationType::Held || is_block(v_hi) || t_hi - t_lo < 1e-6;
+        if !is_block(v_lo)
+            && !held
+            && let Some(value) = lerp_value(v_lo, v_hi, (time - t_lo) / (t_hi - t_lo))
+        {
+            return Some(value);
+        }
     }
-    let (first_t, first_v) = &samples[0];
-    if sdf::compare_sample_times(time, *first_t).is_le() {
-        return clean(first_v.clone());
-    }
-    let (last_t, last_v) = samples.last().unwrap();
-    if sdf::compare_sample_times(time, *last_t).is_ge() {
-        return clean(last_v.clone());
-    }
+    clean(match samples {
+        Cow::Borrowed(samples) => samples[at].1.clone(),
+        Cow::Owned(mut samples) => samples.swap_remove(at).1,
+    })
+}
 
-    // `samples` is sorted; locate the bracketing pair.
-    let idx = samples.binary_search_by(|(t, _)| sdf::compare_sample_times(*t, time));
-    let (lo, hi) = match idx {
-        Ok(i) => return clean(samples[i].1.clone()),
-        Err(i) => (i - 1, i),
-    };
-    let (t_lo, v_lo) = &samples[lo];
-    let (t_hi, v_hi) = &samples[hi];
-
-    if is_block(v_lo) {
-        return None;
+/// The position of the sample a query at `time` answers from in `samples`,
+/// ordered as [`evaluate`] requires, with the position of the later sample
+/// of the pair when `time` falls between two. `None` when there are no
+/// samples.
+fn bracket(samples: &[(f64, Value)], time: f64) -> Option<(usize, Option<usize>)> {
+    let last = samples.len().checked_sub(1)?;
+    if sdf::compare_sample_times(time, samples[0].0).is_le() {
+        return Some((0, None));
     }
-    // A block as the later sample, or a pair less than `1e-6` apart, falls
-    // back to held, as in C++ `Usd_Interpolator::GetInterpolatingSamples`.
-    if mode == InterpolationType::Held || is_block(v_hi) || t_hi - t_lo < 1e-6 {
-        return Some(v_lo.clone());
+    if sdf::compare_sample_times(time, samples[last].0).is_ge() {
+        return Some((last, None));
     }
-    let t = (time - t_lo) / (t_hi - t_lo);
-    lerp_value(v_lo, v_hi, t).or_else(|| Some(v_lo.clone()))
+    Some(
+        match samples.binary_search_by(|(t, _)| sdf::compare_sample_times(*t, time)) {
+            Ok(at) => (at, None),
+            Err(next) => (next - 1, Some(next)),
+        },
+    )
 }
 
 /// Filter out blocked sentinels at the read boundary so callers can

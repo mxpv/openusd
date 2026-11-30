@@ -73,6 +73,13 @@ impl ResolveMode {
     }
 }
 
+/// The interpolation policy a read at a time applies, which lives above
+/// composition: the value it makes of samples ordered as an
+/// [`sdf::TimeSampleMap`] at a time, or `None` where the sample that answers
+/// is a block. The samples come owned where the read decoded them for it,
+/// so the policy can keep the one it answers with.
+pub(crate) type Interp<'a> = dyn Fn(Cow<'_, [(f64, vt::Value)]>, f64) -> Option<vt::Value> + 'a;
+
 /// Whether the walk continues to the next-weaker opinion — C++'s `bool` return
 /// from `ProcessLayerAtTime` / `ProcessLayerAtDefault` / `ProcessClips`, named.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -496,11 +503,7 @@ impl ClipAnswer {
 impl ClipProbe<'_> {
     /// What the set contributes at `time`, resolved exactly as the value read
     /// resolves it.
-    pub(crate) fn answer_at(
-        &mut self,
-        time: f64,
-        interp: &dyn Fn(&sdf::TimeSampleMap, f64) -> Option<vt::Value>,
-    ) -> Result<ClipAnswer, QueryError> {
+    pub(crate) fn answer_at(&mut self, time: f64, interp: &Interp<'_>) -> Result<ClipAnswer, QueryError> {
         match self
             .cache
             .value_in_set(self.graph, self.diagnostics, self.set, &self.query, time, interp)?
@@ -602,6 +605,20 @@ pub(crate) trait OpinionResolver {
     /// introspection query that counts them opts in.
     fn wants_unresolved_samples(&self) -> bool {
         false
+    }
+
+    /// Whether the walk reads a site's `default` to offer it to
+    /// [`on_default`](Self::on_default), or a block of it to
+    /// [`on_withheld`](Self::on_withheld).
+    ///
+    /// A resolver that only records the sites it walks has no use for the
+    /// value, which a crate decodes whole, and opts out. The walk then neither
+    /// reads the field nor checks that it is there. It does not decode a
+    /// malformed `default`, so does not report one, and a `default` does not
+    /// count as the site's value opinion. Only a resolver whose
+    /// [`claims_sites`](Self::claims_sites) is `false` opts out.
+    fn reads_defaults(&self) -> bool {
+        true
     }
 
     /// Returns the stage time this resolver interpolates `timeSamples` at.

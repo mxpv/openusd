@@ -23,6 +23,7 @@
 //! asset-valued metadata, which these are. `PrimIndex::resolve_clip_sets` runs
 //! the evaluation and carries the same note.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::mem;
 use std::sync::Arc;
@@ -39,7 +40,7 @@ use super::diagnostics::Diagnostics;
 use super::layer_graph::{GraphState, LayerView, LoadFailure};
 use super::prim_graph::Node;
 use super::prim_resolve::Supplied;
-use super::value_resolve::{self, ValueState};
+use super::value_resolve::{self, Interp, ValueState};
 use super::{ClipLoad, CompositionDiagnostic, LayerId, LayerStackId, QueryError};
 
 /// Dictionary keys inside a single clip set's metadata (spec 12.3.4.1).
@@ -767,6 +768,15 @@ pub(crate) struct ClipCache {
     // layer then in the graph, `ClipLayer::Held` could carry a `LayerId`
     // and the clip reads could key on it.
     generated: HashMap<String, sdf::Layer>,
+    /// The anchored form of each clip and manifest asset path, by the layer
+    /// that authored it and then by the path, kept while it names a layer the
+    /// graph holds ([`identifier`](Self::identifier)).
+    ///
+    /// A form is replaced only when a clip set naming the path registers
+    /// again ([`anchor`](Self::anchor)). A change on disk behind a held clip,
+    /// such as a file that appears earlier on a search path, is not seen
+    /// until then.
+    anchored: HashMap<LayerId, HashMap<String, String>>,
     /// The clip and manifest layers reads named that the graph does not hold,
     /// for the stage's query loop to open before it reads again.
     pub(super) pending: Vec<String>,
@@ -903,8 +913,13 @@ impl ClipCache {
 
     /// Drops every clip set anchored at a layer in `dead`, or reading its
     /// manifest from one, layers leaving the stage's graph, with the manifest
-    /// the cache generated for it.
-    pub(crate) fn forget_layers(&mut self, dead: &HashSet<LayerId>) {
+    /// the cache generated for it, and the anchored asset paths the layers
+    /// authored or that name one of them by a spelling in `departed`.
+    pub(crate) fn forget_layers(&mut self, dead: &HashSet<LayerId>, departed: &HashSet<&str>) {
+        self.anchored.retain(|layer, paths| {
+            paths.retain(|_, anchored| !departed.contains(anchored.as_str()));
+            !dead.contains(layer) && !paths.is_empty()
+        });
         let stale = |set: &ResolvedClipSet| {
             dead.contains(&set.source.layer) || set.manifest_layer.is_some_and(|layer| dead.contains(&layer))
         };
@@ -1021,7 +1036,7 @@ impl ClipCache {
         resolved: &ResolvedClipSet,
         query: &ClipQuery<'_>,
         time: f64,
-        interp: &dyn Fn(&sdf::TimeSampleMap, f64) -> Option<Value>,
+        interp: &Interp<'_>,
     ) -> Result<Option<Value>, QueryError> {
         let Some(clip) = self.active_clip(graph, diagnostics, resolved, query, time)? else {
             return Ok(None);
@@ -1073,7 +1088,7 @@ impl ClipCache {
             return Ok(Some(lower));
         }
         Ok(Some(
-            interp(&vec![(lower_time, lower), (upper_time, upper)], time).unwrap_or(Value::ValueBlock),
+            interp(Cow::Owned(vec![(lower_time, lower), (upper_time, upper)]), time).unwrap_or(Value::ValueBlock),
         ))
     }
 
@@ -1087,7 +1102,7 @@ impl ClipCache {
         resolved: &ResolvedClipSet,
         query: &ClipQuery<'_>,
         time: f64,
-        interp: &dyn Fn(&sdf::TimeSampleMap, f64) -> Option<Value>,
+        interp: &Interp<'_>,
     ) -> Result<Option<Value>, QueryError> {
         let Some(clip) = self.active_clip(graph, diagnostics, resolved, query, time)? else {
             return Ok(None);
@@ -1124,7 +1139,7 @@ impl ClipCache {
         resolved: &ResolvedClipSet,
         clip: &ActiveClip<'_>,
         time: f64,
-        interp: &dyn Fn(&sdf::TimeSampleMap, f64) -> Option<Value>,
+        interp: &Interp<'_>,
         assets: AssetMode,
     ) -> Result<Value, QueryError> {
         let set = &resolved.set;
@@ -1471,7 +1486,7 @@ impl ClipCache {
             return;
         }
 
-        let identifiers = Self::set_identifiers(graph, resolved);
+        let identifiers = self.set_identifiers(graph, resolved);
         let key = resolved.key(anchor);
         let previous = self
             .set_sources
@@ -1491,17 +1506,76 @@ impl ClipCache {
 
     /// The clip and manifest layer identifiers `resolved` reads: every
     /// scheduled clip, plus the manifest it authors if it authors one.
-    fn set_identifiers(graph: &LayerView<'_>, resolved: &ResolvedClipSet) -> HashSet<String> {
+    fn set_identifiers(&mut self, graph: &LayerView<'_>, resolved: &ResolvedClipSet) -> HashSet<String> {
         let mut identifiers: HashSet<String> = resolved
             .set
             .resolution_paths()
-            .map(|path| clip_identifier(graph, path, resolved.source.layer))
+            .map(|path| self.anchor(graph, path, resolved.source.layer))
             .collect();
         if let Some(asset) = resolved.set.manifest_asset.as_deref() {
             let anchor_layer = resolved.manifest_layer.unwrap_or(resolved.source.layer);
-            identifiers.insert(clip_identifier(graph, asset, anchor_layer));
+            identifiers.insert(self.anchor(graph, asset, anchor_layer));
         }
         identifiers
+    }
+
+    /// The identifier a clip or manifest `asset_path` is keyed under: the
+    /// anchored canonical form, or — when the graph already interns the layer
+    /// that path names — the identifier the graph knows it by.
+    ///
+    /// Anchoring against `anchor_layer`, the layer that authored the clip
+    /// metadata, is what makes a relative path resolve like any other
+    /// dependency, and it is tried first so a relative path against a
+    /// filesystem-backed layer never resolves to an unrelated layer that merely
+    /// happens to be interned under the bare string. An in-memory layer has no
+    /// location to anchor against, so the bare spelling, looked up among every
+    /// layer the graph holds, settles the rest: keying such a clip by its
+    /// anchored form would leave it unreadable, and would key its registrations
+    /// under a name no edit to it is ever reported with.
+    ///
+    /// The form [`anchor`](Self::anchor) kept answers again while the graph
+    /// holds the layer it names, as C++ `Usd_Clip` keeps the layer it first
+    /// opened; any other path is anchored afresh, so a clip that has yet to
+    /// open or resolve is looked for again on each read.
+    // TODO(perf): a clip found through the in-memory fallback, or one the
+    // graph does not hold yet, is still anchored through the resolver on
+    // each read.
+    fn identifier(&mut self, graph: &LayerView<'_>, asset_path: &str, anchor_layer: LayerId) -> String {
+        if let Some(anchored) = self.anchored.get(&anchor_layer).and_then(|paths| paths.get(asset_path))
+            && graph.id_of(anchored).is_some()
+        {
+            return anchored.clone();
+        }
+        self.anchor(graph, asset_path, anchor_layer)
+    }
+
+    /// The [`identifier`](Self::identifier) of `asset_path`, derived afresh
+    /// through the resolver. A clip set registering derives its clips' this
+    /// way, as C++ resolves the clips of each clip set it builds, and it
+    /// registers again once its anchor prim composes again or its clip
+    /// metadata resolves differently.
+    ///
+    /// An anchored form that names a layer the graph holds is kept in
+    /// [`anchored`](Self::anchored), replacing the one kept before; one that
+    /// names none drops it.
+    fn anchor(&mut self, graph: &LayerView<'_>, asset_path: &str, anchor_layer: LayerId) -> String {
+        let anchored = graph.shared().absolute_path(anchor_layer, asset_path);
+        if graph.id_of(&anchored).is_some() {
+            self.anchored
+                .entry(anchor_layer)
+                .or_default()
+                .insert(asset_path.to_owned(), anchored.clone());
+            return anchored;
+        }
+        if let Some(paths) = self.anchored.get_mut(&anchor_layer) {
+            paths.remove(asset_path);
+        }
+        // A clip reads any layer the graph holds, not only those composition
+        // uses, so the bare in-memory spelling is looked up the same way.
+        match graph.id_of(&graph.layer_registry().in_memory_identifier(asset_path)) {
+            Some(interned) => graph.identifier(interned).to_owned(),
+            None => anchored,
+        }
     }
 
     /// Everything a change to the layer `identifier` invalidates: the clip sets
@@ -1782,7 +1856,7 @@ impl ClipCache {
         asset_path: &str,
         anchor_layer: LayerId,
     ) -> Result<ClipLayer, QueryError> {
-        let clip_id = clip_identifier(graph, asset_path, anchor_layer);
+        let clip_id = self.identifier(graph, asset_path, anchor_layer);
         // The graph is checked by identifier alone: an in-memory or anonymous
         // layer used as a clip has no asset the registry could open.
         if graph.id_of(&clip_id).is_some() || self.generated.contains_key(&clip_id) {
@@ -1832,11 +1906,6 @@ impl ClipCache {
         // never opens it. That decision is per schedule entry, so `per_clip`,
         // which is per asset, cannot carry it; the value reads, timed and
         // untimed, apply it through `excluded_activations`.
-        // TODO(perf): each read derives every scheduled clip's identifier
-        // again (`clip_identifier`, which anchors the asset path through the
-        // resolver), most of a warm clipped read. C++ `Usd_Clip` keeps the
-        // layer it first opened; the resolved set could carry each clip's
-        // identifier the same way.
         let mut scheduled: Vec<usize> = set.active.iter().map(|&(_, index)| index).collect();
         scheduled.sort_unstable();
         scheduled.dedup();
@@ -1939,7 +2008,7 @@ impl ClipCache {
         asset: &str,
         clip_path: &Path,
         clip_time: f64,
-        interp: &dyn Fn(&sdf::TimeSampleMap, f64) -> Option<Value>,
+        interp: &Interp<'_>,
     ) -> Result<Option<(String, Value)>, QueryError> {
         let Some((clip_id, layer)) = self.held_clip(graph, asset, resolved.source.layer)? else {
             return Ok(None);
@@ -1947,20 +2016,29 @@ impl ClipCache {
         let Some(field) = layer.data().bracketing_samples(clip_path, clip_time)? else {
             return Ok(None);
         };
-        let Value::TimeSamples(samples) = &*field else {
-            return Ok(None);
-        };
-        if let Some(value) = interp(samples, clip_time) {
-            return Ok(Some((clip_id, value)));
-        }
         // `interp` reads nothing where the sample held at `clip_time` is a
         // block, and the clip answers with that block (C++
         // `Usd_ClipSet::QueryTimeSample` returns it).
-        let held = samples.partition_point(|(at, _)| sdf::compare_sample_times(*at, clip_time).is_le());
-        Ok(samples
-            .get(held.saturating_sub(1))
-            .filter(|(_, value)| value_resolve::is_block(value))
-            .map(|_| (clip_id, Value::ValueBlock)))
+        let blocked = |samples: &[(f64, Value)]| {
+            let held = samples.partition_point(|(at, _)| sdf::compare_sample_times(*at, clip_time).is_le());
+            samples
+                .get(held.saturating_sub(1))
+                .is_some_and(|(_, value)| value_resolve::is_block(value))
+                .then_some(Value::ValueBlock)
+        };
+        // Samples the read decoded go to `interp` owned, so a decoded sample
+        // that answers is moved out of them.
+        let value = match field {
+            Cow::Borrowed(Value::TimeSamples(samples)) => {
+                interp(Cow::Borrowed(samples), clip_time).or_else(|| blocked(samples))
+            }
+            Cow::Owned(Value::TimeSamples(samples)) => {
+                let block = blocked(&samples);
+                interp(Cow::Owned(samples), clip_time).or(block)
+            }
+            _ => return Ok(None),
+        };
+        Ok(value.map(|value| (clip_id, value)))
     }
 
     /// Anchors and evaluates an `asset` value read out of the clip or manifest
@@ -2048,7 +2126,7 @@ impl ClipCache {
         excluded: &[f64],
         clip_path: &Path,
         time: f64,
-        interp: &dyn Fn(&sdf::TimeSampleMap, f64) -> Option<Value>,
+        interp: &Interp<'_>,
         assets: AssetMode,
     ) -> Result<Option<Value>, QueryError> {
         // A clip still to open, the active one or a neighbour, reads as no
@@ -2115,7 +2193,7 @@ impl ClipCache {
                 if assets.reaches(&lv) || assets.reaches(&uv) {
                     Some(self.resolve_asset_in(graph, diagnostics, &lid, resolved, clip_path, lv, assets))
                 } else {
-                    interp(&vec![(lt, lv), (ut, uv)], time)
+                    interp(Cow::Owned(vec![(lt, lv), (ut, uv)]), time)
                 }
             }
             (Some((_, (id, value))), None) | (None, Some((_, (id, value)))) => {
@@ -2196,32 +2274,6 @@ pub(crate) fn asset_input<'a>(set: &'a HashMap<String, Value>, field: &str) -> O
     }
 }
 
-/// The identifier a clip or manifest `asset_path` is keyed under: the anchored
-/// canonical form, or — when the graph already interns the layer that path
-/// names — the identifier the graph knows it by.
-///
-/// Anchoring against `anchor_layer`, the layer that authored the clip metadata,
-/// is what makes a relative path resolve like any other dependency, and it is
-/// tried first so a relative path against a filesystem-backed layer never
-/// resolves to an unrelated layer that merely happens to be interned under the
-/// bare string. An in-memory layer has no location to anchor against, so the
-/// bare spelling, looked up among every layer the graph holds, settles the
-/// rest: keying such a clip by its anchored form would leave it unreadable, and
-/// would key its registrations under a name no edit to it is ever reported
-/// with.
-fn clip_identifier(graph: &LayerView<'_>, asset_path: &str, anchor_layer: LayerId) -> String {
-    let anchored = graph.shared().absolute_path(anchor_layer, asset_path);
-    if graph.id_of(&anchored).is_some() {
-        return anchored;
-    }
-    // A clip reads any layer the graph holds, not only those composition
-    // uses, so the bare in-memory spelling is looked up the same way.
-    match graph.id_of(&graph.layer_registry().in_memory_identifier(asset_path)) {
-        Some(interned) => graph.identifier(interned).to_owned(),
-        None => anchored,
-    }
-}
-
 /// The attribute's path inside a clip set's namespace: the `attr_prim + suffix`
 /// path with the clip `anchor` prim replaced by the set's `base` prim (spec
 /// 12.3.4.1.1.1). `query.anchor` is an ancestor of `query.attr_prim`, so the
@@ -2289,7 +2341,7 @@ pub(crate) mod tests {
             assert!(clip.data().has_spec(&sdf::path("/Model.size")?));
         }
 
-        let missing = clip_identifier(&graph.read_view(), "./does_not_exist.usda", root_id);
+        let missing = clips.identifier(&graph.read_view(), "./does_not_exist.usda", root_id);
         graph.mark_load_failed(&missing, LoadFailure::Unresolved);
         let state = clips.ensure_clip_layer(&graph.read_view(), "./does_not_exist.usda", root_id)?;
         assert!(matches!(state, ClipLayer::Missing));
@@ -2326,14 +2378,14 @@ pub(crate) mod tests {
         let graph = LayerGraph::from_layers(vec![layer, clip], 0, registry);
         let root_id = graph.root_id().expect("root layer");
 
-        let identifier = clip_identifier(&graph.read_view(), "in_memory_clip.usda", root_id);
+        let mut clips = ClipCache::default();
+        let identifier = clips.identifier(&graph.read_view(), "in_memory_clip.usda", root_id);
         assert_eq!(
             graph.id_of(&identifier),
             graph.id_of("in_memory_clip.usda"),
             "the clip must be keyed under the identifier the graph interns it by",
         );
 
-        let mut clips = ClipCache::default();
         let state = clips.ensure_clip_layer(&graph.read_view(), "in_memory_clip.usda", root_id)?;
         assert!(
             matches!(&state, ClipLayer::Held(id) if *id == identifier),

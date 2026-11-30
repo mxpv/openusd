@@ -45,6 +45,7 @@ use prefetch::Prefetching;
 pub(crate) use invalidate::Rescanned;
 pub(crate) use prefetch::Descent;
 pub(crate) use prim::OwnStatus;
+pub(crate) use stack::OutlinedFields;
 pub use stack::{SpecSiteRecord, Standing};
 pub(crate) use value::{AttributeValueSource, Gated, StampedValueSource, ValueRead};
 
@@ -303,8 +304,8 @@ impl IndexCache {
     /// sets anchored at one or reading its manifest, and the values a clip
     /// read from one, which the next read asks the stage to open again.
     pub(crate) fn forget_layers(&mut self, dead: &HashSet<LayerId>, identifiers: &[String]) {
-        self.clip_cache.forget_layers(dead);
         let departed: HashSet<&str> = identifiers.iter().map(String::as_str).collect();
+        self.clip_cache.forget_layers(dead, &departed);
         self.collection_diagnostics.retain(|diagnostic| {
             sublayer_introducer(diagnostic).is_none_or(|introduced_by| !departed.contains(introduced_by.as_str()))
         });
@@ -557,8 +558,10 @@ pub struct Tally {
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
+
     use crate::sdf::schema::FieldKey;
-    use crate::{Result, ar};
+    use crate::{Result, ar, vt};
 
     use crate::pcp::value_resolve::TimedValue;
     use crate::pcp::{Changes, LayerChanges};
@@ -636,7 +639,7 @@ mod tests {
         path: &Path,
         time: f64,
     ) -> Result<TimedValue> {
-        let interp = |_: &sdf::TimeSampleMap, _: f64| None;
+        let interp = |_: Cow<'_, [(f64, vt::Value)]>, _: f64| None;
         loop {
             let value = cache
                 .value_at(

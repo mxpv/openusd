@@ -183,6 +183,55 @@ def "Model" (
     Ok(())
 }
 
+/// A reload of the layer authoring the clip set, after a read through it, is
+/// what the next read sees: the clip the reloaded set names sources the value,
+/// not the one the earlier read opened.
+#[test]
+fn clip_anchor_reload() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = |clip: &str| {
+        format!(
+            r#"#usda 1.0
+
+def "Model" (
+    clips = {{
+        dictionary default = {{
+            asset[] assetPaths = [@./{clip}@]
+            string primPath = "/Clip"
+            double2[] active = [(0, 0)]
+        }}
+    }}
+)
+{{
+    double size
+}}
+"#
+        )
+    };
+    fs::write(dir.path().join("root.usda"), root("a.usda"))?;
+    fs::write(dir.path().join("a.usda"), CLIP_BODY)?;
+    fs::write(dir.path().join("b.usda"), CLIP_BODY.replace("42.0", "7.0"))?;
+
+    let stage = Stage::open(dir.path().join("root.usda").to_str().unwrap())?;
+    let query = stage.attribute_query("/Model.size")?;
+    assert_eq!(agreed(&stage, &query, "/Model.size", 0.0)?, Some(42.0));
+
+    fs::write(dir.path().join("root.usda"), root("b.usda"))?;
+    let root_identifier = layer_by_leaf(&stage, "root.usda");
+    let reloaded = stage
+        .layer(&root_identifier)?
+        .expect("the root layer is loaded")
+        .reload(true)?;
+    assert!(reloaded, "the root layer changed on disk");
+
+    assert_eq!(
+        agreed(&stage, &query, "/Model.size", 0.0)?,
+        Some(7.0),
+        "the reloaded clip set reads the clip it names now"
+    );
+    Ok(())
+}
+
 /// A manifest synthesized from a clip set's clips is derived from what those
 /// clips declare, so editing one regenerates it: an attribute the clips did not
 /// carry becomes clip-sourced once one of them does.

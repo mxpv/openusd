@@ -3,7 +3,7 @@
 //! at a prim.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::sdf::{self, LayerOffset, Path, SpecType};
 use crate::ts;
@@ -89,6 +89,39 @@ impl IndexCache {
         // each, so the diagnostic reads once however often it is found.
         self.query_diagnostics.extend(conflicts);
         Ok(sites)
+    }
+
+    /// Returns what the specs of the property at `path` declare and author,
+    /// read without decoding a value: the spec type
+    /// [`spec_type`](Self::spec_type) gives, and the fields of each spec the
+    /// default-time [`property_stack`](Self::property_stack) lists. A
+    /// non-property path yields an empty outline.
+    ///
+    /// The walk is the property stack's, and reports the same conflicts.
+    pub(crate) fn property_outline(
+        &mut self,
+        graph: &LayerView<'_>,
+        path: &Path,
+    ) -> Result<PropertyOutline, QueryError> {
+        let path = self.effective_path(graph, path)?;
+        if !path.is_property() {
+            return Ok(PropertyOutline::default());
+        }
+        let prim_path = path.prim_path();
+        let suffix = path.property_suffix().to_owned();
+        self.ensure_index(graph, &prim_path)?;
+        let mut resolver = OutlineResolver {
+            graph,
+            prop_path: &path,
+            prim_path: &prim_path,
+            outline: PropertyOutline::default(),
+            conflicts: Diagnostics::default(),
+            defining: DefiningKind::default(),
+        };
+        self.resolve_property(graph, &prim_path, &suffix, ResolveMode::Default, &mut resolver)?;
+        let OutlineResolver { outline, conflicts, .. } = resolver;
+        self.query_diagnostics.extend(conflicts);
+        Ok(outline)
     }
 
     /// Reports where a value opinion for the property at `path` would stand
@@ -367,6 +400,123 @@ struct StackResolver<'a> {
     defining: DefiningKind,
 }
 
+/// What the specs of one property declare and author, read without a value
+/// decoded ([`IndexCache::property_outline`]).
+#[derive(Debug, Default)]
+pub(crate) struct PropertyOutline {
+    /// The type of the strongest spec, whatever kind the weaker ones are.
+    pub(crate) spec_type: Option<SpecType>,
+    /// The specs the property stack lists at the default time, strongest
+    /// first: the strongest spec's kind, and none of the other. Each is the
+    /// [`OutlinedFields`] that spec authors.
+    pub(crate) specs: Vec<OutlinedFields>,
+    /// Every field those specs author.
+    pub(crate) fields: BTreeSet<String>,
+    /// Which [`OutlinedFields`] any spec of the property authors, the specs
+    /// the stack leaves out included.
+    pub(crate) authored: OutlinedFields,
+}
+
+/// Which of the fields [`OutlinedFields::KEYS`] names a spec authors, the
+/// value and declaration fields a reader of an outline asks about.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct OutlinedFields(u32);
+
+impl OutlinedFields {
+    /// The fields an outline records, one bit each.
+    const KEYS: [sdf::FieldKey; 8] = [
+        sdf::FieldKey::Default,
+        sdf::FieldKey::TimeSamples,
+        sdf::FieldKey::Spline,
+        sdf::FieldKey::TypeName,
+        sdf::FieldKey::Variability,
+        sdf::FieldKey::Custom,
+        sdf::FieldKey::ConnectionPaths,
+        sdf::FieldKey::TargetPaths,
+    ];
+
+    /// The outlined fields the spec at `path` authors in `data`.
+    fn of(data: &dyn sdf::AbstractData, path: &Path) -> Self {
+        Self(data.field_mask(path, &Self::KEYS.map(|key| key.as_str())))
+    }
+
+    /// The outlined fields among `fields`, a spec's field names.
+    fn among(fields: &[String]) -> Self {
+        let mut bits = 0;
+        for (bit, key) in Self::KEYS.iter().enumerate() {
+            if fields.iter().any(|field| field == key.as_str()) {
+                bits |= 1 << bit;
+            }
+        }
+        Self(bits)
+    }
+
+    /// Whether `key`, one of [`KEYS`](Self::KEYS), is authored.
+    pub(crate) fn has(self, key: sdf::FieldKey) -> bool {
+        let bit = Self::KEYS.iter().position(|outlined| outlined.as_str() == key.as_str());
+        debug_assert!(bit.is_some(), "{key:?} is not outlined");
+        bit.is_some_and(|bit| self.0 & (1 << bit) != 0)
+    }
+}
+
+/// Outlines the specs of a property (the resolver behind
+/// [`IndexCache::property_outline`]), visiting the sites
+/// [`StackResolver`] visits at the default time and admitting the same.
+struct OutlineResolver<'a> {
+    graph: &'a LayerView<'a>,
+    prop_path: &'a Path,
+    prim_path: &'a Path,
+    outline: PropertyOutline,
+    conflicts: Diagnostics,
+    defining: DefiningKind,
+}
+
+impl OpinionResolver for OutlineResolver<'_> {
+    fn on_site(&mut self, site: &OpinionSite<'_>) -> Step {
+        let data = self.graph.layer(site.layer).data();
+        let Some(spec_type) = data.spec_type(&site.query_path) else {
+            return Step::Continue;
+        };
+        self.outline.spec_type.get_or_insert(spec_type);
+        let layer = self.graph.identifier(site.layer);
+        let outlined = match self.defining.admit(
+            spec_type,
+            layer,
+            &site.query_path,
+            || self.prop_path.clone(),
+            self.prim_path,
+        ) {
+            None => {
+                let fields = data.list_fields(&site.query_path).unwrap_or_default();
+                let outlined = OutlinedFields::among(&fields);
+                self.outline.specs.push(outlined);
+                self.outline.fields.extend(fields);
+                outlined
+            }
+            Some(conflict) => {
+                self.conflicts.report(conflict);
+                OutlinedFields::of(data, &site.query_path)
+            }
+        };
+        self.outline.authored.0 |= outlined.0;
+        Step::Continue
+    }
+
+    /// Every spec is outlined, so a withheld value neither answers nor ends
+    /// the walk.
+    fn on_withheld(&mut self, _kind: Withheld, _site: &OpinionSite<'_>) -> Step {
+        Step::Continue
+    }
+
+    fn claims_sites(&self) -> bool {
+        false
+    }
+
+    fn reads_defaults(&self) -> bool {
+        false
+    }
+}
+
 /// One spec contributing to a composed property or prim, resolved out of the
 /// graph's arena handles (C++ `SdfPropertySpecHandle` / `SdfPrimSpecHandle`
 /// paired with its cumulative layer offset).
@@ -545,6 +695,11 @@ impl OpinionResolver for StackResolver<'_> {
     /// A site that authors a spec may also introduce a clip set, and the stack
     /// wants both.
     fn claims_sites(&self) -> bool {
+        false
+    }
+
+    /// A site is listed for its spec, whatever value it holds.
+    fn reads_defaults(&self) -> bool {
         false
     }
 
