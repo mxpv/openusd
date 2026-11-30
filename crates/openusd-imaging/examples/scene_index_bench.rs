@@ -11,7 +11,7 @@
 //! - four edits, each timed apart from the
 //!   [`apply_pending_updates`](StageSceneIndex::apply_pending_updates) that
 //!   follows it: a `documentation` edit on one prim (`field`), 1,000
-//!   sibling prims defined in one [`Stage::edit`] (`define`),
+//!   sibling prims defined in one [`usd::Stage::edit`] (`define`),
 //!   `documentation` set on 10,000 prims in one edit of the root layer
 //!   (`metadata`), and a value edited directly in the referenced asset
 //!   layer (`reference`).
@@ -42,8 +42,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use std::{env, fs, io};
 
-use openusd::usd::Stage;
-use openusd::{gf, sdf, vt};
+use openusd::{gf, sdf, usd, vt};
 use openusd_imaging::hd::{self, SceneIndex as _};
 use openusd_imaging::usd_imaging::StageSceneIndex;
 
@@ -113,7 +112,7 @@ fn main() -> openusd::Result<()> {
 /// Opens the scene at `root` on a fresh stage and index and measures each
 /// phase into `samples`, returning what the index sent in each.
 fn run_once(root: &Path, run: usize, samples: &mut [Vec<Measured>]) -> openusd::Result<Vec<String>> {
-    let stage = Stage::builder()
+    let stage = usd::Stage::builder()
         .schema_registry(openusd_schemas::schema_registry())
         .open(&root.to_string_lossy())?;
     // Reading the asset loads its layer, which every run reads from disk.

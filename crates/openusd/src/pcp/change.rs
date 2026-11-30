@@ -204,20 +204,14 @@ pub struct CacheChanges {
     /// (C++ `PcpChanges::DidChangeSignificantly` over
     /// `FindSiteDependencies`, with the root dependency `UsdStage` adds).
     ///
+    /// A significant variant entry adds the stage paths its stripped spelling
+    /// restructures too (`/Prim/child` for `/Prim{set=sel}child`).
+    ///
     /// Invalidation drops these with
-    /// [`authored_significant`](Self::authored_significant). A notice
-    /// reports the tier's resyncs at this set's paths alone, each with the
-    /// entry that restructures it, and the prototypes a change retires are
-    /// read from it and [`stripped_stage`](Self::stripped_stage), so a bystander
-    /// spelled like a path a referenced layer authors is neither reported
-    /// nor given a new prototype.
+    /// [`authored_significant`](Self::authored_significant), and the
+    /// prototypes a change retires are read from this set, so a bystander
+    /// spelled like a path a referenced layer authors keeps its prototype.
     pub(crate) significant_stage: BTreeSet<Path>,
-    /// The composed stage paths the stripped spelling of a significant
-    /// variant entry restructures (`/Prim/child` for `/Prim{set=sel}child`):
-    /// dropped, and their prototypes retired, as
-    /// [`significant_stage`](Self::significant_stage)'s are, but reported by
-    /// no notice, which reports the variant site's own dependents.
-    pub(crate) stripped_stage: BTreeSet<Path>,
     /// Each significant entry's own site, under the layer that authored it:
     /// the subtrees whose indices drop, which a spec site in the same layer
     /// at or beneath one need not rescan. A prefix in another layer covers
@@ -363,20 +357,15 @@ impl CacheChanges {
     /// Dropping a path no index is cached at costs nothing, so the union is the
     /// conservative read.
     ///
-    /// A path several sets hold is yielded once: an edit in the stage's root
+    /// A path both sets hold is yielded once: an edit in the stage's root
     /// layer stack puts its path in both
     /// [`significant_stage`](Self::significant_stage) and
     /// [`authored_significant`](Self::authored_significant).
     fn all_significant(&self) -> impl Iterator<Item = &Path> {
-        let sets = [
-            &self.significant_stage,
-            &self.stripped_stage,
-            &self.authored_significant,
-        ];
-        sets.into_iter().enumerate().flat_map(move |(at, set)| {
-            set.iter()
-                .filter(move |path| !sets[..at].iter().any(|held| held.contains(*path)))
-        })
+        let stage = &self.significant_stage;
+        stage
+            .iter()
+            .chain(self.authored_significant.iter().filter(|path| !stage.contains(*path)))
     }
 }
 
@@ -500,15 +489,14 @@ impl Changes {
     /// dropping anything, since the graph is untouched and only the answers
     /// cached against those prims went stale.
     pub fn did_change(&mut self, cache: &IndexCache, graph: &LayerGraph, changes: &[LayerChanges<'_>]) {
-        // Whether each edited layer is in the root stack, asked once per
-        // layer and only of a layer an entry needs it for.
-        let mut root_stack = HashMap::new();
         for (record, edit) in changes.iter().enumerate() {
             self.edited_layers.insert(edit.layer);
             // Stage metadata, `fallbackPrimTypes` among it, resolves from the
             // stage's root and session layers, the two C++ `UsdStage` watches
             // for a change to it (`_IsFallbackPrimTypesChange`).
             let stage_layer = graph.stage_metadata_layers().any(|id| id == edit.layer);
+            // Whether the root stack holds the layer, asked once per record
+            // and only of a record an entry needs it for.
             let mut local = None;
             for (entry_at, (path, entry)) in edit.changes.entries().iter().enumerate() {
                 // Sublayers or expression variables put back resolve every
@@ -521,11 +509,7 @@ impl Changes {
                 // path is a stage path. Where neither does, the root stack
                 // and the path's variant selections are not looked at.
                 let literal = (self.report || effects.significant)
-                    && *local.get_or_insert_with(|| {
-                        *root_stack
-                            .entry(edit.layer)
-                            .or_insert_with(|| graph.in_root_stack(edit.layer))
-                    })
+                    && *local.get_or_insert_with(|| graph.in_root_stack(edit.layer))
                     && !path.has_variant_selection();
                 let origin = Origin {
                     entry: (record, entry_at),
@@ -850,18 +834,18 @@ impl Changes {
                 });
                 self.cache.reported.projections.extend(projections);
             }
-            let stage = &mut self.cache.significant_stage;
-            stage.extend(restructured);
-            if origin.literal {
-                stage.insert(path.clone());
-            }
             // The stripped spelling's dependents drop and retire their
             // prototypes, but are no report row: the spelling is the edited
             // layer's path still, and composes into the prims the variant's
             // own dependents name.
             if path.has_variant_selection() {
                 let stripped = self.fanout_significant(cache, graph, layer, &path.strip_variant_selections());
-                self.cache.stripped_stage.extend(stripped);
+                restructured.extend(stripped);
+            }
+            let stage = &mut self.cache.significant_stage;
+            stage.extend(restructured);
+            if origin.literal {
+                stage.insert(path.clone());
             }
         }
         if effects.spec {
@@ -889,19 +873,27 @@ impl Changes {
         if !effects.stack.is_empty() {
             self.mark_stack(layer, effects.stack);
         }
-        if let Some(report) = effects.report.filter(|_| self.report) {
-            let reached = match effects.significant {
-                true => Vec::new(),
-                false => cache.store().graph_ancestor_lookup(graph, layer, path),
-            };
+        // A significant entry projected its dependents and the literal path
+        // above.
+        if let Some(report) = effects.report.filter(|_| self.report && !effects.significant) {
+            // The dependency map carries a change in any layer to the prims
+            // that read its site or an ancestor of it, each translated through
+            // the arc that reads it. The whole path is translated, property
+            // suffix included, since a consumer is told which object moved
+            // rather than which prim owns it (C++ `_AddAffectedStagePaths`).
+            let reached = cache.store().graph_ancestor_lookup(graph, layer, path);
             // A projected site gained or lost its spec as the literal one
             // did, which the rescan decides alike.
             if effects.spec {
                 self.cache.reported.spec_sites.extend(reached.iter().cloned());
             }
-            // A significant entry projected the literal path above.
-            let literal = origin.literal && !effects.significant;
-            self.report_entry(Origin { literal, ..origin }, path, reached, report);
+            let literal = origin.literal.then(|| path.clone());
+            let projections = reached.into_iter().chain(literal).map(|path| Projection {
+                path,
+                report,
+                entry: origin.entry,
+            });
+            self.cache.reported.projections.extend(projections);
         }
         if effects.default_prim {
             // Only a reference or payload naming no target prim resolves
@@ -911,30 +903,6 @@ impl Changes {
             // against what it now holds (`apply_default_prim_edits`).
             self.default_prim_edits.push((layer, edit.prior_default_prim.clone()));
         }
-    }
-
-    /// Projects the entry at `path` onto `reached`, the composed stage paths
-    /// it reaches, and onto `path` itself where that is a stage path, covered
-    /// as `report` says (C++ `_AddAffectedStagePaths`).
-    ///
-    /// The dependency map carries a change in any layer to the prims that
-    /// read its site or an ancestor of it, each translated through the arc
-    /// that reads it. The whole path is translated, property suffix included,
-    /// since a consumer is told which object moved rather than which prim
-    /// owns it. The edited path itself is a stage path only where the root
-    /// layer stack holds the layer and the path names no variant selection,
-    /// as no variant selection is part of stage namespace; a prim merely
-    /// spelled like it elsewhere is another object.
-    fn report_entry(&mut self, origin: Origin, path: &Path, reached: Vec<Path>, report: Report) {
-        let literal = origin.literal.then(|| path.clone());
-        self.cache
-            .reported
-            .projections
-            .extend(reached.into_iter().chain(literal).map(|path| Projection {
-                path,
-                report,
-                entry: origin.entry,
-            }));
     }
 
     /// Records that the prims observing `(layer, prim)` may compose different
@@ -1078,7 +1046,7 @@ impl Changes {
     fn touches_population(&self) -> bool {
         !self.layer_stack.is_empty()
             || !self.default_prim_edits.is_empty()
-            || self.cache.all_significant().next().is_some()
+            || !self.cache.authored_significant.is_empty()
             || !self.cache.did_change_prims.is_empty()
             || !self.cache.did_change_specs.is_empty()
     }
@@ -1222,8 +1190,7 @@ impl Changes {
             .cache
             .significant_stage
             .iter()
-            .chain(&self.cache.stripped_stage)
-            .chain(self.cache.did_change_prims.iter())
+            .chain(&self.cache.did_change_prims)
             .map(Path::prim_path)
             .collect();
         if !changed.is_empty() {

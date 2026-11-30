@@ -393,7 +393,7 @@ use crate::tf;
 use crate::vt::{self, Value};
 
 pub(crate) use asset_resolve::AssetMode;
-pub(crate) use change::{ApplyOutcome, Changes, LayerChanges, Projection, Report};
+pub(crate) use change::{ApplyOutcome, Changes, LayerChanges, Report, ReportedPaths};
 pub(crate) use diagnostics::Diagnostics;
 pub(crate) use index_cache::{AttributeValueSource, Gated, IndexCache, StampedValueSource, ValueRead};
 pub(crate) use index_cache::{Descent, OutlinedFields, Standing};

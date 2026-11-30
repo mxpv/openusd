@@ -324,20 +324,6 @@ pub(super) struct SpecRescan {
     /// The prims the rescan reached as dependents of a site. A prim here is
     /// reported whatever else [`spelled`](Self::spelled) holds for it.
     pub(super) dependents: sdf::PathSet,
-    /// Per layer a reported site is in, whether it is in the stage's root
-    /// layer stack, asked once for all of that layer's sites.
-    pub(super) root_stack: HashMap<LayerId, bool>,
-}
-
-impl SpecRescan {
-    /// Whether `layer` is in the stage's root layer stack, so a site in it
-    /// is a stage path.
-    fn in_root_stack(&mut self, graph: &LayerView<'_>, layer: LayerId) -> bool {
-        *self
-            .root_stack
-            .entry(layer)
-            .or_insert_with(|| graph.in_root_stack(layer))
-    }
 }
 
 /// How far a value-tier invalidation reaches from the prim it is recorded at.
@@ -796,7 +782,7 @@ impl IndexStore {
             // the prim's graph registers it.
             if rescan.report {
                 let spelled = prim == *path
-                    && !rescan.in_root_stack(graph, layer)
+                    && !graph.in_root_stack(layer)
                     && !self.dependencies().registers(graph, layer, path, &prim);
                 match spelled {
                     true => rescan.spelled.insert(prim.clone()),
@@ -1714,25 +1700,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// The layer-agnostic self-registration at an ancestor of a changed path
-    /// is found from the changed path.
-    #[test]
-    fn self_path_translates() {
-        let g = graph(1);
-        let l0 = g.all_ids()[0];
-        let own = p("/Foo");
-        let mut index = PrimIndex::default();
-        index.push_node(node(&g, l0, &own, MapFunction::identity()));
-        let mut store = IndexStore::default();
-        register(&mut store, &g, &own, index);
-
-        let changed = p("/Foo/Child");
-        assert!(
-            crate::pcp::dependencies::tests::has_path_ancestor(store.dependencies(), &changed),
-            "the self-registration reaches the changed path itself"
-        );
-    }
-
     /// `graph_ancestor_lookup` leaves the layer-agnostic self-registration out
     /// while still returning the genuine graph readers of that site.
     #[test]
@@ -1753,12 +1720,9 @@ pub(crate) mod tests {
         reader.push_node(node(&g, l1, &site, renaming("/Source", "/User")));
         register(&mut store, &g, &user, reader);
 
-        assert_eq!(store.graph_ancestor_lookup(&g, l1, &site), vec![user.clone()]);
-        assert!(
-            crate::pcp::dependencies::tests::has_path_ancestor(store.dependencies(), &site),
-            "the self-registration still names the site"
-        );
+        assert_eq!(store.graph_ancestor_lookup(&g, l1, &site), vec![user]);
     }
+
     /// The paths `store`'s work set holds, parents before children.
     pub(crate) fn evicted(store: &IndexStore) -> Vec<String> {
         let evicted = store.evicted.subtree(&Path::abs_root());

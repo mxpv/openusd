@@ -6062,8 +6062,8 @@ fn set_load_rules_round_trips() -> Result<()> {
 }
 
 /// A redundant `load`/`unload` call — one that resolves to the same load
-/// rules already in effect — fires no [`StageSink::load_rules_changed`]
-/// notification, since nothing was actually invalidated.
+/// rules already in effect — fires no [`usd::Cause::LoadRules`] notification,
+/// since nothing was actually invalidated.
 #[test]
 fn load_noop_fires_no_notification() -> Result<()> {
     let path = composition_path("payload/payload_same_folder.usda");

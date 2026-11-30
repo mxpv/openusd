@@ -1044,7 +1044,7 @@ pub struct StageInner {
 struct Installed {
     /// Where the sink stands in installation order, which a fan-out resumed
     /// after a sink unwound out of it goes on from
-    /// ([`CompositionHooks::notify`](composition::CompositionHooks::notify)).
+    /// ([`CompositionHooks::deliver`](composition::CompositionHooks::deliver)).
     seq: u64,
     /// Whether the sink's [`Subscription`] still lives, shared with it.
     active: Rc<Cell<bool>>,
@@ -1058,7 +1058,7 @@ struct Installed {
 /// How many active sinks a stage has, and how many of them ask for each part
 /// of a notice ([`StageSink::interests`]).
 #[derive(Debug, Clone, Copy, Default)]
-pub(super) struct Listeners {
+struct Listeners {
     /// The active sinks.
     sinks: usize,
     /// The active sinks asking for [`Interests::OBJECTS`].
@@ -1069,18 +1069,16 @@ pub(super) struct Listeners {
 }
 
 impl Listeners {
-    /// Counts a sink asking for `interests` joining.
-    fn join(&mut self, interests: Interests) {
-        self.sinks += 1;
-        self.objects += usize::from(interests.contains(Interests::OBJECTS));
-        self.prototypes += usize::from(interests.contains(Interests::PROTOTYPES));
-    }
-
-    /// Counts a sink asking for `interests` leaving.
-    pub(super) fn leave(&mut self, interests: Interests) {
-        self.sinks -= 1;
-        self.objects -= usize::from(interests.contains(Interests::OBJECTS));
-        self.prototypes -= usize::from(interests.contains(Interests::PROTOTYPES));
+    /// Counts a sink asking for `interests` joining, or leaving.
+    fn count(&mut self, interests: Interests, joining: bool) {
+        let step = |count: &mut usize, asks: bool| match (asks, joining) {
+            (false, _) => {}
+            (true, true) => *count += 1,
+            (true, false) => *count -= 1,
+        };
+        step(&mut self.sinks, true);
+        step(&mut self.objects, interests.contains(Interests::OBJECTS));
+        step(&mut self.prototypes, interests.contains(Interests::PROTOTYPES));
     }
 }
 
@@ -1230,25 +1228,42 @@ impl composition::CompositionHooks for Stage {
         self.listeners.get().sinks > 0
     }
 
-    fn notify(&self, notice: &composition::CompositionNotice, next: &Cell<u64>) {
-        let change = notice.record.committed_change();
-        self.each_sink_from(next, Interests::empty(), |sink| sink.after_commit(self, &change));
-    }
-
-    // What the transaction changed follows its record, to every sink asking
-    // for it; an edit a sink makes in either is queued behind both.
-    fn notify_objects(&self, notice: &composition::CompositionNotice, next: &Cell<u64>) {
-        let Some(payload) = &notice.payload else {
-            return;
-        };
-        let record = &notice.record;
-        let cause = Cause::Commit(record.generation);
-        let objects = payload.objects_changed(&cause, &record.layer_changes);
-        self.each_sink_from(next, Interests::OBJECTS, |sink| sink.objects_changed(self, &objects));
-    }
-
-    fn aborted(&self, generation: u64, next: &Cell<u64>) {
-        self.each_sink_from(next, Interests::empty(), |sink| sink.aborted(self, generation));
+    fn deliver(&self, outgoing: &composition::Outgoing, next: &Cell<u64>) {
+        match outgoing {
+            composition::Outgoing::Record(notice) => {
+                let change = notice.record.committed_change();
+                self.each_sink_from(next, Interests::empty(), |sink| sink.after_commit(self, &change));
+            }
+            // What the transaction changed follows its record, to every sink
+            // asking for it; an edit a sink makes in either is queued behind
+            // both.
+            composition::Outgoing::Objects(notice) => {
+                let Some(payload) = &notice.payload else {
+                    return;
+                };
+                let record = &notice.record;
+                let cause = Cause::Commit(record.generation);
+                let objects = payload.objects_changed(&cause, &record.layer_changes);
+                self.each_sink_from(next, Interests::OBJECTS, |sink| sink.objects_changed(self, &objects));
+            }
+            composition::Outgoing::Aborted(generation) => {
+                self.each_sink_from(next, Interests::empty(), |sink| sink.aborted(self, *generation));
+            }
+            composition::Outgoing::Stage(_, notice) => match &**notice {
+                composition::StageNotice::EditTarget => {
+                    self.each_sink_from(next, Interests::empty(), |sink| sink.edit_target_changed(self));
+                }
+                composition::StageNotice::Muting { layer, muted } => {
+                    self.each_sink_from(next, Interests::empty(), |sink| {
+                        sink.layer_muting_changed(self, layer, *muted);
+                    });
+                }
+                composition::StageNotice::Objects(cause, payload) => {
+                    let change = payload.objects_changed(cause, &[]);
+                    self.each_sink_from(next, Interests::OBJECTS, |sink| sink.objects_changed(self, &change));
+                }
+            },
+        }
     }
 
     fn observe(&self, notice: &composition::CompositionNotice) {
@@ -1259,23 +1274,6 @@ impl composition::CompositionHooks for Stage {
         let change = notice.record.committed_change();
         for observer in observers {
             observer.committed(self, &change, &notice.footprints);
-        }
-    }
-
-    fn notify_stage(&self, notice: &composition::StageNotice, next: &Cell<u64>) {
-        match notice {
-            composition::StageNotice::EditTarget => {
-                self.each_sink_from(next, Interests::empty(), |sink| sink.edit_target_changed(self));
-            }
-            composition::StageNotice::Muting { layer, muted } => {
-                self.each_sink_from(next, Interests::empty(), |sink| {
-                    sink.layer_muting_changed(self, layer, *muted);
-                });
-            }
-            composition::StageNotice::Objects(cause, payload) => {
-                let change = payload.objects_changed(cause, &[]);
-                self.each_sink_from(next, Interests::OBJECTS, |sink| sink.objects_changed(self, &change));
-            }
         }
     }
 
@@ -2384,13 +2382,13 @@ impl Stage {
     /// ([`flush`](Self::flush)): inside an edit of a layer on the stage's
     /// registry, from user code composition runs, or from a sink's callback.
     pub fn add_sink<S: StageSink + 'static>(&self, sink: S) -> Result<Subscription> {
+        // Asked first: what the answer's user code finds goes out before the
+        // sink joins.
+        let interests = sink.interests();
         // Any edit already committed (e.g. a direct commit through a `layer`
         // handle awaiting drain), and what reads found, go to the current set
         // before this sink joins, so a sink only ever observes what happened
         // after it was installed.
-        // Asked first: what the answer's user code finds goes out before the
-        // sink joins.
-        let interests = sink.interests();
         self.flush_sinks()?;
         let active = Rc::new(Cell::new(true));
         let seq = self.installed.get();
@@ -2408,17 +2406,17 @@ impl Stage {
         if interests.contains(Interests::OBJECTS) {
             self.composition.listen();
         }
-        self.count_sinks(|listeners| listeners.join(interests));
+        self.count_sinks(interests, true);
         Ok(Subscription::new(self.downgrade(), active, interests))
     }
 
-    /// Updates the counts of [`listeners`](StageInner::listeners) with
-    /// `update`, then catches up with the changed sink set if the stage is
-    /// at a boundary
+    /// Counts a sink asking for `interests` joining the stage's
+    /// [`listeners`](StageInner::listeners), or leaving them, then catches
+    /// up with the changed sink set if the stage is at a boundary
     /// ([`reap_sinks`](composition::CompositionHooks::reap_sinks)).
-    pub(super) fn count_sinks(&self, update: impl FnOnce(&mut Listeners)) {
+    pub(super) fn count_sinks(&self, interests: Interests, joining: bool) {
         let mut listeners = self.listeners.get();
-        update(&mut listeners);
+        listeners.count(interests, joining);
         self.listeners.set(listeners);
         self.sinks_changed.set(true);
         composition::CompositionHooks::reap_sinks(self);
@@ -2429,20 +2427,12 @@ impl Stage {
     /// so its set changes freely. Fails with [`sdf::LayerError::Busy`] where
     /// `flush` does, and from a sink's callback, whose fan-out would deliver
     /// what is pending only after the set changed.
-    ///
-    /// A sink's callback can read during the flush and find what the flush
-    /// had already taken, so the flush runs again while anything is left:
-    /// each pass delivers what the sinks found during the one before, and
-    /// the set changes once a pass leaves nothing behind.
     pub(super) fn flush_sinks(&self) -> Result<()> {
         if self.sinks.try_borrow_mut().is_err() {
             return Err(sdf::LayerError::Busy.into());
         }
-        while !self.composition.is_poisoned() {
+        if !self.composition.is_poisoned() {
             self.composition.flush(self)?;
-            if !self.composition.has_undelivered() {
-                break;
-            }
         }
         Ok(())
     }
@@ -2455,8 +2445,10 @@ impl Stage {
     /// Fails with [`sdf::LayerError::Busy`], delivering nothing, where it
     /// could not deliver everything: inside an edit of a layer on the stage's
     /// registry, or from user code composition runs. Fails with
-    /// [`pcp::QueryError::Poisoned`] on a poisoned stage. Called from a sink,
-    /// the notice follows the ones being delivered.
+    /// [`pcp::QueryError::Poisoned`] on a poisoned stage. A sink that reads
+    /// during the delivery and finds more has that delivered too, before
+    /// the call returns. Called from a sink, the notice follows the ones
+    /// being delivered.
     pub fn flush(&self) -> Result<()> {
         Ok(self.composition.flush(self)?)
     }

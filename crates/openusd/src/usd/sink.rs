@@ -21,7 +21,7 @@
 //! `add_sink` takes either a full sink type or a quick closure observer;
 //! [`ObjectsSink`] wraps a closure observing composed changes.
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::HashSet;
 use std::fmt;
 use std::mem;
@@ -217,7 +217,7 @@ impl Drop for Subscription {
             return;
         }
         if let Some(stage) = self.stage.upgrade() {
-            stage.count_sinks(|listeners| listeners.leave(self.interests));
+            stage.count_sinks(self.interests, false);
         }
     }
 }
@@ -489,26 +489,29 @@ pub enum Cause {
     Settlement(Vec<u64>),
     /// [`Stage::load`], [`Stage::unload`], [`Stage::load_and_unload`] or
     /// [`Stage::set_load_rules`] changed the load rules (C++ `UsdStage::Load`
-    /// and its siblings). Its subtrees are the paths whose own payload
-    /// inclusion changed, with an ancestor whose own payload it includes or
-    /// leaves out, the prototype roots retired with them and their
-    /// instances, and what settling the change dropped; its exact prims are
-    /// the ancestors whose loaded state flipped with no payload to
-    /// recompose. Loading `/world/element_0` on a stage that loads nothing
-    /// names `/world/element_0` as a subtree and, when `/world` has no
-    /// payload of its own, `/world` as an exact prim, leaving
-    /// `/world/element_1` out.
+    /// and its siblings). Its [`SubtreeResync`](ObjectCoverage::SubtreeResync)
+    /// rows are the paths whose own payload inclusion changed, with an
+    /// ancestor whose own payload it includes or leaves out, the prototype
+    /// roots retired with them and their instances, and what settling the
+    /// change dropped; its
+    /// [`ExactPrimRefresh`](ObjectCoverage::ExactPrimRefresh) rows are the
+    /// ancestors whose loaded state flipped with no payload to recompose.
+    /// Loading `/world/element_0` on a stage that loads nothing resyncs the
+    /// subtree at `/world/element_0` and, when `/world` has no payload of
+    /// its own, refreshes `/world` alone, leaving `/world/element_1` out.
     LoadRules,
     /// The stage tried its failed loads again: at [`Stage::retry_loads`], or
     /// once a reload reached its layers (C++ `UsdNotice::ObjectsChanged`
-    /// fired by `Reload` for an asset that may now load). Its subtrees are
-    /// the prims that recompose with a reference, payload or sublayer that
-    /// failed to load, and what settling them dropped.
+    /// fired by `Reload` for an asset that may now load). Its
+    /// [`SubtreeResync`](ObjectCoverage::SubtreeResync) rows are the prims
+    /// that recompose with a reference, payload or sublayer that failed to
+    /// load, and what settling them dropped.
     LoadsRetried,
     /// The layer `layer` was muted or unmuted, which
-    /// [`StageSink::layer_muting_changed`] told first. Its subtrees are the
-    /// cached indices the toggle dropped, the prototype roots retired with
-    /// them and their instances, and what settling them dropped.
+    /// [`StageSink::layer_muting_changed`] told first. Its
+    /// [`SubtreeResync`](ObjectCoverage::SubtreeResync) rows are the cached
+    /// indices the toggle dropped, the prototype roots retired with them and
+    /// their instances, and what settling them dropped.
     Mute {
         /// The canonical identifier of the layer toggled.
         layer: String,
@@ -858,30 +861,33 @@ impl TxnRecord {
 ///
 /// An `ObjectsChanged` is a borrowed view valid only for the
 /// `objects_changed` call, so the rows it points at must outlive it. For a
-/// commit, the stage takes a `Payload` from the classified [`pcp::Changes`]
-/// before applying them, [finishes](Self::finish) it with what applying
-/// found, then lends it out through [`objects_changed`](Self::objects_changed),
-/// building one only while a sink asks for [`Interests::OBJECTS`]; any other
-/// cause's is [`structural`](Self::structural).
+/// commit, the stage takes the path-sets the classified [`pcp::Changes`]
+/// collected before applying them, [builds](Self::finish) a `Payload` from
+/// them and what applying found, then lends it out through
+/// [`objects_changed`](Self::objects_changed), building one only while a
+/// sink asks for [`Interests::OBJECTS`]; any other cause's is
+/// [`structural`](Self::structural).
 #[derive(Default)]
 pub(super) struct Payload {
-    /// The entries' projections, until [`finish`](Self::finish) folds them
-    /// into [`rows`](Self::rows).
-    projections: Vec<pcp::Projection>,
-    /// The spec tier's sites that are stage paths, until
-    /// [`finish`](Self::finish) decides each.
-    spec_sites: Vec<sdf::Path>,
     /// One row per reported stage path, sorted by path and reduced
     /// ([`reduce`](Self::reduce)).
     rows: Vec<Row>,
-    /// [`ObjectsChanged::resynced`], derived from the rows.
-    resynced: Vec<sdf::Path>,
-    /// [`ObjectsChanged::changed_info_only`], derived from the rows.
-    changed_info_only: Vec<sdf::Path>,
-    /// [`ObjectsChanged::asset_paths_resynced`], derived from the rows.
-    asset_paths_resynced: Vec<sdf::Path>,
     /// [`ObjectsChanged::discovered`], sorted, none of them a row.
     discovered: Vec<sdf::Path>,
+    /// The path sets derived from the rows, built at the first read after
+    /// the rows last changed ([`derived`](Self::derived)).
+    derived: OnceCell<Derived>,
+}
+
+/// The path sets of an [`ObjectsChanged`] derived from a [`Payload`]'s rows.
+#[derive(Debug, Default)]
+struct Derived {
+    /// [`ObjectsChanged::resynced`].
+    resynced: Vec<sdf::Path>,
+    /// [`ObjectsChanged::changed_info_only`].
+    changed_info_only: Vec<sdf::Path>,
+    /// [`ObjectsChanged::asset_paths_resynced`].
+    asset_paths_resynced: Vec<sdf::Path>,
 }
 
 /// One reported stage path ([`PathChange`]).
@@ -896,6 +902,19 @@ struct Row {
     asset_subtree: bool,
     /// The entries that reached the path ([`PathChange::contributors`]).
     contributors: Contributors,
+}
+
+impl Row {
+    /// A row at `path` that a structural outcome put there, no entry
+    /// reaching it, covered as `coverage` says.
+    fn structural(path: sdf::Path, coverage: ObjectCoverage) -> Self {
+        Self {
+            path,
+            object: Some(coverage),
+            asset_subtree: false,
+            contributors: Contributors::None,
+        }
+    }
 }
 
 /// The entries that reached one row, sorted and each once, with no heap
@@ -1014,34 +1033,102 @@ impl Covering {
 }
 
 impl Payload {
-    /// Takes the composed report's projections out of `changes`, the edit's
-    /// classified invalidation plan, before applying it consumes them.
+    /// Builds the report of a commit from `reported`, the projections and
+    /// spec sites its classified [`pcp::Changes`] collected, and `outcome`,
+    /// what applying them found. The outcome is known only once the plan is
+    /// applied: a vars edit whose rebuild changed no composed set publishes
+    /// nothing at all (see [`pcp::Changes::apply`]).
     ///
-    /// The rows are built in [`finish`](Self::finish), which every payload
-    /// must pass through before it is reported, since only applying the plan
-    /// says what the spec tier refreshed and what the layer-stack tier
-    /// resynced.
-    pub(super) fn new(changes: &mut pcp::Changes) -> Self {
-        let reported = mem::take(&mut changes.cache.reported);
-        Self {
-            projections: reported.projections,
-            spec_sites: reported.spec_sites,
+    /// Each entry's projection is a row carrying the entry, a subtree resync
+    /// at each path the significant tier restructures, and the outcome's
+    /// resyncs are subtree rows with no entry of their own (C++ `UsdStage`
+    /// adding PCP's structural resyncs beside each entry's
+    /// `_AddAffectedStagePaths`). A spec site the rescan refreshed in place,
+    /// at its own path or at the prototype prim that answers for it, changed
+    /// info; any other gained or lost its spec. `found` is what resolving
+    /// the sublayers the recompose demanded discovered: it joins the subtree
+    /// resyncs.
+    ///
+    /// `remap` names each stage path as the notice reports it, or drops it
+    /// ([`pcp::IndexCache::notice_path`]): a path beneath an instance in its
+    /// prototype's namespace, with the entries that reached it.
+    pub(super) fn finish(
+        reported: pcp::ReportedPaths,
+        outcome: pcp::ApplyOutcome,
+        found: Vec<sdf::Path>,
+        remap: impl Fn(&sdf::Path) -> Option<sdf::Path>,
+    ) -> Self {
+        let pcp::ApplyOutcome {
+            resynced,
+            resynced_prims,
+            refreshed_prims,
+            asset_paths_resynced,
+            ..
+        } = outcome;
+        let refreshed: HashSet<&sdf::Path> = refreshed_prims.iter().collect();
+        let spec_sites = reported.spec_sites.into_iter().filter_map(|site| {
+            // A site beneath an instance is decided by its index, cached at
+            // the stage path or at the prototype prim that answers for it.
+            let remapped = remap(&site);
+            let info = refreshed.contains(&site) || remapped.as_ref().is_some_and(|prim| refreshed.contains(prim));
+            let coverage = match info {
+                true => ObjectCoverage::Info,
+                false => ObjectCoverage::ExactPrimRefresh,
+            };
+            Some(Row::structural(remapped?, coverage))
+        });
+        let projections = reported.projections.into_iter().filter_map(|projection| {
+            let coverage = match projection.report {
+                pcp::Report::Info => ObjectCoverage::Info,
+                pcp::Report::Property => ObjectCoverage::PropertyResync,
+                pcp::Report::Subtree => ObjectCoverage::SubtreeResync,
+            };
+            let (record, entry) = projection.entry;
+            Some(Row {
+                contributors: Contributors::One(EntryId { record, entry }),
+                ..Row::structural(remap(&projection.path)?, coverage)
+            })
+        });
+        let with = |coverage| {
+            let remap = &remap;
+            move |path: sdf::Path| Some(Row::structural(remap(&path)?, coverage))
+        };
+        let assets = asset_paths_resynced.into_iter().filter_map(|path| {
+            Some(Row {
+                path: remap(&path)?,
+                object: None,
+                asset_subtree: true,
+                contributors: Contributors::None,
+            })
+        });
+        let mut payload = Self {
+            rows: projections
+                .chain(spec_sites)
+                .chain(
+                    resynced
+                        .into_iter()
+                        .chain(found)
+                        .filter_map(with(ObjectCoverage::SubtreeResync)),
+                )
+                .chain(
+                    resynced_prims
+                        .into_iter()
+                        .filter_map(with(ObjectCoverage::ExactPrimRefresh)),
+                )
+                .chain(refreshed_prims.iter().cloned().filter_map(with(ObjectCoverage::Info)))
+                .chain(assets)
+                .collect(),
             ..Self::default()
-        }
+        };
+        payload.reduce();
+        payload
     }
 
     /// A report of structural outcomes alone, no entry reaching any of
     /// them: each of `subtrees` with everything beneath it, each of `prims`
     /// alone.
     pub(super) fn structural(subtrees: Vec<sdf::Path>, prims: Vec<sdf::Path>) -> Self {
-        let with = |coverage| {
-            move |path| Row {
-                path,
-                object: Some(coverage),
-                asset_subtree: false,
-                contributors: Contributors::None,
-            }
-        };
+        let with = |coverage| move |path| Row::structural(path, coverage);
         let mut payload = Self {
             rows: subtrees
                 .into_iter()
@@ -1074,98 +1161,36 @@ impl Payload {
         cause: &'a Cause,
         layer_changes: &'a [(sdf::LayerKey, sdf::ChangeList)],
     ) -> ObjectsChanged<'a> {
+        let derived = self.derived();
         ObjectsChanged {
             cause,
             objects: ObjectChanges {
                 rows: &self.rows,
                 layer_changes,
             },
-            resynced: &self.resynced,
-            changed_info_only: &self.changed_info_only,
-            asset_paths_resynced: &self.asset_paths_resynced,
+            resynced: &derived.resynced,
+            changed_info_only: &derived.changed_info_only,
+            asset_paths_resynced: &derived.asset_paths_resynced,
             discovered: &self.discovered,
         }
     }
 
-    /// Builds the rows from the projections and the layer-stack tier's
-    /// [`pcp::ApplyOutcome`], the finalizer every payload passes through
-    /// before it is reported. The outcome arrives here rather than at
-    /// construction because only the apply phase knows it: a vars edit whose
-    /// rebuild changed no composed set publishes nothing at all (see
-    /// [`pcp::Changes::apply`]).
-    ///
-    /// Each entry's projection is a row carrying the entry, a subtree resync
-    /// at each path the significant tier restructures, and the outcome's
-    /// resyncs are subtree rows with no entry of their own (C++ `UsdStage`
-    /// adding PCP's structural resyncs beside each entry's
-    /// `_AddAffectedStagePaths`). A
-    /// spec site the rescan refreshed in place, at its own path or at the
-    /// prototype prim that answers for it, changed info; any other gained or
-    /// lost its spec. `found` is what resolving the sublayers the recompose
-    /// demanded discovered: it joins the subtree resyncs.
-    ///
-    /// `remap` names each stage path as the notice reports it, or drops it
-    /// ([`pcp::IndexCache::notice_path`]): a path beneath an instance in its
-    /// prototype's namespace, with the entries that reached it.
-    pub(super) fn finish(
-        &mut self,
-        outcome: pcp::ApplyOutcome,
-        found: Vec<sdf::Path>,
-        remap: impl Fn(&sdf::Path) -> Option<sdf::Path>,
-    ) {
-        let pcp::ApplyOutcome {
-            resynced,
-            resynced_prims,
-            refreshed_prims,
-            asset_paths_resynced,
-            ..
-        } = outcome;
-        let refreshed: HashSet<&sdf::Path> = refreshed_prims.iter().collect();
-        let spec_sites = mem::take(&mut self.spec_sites).into_iter().map(|site| {
-            // A site beneath an instance is decided by its index, cached at
-            // the stage path or at the prototype prim that answers for it.
-            let info = refreshed.contains(&site) || remap(&site).is_some_and(|prim| refreshed.contains(&prim));
-            let coverage = match info {
-                true => ObjectCoverage::Info,
-                false => ObjectCoverage::ExactPrimRefresh,
+    /// The path sets derived from the rows, built once per change to them.
+    fn derived(&self) -> &Derived {
+        self.derived.get_or_init(|| {
+            let paths = |keep: fn(&Row) -> bool| -> Vec<sdf::Path> {
+                self.rows
+                    .iter()
+                    .filter(|row| keep(row))
+                    .map(|row| row.path.clone())
+                    .collect()
             };
-            (site, Some(coverage), false, Contributors::None)
-        });
-        let projections = mem::take(&mut self.projections).into_iter().map(|projection| {
-            let coverage = match projection.report {
-                pcp::Report::Info => ObjectCoverage::Info,
-                pcp::Report::Property => ObjectCoverage::PropertyResync,
-                pcp::Report::Subtree => ObjectCoverage::SubtreeResync,
-            };
-            let (record, entry) = projection.entry;
-            let id = EntryId { record, entry };
-            (projection.path, Some(coverage), false, Contributors::One(id))
-        });
-        let subtrees = resynced.into_iter().chain(found);
-        let with = |coverage| move |path: sdf::Path| (path, Some(coverage), false, Contributors::None);
-        let raw: Vec<_> = projections
-            .chain(spec_sites)
-            .chain(subtrees.map(with(ObjectCoverage::SubtreeResync)))
-            .chain(resynced_prims.into_iter().map(with(ObjectCoverage::ExactPrimRefresh)))
-            .chain(refreshed_prims.iter().cloned().map(with(ObjectCoverage::Info)))
-            .chain(
-                asset_paths_resynced
-                    .into_iter()
-                    .map(|path| (path, None, true, Contributors::None)),
-            )
-            .collect();
-        self.rows = raw
-            .into_iter()
-            .filter_map(|(path, object, asset_subtree, contributors)| {
-                Some(Row {
-                    path: remap(&path)?,
-                    object,
-                    asset_subtree,
-                    contributors,
-                })
-            })
-            .collect();
-        self.reduce();
+            Derived {
+                resynced: paths(|row| row.object > Some(ObjectCoverage::Info)),
+                changed_info_only: paths(|row| row.object == Some(ObjectCoverage::Info)),
+                asset_paths_resynced: paths(|row| row.asset_subtree),
+            }
+        })
     }
 
     /// Sorts the rows, merges those of one path, and drops what a coverage
@@ -1177,8 +1202,8 @@ impl Payload {
     /// there are kept. A subtree resync stands for everything beneath it in
     /// its namespace, objects and assets both, and for its own asset bit; an
     /// asset subtree stands for the asset bits beneath it alone. A prototype
-    /// root is a namespace of its own ([`Covering`]). Then the derived path
-    /// sets are built again.
+    /// root is a namespace of its own ([`Covering`]). The derived path sets
+    /// are built again at their next read.
     fn reduce(&mut self) {
         // The rows of one path merge to the same row in any order: the
         // strongest coverage, either asset bit, the contributors sorted.
@@ -1217,16 +1242,7 @@ impl Payload {
         if self.rows.len() < self.rows.capacity() / 4 {
             self.rows.shrink_to_fit();
         }
-        let paths = |keep: fn(&Row) -> bool| -> Vec<sdf::Path> {
-            self.rows
-                .iter()
-                .filter(|row| keep(row))
-                .map(|row| row.path.clone())
-                .collect()
-        };
-        self.resynced = paths(|row| row.object > Some(ObjectCoverage::Info));
-        self.changed_info_only = paths(|row| row.object == Some(ObjectCoverage::Info));
-        self.asset_paths_resynced = paths(|row| row.asset_subtree);
+        self.derived.take();
         // A root the report names a change of is no discovery.
         self.discovered.sort();
         self.discovered.dedup();
@@ -1238,6 +1254,12 @@ impl Payload {
     /// The paths the finished payload names a change of, at any coverage.
     pub(super) fn paths(&self) -> impl Iterator<Item = &sdf::Path> {
         self.rows.iter().map(|row| &row.path)
+    }
+
+    /// The `/__Prototype_N` roots the finished payload names a change of, at
+    /// any coverage.
+    pub(super) fn prototype_roots(&self) -> impl Iterator<Item = &sdf::Path> {
+        self.paths().filter(|path| super::composition::is_prototype_root(path))
     }
 
     /// The subtrees the finished payload resyncs, each standing for
@@ -1271,22 +1293,22 @@ impl Payload {
     /// the finished payload as subtree resyncs with no entry of their own,
     /// which stand for what the payload reports beneath them.
     pub(super) fn add_resynced(&mut self, prototypes: Vec<sdf::Path>) {
-        self.rows.extend(prototypes.into_iter().map(|path| Row {
-            path,
-            object: Some(ObjectCoverage::SubtreeResync),
-            asset_subtree: false,
-            contributors: Contributors::None,
-        }));
+        let resync = |path| Row::structural(path, ObjectCoverage::SubtreeResync);
+        self.rows.extend(prototypes.into_iter().map(resync));
         self.reduce();
     }
 
     /// Drops the rows `hidden` names, those in the namespace of a prototype
     /// no sink has been told of: a dependency reaches them as it reaches any
-    /// other prim.
+    /// other prim. The rows stay reduced: what a hidden row covered was
+    /// dropped with it already.
     pub(super) fn hide(&mut self, hidden: impl Fn(&sdf::Path) -> bool) {
+        let rows = self.rows.len();
         self.rows.retain(|row| !hidden(&row.path));
         self.discovered.retain(|root| !hidden(root));
-        self.reduce();
+        if self.rows.len() != rows {
+            self.derived.take();
+        }
     }
 }
 
@@ -1321,18 +1343,18 @@ mod tests {
         mut outcome: pcp::ApplyOutcome,
     ) -> Payload {
         outcome.resynced.extend(paths(subtrees));
-        let mut changes = pcp::Changes::reporting();
-        changes.cache.reported.projections = projections
-            .iter()
-            .map(|&(path, report, entry)| pcp::Projection {
-                path: p(path),
-                report,
-                entry: (0, entry),
-            })
-            .collect();
-        let mut payload = Payload::new(&mut changes);
-        payload.finish(outcome, Vec::new(), |path| Some(path.clone()));
-        payload
+        let reported = pcp::ReportedPaths {
+            projections: projections
+                .iter()
+                .map(|&(path, report, entry)| pcp::change::Projection {
+                    path: p(path),
+                    report,
+                    entry: (0, entry),
+                })
+                .collect(),
+            spec_sites: Vec::new(),
+        };
+        Payload::finish(reported, outcome, Vec::new(), |path| Some(path.clone()))
     }
 
     /// The rows as `(path, coverage, asset bit)`.
@@ -1355,8 +1377,8 @@ mod tests {
             &[("/A/B", info, 0), ("/A.x", info, 1), ("/B.y", info, 2)],
             pcp::ApplyOutcome::default(),
         );
-        assert_eq!(payload.resynced, paths(&["/A"]));
-        assert_eq!(payload.changed_info_only, paths(&["/B.y"]));
+        assert_eq!(payload.derived().resynced, paths(&["/A"]));
+        assert_eq!(payload.derived().changed_info_only, paths(&["/B.y"]));
     }
 
     /// At one path the strongest coverage wins and keeps the entries of the
@@ -1395,7 +1417,7 @@ mod tests {
                 &[EntryId { record: 0, entry: 2 }],
             ]
         );
-        assert_eq!(payload.resynced, paths(&["/A", "/C", "/C/D.x"]));
+        assert_eq!(payload.derived().resynced, paths(&["/A", "/C", "/C/D.x"]));
     }
 
     /// A prototype root is a namespace of its own: a resynced `/` stands for
@@ -1404,14 +1426,14 @@ mod tests {
     #[test]
     fn prototype_root_beside_root() {
         let resync = Payload::structural(paths(&["/__Prototype_1/A", "/A", "/", "/__Prototype_1"]), Vec::new());
-        assert_eq!(resync.resynced, paths(&["/", "/__Prototype_1"]));
+        assert_eq!(resync.derived().resynced, paths(&["/", "/__Prototype_1"]));
 
         let outcome = pcp::ApplyOutcome {
             resynced: paths(&["/", "/__Prototype_1"]),
             ..pcp::ApplyOutcome::default()
         };
         let payload = shaped(&[], &[], outcome);
-        assert_eq!(payload.resynced, paths(&["/", "/__Prototype_1"]));
+        assert_eq!(payload.derived().resynced, paths(&["/", "/__Prototype_1"]));
         assert_eq!(payload.walk().0, paths(&["/", "/__Prototype_1"]));
     }
 
@@ -1423,7 +1445,7 @@ mod tests {
         let roots = || paths(&["/__Prototype_2", "/__Prototype_1", "/__Prototype_2"]);
         let mut payload = Payload::structural(paths(&["/__Prototype_1"]), Vec::new());
         payload.discover(roots());
-        assert_eq!(payload.resynced, paths(&["/__Prototype_1"]));
+        assert_eq!(payload.derived().resynced, paths(&["/__Prototype_1"]));
         assert_eq!(payload.discovered, paths(&["/__Prototype_2"]));
 
         let mut payload = Payload::default();
@@ -1458,10 +1480,10 @@ mod tests {
             &[("/__Prototype_1/Local", pcp::Report::Info, 0)],
             pcp::ApplyOutcome::default(),
         );
-        assert_eq!(payload.changed_info_only, paths(&["/__Prototype_1/Local"]));
+        assert_eq!(payload.derived().changed_info_only, paths(&["/__Prototype_1/Local"]));
         payload.add_resynced(paths(&["/__Prototype_1"]));
-        assert_eq!(payload.resynced, paths(&["/__Prototype_1"]));
-        assert!(payload.changed_info_only.is_empty());
+        assert_eq!(payload.derived().resynced, paths(&["/__Prototype_1"]));
+        assert!(payload.derived().changed_info_only.is_empty());
         assert!(payload.rows[0].contributors.as_slice().is_empty());
     }
 
@@ -1474,7 +1496,7 @@ mod tests {
             ..pcp::ApplyOutcome::default()
         };
         let payload = shaped(&["/A"], &[], outcome);
-        assert_eq!(payload.asset_paths_resynced, paths(&["/B"]));
+        assert_eq!(payload.derived().asset_paths_resynced, paths(&["/B"]));
 
         let outcome = pcp::ApplyOutcome {
             resynced: paths(&["/"]),
@@ -1482,7 +1504,7 @@ mod tests {
             ..pcp::ApplyOutcome::default()
         };
         let payload = shaped(&[], &[], outcome);
-        assert!(payload.asset_paths_resynced.is_empty());
+        assert!(payload.derived().asset_paths_resynced.is_empty());
     }
 
     /// An asset subtree suppresses only the asset bits beneath it, and shares
@@ -1502,7 +1524,7 @@ mod tests {
                 ("/A/B".into(), Some(ObjectCoverage::Info), false),
             ]
         );
-        assert_eq!(payload.asset_paths_resynced, paths(&["/A"]));
+        assert_eq!(payload.derived().asset_paths_resynced, paths(&["/A"]));
     }
 
     /// The fields of every entry reaching a path are named, sorted and each
