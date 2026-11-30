@@ -1791,7 +1791,6 @@ impl StageComposition {
             hooks.departed(&reloaded);
         }
         let mut pcp_changes = match wants_objects {
-            true if matches!(provenance, Provenance::DirectLayerEdit) => pcp::Changes::reporting().with_authors(),
             true => pcp::Changes::reporting(),
             false => pcp::Changes::new(),
         };
@@ -1803,11 +1802,7 @@ impl StageComposition {
         drop(edits);
         // Snapshot the composed report before `apply` consumes `pcp_changes`,
         // and only when a sink asks for it.
-        let mut payload = wants_objects.then(|| {
-            let layers = self.layers.borrow();
-            let is_local = |layer| layers.in_root_stack(layer);
-            Payload::new(&pcp_changes, &provenance, &is_local)
-        });
+        let mut payload = wants_objects.then(|| Payload::new(&mut pcp_changes));
         // The transaction record takes each layer's change list, which
         // classification has done with.
         let layer_changes: Vec<(sdf::LayerKey, sdf::ChangeList)> = match wants_notice {
@@ -1820,7 +1815,7 @@ impl StageComposition {
 
         // The change's removals name paths in its layers' own namespaces as
         // well as the stage's, so they queue no walk: the payload's resyncs,
-        // in composed stage namespace, are walked below.
+        // which are stage paths, are walked below.
         let outcome = self.update_pair(|graph, cache| {
             let walking = cache.set_walking(false);
             let outcome = pcp_changes.apply(cache, graph);

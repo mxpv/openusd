@@ -510,11 +510,8 @@ impl Stage {
                         _ => diff.layer.identifier.clone(),
                     },
                 })?;
-                // The replay authors at the diff's layer-namespace paths, so
-                // the diff's own mapping is what carries the resulting notice
-                // paths back to composed stage namespace — e.g. a
-                // variant-produced diff resyncs `/Prim/child`, not
-                // `/Prim{set=sel}child`.
+                // The replay authors at the diff's layer-namespace paths,
+                // and carries the diff's own mapping as its provenance.
                 self.author_on_layer(layer_id, diff.mapping.as_ref(), |layer| {
                     apply_edits_verbatim(layer, &diff.edits)
                 })
@@ -1003,7 +1000,7 @@ pub(crate) mod tests {
 
     use crate::Result;
 
-    use super::super::sink::Provenance;
+    use super::super::sink::{ObjectChanges, Provenance};
     use super::*;
     use crate::usd::{EditTargetArc, TimeCode};
 
@@ -1076,8 +1073,8 @@ pub(crate) mod tests {
         };
         let layer_changes = [(key.clone(), change_list)];
         let change = CommittedChange {
+            objects: ObjectChanges::default(),
             resynced: &[],
-            recomposed: &[],
             changed_info_only: std::slice::from_ref(&size),
             asset_paths_resynced: &[],
             layer: &key,
@@ -1935,8 +1932,8 @@ pub(crate) mod tests {
     }
 
     /// An exact replay of a variant-produced diff reports composed stage paths
-    /// in its own change notice — the diff's mapping translates the authored
-    /// layer paths back — so a chained mirror sees the right namespace. The
+    /// in its own change notice, the prims that compose the authored variant
+    /// paths, so a chained mirror sees the right namespace. The
     /// replay adds the variant set to `/Prim`, which resyncs it, as C++
     /// `DidChangePrimVariantSets` does.
     #[test]

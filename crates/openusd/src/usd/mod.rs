@@ -65,7 +65,10 @@ pub use schema_registry::{
     ApplyApiError, FamilySource, MetadataField, SchemaInfo, SchemaRegistry, SchemaRegistryBuilder, SchemaRegistryError,
     Schematics, VersionFilter,
 };
-pub use sink::{CommittedChange, Interests, PendingChange, Provenance, Resynced, StageSink, StageSinkId};
+pub use sink::{
+    CommittedChange, EntryId, Interests, ObjectChanges, ObjectCoverage, PathChange, PendingChange, Provenance,
+    Resynced, StageSink, StageSinkId,
+};
 pub use stage::{
     ComposedStatus, EditContext, EditTarget, EditTargetArc, InitialLoadSet, LoadPolicy, PrimPredicate, PrimStatus,
     Stage, StageAuthoringError, StageBuilder, StageBuilderError, TypeConflict, WeakStage,

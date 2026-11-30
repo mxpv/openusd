@@ -247,6 +247,8 @@ impl IndexCache {
             rekeyed,
             uncached,
             appeared,
+            spelled,
+            dependents,
         } = rescan;
         self.store.remove_all(&rebuild);
         // An index condemned after an earlier site had already refreshed it
@@ -291,14 +293,18 @@ impl IndexCache {
                         .is_none_or(|prototype| !reached.contains(&prototype))
             });
         }
+        // A prim reached only by its spelling is no dependent of the site,
+        // and is rebuilt without being reported.
+        let reached = |prim: &Path| dependents.contains(prim) || !spelled.contains(prim);
         Rescanned {
             resynced: rebuild
                 .into_iter()
+                .filter(reached)
                 .chain(uncached)
-                .chain(appeared)
+                .chain(appeared.into_iter().filter(reached))
                 .chain(retired)
                 .collect(),
-            refreshed,
+            refreshed: refreshed.into_iter().filter(reached).collect(),
         }
     }
 

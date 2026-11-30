@@ -1274,7 +1274,7 @@ mod tests {
         assert!(
             cache
                 .store()
-                .lookup_with_ancestors(&graph, graph.root_id().unwrap(), &src)
+                .graph_ancestor_lookup(&graph, graph.root_id().unwrap(), &src)
                 .contains(&dst),
             "an edit at relocation source /Source/Inner must invalidate /Dest/Moved"
         );

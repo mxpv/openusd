@@ -3107,9 +3107,10 @@ impl Stage {
     /// [`EditTarget`].
     ///
     /// The edit authors at the layer's own paths. Edited through a non-local
-    /// (referenced or payload) layer, its [`CommittedChange`](super::CommittedChange)
-    /// paths are in that layer's own namespace, flagged
-    /// [`Provenance::DirectLayerEdit`].
+    /// (referenced or payload) layer, it is flagged
+    /// [`Provenance::DirectLayerEdit`], and its
+    /// [`CommittedChange`](super::CommittedChange) names the stage paths that
+    /// compose what it authored.
     /// Returns [`StageAuthoringError::LayerNotFound`] if no such layer is in the
     /// stage.
     pub fn edit_layer(
@@ -8857,13 +8858,10 @@ def "P" (payload = @./clip.usda@</M>) {}
     /// referenced stack's change resyncs the prim that uses it.
     #[test]
     fn demand_join_in_commit() -> Result<()> {
-        type Notices = Vec<(Vec<sdf::Path>, Vec<sdf::Path>)>;
-        struct Commits(Rc<RefCell<Notices>>);
+        struct Commits(Rc<RefCell<Vec<Vec<sdf::Path>>>>);
         impl StageSink for Commits {
             fn after_commit(&self, _: &Stage, change: &usd::CommittedChange<'_>) {
-                self.0
-                    .borrow_mut()
-                    .push((change.resynced.to_vec(), change.recomposed.to_vec()));
+                self.0.borrow_mut().push(change.resynced.to_vec());
             }
         }
         let dir = tempfile::tempdir()?;
@@ -8887,10 +8885,7 @@ def "P" (payload = @./clip.usda@</M>) {}
             e.pseudo_root_mut().unwrap().set_sublayers(["./late.usda"]);
             Ok(())
         })?;
-        assert_eq!(
-            *heard.borrow(),
-            [(vec![sdf::path("/A")?, sdf::path("/B")?], Vec::new())]
-        );
+        assert_eq!(*heard.borrow(), [vec![sdf::path("/A")?, sdf::path("/B")?]]);
         assert_eq!(clip_x(&stage)?, Some(5.0));
         Ok(())
     }
@@ -12569,8 +12564,8 @@ def \"B\" (references = @lib.usda@</P>) {}
             }
 
             fn after_commit(&self, _: &Stage, change: &usd::CommittedChange<'_>) {
-                let (resynced, recomposed) = (change.resynced, change.recomposed);
-                self.1.borrow_mut().push(format!("commit {resynced:?} {recomposed:?}"));
+                let resynced = change.resynced;
+                self.1.borrow_mut().push(format!("commit {resynced:?}"));
             }
 
             fn layer_muting_changed(&self, _: &Stage, layer: &str, muted: bool, resynced: usd::Resynced<'_>) {

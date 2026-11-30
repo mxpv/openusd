@@ -289,6 +289,13 @@ pub(super) struct SpecRescan {
     /// removed ([`PrimIndex::is_empty`](super::PrimIndex::is_empty) flipped),
     /// whichever partition they landed in: the prim appeared or vanished.
     pub(super) appeared: sdf::PathSet,
+    /// The prims the rescan reached by being spelled like a site in a layer
+    /// outside the stage's root layer stack, through their layer-agnostic
+    /// self-registration. Such a prim is no dependent of that site.
+    pub(super) spelled: sdf::PathSet,
+    /// The prims the rescan reached as dependents of a site. A prim here is
+    /// reported whatever else [`spelled`](Self::spelled) holds for it.
+    pub(super) dependents: sdf::PathSet,
 }
 
 /// How far a value-tier invalidation reaches from the prim it is recorded at.
@@ -741,7 +748,14 @@ impl IndexStore {
         path: &Path,
         rescan: &mut SpecRescan,
     ) {
+        // The prim at the site's own spelling is a dependent of it only where
+        // the site is a stage path or the prim's graph registers it.
+        let literal = graph.in_root_stack(layer) && !path.has_variant_selection();
         for prim in self.deps_mut().exact_lookup(graph, layer, path) {
+            match prim == *path && !literal && !self.dependencies().registers(graph, layer, path, &prim) {
+                true => rescan.spelled.insert(prim.clone()),
+                false => rescan.dependents.insert(prim.clone()),
+            };
             // An index this round already condemned recomposes from scratch,
             // flags included, so the rescan leaves it alone.
             if rescan.rebuild.contains(&prim) {
@@ -784,6 +798,7 @@ impl IndexStore {
             return;
         }
         for prim in self.translated_ancestor_dependents(graph, layer, path) {
+            rescan.dependents.insert(prim.clone());
             if rescan.rebuild.contains(&prim) {
                 continue;
             }
@@ -843,26 +858,12 @@ impl IndexStore {
     /// through a dependency on that site or on an ancestor of it, each named in
     /// the namespace of the prim it affects.
     ///
-    /// Folds in the layer-agnostic self-registrations, which is what keeps an
-    /// empty or cache-miss index findable when a spec is first authored at its
-    /// path on a layer its graph does not yet touch. Such a registration
-    /// observes exactly its own path, so what it contributes is the changed
-    /// path itself, whatever depth the registration sits at.
-    pub(super) fn lookup_with_ancestors(&self, graph: &GraphState, layer_id: LayerId, site_path: &Path) -> Vec<Path> {
-        let mut found = self.translated_sites(graph, layer_id, site_path, Ancestry::AtOrAbove);
-        if self.dependencies().has_path_ancestor(site_path) {
-            found.push(site_path.clone());
-        }
-        dedup_owned(found)
-    }
-
-    /// [`lookup_with_ancestors`](Self::lookup_with_ancestors) without the
-    /// layer-agnostic self-registrations.
-    ///
-    /// Those exist so a cached prim stays findable on every layer, including
-    /// ones its graph never touched, which is right for invalidation and wrong
-    /// for a report about one layer's site: a prim merely cached at `/Source`
-    /// would answer a question about `/Source` in a layer it does not read.
+    /// Only the composition graph's registrations answer: a prim merely
+    /// cached at `/Source` registers itself on every layer, so that it stays
+    /// findable when a spec is first authored at its path
+    /// ([`has_path_ancestor`](Dependencies::has_path_ancestor)), and would
+    /// otherwise answer a question about `/Source` in a layer it does not
+    /// read.
     pub(super) fn graph_ancestor_lookup(&self, graph: &GraphState, layer_id: LayerId, site_path: &Path) -> Vec<Path> {
         dedup_owned(self.translated_sites(graph, layer_id, site_path, Ancestry::AtOrAbove))
     }
@@ -1661,8 +1662,7 @@ pub(crate) mod tests {
     }
 
     /// The layer-agnostic self-registration contributes the *changed* path, not
-    /// the ancestor path it was registered at, and only the invalidation lookup
-    /// folds it in.
+    /// the ancestor path it was registered at.
     #[test]
     fn self_path_translates() {
         let g = graph(1);
@@ -1674,16 +1674,14 @@ pub(crate) mod tests {
         register(&mut store, &g, &own, index);
 
         let changed = p("/Foo/Child");
-        assert_eq!(
-            store.lookup_with_ancestors(&g, l0, &changed),
-            vec![changed.clone()],
-            "the self-registration answers with the changed path itself"
+        assert!(
+            store.dependencies().has_path_ancestor(&changed),
+            "the self-registration reaches the changed path itself"
         );
     }
 
-    /// `lookup_with_ancestors` folds the layer-agnostic self-registration in;
-    /// `graph_ancestor_lookup` leaves it out while still returning the genuine
-    /// graph readers of that site.
+    /// `graph_ancestor_lookup` leaves the layer-agnostic self-registration out
+    /// while still returning the genuine graph readers of that site.
     #[test]
     fn graph_lookup_skips_self() {
         let g = graph(2);
@@ -1704,8 +1702,8 @@ pub(crate) mod tests {
 
         assert_eq!(store.graph_ancestor_lookup(&g, l1, &site), vec![user.clone()]);
         assert!(
-            store.lookup_with_ancestors(&g, l1, &site).contains(&site),
-            "the invalidation lookup does fold the self-registration in"
+            store.dependencies().has_path_ancestor(&site),
+            "the self-registration still reaches the site for invalidation"
         );
     }
     /// The paths `store`'s work set holds, parents before children.

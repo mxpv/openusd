@@ -21,6 +21,7 @@
 use std::collections::HashSet;
 use std::mem;
 use std::rc::Rc;
+use std::slice;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bitflags::bitflags;
@@ -205,9 +206,10 @@ bitflags! {
         /// while any sink is installed. A sink asking for this alone leaves
         /// the composed report unbuilt.
         const TRANSACTIONS = 1 << 0;
-        /// The composed report of each edit, the path sets of a
-        /// [`CommittedChange`] ([`resynced`](CommittedChange::resynced),
-        /// [`recomposed`](CommittedChange::recomposed),
+        /// The composed report of each edit: the
+        /// [`objects`](CommittedChange::objects) of a [`CommittedChange`]
+        /// and the path sets derived from them
+        /// ([`resynced`](CommittedChange::resynced),
         /// [`changed_info_only`](CommittedChange::changed_info_only) and
         /// [`asset_paths_resynced`](CommittedChange::asset_paths_resynced)),
         /// which are empty while no sink asks for it.
@@ -235,20 +237,22 @@ impl Default for Interests {
     }
 }
 
-/// Where a committed edit originated, which determines the namespace its
-/// [`CommittedChange`] paths are reported in.
+/// Where a committed edit originated, which says how the layer-namespace
+/// paths of its [`layer_changes`](CommittedChange::layer_changes) relate to
+/// stage namespace. The composed report is in stage namespace whatever the
+/// provenance ([`CommittedChange`]).
 ///
 /// Distinguishing the three cases removes the ambiguity of a bare "no mapping"
-/// signal: a local edit and a direct non-local edit both translate no paths, but
-/// a sink must treat their paths differently — the first are composed (stage)
-/// paths, the second are the edited layer's own.
+/// signal: a local edit and a direct non-local edit both carry no mapping, but
+/// the first authors stage paths, the second the edited layer's own.
 #[derive(Debug, Clone)]
 pub enum Provenance {
     /// An edit to layers of the local (root) layer stack: stage authoring
     /// through the root edit target, a [`Stage::batch_edit`](super::Stage::batch_edit)
     /// of local layers, or a direct [`Stage::layer`](super::Stage::layer)
     /// edit to a local layer. The local layer stack shares the stage's
-    /// namespace, so paths are already composed (stage) paths.
+    /// namespace, so its paths are composed (stage) paths, but for the
+    /// variant selections a spec path carries.
     LocalStack,
     /// Stage authoring through an edit target that remaps paths — a reference,
     /// payload, or variant arc. The carried mapping translates the authored
@@ -262,20 +266,17 @@ pub enum Provenance {
     /// edit target: a direct [`Stage::layer`](super::Stage::layer)
     /// edit, or a [`Stage::batch_edit`](super::Stage::batch_edit) or reload
     /// that includes one. No mapping translates it ([`mapping`](Self::mapping)
-    /// is `None`): a non-local layer's authored paths stay in that layer's own
-    /// namespace, while a local layer's edited with it, and the
-    /// dependency-derived [`resynced`](CommittedChange::resynced) paths (the
-    /// composed prims that reference the layer), are in stage namespace. The
-    /// two coexist in one [`CommittedChange`], reaching the stage through
-    /// composition dependencies rather than a single path mapping.
+    /// is `None`): a non-local layer's authored paths are in that layer's own
+    /// namespace, and reach the stage only through the composition
+    /// dependencies on them.
     DirectLayerEdit,
 }
 
 impl Provenance {
-    /// The namespace mapping that carries this edit's paths to composed stage
-    /// namespace, or `None` when paths need no translation — either because they
-    /// are already stage paths ([`LocalStack`](Self::LocalStack)) or because they
-    /// are reported in the edited layer's own namespace
+    /// The namespace mapping that carries this edit's authored paths to
+    /// composed stage namespace, or `None` when it carries none — either
+    /// because they are already stage paths ([`LocalStack`](Self::LocalStack))
+    /// or because they are in the edited layer's own namespace
     /// ([`DirectLayerEdit`](Self::DirectLayerEdit)).
     pub fn mapping(&self) -> Option<&pcp::MapFunction> {
         match self {
@@ -291,37 +292,45 @@ impl Provenance {
 /// A flat, borrowed view valid only for the callback. Clone what must outlive it
 /// ([`sdf::ChangeList`] is [`Clone`]).
 ///
-/// Its path sets are the composed report, built only while a sink installed on
-/// the stage asks for [`Interests::OBJECTS`] and empty otherwise; the rest is
-/// the transaction record.
+/// Its [`objects`](Self::objects) and the path sets derived from them are the
+/// composed report, built only while a sink installed on the stage asks for
+/// [`Interests::OBJECTS`] and empty otherwise; the rest is the transaction
+/// record.
 ///
-/// [`resynced`](Self::resynced) and [`changed_info_only`](Self::changed_info_only)
-/// are in composed stage namespace for stage-authored edits and edits to a local
-/// layer. The paths a direct edit authors in a non-local (referenced or payload)
-/// layer are reported in that layer's own namespace instead;
-/// [`provenance`](Self::provenance) says when.
-/// [`asset_paths_resynced`](Self::asset_paths_resynced) is stage namespace
-/// either way, being derived from composition dependencies rather
-/// than from the authored change record.
+/// Every path of the composed report is a composed stage path, whatever the
+/// [`provenance`](Self::provenance): each is a prim or property the edit
+/// reaches through the stage's composition dependencies, or the edited path
+/// itself where the stage's root layer stack holds the edited layer and the
+/// path names no variant selection (C++ `UsdStage::_ProcessPendingChanges`).
+/// A path an edit authors in a referenced layer is not one unless something
+/// on the stage composes it, and then it is named where that composes.
 ///
 /// A stage path beneath an instance whose prototype the stage holds is named
 /// in that prototype's `/__Prototype_N` namespace, where the prim it stands
 /// for composes (C++ `UsdStage` remaps its changes to prototypes the same
 /// way).
 pub struct CommittedChange<'a> {
-    /// Paths a consumer must re-resolve outright (C++ `ResyncedPaths`).
-    /// Composed/stage namespace.
+    /// The composed report, one row per stage path: how the change covers
+    /// the object there and which of the edit's entries reached it.
+    pub objects: ObjectChanges<'a>,
+    /// The paths a consumer must re-resolve outright (C++ `ResyncedPaths`):
+    /// the [`objects`](Self::objects) covered by a
+    /// [`SubtreeResync`](ObjectCoverage::SubtreeResync), an
+    /// [`ExactPrimRefresh`](ObjectCoverage::ExactPrimRefresh) or a
+    /// [`PropertyResync`](ObjectCoverage::PropertyResync), sorted.
     ///
-    /// A prim path here is one to rebuild from that prim down: its index and
-    /// namespace descendants were dropped, a spec of it appeared or vanished,
-    /// or C++ `UsdStage` would recompose it for notification, keeping its
-    /// index: its children reordered, or its `typeName`, `apiSchemas`,
-    /// `kind`, `specifier`, `active` or clip metadata edited. The absolute
-    /// root is here for the same edits at `/`, its root prims reordered, or
-    /// the stage's root or session layer editing `fallbackPrimTypes`. A
-    /// *property* path is one whose spec appeared or vanished: the owning prim
-    /// composes exactly as it did, but the property itself is a different object
-    /// than it was, so a handle to it must be re-resolved rather than re-read.
+    /// A prim path is one to rebuild: from that prim down when its index and
+    /// namespace descendants were dropped, or C++ `UsdStage` would recompose
+    /// it for notification, keeping its index: its children reordered, or its
+    /// `typeName`, `apiSchemas`, `kind`, `specifier`, `active` or clip metadata
+    /// edited; the prim alone when a spec of it appeared or vanished. The
+    /// absolute root is here for the same edits at `/`, its root prims
+    /// reordered, or the stage's root or session layer editing
+    /// `fallbackPrimTypes`. A *property* path is one whose spec appeared or
+    /// vanished: the owning prim composes exactly as it did, but the property
+    /// itself is a different object than it was, so a handle to it must be
+    /// re-resolved rather than re-read.
+    ///
     /// The prims the transaction's own layer loads dropped are here too;
     /// what settling the drain's work finds reaches
     /// [`StageSink::recomposed`]. The `/__Prototype_N` roots the change's
@@ -334,48 +343,26 @@ pub struct CommittedChange<'a> {
     /// otherwise recomposes what reads had composed there. A prototype
     /// root is a namespace of its own, so one stands beside a resynced `/`.
     ///
-    /// Minimal in ancestors: an entry stands for its whole subtree, so a
-    /// resynced `/foo` appears without `/foo/bar`. A
-    /// [`Provenance::DirectLayerEdit`] reports two namespaces at once (see
-    /// [`provenance`](Self::provenance)), each minimal on its own; only across
-    /// the two can one entry lie under another, comparing them by prefix being
-    /// meaningless.
+    /// No path lies beneath a subtree resync: a resynced `/foo` appears
+    /// without `/foo/bar`.
     pub resynced: &'a [sdf::Path],
-    /// Prims recomposed in place: each prim's own composition was derived
-    /// again (its index rebuilt, its metadata or arcs possibly changed), but
-    /// the prims beneath it are not implied. Composed/stage namespace.
-    ///
-    /// Disjoint from [`resynced`](Self::resynced): a prim a resync covers is
-    /// left out, and a prim named in both is reported as a resync. Under a
-    /// [`Provenance::DirectLayerEdit`] that holds against the resyncs sharing
-    /// this set's namespace.
-    pub recomposed: &'a [sdf::Path],
-    /// Paths that changed only in field or target info, without restructuring
-    /// composition (C++ `ChangedInfoOnlyPaths`). Composed/stage namespace.
-    ///
-    /// Disjoint from [`resynced`](Self::resynced), which already implies
-    /// re-reading everything beneath it, and from
-    /// [`recomposed`](Self::recomposed). Under a
-    /// [`Provenance::DirectLayerEdit`] that holds against the resyncs sharing
-    /// this set's namespace; an entry may still coincide with one of the stage
-    /// paths reported alongside them, which names a different object.
+    /// The paths that changed only in field or target info, without
+    /// restructuring composition (C++ `ChangedInfoOnlyPaths`): the
+    /// [`objects`](Self::objects) covered by [`Info`](ObjectCoverage::Info),
+    /// sorted. Disjoint from [`resynced`](Self::resynced), and none lies
+    /// beneath a subtree resync.
     pub changed_info_only: &'a [sdf::Path],
-    /// Paths whose subtrees may resolve `asset` values to a different location
+    /// The subtrees that may resolve `asset` values to a different location
     /// even though no authored value changed — an `expressionVariables` edit
     /// re-pointed a value-time `` `${VAR}` `` expression (C++
-    /// `ObjectsChanged::GetResolvedAssetPathsResyncedPaths`). Minimal in
-    /// ancestors like [`resynced`](Self::resynced), and disjoint from it, since
-    /// a resync already implies re-reading everything beneath it.
-    ///
-    /// Always composed stage namespace, whatever the
-    /// [`provenance`](Self::provenance), since these paths are derived from
-    /// composition dependencies rather than from the authored change record.
-    /// Under a [`Provenance::DirectLayerEdit`] only the dependency-derived half
-    /// of `resynced` shares that namespace, so an entry may conservatively
-    /// survive a same-spelled resync. An instance's shared composition is named
-    /// by its `/__Prototype_N` path, the key it composes under (C++ reports
-    /// prototype paths the same way); a proxy reaches it through its instance
-    /// root, which is named in its own right, or through
+    /// `ObjectsChanged::GetResolvedAssetPathsResyncedPaths`): the
+    /// [`objects`](Self::objects) whose
+    /// [`asset_subtree`](PathChange::asset_subtree) is set, sorted. Minimal in
+    /// ancestors, and none lies at or beneath a subtree resync, which already
+    /// implies re-reading everything beneath it. An instance's shared
+    /// composition is named by its `/__Prototype_N` path, the key it composes
+    /// under (C++ reports prototype paths the same way); a proxy reaches it
+    /// through its instance root, which is named in its own right, or through
     /// [`Prim::prototype`](super::Prim::prototype).
     pub asset_paths_resynced: &'a [sdf::Path],
     /// The layer the edit landed on: the edit target's, or the first a
@@ -386,15 +373,9 @@ pub struct CommittedChange<'a> {
     /// The raw change record per edited layer, in commit order: each layer by
     /// value and the change index keyed in that layer's own namespace. A
     /// transaction that edits several layers (a batch or namespace edit)
-    /// lists each. Under an arc or variant edit target the keys differ from
-    /// the stage-namespace [`resynced`](Self::resynced) /
-    /// [`changed_info_only`](Self::changed_info_only) paths;
-    /// [`changed_fields`](Self::changed_fields) bridges the two.
+    /// lists each. An [`EntryId`] names one of their entries.
     pub layer_changes: &'a [(sdf::LayerKey, sdf::ChangeList)],
-    /// Where this edit originated, which determines the namespace
-    /// [`resynced`](Self::resynced) and
-    /// [`changed_info_only`](Self::changed_info_only) are reported in (see
-    /// [`Provenance`]).
+    /// Where this edit originated (see [`Provenance`]).
     pub provenance: &'a Provenance,
     /// The id of the atomic transaction this change is for, matching the
     /// [`generation`](PendingChange::generation) its layers carried at
@@ -409,7 +390,7 @@ pub struct CommittedChange<'a> {
     pub(crate) replay: Option<ReplayId>,
 }
 
-impl CommittedChange<'_> {
+impl<'a> CommittedChange<'a> {
     /// Whether this stage made the edit, through its authoring methods or
     /// [`Stage::edit_layer`](super::Stage::edit_layer). An edit made through a
     /// [`sdf::LayerHandle`], or by another stage holding the layer, is not.
@@ -417,35 +398,152 @@ impl CommittedChange<'_> {
         self.own
     }
 
-    /// The field names authored at `path` by this edit (C++ `GetChangedFields`),
-    /// each once however many layers authored it, and none if `path` was not
-    /// touched. `path` is in stage namespace, the same as the paths in
-    /// [`resynced`](Self::resynced) and
-    /// [`changed_info_only`](Self::changed_info_only); under an arc or variant
-    /// edit target it is translated back to the layer-namespace key the
-    /// records of [`layer_changes`](Self::layer_changes) hold it under.
+    /// The fields the edit's entries authored at the stage path `path` (C++
+    /// `GetChangedFields`): those of every entry reaching
+    /// [`objects`](Self::objects)' row at `path`
+    /// ([`PathChange::changed_fields`]), sorted and each once. None for a
+    /// path no row names, a strict descendant of a subtree resync among
+    /// them, or with no composed report built.
     ///
     /// To tell a field that appeared or disappeared from one re-authored in
-    /// place, read [`sdf::ChangeEntry::presence_changed`] off the edited
-    /// layer's own record in [`layer_changes`](Self::layer_changes).
-    pub fn changed_fields<'a>(&'a self, path: &sdf::Path) -> impl Iterator<Item = &'a tf::Token> + use<'a> {
-        let key = self
-            .provenance
-            .mapping()
-            .map_or_else(|| Some(path.clone()), |m| m.map_target_to_source(path));
-        let layers = self.layer_changes;
-        layers.iter().enumerate().flat_map(move |(at, (_, changes))| {
-            let key = key.clone();
-            let fields = entry_at(changes, key.as_ref())
-                .into_iter()
-                .flat_map(|entry| entry.info_changed());
-            // A field an earlier layer named is not named again.
-            fields.filter(move |field| {
-                !layers[..at].iter().any(|(_, earlier)| {
-                    entry_at(earlier, key.as_ref()).is_some_and(|entry| entry.changed(field.as_str()))
-                })
-            })
+    /// place, read [`sdf::ChangeEntry::presence_changed`] off the entry
+    /// [`ObjectChanges::resolve_entry`] names.
+    pub fn changed_fields(&self, path: &sdf::Path) -> impl Iterator<Item = &'a tf::Token> + use<'a> {
+        self.objects.get(path).into_iter().flat_map(|row| row.changed_fields())
+    }
+}
+
+/// How a [`CommittedChange`] covers the composed object at one stage path,
+/// weakest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ObjectCoverage {
+    /// The object changed in field or target info only (C++
+    /// `ChangedInfoOnlyPaths`).
+    Info,
+    /// The property's spec appeared or vanished, so a handle to it must be
+    /// re-resolved; its prim composes as it did.
+    PropertyResync,
+    /// The prim alone recomposed: a spec of it appeared or vanished, or its
+    /// index was rebuilt, and nothing beneath it is implied.
+    ExactPrimRefresh,
+    /// The prim and everything beneath it must be re-read; no other row lies
+    /// beneath it in its namespace.
+    SubtreeResync,
+}
+
+/// One entry of a [`CommittedChange`]'s
+/// [`layer_changes`](CommittedChange::layer_changes): the record it is in and
+/// its place there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EntryId {
+    /// The record's index in [`CommittedChange::layer_changes`].
+    pub record: usize,
+    /// The entry's index in that record's [`sdf::ChangeList::entries`].
+    pub entry: usize,
+}
+
+/// The composed report of a [`CommittedChange`]: one row per stage path,
+/// sorted by path ([`PathChange`]). The default reports nothing.
+#[derive(Clone, Copy, Default)]
+pub struct ObjectChanges<'a> {
+    /// The rows, sorted by path.
+    rows: &'a [Row],
+    /// The records the rows' contributors index.
+    layer_changes: &'a [(sdf::LayerKey, sdf::ChangeList)],
+}
+
+impl<'a> ObjectChanges<'a> {
+    /// The rows, in path order.
+    pub fn iter(&self) -> impl Iterator<Item = PathChange<'a>> + use<'a> {
+        let layer_changes = self.layer_changes;
+        self.rows.iter().map(move |row| PathChange { row, layer_changes })
+    }
+
+    /// The row at `path`, if the change reports it.
+    pub fn get(&self, path: &sdf::Path) -> Option<PathChange<'a>> {
+        let at = self.rows.binary_search_by(|row| row.path.cmp(path)).ok()?;
+        Some(PathChange {
+            row: &self.rows[at],
+            layer_changes: self.layer_changes,
         })
+    }
+
+    /// The number of rows.
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Whether the change reports no stage path.
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// The layer, the authored path and the entry `id` names, or `None` for
+    /// an id naming none of [`layer_changes`](CommittedChange::layer_changes).
+    pub fn resolve_entry(&self, id: EntryId) -> Option<(&'a sdf::LayerKey, &'a sdf::Path, &'a sdf::ChangeEntry)> {
+        resolve(self.layer_changes, id)
+    }
+}
+
+/// One row of [`ObjectChanges`]: a stage path, how the change covers it,
+/// and the entries that reached it.
+#[derive(Clone, Copy)]
+pub struct PathChange<'a> {
+    /// The row.
+    row: &'a Row,
+    /// The records its contributors index.
+    layer_changes: &'a [(sdf::LayerKey, sdf::ChangeList)],
+}
+
+impl<'a> PathChange<'a> {
+    /// The stage path.
+    pub fn path(&self) -> &'a sdf::Path {
+        &self.row.path
+    }
+
+    /// How the change covers the object at the path, or `None` for a row
+    /// that only [resolves assets anew](Self::asset_subtree).
+    pub fn coverage(&self) -> Option<ObjectCoverage> {
+        self.row.object
+    }
+
+    /// Whether `asset` values in the subtree at the path may resolve
+    /// elsewhere though no authored value changed
+    /// ([`CommittedChange::asset_paths_resynced`]). Independent of
+    /// [`coverage`](Self::coverage): an info change and an asset subtree can
+    /// share a path.
+    pub fn asset_subtree(&self) -> bool {
+        self.row.asset_subtree
+    }
+
+    /// The entries of the edit that reached the path, sorted and each once.
+    /// Empty for a path a structural outcome put here with no entry of its
+    /// own: a layer-stack or `defaultPrim` change, a load, a prototype root.
+    pub fn contributors(&self) -> &'a [EntryId] {
+        self.row.contributors.as_slice()
+    }
+
+    /// The fields the [`contributors`](Self::contributors) authored, sorted
+    /// and each once (C++ `GetChangedFields`), gathered as they are read.
+    pub fn changed_fields(&self) -> impl Iterator<Item = &'a tf::Token> + use<'a> {
+        let layer_changes = self.layer_changes;
+        let fields = move |id: &EntryId| {
+            resolve(layer_changes, *id)
+                .into_iter()
+                .flat_map(|(_, _, entry)| entry.info_changed())
+        };
+        // One entry's fields are sorted and distinct already; several are
+        // gathered to sort them together.
+        let (one, many) = match self.contributors() {
+            [id] => (Some(fields(id)), Vec::new()),
+            ids => {
+                let mut all: Vec<&tf::Token> = ids.iter().flat_map(fields).collect();
+                all.sort();
+                all.dedup();
+                (None, all)
+            }
+        };
+        one.into_iter().flatten().chain(many)
     }
 }
 
@@ -469,8 +567,8 @@ pub struct PendingChange<'a> {
     pub change_list: &'a sdf::ChangeList,
     /// The edit target's namespace mapping (layer namespace to composed stage
     /// namespace), or `None` for a local or identity-mapped edit whose paths are
-    /// already stage paths. Carried onto a derived [`Diff`](super::Diff) so a
-    /// later replay reports composed notice paths.
+    /// already stage paths. Carried onto a derived [`Diff`](super::Diff), whose
+    /// replay authors through it again.
     pub mapping: Option<&'a pcp::MapFunction>,
     /// The id of the atomic transaction this edit belongs to: shared by every
     /// layer the transaction edits, distinct from the next transaction's, and
@@ -659,20 +757,23 @@ pub(super) struct TxnRecord {
 
 impl TxnRecord {
     /// Borrows the record as a [`CommittedChange`], with `payload`'s
-    /// composed report, or empty path sets when none was built.
+    /// composed report, or an empty one when none was built.
     pub(super) fn committed_change<'a>(&'a self, payload: Option<&'a Payload>) -> CommittedChange<'a> {
-        let (resynced, recomposed, changed_info_only, asset_paths_resynced): (&[_], &[_], &[_], &[_]) = match payload {
+        let (rows, resynced, changed_info_only, asset_paths_resynced): (&[_], &[_], &[_], &[_]) = match payload {
             Some(payload) => (
+                &payload.rows,
                 &payload.resynced,
-                &payload.recomposed,
                 &payload.changed_info_only,
                 &payload.asset_paths_resynced,
             ),
             None => (&[], &[], &[], &[]),
         };
         CommittedChange {
+            objects: ObjectChanges {
+                rows,
+                layer_changes: &self.layer_changes,
+            },
             resynced,
-            recomposed,
             changed_info_only,
             asset_paths_resynced,
             layer: self.layer_changes.first().map_or(&NO_LAYER, |(layer, _)| layer),
@@ -685,46 +786,87 @@ impl TxnRecord {
     }
 }
 
-/// The composed report of one [`CommittedChange`]: its path sets in stage
-/// namespace.
+/// The composed report of one [`CommittedChange`]: its rows, and the path
+/// sets derived from them, in stage namespace.
 ///
 /// A `CommittedChange` is a borrowed view valid only for the `after_commit`
-/// call, so the paths it points at must outlive it. The stage builds a
-/// `Payload` from the classified [`pcp::Changes`], then lends it out through
-/// [`TxnRecord::committed_change`]. The stage builds one only while a sink
-/// asks for [`Interests::OBJECTS`].
+/// call, so the rows it points at must outlive it. The stage takes a
+/// `Payload` from the classified [`pcp::Changes`] before applying them,
+/// [finishes](Self::finish) it with what applying found, then lends it out
+/// through [`TxnRecord::committed_change`]. The stage builds one only while
+/// a sink asks for [`Interests::OBJECTS`].
 pub(super) struct Payload {
-    /// The resyncs in composed stage namespace.
-    stage: NamespacedPaths,
-    /// The resyncs named in the edited layer's own namespace, which only a
-    /// [`Provenance::DirectLayerEdit`] has: a local layer's paths are stage
-    /// paths already and an edit target maps its own.
-    authored: NamespacedPaths,
-    /// The reported resyncs: [`stage`](Self::stage)'s and
-    /// [`authored`](Self::authored)'s, merged ([`merge`](Self::merge)) once
-    /// every comparison that needs them apart is done.
+    /// The entries' projections, until [`finish`](Self::finish) folds them
+    /// into [`rows`](Self::rows).
+    projections: Vec<pcp::Projection>,
+    /// The spec tier's sites that are stage paths, until
+    /// [`finish`](Self::finish) decides each.
+    spec_sites: Vec<sdf::Path>,
+    /// The stage paths the significant tier restructures, until
+    /// [`finish`](Self::finish) folds them into [`rows`](Self::rows).
+    restructured: Vec<sdf::Path>,
+    /// One row per reported stage path, sorted by path and reduced
+    /// ([`reduce`](Self::reduce)).
+    rows: Vec<Row>,
+    /// [`CommittedChange::resynced`], derived from the rows.
     resynced: Vec<sdf::Path>,
-    /// The prims recomposed in place, in composed stage namespace, which
-    /// yield to [`stage`](Self::stage)'s resyncs.
-    recomposed: Vec<sdf::Path>,
-    /// The spec tier's sites in composed stage namespace, each a prim whose
-    /// opinion appeared or vanished. Emptied by [`finish`](Self::finish):
-    /// changed info for a prim the rescan refreshed in place, a resync of the
-    /// prim alone otherwise.
-    stage_specs: Vec<sdf::Path>,
-    /// The changed-info paths in composed stage namespace, which yield to
-    /// [`stage`](Self::stage)'s resyncs.
-    stage_info: Vec<sdf::Path>,
-    /// The changed-info paths named in the edited layer's own namespace, which
-    /// only a [`Provenance::DirectLayerEdit`] has, and which yield to
-    /// [`authored`](Self::authored)'s resyncs rather than
-    /// [`stage`](Self::stage)'s — a prefix comparison across namespaces means
-    /// nothing.
-    authored_info: Vec<sdf::Path>,
-    /// The two halves above, merged ([`merge`](Self::merge)) once every
-    /// comparison that needs them apart is done.
+    /// [`CommittedChange::changed_info_only`], derived from the rows.
     changed_info_only: Vec<sdf::Path>,
+    /// [`CommittedChange::asset_paths_resynced`], derived from the rows.
     asset_paths_resynced: Vec<sdf::Path>,
+}
+
+/// One reported stage path ([`PathChange`]).
+#[derive(Debug, Clone)]
+struct Row {
+    /// The stage path.
+    path: sdf::Path,
+    /// How the change covers the object there ([`PathChange::coverage`]).
+    object: Option<ObjectCoverage>,
+    /// Whether the subtree resolves assets anew
+    /// ([`PathChange::asset_subtree`]).
+    asset_subtree: bool,
+    /// The entries that reached the path ([`PathChange::contributors`]).
+    contributors: Contributors,
+}
+
+/// The entries that reached one row, sorted and each once, with no heap
+/// storage for one entry or none.
+#[derive(Debug, Clone, Default)]
+enum Contributors {
+    /// No entry: a structural outcome put the row here.
+    #[default]
+    None,
+    /// One entry.
+    One(EntryId),
+    /// Several entries.
+    Many(Vec<EntryId>),
+}
+
+impl Contributors {
+    /// The entries, sorted.
+    fn as_slice(&self) -> &[EntryId] {
+        match self {
+            Contributors::None => &[],
+            Contributors::One(id) => slice::from_ref(id),
+            Contributors::Many(ids) => ids,
+        }
+    }
+
+    /// Adds `other`'s entries.
+    fn merge(&mut self, other: Contributors) {
+        let merged = match (mem::take(self), other) {
+            (Contributors::None, other) | (other, Contributors::None) => other,
+            (Contributors::One(a), Contributors::One(b)) if a == b => Contributors::One(a),
+            (mine, other) => {
+                let mut ids: Vec<EntryId> = mine.as_slice().iter().chain(other.as_slice()).copied().collect();
+                ids.sort();
+                ids.dedup();
+                Contributors::Many(ids)
+            }
+        };
+        *self = merged;
+    }
 }
 
 /// The layer a change that edited none names.
@@ -732,55 +874,6 @@ static NO_LAYER: sdf::LayerKey = sdf::LayerKey {
     identifier: String::new(),
     location: String::new(),
 };
-
-/// A resync set and the covering projection over it, both named in one
-/// namespace — the only pairing a prefix comparison means anything across.
-/// The default is a layer's own namespace.
-#[derive(Default)]
-struct NamespacedPaths {
-    /// The prim paths whose composition was resynced.
-    resynced: Vec<sdf::Path>,
-    /// The subset of [`resynced`](Self::resynced) whose entries stand for their
-    /// whole subtree, and so are the only sound covering prefixes.
-    ///
-    /// `resynced` mixes invalidation tiers. Only the significant tier and the
-    /// layer-stack victims drop a subtree, and a prim to rebuild stands for
-    /// one without dropping it; the spec tier refreshes a site in place. Pruning by prefix against
-    /// the whole set would let an inert `over` at `/A` delete the report of an
-    /// attribute authored at `/A/B.x`. Not reported — it is a projection of
-    /// `resynced`.
-    subtree: Vec<sdf::Path>,
-    /// [`subtree`](Self::subtree) as a [`Covering`], which
-    /// [`normalize`](Self::normalize) builds; of the paths' namespace from
-    /// construction, and empty until it runs.
-    covering: Covering,
-}
-
-impl NamespacedPaths {
-    /// Orders both sets, reduces the covering projection to its ancestors, and
-    /// drops every resync a shallower one already stands for.
-    fn normalize(&mut self) {
-        self.resynced.sort();
-        self.resynced.dedup();
-        self.covering = keep_ancestors(&mut self.subtree, self.covering.composed);
-        self.resynced.retain(|p| !self.covering.covers_below(p));
-    }
-
-    /// Adds `paths` to the resyncs, restoring the ordering
-    /// [`reports`](Self::reports) reads.
-    fn extend(&mut self, paths: impl IntoIterator<Item = sdf::Path>) {
-        self.resynced.extend(paths);
-        self.resynced.sort();
-        self.resynced.dedup();
-    }
-
-    /// Whether these resyncs already report `path` — covering its subtree, or
-    /// naming it exactly. Reads the ordering [`normalize`](Self::normalize)
-    /// establishes, so it answers only after that has run.
-    fn reports(&self, path: &sdf::Path) -> bool {
-        self.covering.covers(path) || self.resynced.binary_search(path).is_ok()
-    }
-}
 
 /// The subtrees a set of resyncs stands for, answering whether a path lies
 /// in one. In composed stage namespace the pseudo-root stands for the stage
@@ -834,141 +927,44 @@ impl Covering {
 }
 
 impl Payload {
-    /// Classify one edit into the composed path-sets a sink reports.
+    /// Takes the composed report's projections out of `changes`, the edit's
+    /// classified invalidation plan, before applying it consumes them.
     ///
-    /// `changes` is the edit's invalidation plan, its paths in the edited
-    /// layers' namespaces. `provenance` says how those paths reach composed
-    /// stage namespace — its [`mapping`](Provenance::mapping) translates them,
-    /// or leaves them untranslated for a local or direct edit.
-    ///
-    /// [`resynced`](CommittedChange::resynced) is the union of the significant
-    /// and rebuild composed paths and the spec-tier prims that recomposed,
-    /// [`recomposed`](CommittedChange::recomposed) the prim tier's;
-    /// [`changed_info_only`](CommittedChange::changed_info_only) is every other
-    /// edited path that authored a field value or edited relationship/connection
-    /// targets, and the spec-tier prims refreshed in place.
-    ///
-    /// This covers only what the classification phase knows, and the sets it
-    /// builds are not yet normalized against each other. The layer-stack tier's
-    /// paths land, and the normalization runs, in [`finish`](Self::finish),
-    /// which every payload must pass through before it is reported.
-    pub(super) fn new(
-        changes: &pcp::Changes,
-        provenance: &Provenance,
-        is_local: &dyn Fn(pcp::LayerId) -> bool,
-    ) -> Self {
-        // An authored path reaches the report by the rule of how it was
-        // authored. An edit target maps it through the arc it authors into; a
-        // path outside that mapping's domain — one the arc target cannot reach,
-        // so it could not have been authored through it — names no composed
-        // object and drops out of the report, though it still drives
-        // invalidation, which reads `CacheChanges` directly. Otherwise each
-        // layer that authored it names it by its own rule. A local layer shares
-        // the stage's namespace except for the variant selections a spec path
-        // carries (`/Prim{set=sel}child` composes into `/Prim/child`), which is
-        // the whole of its translation, and the path joins the stage half. A
-        // non-local layer's path stays in that layer's own namespace, variant
-        // spellings included, in the authored half. Every translation can merge
-        // distinct layer paths onto one stage path, which the later dedup
-        // collapses.
-        let place = |(path, layers): (&sdf::Path, &[pcp::LayerId]),
-                     stage: &mut Vec<sdf::Path>,
-                     authored: &mut Vec<sdf::Path>| {
-            if let Provenance::EditTarget(m) = provenance {
-                stage.extend(m.map_source_to_target(path));
-                return;
-            }
-            // Every layer a local-stack edit names is local, and only a direct
-            // edit records the layers that authored each path.
-            let (local, other) = match provenance {
-                Provenance::LocalStack => (true, false),
-                _ => layers.iter().fold((false, false), |(local, other), &layer| {
-                    let here = is_local(layer);
-                    (local || here, other || !here)
-                }),
-            };
-            if local {
-                stage.push(path.strip_variant_selections());
-            }
-            if other {
-                authored.push(path.clone());
-            }
-        };
-        // The cache's stage half needs no translation: it is what a dependency
-        // lookup answered, already in the composed namespace.
-        let mut stage = NamespacedPaths {
-            covering: Covering::composed(),
-            resynced: changes.cache.stage_resynced_paths().cloned().collect(),
-            subtree: changes.cache.stage_subtree_paths().cloned().collect(),
-        };
-        let mut authored = NamespacedPaths::default();
-        for path in changes.cache.authored_resynced_paths() {
-            place(path, &mut stage.resynced, &mut authored.resynced);
-        }
-        for path in changes.cache.authored_subtree_paths() {
-            place(path, &mut stage.subtree, &mut authored.subtree);
-        }
-        // The `ChangeList` records paths in the edited layers' namespaces, so
-        // they reach the report through the same rule. Translation can collapse
-        // two spellings onto one stage path, which is the only thing here that
-        // needs re-ordering: both sets arrive sorted and unique out of their
-        // `BTreeSet`s. Subsumption against the resyncs is left to
-        // [`finish`](Self::finish), which owns the rule once the layer-stack
-        // tier's paths have landed.
-        let mut stage_info: Vec<sdf::Path> = changes.cache.reported.stage_info.iter().cloned().collect();
-        let mut authored_info = Vec::new();
-        for path in changes.cache.reported.authored_info() {
-            place(path, &mut stage_info, &mut authored_info);
-        }
-        // A spec site in stage namespace waits for the rescan to say whether
-        // it recomposed; one in a non-local layer's namespace names no
-        // composed prim, and its dependents are reported by the rescan.
-        let mut stage_specs = Vec::new();
-        for path in changes.cache.spec_sites() {
-            place(path, &mut stage_specs, &mut authored_info);
-        }
-        stage_info.sort();
-        stage_info.dedup();
+    /// The rows are built in [`finish`](Self::finish), which every payload
+    /// must pass through before it is reported, since only applying the plan
+    /// says what the spec tier refreshed and what the layer-stack tier
+    /// resynced.
+    pub(super) fn new(changes: &mut pcp::Changes) -> Self {
+        let reported = mem::take(&mut changes.cache.reported);
         Self {
-            stage,
-            authored,
-            recomposed: changes.cache.stage_recomposed_paths().cloned().collect(),
-            stage_specs,
-            stage_info,
-            authored_info,
+            projections: reported.projections,
+            spec_sites: reported.spec_sites,
+            restructured: changes.cache.significant_stage.iter().cloned().collect(),
+            rows: Vec::new(),
             resynced: Vec::new(),
             changed_info_only: Vec::new(),
             asset_paths_resynced: Vec::new(),
         }
     }
 
-    /// Folds the layer-stack tier's [`pcp::ApplyOutcome`] in and normalizes the
-    /// notice — the finalizer every payload passes through before it is
-    /// reported. The outcome arrives here rather than at construction because
-    /// only the apply phase knows it: a vars edit whose rebuild changed no
-    /// composed set publishes nothing at all (see [`pcp::Changes::apply`]).
+    /// Builds the rows from the projections and the layer-stack tier's
+    /// [`pcp::ApplyOutcome`], the finalizer every payload passes through
+    /// before it is reported. The outcome arrives here rather than at
+    /// construction because only the apply phase knows it: a vars edit whose
+    /// rebuild changed no composed set publishes nothing at all (see
+    /// [`pcp::Changes::apply`]).
     ///
-    /// A subtree resync subsumes every other reported path below it, so the sets
-    /// are normalized the way C++ `UsdStage::_ProcessPendingChanges` normalizes
-    /// `recomposeChanges` against `otherInfoChanges` and
-    /// `assetPathResyncChanges`.
-    ///
-    /// Each namespace normalizes on its own, since a prefix comparison across
-    /// two means nothing: [`stage_info`](Self::stage_info) yields to the stage
-    /// resyncs and [`authored_info`](Self::authored_info) to the authored ones,
-    /// while the outcome's victims and
-    /// [`asset_paths_resynced`](Self::asset_paths_resynced) are stage paths
-    /// whatever the provenance. The halves merge into
-    /// [`changed_info_only`](Self::changed_info_only) only once every comparison
-    /// is done.
-    ///
-    /// `found` is what resolving the sublayers the recompose demanded
-    /// discovered: it joins the subtree resyncs.
+    /// Each entry's projection is a row carrying the entry, and the paths
+    /// the significant tier restructures and the outcome's resyncs are
+    /// subtree rows with no entry of their own (C++ `UsdStage` adding PCP's
+    /// structural resyncs beside each entry's `_AddAffectedStagePaths`). A
+    /// spec site the rescan refreshed in place changed info; any other
+    /// gained or lost its spec. `found` is what resolving the sublayers the
+    /// recompose demanded discovered: it joins the subtree resyncs.
     ///
     /// `remap` names each stage path as the notice reports it, or drops it
     /// ([`pcp::IndexCache::notice_path`]): a path beneath an instance in its
-    /// prototype's namespace. It runs over the stage half alone, before any
-    /// comparison, since an authored path is in a layer's own namespace.
+    /// prototype's namespace, with the entries that reached it.
     pub(super) fn finish(
         &mut self,
         outcome: pcp::ApplyOutcome,
@@ -976,145 +972,174 @@ impl Payload {
         remap: impl Fn(&sdf::Path) -> Option<sdf::Path>,
     ) {
         let pcp::ApplyOutcome {
-            resynced: stage_resynced,
+            resynced,
             resynced_prims,
             refreshed_prims,
             asset_paths_resynced,
             ..
         } = outcome;
-        let remap_all = |paths: Vec<sdf::Path>| -> Vec<sdf::Path> { paths.iter().filter_map(&remap).collect() };
-        let mut stage_resynced = remap_all(stage_resynced);
-        let resynced_prims = remap_all(resynced_prims);
-        let refreshed_prims = remap_all(refreshed_prims);
-        let mut asset_paths_resynced = remap_all(asset_paths_resynced);
-        let found = remap_all(found);
-        self.stage.resynced = remap_all(mem::take(&mut self.stage.resynced));
-        self.stage.subtree = remap_all(mem::take(&mut self.stage.subtree));
-        self.stage_specs = remap_all(mem::take(&mut self.stage_specs));
-        self.stage_info = remap_all(mem::take(&mut self.stage_info));
-        self.recomposed = remap_all(mem::take(&mut self.recomposed));
-
-        // What the demand resolution found counts as the outcome's own.
-        stage_resynced.extend(found);
-        // A prim the spec tier refreshed in place composes as it did, so its
-        // new or lost opinion is changed info; a site the rescan did not
-        // refresh recomposes.
         let refreshed: HashSet<&sdf::Path> = refreshed_prims.iter().collect();
-        let (info, resynced): (Vec<sdf::Path>, Vec<sdf::Path>) = mem::take(&mut self.stage_specs)
+        let spec_sites = mem::take(&mut self.spec_sites).into_iter().map(|site| {
+            let coverage = match refreshed.contains(&site) {
+                true => ObjectCoverage::Info,
+                false => ObjectCoverage::ExactPrimRefresh,
+            };
+            (site, Some(coverage), false, Contributors::None)
+        });
+        let projections = mem::take(&mut self.projections).into_iter().map(|projection| {
+            let coverage = match projection.report {
+                pcp::Report::Info => ObjectCoverage::Info,
+                pcp::Report::Property => ObjectCoverage::PropertyResync,
+                pcp::Report::Subtree => ObjectCoverage::SubtreeResync,
+            };
+            let (record, entry) = projection.entry;
+            let id = EntryId { record, entry };
+            (projection.path, Some(coverage), false, Contributors::One(id))
+        });
+        let subtrees = mem::take(&mut self.restructured)
             .into_iter()
-            .partition(|site| refreshed.contains(site));
-        self.stage.resynced.extend(resynced);
-        self.stage_info.extend(info);
-        self.stage_info.extend(refreshed_prims);
-        self.stage_info.sort();
-        self.stage_info.dedup();
-        // The outcome's victims are subtree drops in stage namespace, so they
-        // join both the reported set and the covering projection. Its single-prim
-        // resyncs join only the reported set: they cover nothing below them.
-        self.stage.resynced.extend(stage_resynced.iter().cloned());
-        self.stage.resynced.extend(resynced_prims);
-        self.stage.subtree.append(&mut stage_resynced);
-        self.stage.normalize();
-        self.authored.normalize();
-        // A recomposed prim covers only itself, and yields to a resync that
-        // reaches it.
-        self.recomposed.sort();
-        self.recomposed.dedup();
-        self.recomposed.retain(|p| !self.stage.reports(p));
-
-        // Each half yields to the resyncs of its own namespace, which is why the
-        // two are kept apart until here: a direct edit to a non-local layer
-        // carries both, and a prefix test across namespaces means nothing.
-        self.stage_info
-            .retain(|p| !self.stage.reports(p) && self.recomposed.binary_search(p).is_err());
-        self.authored_info.retain(|p| !self.authored.reports(p));
-
-        let _ = keep_ancestors(&mut asset_paths_resynced, true);
-        asset_paths_resynced.retain(|p| !self.stage.covering.covers(p));
-        self.asset_paths_resynced = asset_paths_resynced;
-
-        self.merge();
-    }
-
-    /// Merges the two namespaces into the reported sets, once every
-    /// comparison is done: the provenance says which namespace a direct
-    /// edit's entries are in, and nothing distinguishes them in the report.
-    fn merge(&mut self) {
-        self.resynced = self
-            .stage
-            .resynced
-            .iter()
-            .chain(&self.authored.resynced)
-            .cloned()
+            .chain(resynced)
+            .chain(found);
+        let with = |coverage| move |path: sdf::Path| (path, Some(coverage), false, Contributors::None);
+        let raw: Vec<_> = projections
+            .chain(spec_sites)
+            .chain(subtrees.map(with(ObjectCoverage::SubtreeResync)))
+            .chain(resynced_prims.into_iter().map(with(ObjectCoverage::ExactPrimRefresh)))
+            .chain(refreshed_prims.iter().cloned().map(with(ObjectCoverage::Info)))
+            .chain(
+                asset_paths_resynced
+                    .into_iter()
+                    .map(|path| (path, None, true, Contributors::None)),
+            )
             .collect();
-        self.resynced.sort();
-        self.resynced.dedup();
-        self.changed_info_only = self.stage_info.iter().chain(&self.authored_info).cloned().collect();
-        self.changed_info_only.sort();
-        self.changed_info_only.dedup();
+        self.rows = raw
+            .into_iter()
+            .filter_map(|(path, object, asset_subtree, contributors)| {
+                Some(Row {
+                    path: remap(&path)?,
+                    object,
+                    asset_subtree,
+                    contributors,
+                })
+            })
+            .collect();
+        self.reduce();
     }
 
-    /// The subtrees the finished payload resyncs in composed stage
-    /// namespace, each standing for everything beneath it.
-    pub(super) fn covering(&self) -> &[sdf::Path] {
-        &self.stage.subtree
-    }
-
-    /// The prims the finished payload resyncs in composed stage namespace,
-    /// apart by what stands for its subtree. A direct edit's resyncs named
-    /// in the edited layer's own namespace are not among them, though they
-    /// are reported.
-    pub(super) fn walk(&self) -> ResyncPaths {
-        // Each subtree whole, and a prim resynced in place alone: a spec of
-        // it appeared or vanished, and nothing beneath it is implied.
-        let is_prim = |path: &&sdf::Path| path.is_abs_root() || path.is_prim();
-        let mut walk = ResyncPaths {
-            subtrees: self.stage.subtree.iter().filter(is_prim).cloned().collect(),
-            prims: self.stage.resynced.iter().filter(is_prim).cloned().collect(),
+    /// Sorts the rows, merges those of one path, and drops what a coverage
+    /// already reports (C++ `UsdStage::_ProcessPendingChanges` normalizing
+    /// `recomposeChanges` against `otherInfoChanges` and
+    /// `assetPathResyncChanges`).
+    ///
+    /// At one path the strongest coverage wins and the entries of every row
+    /// there are kept. A subtree resync stands for everything beneath it in
+    /// its namespace, objects and assets both, and for its own asset bit; an
+    /// asset subtree stands for the asset bits beneath it alone. A prototype
+    /// root is a namespace of its own ([`Covering`]). Then the derived path
+    /// sets are built again.
+    fn reduce(&mut self) {
+        self.rows.sort_by(|a, b| a.path.cmp(&b.path));
+        let mut merged: Vec<Row> = Vec::with_capacity(self.rows.len());
+        for row in mem::take(&mut self.rows) {
+            match merged.last_mut() {
+                Some(last) if last.path == row.path => {
+                    last.object = last.object.max(row.object);
+                    last.asset_subtree |= row.asset_subtree;
+                    last.contributors.merge(row.contributors);
+                }
+                _ => merged.push(row),
+            }
+        }
+        // A path sorts before every path it prefixes, so each covering
+        // ancestor is seen before its descendants.
+        let mut subtrees = Covering::composed();
+        let mut assets = Covering::composed();
+        merged.retain_mut(|row| {
+            if subtrees.covers_below(&row.path) {
+                return false;
+            }
+            if row.object == Some(ObjectCoverage::SubtreeResync) {
+                subtrees.insert(row.path.clone());
+                row.asset_subtree = false;
+            }
+            if row.asset_subtree {
+                match assets.covers_below(&row.path) {
+                    true => row.asset_subtree = false,
+                    false => assets.insert(row.path.clone()),
+                }
+            }
+            row.object.is_some() || row.asset_subtree
+        });
+        self.rows = merged;
+        let paths = |keep: fn(&Row) -> bool| -> Vec<sdf::Path> {
+            self.rows
+                .iter()
+                .filter(|row| keep(row))
+                .map(|row| row.path.clone())
+                .collect()
         };
-        walk.normalize();
-        walk
+        self.resynced = paths(|row| row.object > Some(ObjectCoverage::Info));
+        self.changed_info_only = paths(|row| row.object == Some(ObjectCoverage::Info));
+        self.asset_paths_resynced = paths(|row| row.asset_subtree);
+    }
+
+    /// The subtrees the finished payload resyncs, each standing for
+    /// everything beneath it.
+    pub(super) fn covering(&self) -> impl Iterator<Item = &sdf::Path> {
+        self.rows
+            .iter()
+            .filter(|row| row.object == Some(ObjectCoverage::SubtreeResync))
+            .map(|row| &row.path)
+    }
+
+    /// The prims the finished payload resyncs, apart by what stands for its
+    /// subtree.
+    pub(super) fn walk(&self) -> ResyncPaths {
+        // Each subtree whole, and a prim recomposed alone: a spec of it
+        // appeared or vanished, and nothing beneath it is implied.
+        let prims = |coverage| {
+            self.rows
+                .iter()
+                .filter(move |row| row.object == Some(coverage) && (row.path.is_abs_root() || row.path.is_prim()))
+                .map(|row| row.path.clone())
+                .collect()
+        };
+        ResyncPaths {
+            subtrees: prims(ObjectCoverage::SubtreeResync),
+            prims: prims(ObjectCoverage::ExactPrimRefresh),
+        }
     }
 
     /// Adds `prototypes`, the `/__Prototype_N` roots the change composed, to
-    /// the finished payload's composed resyncs, which subsume what the
-    /// composed channels report beneath them, and merges the namespaces
-    /// again. A path in the edited layer's own namespace is another
-    /// namespace's, which no prototype root holds.
+    /// the finished payload as subtree resyncs with no entry of their own,
+    /// which stand for what the payload reports beneath them.
     pub(super) fn add_resynced(&mut self, prototypes: Vec<sdf::Path>) {
-        let mut covering = Covering::composed();
-        for prototype in &prototypes {
-            covering.insert(prototype.clone());
-        }
-        self.stage.resynced.retain(|p| !covering.covers_below(p));
-        self.recomposed.retain(|p| !covering.covers(p));
-        self.stage_info.retain(|p| !covering.covers(p));
-        self.asset_paths_resynced.retain(|p| !covering.covers(p));
-        self.stage.extend(prototypes);
-        self.merge();
+        self.rows.extend(prototypes.into_iter().map(|path| Row {
+            path,
+            object: Some(ObjectCoverage::SubtreeResync),
+            asset_subtree: false,
+            contributors: Contributors::None,
+        }));
+        self.reduce();
     }
 
-    /// Drops the composed stage paths `hidden` names, those in the
-    /// namespace of a prototype no sink has been told of: a dependency
-    /// reaches them as it reaches any other prim.
+    /// Drops the rows `hidden` names, those in the namespace of a prototype
+    /// no sink has been told of: a dependency reaches them as it reaches any
+    /// other prim.
     pub(super) fn hide(&mut self, hidden: impl Fn(&sdf::Path) -> bool) {
-        self.stage.resynced.retain(|path| !hidden(path));
-        self.stage.subtree.retain(|path| !hidden(path));
-        self.recomposed.retain(|path| !hidden(path));
-        self.stage_info.retain(|path| !hidden(path));
-        self.asset_paths_resynced.retain(|path| !hidden(path));
-        self.merge();
+        self.rows.retain(|row| !hidden(&row.path));
+        self.reduce();
     }
 }
 
-/// The entry `changes` records at `path`, if `path` names one.
-fn entry_at<'c>(changes: &'c sdf::ChangeList, path: Option<&sdf::Path>) -> Option<&'c sdf::ChangeEntry> {
-    let path = path?;
-    changes
-        .entries()
-        .iter()
-        .find(|(at, _)| at == path)
-        .map(|(_, entry)| entry)
+/// The layer, path and entry `id` names in `layer_changes`.
+fn resolve(
+    layer_changes: &[(sdf::LayerKey, sdf::ChangeList)],
+    id: EntryId,
+) -> Option<(&sdf::LayerKey, &sdf::Path, &sdf::ChangeEntry)> {
+    let (layer, changes) = layer_changes.get(id.record)?;
+    let (path, entry) = changes.entries().get(id.entry)?;
+    Some((layer, path, entry))
 }
 
 /// Orders a path set and reduces it to its ancestors, dropping every entry a
@@ -1143,7 +1168,6 @@ fn keep_ancestors(paths: &mut Vec<sdf::Path>, composed: bool) -> Covering {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pcp::change::Authored;
 
     fn p(s: &str) -> sdf::Path {
         sdf::Path::new(s).expect("valid path")
@@ -1153,61 +1177,86 @@ mod tests {
         paths.iter().map(|s| p(s)).collect()
     }
 
-    /// Builds a payload whose classification-derived resyncs are `stage` (paths a
-    /// dependency lookup produced) and `authored` (literal edited paths), and
-    /// whose info changes are `info` — recorded as authored spellings, the half
-    /// a provenance decides the namespace of — then folds `outcome` in.
-    fn shaped(
-        provenance: Provenance,
-        stage: &[&str],
-        authored: &[&str],
-        info: &[&str],
-        outcome: pcp::ApplyOutcome,
-    ) -> Payload {
-        // A direct edit authors in a layer the stage does not hold locally.
-        let (local, other) = (pcp::LayerId::from_raw(0), pcp::LayerId::from_raw(1));
-        let author = match provenance {
-            Provenance::DirectLayerEdit => other,
-            _ => local,
-        };
+    /// Builds a payload whose significant tier restructures `subtrees` and
+    /// whose entries project as `projections` (path, report, entry ordinal
+    /// in record 0), then folds `outcome` in.
+    fn shaped(subtrees: &[&str], projections: &[(&str, pcp::Report, usize)], outcome: pcp::ApplyOutcome) -> Payload {
         let mut changes = pcp::Changes::reporting();
-        for path in stage {
-            changes.cache.did_change_significantly.insert(p(path));
-        }
-        for path in authored {
-            changes.cache.authored_significant.insert(p(path));
-            authored_in(&mut changes, Authored::Significant, path, author);
-        }
-        for path in info {
-            changes.cache.reported.authored_info.insert(p(path));
-            authored_in(&mut changes, Authored::Info, path, author);
-        }
-        let is_local = |layer| layer == local;
-        let mut payload = Payload::new(&changes, &provenance, &is_local);
+        changes.cache.significant_stage.extend(paths(subtrees));
+        changes.cache.reported.projections = projections
+            .iter()
+            .map(|&(path, report, entry)| pcp::Projection {
+                path: p(path),
+                report,
+                entry: (0, entry),
+            })
+            .collect();
+        let mut payload = Payload::new(&mut changes);
         payload.finish(outcome, Vec::new(), |path| Some(path.clone()));
         payload
     }
 
-    /// Records that `layer` put `path` in the authored `set`.
-    fn authored_in(changes: &mut pcp::Changes, set: Authored, path: &str, layer: pcp::LayerId) {
-        let authors = changes.cache.reported.authors.entry(p(path)).or_default();
-        authors[set as usize].push(layer);
+    /// The rows as `(path, coverage, asset bit)`.
+    fn rows(payload: &Payload) -> Vec<(String, Option<ObjectCoverage>, bool)> {
+        payload
+            .rows
+            .iter()
+            .map(|row| (row.path.to_string(), row.object, row.asset_subtree))
+            .collect()
     }
 
-    /// A resync stands for its whole subtree, so the reported sets are reduced
+    /// A subtree resync stands for its whole subtree, so the rows are reduced
     /// to their ancestors and every path a resync covers — prim or property —
-    /// drops off the other channels.
+    /// drops off, leaving no field to read there.
     #[test]
     fn resync_subsumes_subtree() {
+        let info = pcp::Report::Info;
         let payload = shaped(
-            Provenance::LocalStack,
             &["/A", "/A/B"],
-            &[],
-            &["/A/B", "/A.x", "/B.y"],
+            &[("/A/B", info, 0), ("/A.x", info, 1), ("/B.y", info, 2)],
             pcp::ApplyOutcome::default(),
         );
         assert_eq!(payload.resynced, paths(&["/A"]));
         assert_eq!(payload.changed_info_only, paths(&["/B.y"]));
+    }
+
+    /// At one path the strongest coverage wins and keeps the entries of the
+    /// weaker: a structural subtree resync with no entry of its own carries
+    /// the fields of the info projection landing there. An exact prim
+    /// refresh covers only itself, so a property beneath it stays.
+    #[test]
+    fn tie_keeps_entries() {
+        let outcome = pcp::ApplyOutcome {
+            resynced_prims: paths(&["/C"]),
+            ..pcp::ApplyOutcome::default()
+        };
+        let payload = shaped(
+            &["/A"],
+            &[
+                ("/A", pcp::Report::Info, 0),
+                ("/C", pcp::Report::Info, 1),
+                ("/C/D.x", pcp::Report::Property, 2),
+            ],
+            outcome,
+        );
+        assert_eq!(
+            rows(&payload),
+            [
+                ("/A".into(), Some(ObjectCoverage::SubtreeResync), false),
+                ("/C".into(), Some(ObjectCoverage::ExactPrimRefresh), false),
+                ("/C/D.x".into(), Some(ObjectCoverage::PropertyResync), false),
+            ]
+        );
+        let contributors: Vec<&[EntryId]> = payload.rows.iter().map(|row| row.contributors.as_slice()).collect();
+        assert_eq!(
+            contributors,
+            [
+                &[EntryId { record: 0, entry: 0 }][..],
+                &[EntryId { record: 0, entry: 1 }],
+                &[EntryId { record: 0, entry: 2 }],
+            ]
+        );
+        assert_eq!(payload.resynced, paths(&["/A", "/C", "/C/D.x"]));
     }
 
     /// A prototype root is a namespace of its own: a resynced `/` stands for
@@ -1219,13 +1268,10 @@ mod tests {
         assert_eq!(resync.subtrees, paths(&["/", "/__Prototype_1"]));
 
         let outcome = pcp::ApplyOutcome {
-            resynced_prims: Vec::new(),
-            refreshed_prims: Vec::new(),
             resynced: paths(&["/", "/__Prototype_1"]),
-            asset_paths_resynced: Vec::new(),
-            retries_sublayers: false,
+            ..pcp::ApplyOutcome::default()
         };
-        let payload = shaped(Provenance::LocalStack, &[], &[], &[], outcome);
+        let payload = shaped(&[], &[], outcome);
         assert_eq!(payload.resynced, paths(&["/", "/__Prototype_1"]));
         assert_eq!(payload.walk().subtrees, paths(&["/", "/__Prototype_1"]));
 
@@ -1236,22 +1282,22 @@ mod tests {
         assert_eq!(subtrees, paths(&["/"]));
     }
 
-    /// A prototype root added to a direct edit's report subsumes only the
-    /// composed paths beneath it: a path in the edited layer's own namespace
-    /// spelled under the same root is another namespace's, and stays.
+    /// A prototype root the change composed is a subtree resync with no
+    /// entry of its own, which subsumes what the payload reported beneath
+    /// it (C++ `UsdStage::_ComputeSubtreesToRecompose` adding each new or
+    /// changed prototype to the paths it recomposes, stage.cpp:5171-5181).
     #[test]
-    fn prototype_root_keeps_authored() {
+    fn prototype_root_subsumes() {
         let payload = &mut shaped(
-            Provenance::DirectLayerEdit,
             &[],
-            &[],
-            &["/__Prototype_1/Local"],
+            &[("/__Prototype_1/Local", pcp::Report::Info, 0)],
             pcp::ApplyOutcome::default(),
         );
         assert_eq!(payload.changed_info_only, paths(&["/__Prototype_1/Local"]));
         payload.add_resynced(paths(&["/__Prototype_1"]));
         assert_eq!(payload.resynced, paths(&["/__Prototype_1"]));
-        assert_eq!(payload.changed_info_only, paths(&["/__Prototype_1/Local"]));
+        assert!(payload.changed_info_only.is_empty());
+        assert!(payload.rows[0].contributors.as_slice().is_empty());
     }
 
     /// The asset-path channel is minimized the same way and then yields to the
@@ -1259,75 +1305,45 @@ mod tests {
     #[test]
     fn asset_paths_yield_resync() {
         let outcome = pcp::ApplyOutcome {
-            resynced_prims: Vec::new(),
-            refreshed_prims: Vec::new(),
-            resynced: Vec::new(),
             asset_paths_resynced: paths(&["/A/B", "/B", "/B/C"]),
-            retries_sublayers: false,
+            ..pcp::ApplyOutcome::default()
         };
-        let payload = shaped(Provenance::LocalStack, &["/A"], &[], &[], outcome);
+        let payload = shaped(&["/A"], &[], outcome);
         assert_eq!(payload.asset_paths_resynced, paths(&["/B"]));
 
         let outcome = pcp::ApplyOutcome {
-            resynced_prims: Vec::new(),
-            refreshed_prims: Vec::new(),
             resynced: paths(&["/"]),
             asset_paths_resynced: paths(&["/A", "/B"]),
-            retries_sublayers: false,
+            ..pcp::ApplyOutcome::default()
         };
-        let payload = shaped(Provenance::LocalStack, &[], &[], &[], outcome);
+        let payload = shaped(&[], &[], outcome);
         assert!(payload.asset_paths_resynced.is_empty());
     }
 
-    /// A group editing a local and a non-local layer names each path by its
-    /// own layer: the local layer's variant spelling reaches stage namespace,
-    /// and the other layer's path stays as that layer spells it.
+    /// An asset subtree suppresses only the asset bits beneath it, and shares
+    /// a path with an info change, each kept as it is.
     #[test]
-    fn mixed_layers_split() {
-        let (local, other) = (pcp::LayerId::from_raw(0), pcp::LayerId::from_raw(1));
-        let mut changes = pcp::Changes::reporting();
-        for (path, layer) in [("/A{v=x}B", local), ("/S{v=x}T", other)] {
-            changes.cache.authored_significant.insert(p(path));
-            authored_in(&mut changes, Authored::Significant, path, layer);
-        }
-        let is_local = |layer| layer == local;
-        let payload = Payload::new(&changes, &Provenance::DirectLayerEdit, &is_local);
-        assert_eq!(payload.stage.resynced, paths(&["/A/B"]));
-        assert_eq!(payload.authored.resynced, paths(&["/S{v=x}T"]));
-    }
-
-    /// A direct edit to a non-local layer reports two namespaces at once, so an
-    /// identical spelling can be a different object. Each set is pruned only
-    /// against the covering resyncs sharing its namespace: the layer-namespace
-    /// info changes yield to the authored resyncs and to nothing else, while the
-    /// asset-path channel is stage namespace and yields to the stage ones.
-    #[test]
-    fn direct_edit_keeps_namespaces() {
+    fn asset_beside_info() {
         let outcome = pcp::ApplyOutcome {
-            resynced_prims: Vec::new(),
-            refreshed_prims: Vec::new(),
-            resynced: paths(&["/A"]),
-            asset_paths_resynced: paths(&["/A/B", "/C"]),
-            retries_sublayers: false,
+            asset_paths_resynced: paths(&["/A", "/A/B"]),
+            ..pcp::ApplyOutcome::default()
         };
-        let payload = shaped(
-            Provenance::DirectLayerEdit,
-            &["/A"],
-            &["/S"],
-            &["/A", "/A.x", "/S/T", "/D.y"],
-            outcome,
-        );
+        let info = pcp::Report::Info;
+        let payload = shaped(&[], &[("/A", info, 0), ("/A/B", info, 1)], outcome);
         assert_eq!(
-            payload.changed_info_only,
-            paths(&["/A", "/A.x", "/D.y"]),
-            "only the authored resync covers a layer-namespace path"
+            rows(&payload),
+            [
+                ("/A".into(), Some(ObjectCoverage::Info), true),
+                ("/A/B".into(), Some(ObjectCoverage::Info), false),
+            ]
         );
-        assert_eq!(payload.asset_paths_resynced, paths(&["/C"]));
-        assert_eq!(payload.resynced, paths(&["/A", "/S"]), "both namespaces are reported");
+        assert_eq!(payload.asset_paths_resynced, paths(&["/A"]));
     }
 
-    /// A field two layers of one transaction author at the same path is named
-    /// once, in the order the layers committed, beside each layer's own.
+    /// The fields of every entry reaching a path are named, sorted and each
+    /// once (C++ `ObjectsChanged::PathRange::const_iterator::GetChangedFields`
+    /// sorting and uniquing the entries' `infoChanged`), and none when no
+    /// composed report was built.
     #[test]
     fn changed_fields_across_layers() {
         let record = |fields: &[&str]| {
@@ -1352,26 +1368,24 @@ mod tests {
             replay: None,
         };
         let change = record.committed_change(None);
-        let fields: Vec<&str> = change.changed_fields(&p("/A")).map(tf::Token::as_str).collect();
-        assert_eq!(fields, ["comment", "kind", "documentation"]);
-        assert_eq!(change.layer.identifier, "strong.usda");
-        assert!(change.resynced.is_empty(), "no composed report was built");
-    }
-
-    /// An edit target carries its authored paths to stage namespace, leaving the
-    /// payload single-namespace. One outside the arc's domain names no composed
-    /// object, so it is dropped from the report rather than reported as if it
-    /// were a stage path — it still drove the cache drop.
-    #[test]
-    fn edit_target_maps_authored() {
-        let mapping = pcp::MapFunction::new(vec![(p("/Ref"), p("/Model"))]);
-        let payload = shaped(
-            Provenance::EditTarget(mapping),
-            &["/Other"],
-            &["/Ref/Child", "/Elsewhere"],
-            &[],
-            pcp::ApplyOutcome::default(),
+        assert_eq!(
+            change.changed_fields(&p("/A")).count(),
+            0,
+            "no composed report was built"
         );
-        assert_eq!(payload.resynced, paths(&["/Model/Child", "/Other"]));
+        assert!(change.resynced.is_empty());
+        assert_eq!(change.layer.identifier, "strong.usda");
+
+        let mut payload = shaped(&[], &[("/A", pcp::Report::Info, 0)], pcp::ApplyOutcome::default());
+        payload.rows[0]
+            .contributors
+            .merge(Contributors::One(EntryId { record: 1, entry: 0 }));
+        let change = record.committed_change(Some(&payload));
+        let fields: Vec<&str> = change.changed_fields(&p("/A")).map(tf::Token::as_str).collect();
+        assert_eq!(fields, ["comment", "documentation", "kind"]);
+        let row = change.objects.get(&p("/A")).expect("a row at /A");
+        assert_eq!(row.contributors().len(), 2);
+        let (layer, path, _) = change.objects.resolve_entry(row.contributors()[1]).expect("an entry");
+        assert_eq!((layer.identifier.as_str(), path.as_str()), ("weak.usda", "/A"));
     }
 }

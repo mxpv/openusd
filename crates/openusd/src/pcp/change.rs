@@ -74,9 +74,11 @@
 //!   value on the prim alone; no index drop.
 //!
 //! Reporting is classified separately from invalidation ([`ReportedPaths`]): an
-//! entry that authored anything names itself in the notice whichever channel
-//! invalidates it, so a layer-stack or type edit still reports the metadata it
-//! moved. A prim C++ `UsdStage` recomposes for notification is reported as a
+//! entry that authored anything is projected onto the composed stage paths
+//! that read it whichever channel invalidates it, so a layer-stack or type
+//! edit still reports the metadata it moved. The edited path is one of them
+//! only for a layer of the root layer stack and a path with no variant
+//! selection; invalidation drops more, which the notice does not report. A prim C++ `UsdStage` recomposes for notification is reported as a
 //! resync of its subtree (C++ `recomposeChanges`): its children reordered, or
 //! its `typeName`, `apiSchemas`, `kind`, `specifier`, `active` or clip
 //! metadata edited, or the root's `fallbackPrimTypes` in the stage's root or
@@ -85,7 +87,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::mem;
-use std::slice;
 
 use bitflags::bitflags;
 
@@ -148,9 +149,6 @@ pub(crate) struct Changes {
     /// dependency lookup per entry that a stage with no observer would throw
     /// away.
     report: bool,
-    /// Whether to record the layers that authored each reported path
-    /// ([`with_authors`](Self::with_authors)).
-    authors: bool,
 }
 
 /// One edited layer's committed record, with the prior field values the record
@@ -199,10 +197,20 @@ pub struct CacheChanges {
     ///
     /// Invalidation reads the two halves together: an authored path can name a
     /// cached index too, and dropping one it does not name costs only warmth.
-    /// They stay apart for the report, where a prefix comparison only means
-    /// something within one namespace and each half is named in the namespace
-    /// it belongs to (see [`usd::Provenance`](crate::usd::Provenance)).
     pub(crate) authored_significant: BTreeSet<Path>,
+    /// The composed stage paths a significant entry restructures: the
+    /// dependents its site and the sites beneath it reach through the
+    /// composition graph, and the edited path itself where the stage's root
+    /// layer stack holds the layer and the path names no variant selection
+    /// (C++ `PcpChanges::DidChangeSignificantly` over
+    /// `FindSiteDependencies`, with the root dependency `UsdStage` adds).
+    ///
+    /// A subset of what invalidation drops, which adds a cached prim merely
+    /// spelled like the edited path and the edited layer's own spellings.
+    /// What a notice resyncs and the prototypes a change retires are read
+    /// from this set, so a bystander spelled like a path a referenced layer
+    /// authors is neither reported nor given a new prototype.
+    pub(crate) significant_stage: BTreeSet<Path>,
     /// Each significant entry's own site, under the layer that authored it:
     /// the subtrees whose indices drop, which a spec site in the same layer
     /// at or beneath one need not rescan. A prefix in another layer covers
@@ -249,76 +257,48 @@ pub struct CacheChanges {
     pub(crate) reported: ReportedPaths,
 }
 
-/// How a composed-change notice names one edited entry.
+/// How a composed-change notice covers a stage path one edited entry
+/// projects onto.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Report {
+pub(crate) enum Report {
     /// The composed object changed value or metadata but still composes the
     /// same way — C++ `changedInfoOnly`.
     Info,
-    /// The object appeared or vanished, so a consumer must re-resolve it
-    /// outright (C++ `otherResyncChanges` for a property spec add or remove).
-    Resync,
-    /// The prim's index stays valid, but a consumer must rebuild the prim
-    /// and its subtree (C++ `recomposeChanges`, which `UsdStage` fills for a
-    /// children reorder and the fields [`Changes::rebuilds`] names).
-    Rebuild,
+    /// A property spec appeared or vanished, so a consumer must re-resolve
+    /// the property outright (C++ `otherResyncChanges` for a property spec
+    /// add or remove).
+    Property,
+    /// A consumer must rebuild the prim and its subtree, though the prim's
+    /// index stays valid (C++ `recomposeChanges`, which `UsdStage` fills for
+    /// a children reorder and the fields [`Changes::rebuilds`] names).
+    Subtree,
 }
 
-/// The paths a composed-change notice names, in the two namespaces they arrive
-/// in.
-///
-/// A dependency lookup answers in the cache's composed namespace; a change list
-/// spells its paths in the edited layer's. Which of the two a consumer sees for
-/// the authored half is the reporting layer's decision (`usd::sink`), so both
-/// are kept apart here rather than merged early — a prefix comparison across
-/// namespaces means nothing.
+/// One edited entry's projection onto a composed stage path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Projection {
+    /// The stage path the entry reaches.
+    pub path: Path,
+    /// How a notice covers it there.
+    pub report: Report,
+    /// The entry: the ordinal of its layer's record among the round's
+    /// [`LayerChanges`], and its ordinal among that record's entries.
+    pub entry: (usize, usize),
+}
+
+/// What a composed-change notice is built from, collected only when one is
+/// wanted: each entry's projections onto composed stage paths (C++
+/// `_AddAffectedStagePaths`), and the spec tier's sites that are stage paths
+/// themselves.
 #[derive(Debug, Default)]
 pub(crate) struct ReportedPaths {
-    /// Composed paths that changed value or metadata.
-    pub stage_info: BTreeSet<Path>,
-    /// The edited layer's own paths that changed value or metadata.
-    pub authored_info: BTreeSet<Path>,
-    /// Composed paths whose object appeared or vanished.
-    pub stage_resync: BTreeSet<Path>,
-    /// The edited layer's own paths whose object appeared or vanished.
-    pub authored_resync: BTreeSet<Path>,
-    /// Composed paths a consumer rebuilds from the prim down.
-    pub stage_rebuild: BTreeSet<Path>,
-    /// The edited layer's own paths a consumer rebuilds from the prim down.
-    pub authored_rebuild: BTreeSet<Path>,
-    /// The layers that authored each path of the authored sets, by the set,
-    /// so a notice names each path in its own layer's namespace. Recorded
-    /// only for a plan built [`with_authors`](Changes::with_authors); the spec
-    /// tier's sites carry their layer themselves.
-    pub authors: BTreeMap<Path, [Vec<LayerId>; 4]>,
-}
-
-/// An authored set a path's [`ReportedPaths::authors`] are recorded for.
-#[derive(Clone, Copy)]
-pub(crate) enum Authored {
-    /// [`CacheChanges::authored_significant`].
-    Significant,
-    /// [`ReportedPaths::authored_resync`].
-    Resync,
-    /// [`ReportedPaths::authored_info`].
-    Info,
-    /// [`ReportedPaths::authored_rebuild`].
-    Rebuild,
-}
-
-impl ReportedPaths {
-    /// The layers that put `path` in the `set`.
-    fn authors(&self, set: Authored, path: &Path) -> &[LayerId] {
-        self.authors.get(path).map_or(&[], |authors| &authors[set as usize])
-    }
-
-    /// The edited layers' own paths that changed value or metadata, each with
-    /// the layers that authored it.
-    pub(crate) fn authored_info(&self) -> impl Iterator<Item = (&Path, &[LayerId])> {
-        self.authored_info
-            .iter()
-            .map(|path| (path, self.authors(Authored::Info, path)))
-    }
+    /// The entries' projections, in classification order.
+    pub projections: Vec<Projection>,
+    /// The sites of inert spec adds and removes that are stage paths: in a
+    /// layer of the stage's root layer stack, naming no variant selection.
+    /// The rescan decides each: a prim it refreshed in place changed info,
+    /// any other gained or lost its spec.
+    pub spec_sites: Vec<Path>,
 }
 
 /// What one [`ChangeEntry`] invalidates.
@@ -357,92 +337,17 @@ struct InvalidationEffects {
     default_prim: bool,
 }
 
+/// Where one classified entry came from, as its projection needs it.
+#[derive(Clone, Copy)]
+struct Origin {
+    /// The entry, as [`Projection::entry`] names it.
+    entry: (usize, usize),
+    /// Whether the edited path is itself a stage path: the stage's root layer
+    /// stack holds the layer, and the path names no variant selection.
+    literal: bool,
+}
+
 impl CacheChanges {
-    /// The resynced paths that are already composed stage paths — the
-    /// [`stage_subtree_paths`](Self::stage_subtree_paths) and the property
-    /// specs this round added or removed. These are the paths a consumer must
-    /// re-resolve (C++ `PcpCacheChanges` resync set).
-    ///
-    /// The property and rebuild halves are report-only: a property spec
-    /// appearing or vanishing, or a prim to rebuild, leaves the prim's graph
-    /// intact. Each names an object to re-resolve without naming
-    /// an index to drop. Neither is in
-    /// [`all_significant`](Self::all_significant).
-    ///
-    /// The target tier is deliberately absent: a `targetPaths` /
-    /// `connectionPaths` edit drops only a memo, leaving the prim graph intact,
-    /// so it is a changed-info edit on the property, not a prim resync. The
-    /// composed change notice reports it through the property entry's
-    /// relationship/connection- target flag instead.
-    pub(crate) fn stage_resynced_paths(&self) -> impl Iterator<Item = &Path> {
-        self.stage_subtree_paths().chain(self.reported.stage_resync.iter())
-    }
-
-    /// The prims recomposed in place, in stage namespace: the prim tier,
-    /// whose entries drop one index each and say nothing of the paths below.
-    pub(crate) fn stage_recomposed_paths(&self) -> impl Iterator<Item = &Path> {
-        self.did_change_prims.iter()
-    }
-
-    /// The resynced paths expressed in the edited layer's namespace — the
-    /// [`authored_subtree_paths`](Self::authored_subtree_paths) and the
-    /// property specs the round added or removed.
-    ///
-    /// Each path comes with the layers that authored it.
-    pub(crate) fn authored_resynced_paths(&self) -> impl Iterator<Item = (&Path, &[LayerId])> {
-        let reported = &self.reported;
-        self.authored_subtree_paths().chain(
-            reported
-                .authored_resync
-                .iter()
-                .map(|path| (path, reported.authors(Authored::Resync, path))),
-        )
-    }
-
-    /// The spec tier's sites, expressed in the edited layer's namespace by
-    /// construction (each is a literal `(layer, path)` pair), each with the
-    /// layer that authored it.
-    ///
-    /// An inert spec add or remove (an `over`) changes only whether its site
-    /// contributes an opinion. The report decides each site once the rescan
-    /// has run: changed info for a prim it refreshed in place
-    /// ([`ApplyOutcome::refreshed_prims`]), a resync otherwise (C++
-    /// `PcpChanges::DidChangeSpecs`, which marks a prim with no index cached
-    /// significant).
-    pub(crate) fn spec_sites(&self) -> impl Iterator<Item = (&Path, &[LayerId])> {
-        self.did_change_specs
-            .iter()
-            .map(|(layer, path)| (path, slice::from_ref(layer)))
-    }
-
-    /// The subset of [`stage_resynced_paths`](Self::stage_resynced_paths) that
-    /// stands for a whole subtree: the significant tier, whose entries drop the
-    /// index and every namespace descendant, and the prims a consumer rebuilds
-    /// from the prim down.
-    ///
-    /// Only these may subsume another reported stage path by prefix.
-    pub(crate) fn stage_subtree_paths(&self) -> impl Iterator<Item = &Path> {
-        self.did_change_significantly
-            .iter()
-            .chain(self.reported.stage_rebuild.iter())
-    }
-
-    /// The covering subset of
-    /// [`authored_resynced_paths`](Self::authored_resynced_paths): each stands
-    /// for the subtree beneath it, and comes with the layers that authored it.
-    pub(crate) fn authored_subtree_paths(&self) -> impl Iterator<Item = (&Path, &[LayerId])> {
-        let reported = &self.reported;
-        self.authored_significant
-            .iter()
-            .map(|path| (path, reported.authors(Authored::Significant, path)))
-            .chain(
-                reported
-                    .authored_rebuild
-                    .iter()
-                    .map(|path| (path, reported.authors(Authored::Rebuild, path))),
-            )
-    }
-
     /// Both halves of the significant tier, for invalidation — which drops
     /// every index either half names, whatever namespace the path came from.
     /// Dropping a path no index is cached at costs nothing, so the union is the
@@ -450,8 +355,7 @@ impl CacheChanges {
     ///
     /// A path both halves hold is yielded once. An edit to a prim that already
     /// has a cached index puts it in both, since the index self-registers at
-    /// its own path and the dependency lookup folds those registrations in, and
-    /// each yield costs a prototype-registry walk downstream.
+    /// its own path and the dependency lookup folds those registrations in.
     fn all_significant(&self) -> impl Iterator<Item = &Path> {
         self.did_change_significantly.iter().chain(
             self.authored_significant
@@ -571,14 +475,6 @@ impl Changes {
         }
     }
 
-    /// This plan, recording also the layers that authored each reported path
-    /// ([`ReportedPaths::authors`]), for a notice naming the paths of several
-    /// layers each in its own layer's namespace.
-    pub(crate) fn with_authors(mut self) -> Self {
-        self.authors = true;
-        self
-    }
-
     /// Diff phase: classify each [`ChangeEntry`] into the appropriate
     /// invalidation tier. Pure analysis — does not mutate `cache`.
     ///
@@ -588,20 +484,25 @@ impl Changes {
     /// dropping anything, since the graph is untouched and only the answers
     /// cached against those prims went stale.
     pub fn did_change(&mut self, cache: &IndexCache, graph: &LayerGraph, changes: &[LayerChanges<'_>]) {
-        for edit in changes {
+        for (record, edit) in changes.iter().enumerate() {
             self.edited_layers.insert(edit.layer);
             // Stage metadata, `fallbackPrimTypes` among it, resolves from the
             // stage's root and session layers, the two C++ `UsdStage` watches
             // for a change to it (`_IsFallbackPrimTypesChange`).
             let stage_layer = graph.stage_metadata_layers().any(|id| id == edit.layer);
-            for (path, entry) in edit.changes.entries() {
+            let local = graph.in_root_stack(edit.layer);
+            for (entry_at, (path, entry)) in edit.changes.entries().iter().enumerate() {
                 // Sublayers or expression variables put back resolve every
                 // sublayer as before, so only ones that move retry a failed
                 // sublayer.
                 self.retries_sublayers |= entry.net_changed(FieldKey::SubLayers.as_str())
                     || entry.net_changed(FieldKey::ExpressionVariables.as_str());
                 let effects = Self::effects_of(path, entry, stage_layer);
-                self.apply_effects(cache, graph, edit, path, effects);
+                let origin = Origin {
+                    entry: (record, entry_at),
+                    literal: local && !path.has_variant_selection(),
+                };
+                self.apply_effects(cache, graph, edit, origin, path, effects);
             }
             // A package the layer lies in changed what it holds, so an asset
             // path the layer authors may name another entry: its sublayers,
@@ -677,11 +578,11 @@ impl Changes {
         if entry.is_child_bookkeeping() {
             if variant_sets {
                 effects.significant = true;
-                effects.report = Some(Report::Rebuild);
+                effects.report = Some(Report::Subtree);
             }
             return effects;
         }
-        let report = |rebuild| if rebuild { Report::Rebuild } else { Report::Info };
+        let report = |rebuild| if rebuild { Report::Subtree } else { Report::Info };
         if path.is_abs_root() {
             effects.stack = Self::stack_flags(entry);
             // A `defaultPrim` put back names the prim it named, so nothing
@@ -712,7 +613,7 @@ impl Changes {
                 .flags
                 .intersects(sdf::ChangeFlags::ADD_PROPERTY | sdf::ChangeFlags::REMOVE_PROPERTY);
             effects.properties = shape;
-            effects.report = Some(if shape { Report::Resync } else { Report::Info });
+            effects.report = Some(if shape { Report::Property } else { Report::Info });
             return effects;
         }
 
@@ -890,6 +791,7 @@ impl Changes {
         cache: &IndexCache,
         graph: &LayerGraph,
         edit: &LayerChanges<'_>,
+        origin: Origin,
         path: &Path,
         effects: InvalidationEffects,
     ) {
@@ -900,13 +802,24 @@ impl Changes {
                 .entry(layer)
                 .or_default()
                 .insert(path.clone());
-            self.fanout_significant(cache, graph, layer, path);
+            let restructured = self.fanout_significant(cache, graph, layer, path);
+            let stage = &mut self.cache.significant_stage;
+            stage.extend(restructured);
+            if origin.literal {
+                stage.insert(path.clone());
+            }
+            // The stripped spelling is invalidation work only: it is the
+            // edited layer's path still, and composes into the prims the
+            // variant's own dependents name.
             if path.has_variant_selection() {
-                self.fanout_significant(cache, graph, layer, &path.strip_variant_selections());
+                let _ = self.fanout_significant(cache, graph, layer, &path.strip_variant_selections());
             }
         }
         if effects.spec {
             self.cache.did_change_specs.insert((layer, path.clone()));
+            if self.report && origin.literal {
+                self.cache.reported.spec_sites.push(path.clone());
+            }
         }
         if let Some(scope) = effects.value {
             let work = ScopedInvalidation {
@@ -928,7 +841,7 @@ impl Changes {
             self.mark_stack(layer, effects.stack);
         }
         if let Some(report) = effects.report.filter(|_| self.report) {
-            self.report_entry(cache, graph, layer, path, report);
+            self.report_entry(cache, graph, layer, origin, path, report);
         }
         if effects.default_prim {
             // Only a reference or payload naming no target prim resolves
@@ -940,45 +853,36 @@ impl Changes {
         }
     }
 
-    /// Names `path` in the notice, in both the namespaces it reaches.
+    /// Projects the entry at `path` onto the composed stage paths it reaches,
+    /// covered as `report` says (C++ `_AddAffectedStagePaths`).
     ///
-    /// The authored spelling is kept as it was written, for the reporting layer
-    /// to translate or leave alone according to how the edit was made. The
-    /// composed spellings come from the dependency map, which is what carries a
-    /// change in a referenced layer to the prims that read it (C++
-    /// `_AddAffectedStagePaths`). The whole path is translated, property suffix
-    /// included, since a consumer is told which object moved rather than which
-    /// prim owns it.
-    fn report_entry(&mut self, cache: &IndexCache, graph: &LayerGraph, layer: LayerId, path: &Path, report: Report) {
-        let reported = &mut self.cache.reported;
-        let (stage, authored, set) = match report {
-            Report::Info => (&mut reported.stage_info, &mut reported.authored_info, Authored::Info),
-            Report::Resync => (
-                &mut reported.stage_resync,
-                &mut reported.authored_resync,
-                Authored::Resync,
-            ),
-            Report::Rebuild => (
-                &mut reported.stage_rebuild,
-                &mut reported.authored_rebuild,
-                Authored::Rebuild,
-            ),
-        };
-        authored.insert(path.clone());
-        stage.extend(cache.store().graph_ancestor_lookup(graph, layer, path));
-        self.record_author(set, layer, path);
-    }
-
-    /// Records that `layer` put `path` in the authored `set`, for a plan
-    /// built [`with_authors`](Self::with_authors).
-    fn record_author(&mut self, set: Authored, layer: LayerId, path: &Path) {
-        if self.authors {
-            let authors = self.cache.reported.authors.entry(path.clone()).or_default();
-            let layers = &mut authors[set as usize];
-            if !layers.contains(&layer) {
-                layers.push(layer);
-            }
-        }
+    /// The dependency map carries a change in any layer to the prims that
+    /// read its site or an ancestor of it, each translated through the arc
+    /// that reads it. The whole path is translated, property suffix included,
+    /// since a consumer is told which object moved rather than which prim
+    /// owns it. The edited path itself is a stage path only where the root
+    /// layer stack holds the layer and the path names no variant selection,
+    /// as no variant selection is part of stage namespace; a prim merely
+    /// spelled like it elsewhere is another object.
+    fn report_entry(
+        &mut self,
+        cache: &IndexCache,
+        graph: &LayerGraph,
+        layer: LayerId,
+        origin: Origin,
+        path: &Path,
+        report: Report,
+    ) {
+        let literal = origin.literal.then(|| path.clone());
+        let reached = cache.store().graph_ancestor_lookup(graph, layer, path);
+        self.cache
+            .reported
+            .projections
+            .extend(reached.into_iter().chain(literal).map(|path| Projection {
+                path,
+                report,
+                entry: origin.entry,
+            }));
     }
 
     /// Records that the prims observing `(layer, prim)` may compose different
@@ -1035,24 +939,31 @@ impl Changes {
     }
 
     /// Drops every index depending on `(layer, path)`, plus the literal `path`
-    /// itself.
+    /// itself, and returns the dependents the composition graph names: those
+    /// reading the site or an ancestor of it, translated, and those reading a
+    /// site beneath it.
     ///
-    /// The two land in different buckets: a dependency lookup answers in the
+    /// The drop lands in two buckets: a dependency lookup answers in the
     /// cache's composed namespace, while `path` comes from a change list and so
     /// is spelled in `layer`'s namespace — which stripping variant selections
-    /// off it does not change.
-    fn fanout_significant(&mut self, cache: &IndexCache, graph: &LayerGraph, layer: LayerId, path: &Path) {
-        for dep in cache.store().lookup_with_ancestors(graph, layer, path) {
-            self.cache.did_change_significantly.insert(dep);
-        }
-        for dep in cache.store().dependencies().subtree_lookup(graph, layer, path) {
-            self.cache.did_change_significantly.insert(dep);
+    /// off it does not change. A cached prim spelled like `path` or an
+    /// ancestor of it drops too, through its layer-agnostic self-registration
+    /// ([`has_path_ancestor`](super::dependencies::Dependencies::has_path_ancestor)),
+    /// though it is no dependent of the layer's site.
+    fn fanout_significant(&mut self, cache: &IndexCache, graph: &LayerGraph, layer: LayerId, path: &Path) -> Vec<Path> {
+        let store = cache.store();
+        let mut dependents = store.graph_ancestor_lookup(graph, layer, path);
+        dependents.extend(store.dependencies().subtree_lookup(graph, layer, path));
+        let dropped = &mut self.cache.did_change_significantly;
+        dropped.extend(dependents.iter().cloned());
+        if store.dependencies().has_path_ancestor(path) {
+            dropped.insert(path.clone());
         }
         // Include the literal path even with no current dependent — a
         // first-time add will need its index built from scratch on next
         // access.
         self.cache.authored_significant.insert(path.clone());
-        self.record_author(Authored::Significant, layer, path);
+        dependents
     }
 
     /// Whether a prim entry makes C++ `UsdStage` recompose the prim for
@@ -1259,10 +1170,14 @@ impl Changes {
         // recomposed on the next instancing query. The layer-stack path evicted
         // its prototypes through `invalidate_layers` above. The spec-tier
         // rescan below retires the prototypes whose instance key a spec moves
-        // (C++ `PcpChanges::DidChangeSpecs`).
+        // (C++ `PcpChanges::DidChangeSpecs`). The prims retired are the stage
+        // paths the significant tier restructures, not every path it drops: a
+        // prim spelled like a path a referenced layer authors composes as it
+        // did, and keeps its prototype.
         let changed: Vec<Path> = self
             .cache
-            .all_significant()
+            .significant_stage
+            .iter()
             .chain(self.cache.did_change_prims.iter())
             .map(Path::prim_path)
             .collect();
@@ -1728,6 +1643,41 @@ mod tests {
         assert!(changes.cache.authored_significant.contains(&p("/Foo")));
     }
 
+    /// A significant entry restructures the edited path as a stage path only
+    /// for a layer of the root layer stack and a path with no variant
+    /// selection (C++ `_AddAffectedStagePaths`, stage.cpp:4295-4310); every
+    /// spelling still drops, stripped of its selections too.
+    #[test]
+    fn literal_needs_root_stack() {
+        let (graph, cache) = rooted_cache();
+        let mut cl = ChangeList::new();
+        for path in ["/A", "/B{v=x}C"] {
+            cl.entry_mut(&p(path)).flags = ChangeFlags::ADD_NON_INERT_PRIM;
+        }
+        let mut changes = Changes::reporting();
+        changes.did_change(&cache, &graph, &[LayerChanges::plain(first_layer(&graph), &cl)]);
+        assert_eq!(changes.cache.significant_stage, BTreeSet::from([p("/A")]));
+        assert_eq!(
+            changes.cache.authored_significant,
+            BTreeSet::from([p("/A"), p("/B/C"), p("/B{v=x}C")])
+        );
+        let projected: Vec<&str> = changes
+            .cache
+            .reported
+            .projections
+            .iter()
+            .map(|projection| projection.path.as_str())
+            .collect();
+        assert_eq!(projected, ["/A"]);
+
+        // A layer outside the root layer stack authors no stage path.
+        let (graph, cache) = empty_cache();
+        let mut changes = Changes::reporting();
+        changes.did_change(&cache, &graph, &[LayerChanges::plain(first_layer(&graph), &cl)]);
+        assert!(changes.cache.significant_stage.is_empty());
+        assert!(changes.cache.reported.projections.is_empty());
+    }
+
     /// The type-opinion epoch tracks the fields a prim's schema identity is
     /// composed from, and nothing else: a value edit must leave a memo of those
     /// identities standing, while authoring one — or the stage's fallback map
@@ -1950,13 +1900,13 @@ mod tests {
         };
 
         let children = effects("/C");
-        assert_eq!(children.report, Some(Report::Rebuild));
+        assert_eq!(children.report, Some(Report::Subtree));
         assert!(!children.significant);
         let properties = effects("/R");
         assert_eq!(properties.report, Some(Report::Info));
         assert!(!properties.significant);
         let replaced = effects("/S");
-        assert_eq!(replaced.report, Some(Report::Rebuild));
+        assert_eq!(replaced.report, Some(Report::Subtree));
         assert!(replaced.significant);
     }
 
@@ -1992,7 +1942,7 @@ mod tests {
             sdf::FieldChange::Presence,
         );
         let effects = Changes::effects_of(&p("/P"), entry_at(&cl, "/P"), true);
-        assert_ne!(effects.report, Some(Report::Rebuild));
+        assert_ne!(effects.report, Some(Report::Subtree));
     }
 
     /// A time rate, expression variables or `defaultPrim` an edit puts back
@@ -2041,7 +1991,7 @@ mod tests {
             let entry = entry_at(&cl, path);
             let effects = Changes::effects_of(&p(path), entry, stage_layer);
             assert_eq!(
-                effects.report == Some(Report::Rebuild),
+                effects.report == Some(Report::Subtree),
                 rebuild,
                 "{} at {path}, stage layer {stage_layer}",
                 field.as_str()
@@ -2066,7 +2016,7 @@ mod tests {
         let entry = entry_at(&cl, "/Foo");
         assert_eq!(
             Changes::effects_of(&p("/Foo"), entry, true).report,
-            Some(Report::Rebuild)
+            Some(Report::Subtree)
         );
     }
 

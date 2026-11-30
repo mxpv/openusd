@@ -402,6 +402,13 @@ impl Dependencies {
         )
     }
 
+    /// Whether `prim`'s graph registers the site `(layer_id, site_path)`,
+    /// leaving its layer-agnostic self-registration out.
+    pub(super) fn registers(&self, graph: &GraphState, layer_id: LayerId, site_path: &Path, prim: &Path) -> bool {
+        self.stack_tables(graph, layer_id)
+            .any(|map| map.get(site_path).is_some_and(|deps| deps.contains(prim)))
+    }
+
     /// Find prim indices whose graph-derived dependency site is at or below
     /// `prefix` in `layer_index`.
     ///
@@ -519,8 +526,8 @@ impl Dependencies {
 
     /// Prim indices that observe exactly `path`, independent of layer.
     ///
-    /// [`exact_lookup`](Self::exact_lookup) folds this in, as does the store's
-    /// `lookup_with_ancestors` through
+    /// [`exact_lookup`](Self::exact_lookup) folds this in, as does a
+    /// significant change's fanout through
     /// [`has_path_ancestor`](Self::has_path_ancestor), so a first opinion
     /// authored at `path` reaches the prims registered there regardless of
     /// which layer carried it.

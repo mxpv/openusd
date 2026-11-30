@@ -574,11 +574,9 @@ fn default_prim_resync_notice() -> Result<()> {
     assert_eq!(stage.attribute("/Empty.y")?.get::<f64>()?, Some(2.0));
     let notices = notices.borrow();
     assert_eq!(notices.resynced, paths(&["/Empty", "/Explicit"]));
-    assert_eq!(
-        notices.changed_info_only,
-        paths(&["/"]),
-        "the layer's own metadata changed, and no resync covers its pseudo-root"
-    );
+    // The edited layer is outside the root layer stack, so its pseudo-root is
+    // no stage path (C++ `_AddAffectedStagePaths`, stage.cpp:4295-4310).
+    assert!(notices.changed_info_only.is_empty(), "{:?}", notices.changed_info_only);
     Ok(())
 }
 
@@ -606,11 +604,9 @@ fn absent_default_notice() -> Result<()> {
     );
     let notices = notices.borrow();
     assert_eq!(notices.resynced, paths(&["/Empty"]));
-    assert_eq!(
-        notices.changed_info_only,
-        paths(&["/"]),
-        "no resync covers the pseudo-root, so the metadata change is still reported"
-    );
+    // The edited layer is outside the root layer stack, so its pseudo-root is
+    // no stage path (C++ `_AddAffectedStagePaths`, stage.cpp:4295-4310).
+    assert!(notices.changed_info_only.is_empty(), "{:?}", notices.changed_info_only);
     Ok(())
 }
 
@@ -662,8 +658,8 @@ def "Other" {
 }
 
 /// Re-spelling the same prim leaves the composed default where it was, so
-/// nothing resyncs and nothing is evicted — but the authored token did change,
-/// so the pseudo-root is still reported as changed info.
+/// nothing resyncs and nothing is evicted. The authored token did change, but
+/// the referenced layer's pseudo-root is no stage path.
 #[test]
 fn respelling_info_only_notice() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -680,7 +676,13 @@ fn respelling_info_only_notice() -> Result<()> {
     assert_eq!(stage.indexed_count(), count, "nothing is evicted");
     let notices = notices.borrow();
     assert!(notices.resynced.is_empty(), "nothing resyncs: {:?}", notices.resynced);
-    assert_eq!(notices.changed_info_only, paths(&["/"]));
+    // C++ `_AddAffectedStagePaths` reports no stage `/` for a layer outside
+    // the root layer stack (stage.cpp:4295-4310).
+    // TODO: C++ also names `/Empty` and `/Explicit` here, reaching them by
+    // recursing below the site (`FindSiteDependencies` with `recurseOnSite`);
+    // that needs the dependency map to tell the arcs that introduce a
+    // dependency from the nodes they deepen.
+    assert!(!notices.changed_info_only.contains(&sdf::Path::abs_root()));
     Ok(())
 }
 
@@ -934,11 +936,9 @@ def "P" {
             "the /P resync already covers its asset values, got {:?}",
             notices.asset_paths_resynced
         );
-        // The edited layer is not local, so this is `Provenance::DirectLayerEdit`
-        // and the entry is `t.usda`'s own pseudo-root. Pruning compares it only
-        // against the resyncs in its own namespace, and the stage-namespace `/P`
-        // is not one of them, so it survives untouched.
-        assert_eq!(notices.changed_info_only, paths(&["/"]));
+        // The edited layer is not local, so its pseudo-root is no stage path
+        // (C++ `_AddAffectedStagePaths`, stage.cpp:4295-4310).
+        assert!(notices.changed_info_only.is_empty(), "{:?}", notices.changed_info_only);
     }
     assert_eq!(
         revision(&stage, "/Other"),
@@ -1449,7 +1449,6 @@ def "Ref" (
     )?;
     Ok(dir)
 }
-
 /// What one direct edit of a referenced layer reports, with the changed
 /// fields asked of each info-only path inside the notice.
 #[derive(Debug, PartialEq)]
@@ -1461,18 +1460,16 @@ struct DirectEdit {
     direct: bool,
 }
 
-/// Pins what a direct edit of a referenced layer reports today, where the
-/// referenced layer's own paths and the stage's share the notice: `/P`
+/// A direct edit of a referenced layer reports stage paths alone: `/P`
 /// references `/R` in `t.usda`, and an unrelated stage prim `/R`, spelled
-/// like the layer path, is composed and cached.
-///
-/// Today's answer is wrong in three ways. The layer's `/R.v` and `/R/New`
-/// are reported as though they were the stage's `/R`, which the edit leaves
-/// alone. `changed_fields` names nothing for the referencing `/P.v`, and
-/// names the layer's field for the stage's `/R.v`. Reporting stage paths
-/// alone fixes all three, and this test changes with it.
+/// like the layer path, is composed and cached. The layer's `/R.v` and
+/// `/R/New` reach the stage only as the referencing `/P.v` and `/P/New`
+/// (C++ `_AddAffectedStagePaths` adds the edited path itself only for a
+/// layer of the stage's root layer stack, stage.cpp:4295-4310), and
+/// `changed_fields` names the layer's field for `/P.v` and nothing for the
+/// stage's `/R.v`.
 #[test]
-fn direct_edit_mixed_paths() -> Result<()> {
+fn direct_edit_stage_paths() -> Result<()> {
     let dir = tempfile::tempdir()?;
     fs::write(
         dir.path().join("t.usda"),
@@ -1488,7 +1485,14 @@ fn direct_edit_mixed_paths() -> Result<()> {
     assert_eq!(stage.attribute("/R.v")?.get::<f64>()?, Some(5.0));
     let heard = Rc::new(RefCell::new(Vec::<DirectEdit>::new()));
     let sink = Rc::clone(&heard);
+    let (p_v, r_v) = (sdf::path("/P.v")?, sdf::path("/R.v")?);
+    let asked = r_v.clone();
     stage.add_sink(move |_: &usd::Stage, change: &usd::CommittedChange<'_>| {
+        assert_eq!(
+            change.changed_fields(&asked).count(),
+            0,
+            "the stage's /R.v is untouched"
+        );
         sink.borrow_mut().push(DirectEdit {
             resynced: change.resynced.to_vec(),
             changed_info_only: change.changed_info_only.to_vec(),
@@ -1513,18 +1517,17 @@ fn direct_edit_mixed_paths() -> Result<()> {
         Ok(())
     })?;
 
-    let (p_v, r_v) = (sdf::path("/P.v")?, sdf::path("/R.v")?);
     assert_eq!(
         *heard.borrow(),
         [
             DirectEdit {
                 resynced: Vec::new(),
-                changed_info_only: vec![p_v.clone(), r_v.clone()],
-                fields: vec![(p_v, Vec::new()), (r_v, vec![tf::Token::from("default")])],
+                changed_info_only: vec![p_v.clone()],
+                fields: vec![(p_v, vec![tf::Token::from("default")])],
                 direct: true,
             },
             DirectEdit {
-                resynced: paths(&["/P/New", "/R/New"]),
+                resynced: paths(&["/P/New"]),
                 changed_info_only: Vec::new(),
                 fields: Vec::new(),
                 direct: true,
@@ -1537,5 +1540,260 @@ fn direct_edit_mixed_paths() -> Result<()> {
         Some(5.0),
         "the stage's /R is untouched"
     );
+    Ok(())
+}
+
+/// One row of a notice's composed report, with each contributing entry
+/// named by its record's layer file and its authored path.
+#[derive(Debug, PartialEq)]
+struct Row {
+    path: String,
+    coverage: Option<usd::ObjectCoverage>,
+    asset: bool,
+    contributors: Vec<(String, String)>,
+    fields: Vec<String>,
+}
+
+/// Builds a [`Row`] in a test's expectations.
+fn row(path: &str, coverage: Option<usd::ObjectCoverage>, contributors: &[(&str, &str)], fields: &[&str]) -> Row {
+    Row {
+        path: path.into(),
+        coverage,
+        asset: false,
+        contributors: contributors.iter().map(|&(l, p)| (l.into(), p.into())).collect(),
+        fields: fields.iter().map(|&f| f.into()).collect(),
+    }
+}
+
+/// Installs a sink recording each notice's rows, which also checks that the
+/// derived path sets agree with them.
+fn capture_rows(stage: &usd::Stage) -> Rc<RefCell<Vec<Vec<Row>>>> {
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&heard);
+    stage
+        .add_sink(move |_: &usd::Stage, change: &usd::CommittedChange<'_>| {
+            let leaf = |key: &sdf::LayerKey| {
+                FsPath::new(&key.identifier)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            };
+            let rows: Vec<Row> = change
+                .objects
+                .iter()
+                .map(|object| Row {
+                    path: object.path().to_string(),
+                    coverage: object.coverage(),
+                    asset: object.asset_subtree(),
+                    contributors: object
+                        .contributors()
+                        .iter()
+                        .map(|&id| {
+                            let (layer, path, _) = change.objects.resolve_entry(id).expect("a recorded entry");
+                            (leaf(layer), path.to_string())
+                        })
+                        .collect(),
+                    fields: object.changed_fields().map(|f| f.as_str().to_owned()).collect(),
+                })
+                .collect();
+            let covered = |keep: fn(Option<usd::ObjectCoverage>) -> bool| -> Vec<sdf::Path> {
+                change
+                    .objects
+                    .iter()
+                    .filter(|object| keep(object.coverage()))
+                    .map(|object| object.path().clone())
+                    .collect()
+            };
+            assert_eq!(
+                change.resynced,
+                covered(|c| c > Some(usd::ObjectCoverage::Info)).as_slice()
+            );
+            assert_eq!(
+                change.changed_info_only,
+                covered(|c| c == Some(usd::ObjectCoverage::Info)).as_slice()
+            );
+            sink.borrow_mut().push(rows);
+        })
+        .unwrap();
+    heard
+}
+
+/// The composed report's contract, row by row: each stage path once, with
+/// its coverage, the entries that reached it and their fields.
+///
+/// `t.usda`'s `/S` is mounted twice, by `/M1` and `/M2`, and a stage prim
+/// `/S` spelled like it is cached beside them. An info edit, a significant
+/// one and an inert spec, each in `t.usda`, reach both mounts with the
+/// entry, and never the bystander (C++ `_AddAffectedStagePaths`,
+/// stage.cpp:4295-4324). Two local layers authoring one path give one row
+/// with both entries (C++ `GetChangedFields` unioning the row's entries,
+/// notice.cpp:67-79). A prim that gains its first spec beside a property is
+/// refreshed alone, so the property's own resync survives beside it. A
+/// change beneath an instance is named in its prototype (stage.cpp:4752).
+#[test]
+fn object_rows_contract() -> Result<()> {
+    use usd::ObjectCoverage::{ExactPrimRefresh, Info, PropertyResync, SubtreeResync};
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("t.usda"),
+        "#usda 1.0\ndef \"S\" {\n    double x = 0\n}\ndef \"K\" {\n    def \"C\" {\n        double y = 0\n    }\n}\n",
+    )?;
+    fs::write(dir.path().join("sub.usda"), "#usda 1.0\nover \"L\" {}\n")?;
+    let root = dir.path().join("root.usda");
+    fs::write(
+        &root,
+        "#usda 1.0\n(\n    subLayers = [@./sub.usda@]\n)\n\
+         def \"M1\" (\n    references = @./t.usda@</S>\n) {}\n\
+         def \"M2\" (\n    references = @./t.usda@</S>\n) {}\n\
+         def \"S\" {\n    double x = 5\n    def \"N\" {}\n    def \"O\" {}\n}\n\
+         def \"L\" {}\n\
+         def \"I1\" (\n    instanceable = true\n    references = @./t.usda@</K>\n) {}\n\
+         def \"I2\" (\n    instanceable = true\n    references = @./t.usda@</K>\n) {}\n",
+    )?;
+    let stage = usd::Stage::open(root.to_str().expect("utf-8 temp path"))?;
+    for path in ["/M1.x", "/M2.x", "/S.x", "/I1/C.y", "/I2/C.y"] {
+        stage.attribute(path)?.get::<f64>()?;
+    }
+    for path in ["/S/N", "/S/O", "/A"] {
+        stage.prim(path)?.is_valid()?;
+    }
+    let prototype = stage.prim("/I1")?.prototype()?.expect("an instance");
+    let heard = capture_rows(&stage);
+    let target = identifier_by_leaf(&stage, "t.usda");
+    let sub = identifier_by_leaf(&stage, "sub.usda");
+    let root_id = stage.root_layer().identifier().to_owned();
+
+    // An info edit, a significant one and an inert spec in the referenced
+    // layer, each at a path the stage's own `/S` spells too.
+    stage.edit_layer(&target, |e| {
+        if let Some(mut x) = e.attribute_mut("/S.x")? {
+            x.set(sdf::FieldKey::Default.as_str(), 1.0);
+        }
+        Ok(())
+    })?;
+    stage.edit_layer(&target, |e| {
+        sdf::PrimSpec::new(e.data_mut(), "/S/N", sdf::Specifier::Def, "")?;
+        Ok(())
+    })?;
+    stage.edit_layer(&target, |e| {
+        sdf::PrimSpec::new(e.data_mut(), "/S/O", sdf::Specifier::Over, "")?;
+        Ok(())
+    })?;
+    // Two local layers authoring one path.
+    stage.batch_edit(&[&root_id, &sub], |edits| {
+        for (edit, field) in edits.iter_mut().zip(["comment", "documentation"]) {
+            let mut prim = edit.prim_mut("/L")?.expect("a spec of /L in each layer");
+            prim.set(field, "note".to_string());
+        }
+        Ok(())
+    })?;
+    // A prim's first spec beside a property of it.
+    stage.edit_layer(&root_id, |e| {
+        sdf::PrimSpec::new(e.data_mut(), "/A", sdf::Specifier::Over, "")?;
+        sdf::AttributeSpec::new(e.data_mut(), "/A.z", "double", sdf::Variability::Varying, true)?;
+        Ok(())
+    })?;
+    // A property of a prototype prim.
+    stage.edit_layer(&target, |e| {
+        if let Some(mut y) = e.attribute_mut("/K/C.y")? {
+            y.set(sdf::FieldKey::Default.as_str(), 2.0);
+        }
+        Ok(())
+    })?;
+
+    let notices = heard.borrow();
+    let expected = [
+        vec![
+            row("/M1.x", Some(Info), &[("t.usda", "/S.x")], &["default"]),
+            row("/M2.x", Some(Info), &[("t.usda", "/S.x")], &["default"]),
+        ],
+        vec![
+            row("/M1/N", Some(SubtreeResync), &[("t.usda", "/S/N")], &[]),
+            row("/M2/N", Some(SubtreeResync), &[("t.usda", "/S/N")], &[]),
+        ],
+        vec![
+            row("/M1/O", Some(ExactPrimRefresh), &[("t.usda", "/S/O")], &[]),
+            row("/M2/O", Some(ExactPrimRefresh), &[("t.usda", "/S/O")], &[]),
+        ],
+        vec![row(
+            "/L",
+            Some(Info),
+            &[("root.usda", "/L"), ("sub.usda", "/L")],
+            &["comment", "documentation"],
+        )],
+        // TODO: C++ leaves the automatic `propertyChildren` out of a prim's
+        // changed fields (sdf/changeManager.cpp:322), which needs the Sdf
+        // change entry to keep the fields a notice names apart from its
+        // bookkeeping.
+        vec![
+            row(
+                "/A",
+                Some(ExactPrimRefresh),
+                &[("root.usda", "/A")],
+                &["propertyChildren"],
+            ),
+            row(
+                "/A.z",
+                Some(PropertyResync),
+                &[("root.usda", "/A.z")],
+                &["custom", "typeName"],
+            ),
+        ],
+        vec![row(
+            &format!("{prototype}/C.y"),
+            Some(Info),
+            &[("t.usda", "/K/C.y")],
+            &["default"],
+        )],
+    ];
+    assert_eq!(notices.len(), expected.len());
+    for (notice, expected) in notices.iter().zip(expected) {
+        assert_eq!(*notice, expected);
+    }
+    Ok(())
+}
+
+/// A significant edit of a referenced layer retires only the prototypes of
+/// the prims it restructures: a stage instance spelled like the edited path,
+/// reading another layer, keeps its prototype (C++ `UsdStage` recomposing
+/// the prototypes of the composed paths it recomposes,
+/// `_ComputeSubtreesToRecompose`, stage.cpp:5146-5160).
+#[test]
+fn bystander_keeps_prototype() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("t.usda"),
+        "#usda 1.0\ndef \"S\" {\n    def \"C\" {}\n}\ndef \"K\" {\n    def \"C\" {}\n}\n",
+    )?;
+    let root = dir.path().join("root.usda");
+    fs::write(
+        &root,
+        "#usda 1.0\n\
+         def \"M\" (\n    references = @./t.usda@</S>\n) {}\n\
+         def \"S\" (\n    instanceable = true\n    references = @./t.usda@</K>\n) {}\n\
+         def \"T\" (\n    instanceable = true\n    references = @./t.usda@</K>\n) {}\n",
+    )?;
+    let stage = usd::Stage::open(root.to_str().expect("utf-8 temp path"))?;
+    assert!(stage.prim("/S/C")?.is_valid()?);
+    assert!(stage.prim("/T/C")?.is_valid()?);
+    let prototype = stage.prim("/S")?.prototype()?.expect("an instance");
+    let child = format!("{prototype}/C");
+    let composed = revision(&stage, &child);
+    assert!(composed.is_some(), "the prototype's child is composed");
+
+    let target = identifier_by_leaf(&stage, "t.usda");
+    stage.edit_layer(&target, |e| {
+        let mut s = e.prim_mut("/S")?.expect("a spec of /S");
+        s.set(sdf::FieldKey::Active.as_str(), false);
+        Ok(())
+    })?;
+
+    assert_eq!(
+        revision(&stage, &child),
+        composed,
+        "the prototype is not composed again"
+    );
+    assert_eq!(stage.prim("/S")?.prototype()?, Some(prototype.clone()));
+    assert_eq!(stage.prim("/T")?.prototype()?, Some(prototype));
     Ok(())
 }

@@ -760,7 +760,6 @@ impl Heard {
         for path in change
             .resynced
             .iter()
-            .chain(change.recomposed)
             .chain(change.changed_info_only)
             .chain(change.asset_paths_resynced)
         {

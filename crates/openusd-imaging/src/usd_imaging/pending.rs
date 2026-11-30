@@ -13,8 +13,8 @@ use openusd::{sdf, tf, usd};
 pub struct Pending {
     /// Prims whose subtree must be repopulated.
     pub resynced: BTreeSet<sdf::Path>,
-    /// Prims recomposed in place (openusd's `recomposed` and `usd::Resynced::prims`),
-    /// none of them at or under a resynced prim once
+    /// Prims recomposed in place (`usd::Resynced::prims`), none of them at
+    /// or under a resynced prim once
     /// [`settle`](Self::settle)d: what is held for each is read again,
     /// without a notice.
     pub recomposed: BTreeSet<sdf::Path>,
@@ -55,25 +55,40 @@ impl Pending {
         }
     }
 
-    /// A committed change: its resyncs, and its info-only changes, a prim's
-    /// resynced when one of its changed fields is a plugin field (`plugin`),
-    /// as `UsdImagingStageSceneIndex::_OnUsdObjectsChanged` does. A change to
-    /// a prim's built-in fields alone notifies nothing: openusd reports
+    /// A committed change, row by row, as
+    /// `UsdImagingStageSceneIndex::_OnUsdObjectsChanged` queues it: a
+    /// resynced prim's subtree is repopulated, and a prim refreshed alone is
+    /// too, as C++ `UsdStage` names it among its resyncs; a property whose
+    /// spec came or went is resynced, and one whose info changed updated; a
+    /// prim whose info changed is resynced when one of its changed fields is
+    /// a plugin field (`plugin`), and otherwise notifies nothing. A change
+    /// to a prim's built-in fields alone notifies nothing: openusd reports
     /// those C++ `UsdStage` resyncs for (`typeName`, `apiSchemas`, `kind`,
-    /// ...) as resyncs.
+    /// ...) as resyncs. An asset subtree is queued for its asset-valued
+    /// attributes beside whatever else its row reports.
     fn record(&mut self, change: &usd::CommittedChange<'_>, plugin: impl Fn(&tf::Token) -> bool) {
-        self.record_resyncs(change.resynced);
-        for path in change.changed_info_only {
-            if path.is_property() {
-                Self::property(&mut self.updated_properties, path);
-            } else if change.changed_fields(path).any(&plugin) {
-                self.resynced.insert(path.clone());
-            } else {
-                self.info_changed.insert(path.clone());
+        for object in change.objects.iter() {
+            let path = object.path();
+            match object.coverage() {
+                Some(usd::ObjectCoverage::SubtreeResync | usd::ObjectCoverage::ExactPrimRefresh) => {
+                    self.resynced.insert(path.clone());
+                }
+                Some(usd::ObjectCoverage::PropertyResync) => Self::property(&mut self.resynced_properties, path),
+                Some(usd::ObjectCoverage::Info) if path.is_property() => {
+                    Self::property(&mut self.updated_properties, path);
+                }
+                Some(usd::ObjectCoverage::Info) if object.changed_fields().any(&plugin) => {
+                    self.resynced.insert(path.clone());
+                }
+                Some(usd::ObjectCoverage::Info) => {
+                    self.info_changed.insert(path.clone());
+                }
+                None => {}
+            }
+            if object.asset_subtree() {
+                self.asset_paths.insert(path.clone());
             }
         }
-        self.recomposed.extend(change.recomposed.iter().cloned());
-        self.asset_paths.extend(change.asset_paths_resynced.iter().cloned());
     }
 
     /// A notice's subtree resyncs and the prims it recomposed in place.
@@ -134,12 +149,6 @@ impl usd::StageSink for Recorder {
         usd::Interests::all()
     }
 
-    // TODO: under a `Provenance::DirectLayerEdit` the paths a referenced
-    // layer authors are in that layer's namespace, reported with the stage
-    // paths of the prims referencing it, so a stage prim spelled the same is
-    // dirtied too. The core keeps the two apart until it builds the notice;
-    // a stage-namespace view of a `CommittedChange` would let the index
-    // read only that half.
     fn after_commit(&self, stage: &usd::Stage, change: &usd::CommittedChange<'_>) {
         let registry = stage.schema_registry();
         self.record(|pending| {
