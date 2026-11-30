@@ -290,8 +290,6 @@ impl Library {
 
 /// The standard nodedefs, parsed on first use.
 pub(crate) static STANDARD: LazyLock<Library> = LazyLock::new(|| {
-    // TODO(rayon): the libraries are independent and can be parsed in
-    // parallel.
     let defs = LIBRARIES
         .iter()
         .map(|text| {
