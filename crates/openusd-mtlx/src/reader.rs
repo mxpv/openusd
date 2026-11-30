@@ -5,13 +5,13 @@
 //! creates them, and authored once at the end, so each attribute is declared
 //! with its type, value, metadata and connection together.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ptr;
 use std::str::FromStr;
 
 use openusd::{gf, sdf, tf, vt};
 
-use crate::document::{self, Document, Graph, Input, Node, Output, ReadError};
+use crate::document::{self, Document, Graph, Input, Node, Output, ReadError, qualified};
 use crate::nodedefs::{self, Library, Match, NodeDef};
 
 mod looks;
@@ -46,18 +46,25 @@ pub(crate) fn translate(doc: &Document) -> Result<sdf::Data, ReadError> {
         prims: Vec::new(),
         index: sdf::PathMap::default(),
         graphs: HashMap::new(),
+        custom: HashSet::new(),
         named: sdf::PathMap::default(),
         warnings: doc.skipped.clone(),
     };
-    // TODO: translate a node graph that implements a nodedef as the custom
-    // node's `NodeGraph` (C++ `ReadNodeGraphsWithDefs`, `_IsLocalCustomNode`),
-    // with the `sourceAsset` of the shaders that instantiate it.
+    // Each node graph implementing a nodedef of the document is a custom
+    // node's, translated first (C++ `ReadNodeGraphsWithDefs`).
+    // TODO: read `<implementation>`s (MaterialX `NodeDef::getImplementation`):
+    // one naming a node graph links it to its nodedef as the graph's own
+    // `nodedef` does, and one of a file, found first, makes the nodedef no
+    // custom node's.
+    cx.custom = doc
+        .graphs
+        .iter()
+        .filter_map(|g| cx.implemented(g))
+        .map(|def| def.name.as_str())
+        .collect();
     for graph in &doc.graphs {
-        if let Some(node_def) = &graph.node_def {
-            cx.warn(format!(
-                "{}: the node graph implementing {node_def} is not translated, so its custom node is not",
-                graph.name
-            ));
+        if cx.implemented(graph).is_some() {
+            cx.graph(Some(graph))?;
         }
     }
     let materials = || doc.nodes.iter().filter(|n| n.type_name == "material");
@@ -89,12 +96,25 @@ struct Context<'d> {
     prims: Vec<Prim>,
     /// Prim path → its index in `prims`.
     index: sdf::PathMap<usize>,
-    /// Node graph (`None` for the document's own nodes) → its prim path and
-    /// its nodes that have a prim, once built.
-    graphs: HashMap<Option<&'d str>, (sdf::Path, Vec<&'d Node>)>,
+    /// Node graph (`None` for the document's own nodes) → what it is built
+    /// as, once built.
+    graphs: HashMap<Option<&'d str>, Built<'d>>,
+    /// The names of the document's nodedefs a node graph implements: the
+    /// custom nodes.
+    custom: HashSet<&'d str>,
     /// Prim path → the MaterialX name of the element it is made for.
     named: sdf::PathMap<&'d str>,
     warnings: Vec<String>,
+}
+
+/// A node graph as it is built.
+struct Built<'d> {
+    /// Its prim.
+    path: sdf::Path,
+    /// Its nodes that have a prim.
+    nodes: Vec<&'d Node>,
+    /// The names of its interface inputs.
+    interface: Vec<&'d str>,
 }
 
 /// A prim to author, or a variant: a path whose leaf is a variant selection
@@ -294,7 +314,7 @@ impl<'d> Context<'d> {
         let upstream = self
             .graphs
             .get(&graph.map(|g| g.name.as_str()))
-            .and_then(|(_, nodes)| nodes.iter().copied().find(|node| node.name == node_name));
+            .and_then(|built| built.nodes.iter().copied().find(|node| node.name == node_name));
         let Some(upstream) = upstream else {
             self.warn(format!("{from}: no node {node_name}"));
             return Ok(None);
@@ -407,6 +427,7 @@ impl<'d> Context<'d> {
             return Ok(());
         }
         self.prim(&shader, "Shader").reference(implementation);
+        self.custom_node(&shader, def);
         // Every nodedef input is an interface input of the material, which
         // the shader's input reads.
         for (input, ty) in &def.inputs {
@@ -497,12 +518,15 @@ impl<'d> Context<'d> {
     fn graph(&mut self, graph: Option<&'d Graph>) -> Result<Option<sdf::Path>, ReadError> {
         let doc = self.doc;
         let key = graph.map(|g| g.name.as_str());
-        if let Some((path, _)) = self.graphs.get(&key) {
-            return Ok(Some(path.clone()));
+        if let Some(built) = self.graphs.get(&key) {
+            return Ok(Some(built.path.clone()));
         }
+        let implemented = graph.and_then(|g| self.implemented(g));
         let path = match graph {
             Some(g) => {
-                let path = self.node_graphs.append_child(make_name(&g.name))?;
+                // A custom node's graph is named for its nodedef.
+                let name = implemented.map_or(g.name.as_str(), |def| def.name.as_str());
+                let path = self.node_graphs.append_child(make_name(name))?;
                 if !self.claim(&path, &g.name) {
                     return Ok(None);
                 }
@@ -516,17 +540,45 @@ impl<'d> Context<'d> {
         // where it would have read the earlier one.
         let mut nodes = Vec::new();
         for node in nodes_of(doc, graph) {
+            // A custom node's graph leaves out a node with no nodedef, as in
+            // C++.
+            if let Some(def) = implemented
+                && !matches!(nodedefs::find(self.local, node), Some(Match::Exact(_)))
+            {
+                self.warn(format!(
+                    "{}: no nodedef, so it is left out of the node graph implementing {}",
+                    node.name, def.name
+                ));
+                continue;
+            }
             if self.claim(&path.append_child(make_name(&node.name))?, &node.name) {
                 nodes.push(node);
             }
         }
-        self.graphs.insert(key, (path.clone(), nodes.clone()));
+        // A custom node's graph has the inputs of its nodedef, and of the
+        // nodedefs of the document it inherits from, as its interface before
+        // its own (C++ `_NodeGraphBuilder::Build`).
+        let defs = implemented.map(|def| self.inheritance(def)).unwrap_or_default();
+        let interface: Vec<(Option<&'d NodeDef>, &'d Input)> = defs
+            .iter()
+            .flat_map(|&def| def.interface.iter().map(move |input| (Some(def), input)))
+            .chain(graph.iter().flat_map(|g| &g.inputs).map(|input| (None, input)))
+            .collect();
+        let names = interface.iter().map(|(_, input)| input.name.as_str()).collect();
+        let built = Built {
+            path: path.clone(),
+            nodes: nodes.clone(),
+            interface: names,
+        };
+        self.graphs.insert(key, built);
         if let Some(g) = graph {
             self.prim(&path, "").doc.clone_from(&g.doc);
-            for input in &g.inputs {
-                self.input(&path, None, input, None, graph);
-                self.ui(&path, input);
-            }
+        }
+        // A nodedef's input is read with its nodedef, as the node it
+        // declares.
+        for (def, input) in interface {
+            self.input(&path, None, input, def, graph);
+            self.ui(&path, input);
         }
         for node in nodes {
             self.graph_node(&path, node, graph)?;
@@ -552,6 +604,7 @@ impl<'d> Context<'d> {
         if let Some(def) = def {
             self.token(&path, "info:id")
                 .uniform_value(vt::Value::token(def.name.clone()));
+            self.custom_node(&path, def);
         }
         for input in &node.inputs {
             self.input(&path, Some(node), input, def, graph);
@@ -563,7 +616,9 @@ impl<'d> Context<'d> {
                 ));
             }
             let source = if let Some(interface) = &input.interface_name {
-                if graph.is_some_and(|g| g.inputs.iter().any(|i| i.name == *interface)) {
+                let key = graph.map(|g| g.name.as_str());
+                let names = self.graphs.get(&key).map(|built| built.interface.as_slice());
+                if names.unwrap_or_default().contains(&interface.as_str()) {
                     Some(parent.append_property(input_name(interface))?)
                 } else {
                     self.warn(format!("{from}: no interface input {interface}"));
@@ -599,6 +654,58 @@ impl<'d> Context<'d> {
         }
     }
 
+    /// Whether `def` is one of the document's own nodedefs, declared in it or
+    /// in a document it includes, where a standard one is not.
+    fn declares(&self, def: &NodeDef) -> bool {
+        self.local.by_name(&def.name).is_some_and(|own| ptr::eq(own, def))
+    }
+
+    /// The nodedef of the document that `graph` implements (C++
+    /// `NodeGraph::getNodeDef`), which makes it a custom node's graph: the
+    /// one its `nodedef` names, qualified by the graph's namespace first.
+    fn implemented(&self, graph: &Graph) -> Option<&'d NodeDef> {
+        let name = graph.node_def.as_deref()?;
+        let namespaced = self.local.by_name(&qualified(graph.namespace.as_deref(), name));
+        namespaced.or_else(|| self.local.by_name(name))
+    }
+
+    /// The nodedefs of the document that `def` inherits from, the most
+    /// basic first and ending at `def` (C++ `_GetInheritanceStack`), each
+    /// found by its plain name; a cycle ends the chain where it repeats.
+    fn inheritance(&self, def: &'d NodeDef) -> Vec<&'d NodeDef> {
+        let mut chain = vec![def];
+        while let Some(base) = chain
+            .last()
+            .and_then(|d| d.inherit.as_deref())
+            .and_then(|n| self.local.by_name(n))
+        {
+            if chain.iter().any(|d| ptr::eq(*d, base)) {
+                break;
+            }
+            chain.push(base);
+        }
+        chain.reverse();
+        chain
+    }
+
+    /// Marks the shader at `path`, an instance of the nodedef `def`, as a
+    /// custom node where `def` is one of the document's own (C++
+    /// `_IsLocalCustomNode`): its implementation is the `sourceAsset` of the
+    /// document declaring `def`, the nodedef's name its `subIdentifier`.
+    /// Only a custom node a node graph implements is marked, as in C++.
+    fn custom_node(&mut self, path: &sdf::Path, def: &NodeDef) {
+        if !self.declares(def) || !self.custom.contains(def.name.as_str()) {
+            return;
+        }
+        let source = def.source.as_deref().unwrap_or_default();
+        self.token(path, "info:implementationSource")
+            .uniform_value(vt::Value::token("sourceAsset"));
+        self.declare(path, "info:mtlx:sourceAsset", "asset", None)
+            .uniform_value(vt::Value::AssetPath(sdf::AssetPath::new(source)));
+        self.token(path, "info:mtlx:sourceAsset:subIdentifier")
+            .uniform_value(vt::Value::token(def.name.clone()));
+    }
+
     /// The name of the output a shader has for an output of the MaterialX
     /// type `mtype`, and the name of the material output that one drives
     /// (C++ `_AddShaderOutput`), `None` where the type is not a shader
@@ -614,8 +721,10 @@ impl<'d> Context<'d> {
     /// typedef's `context` or the type's own, and otherwise for the type
     /// itself, as is the material output it drives.
     fn shader_output<'a>(&self, mtype: &'a str, def: Option<&NodeDef>) -> Option<(&'a str, &'a str)> {
-        let declared_here = def.is_none_or(|def| self.local.by_name(&def.name).is_some_and(|d| ptr::eq(d, def)));
-        let context = declared_here.then(|| self.doc.shader_context(mtype)).flatten();
+        let context = def
+            .is_none_or(|def| self.declares(def))
+            .then(|| self.doc.shader_context(mtype))
+            .flatten();
         SHADER_TYPES
             .iter()
             .find(|&&(shader_type, output, _)| context == Some(output) || mtype == shader_type)
@@ -671,9 +780,15 @@ impl<'d> Context<'d> {
         if value.is_some() {
             attr.value = value;
         }
-        if !samples.is_empty() {
-            attr.samples = samples;
+        // A sample of a frame replaces the one held for it, as C++ sets
+        // each frame's.
+        for (frame, value) in samples {
+            match attr.samples.iter_mut().find(|(held, _)| *held == frame) {
+                Some(held) => held.1 = value,
+                None => attr.samples.push((frame, value)),
+            }
         }
+        attr.samples.sort_by(|a, b| a.0.total_cmp(&b.0));
         if color_space.is_some() {
             attr.color_space = color_space;
         }
@@ -692,9 +807,15 @@ impl<'d> Context<'d> {
         if attr.doc.is_none() {
             attr.doc.clone_from(&input.help_text);
         }
-        attr.allowed_tokens.clone_from(&input.enums);
-        attr.display_group = input.ui_folder.as_deref().map(|folder| folder.replace('/', ":"));
-        attr.display_name.clone_from(&input.ui_name);
+        if !input.enums.is_empty() {
+            attr.allowed_tokens.clone_from(&input.enums);
+        }
+        if let Some(folder) = &input.ui_folder {
+            attr.display_group = Some(folder.replace('/', ":"));
+        }
+        if input.ui_name.is_some() {
+            attr.display_name.clone_from(&input.ui_name);
+        }
     }
 
     /// The value `text` that `input` authors, a `filename` with its
@@ -1236,6 +1357,39 @@ mod tests {
             text.contains("ns__c: not translated, its USD name is that of ns:c"),
             "{text}"
         );
+    }
+
+    /// A custom node's graph has the inputs of its nodedef's chain as its
+    /// interface: a derived nodedef's input keeps what its base sets and the
+    /// derived one does not, and its samples replace the base's frame by
+    /// frame. A node of the graph no nodedef matches exactly is left out.
+    #[test]
+    fn custom_interface() {
+        let text = translated(
+            r#"<materialx version="1.39">
+                 <nodedef name="ND_base" node="base">
+                   <input name="g" type="float" uiname="Gain" valuerange="1,3" valuecurve="1,2,3" />
+                   <output name="out" type="float" />
+                 </nodedef>
+                 <nodedef name="ND_c" node="c" inherit="ND_base">
+                   <input name="g" type="float" valuerange="2,2" valuecurve="5" />
+                   <output name="out" type="float" />
+                 </nodedef>
+                 <nodegraph name="NG_c" nodedef="ND_c">
+                   <add name="a" type="float"><input name="in1" type="float" interfacename="g" /><input name="bogus" type="float" /></add>
+                   <constant name="k" type="float"><input name="value" type="float" value="1" /></constant>
+                   <output name="out" type="float" nodename="k" />
+                 </nodegraph>
+               </materialx>"#,
+        );
+        assert!(text.contains("def NodeGraph \"ND_c\""), "{text}");
+        assert!(text.contains("displayName = \"Gain\""), "{text}");
+        assert!(
+            text.contains("1: 1,\n                2: 5,\n                3: 3,"),
+            "{text}"
+        );
+        assert!(!text.contains("def Shader \"a\""), "{text}");
+        assert!(text.contains("def Shader \"k\""), "{text}");
     }
 
     /// Looks and collections whose names make one USD name, an include of no

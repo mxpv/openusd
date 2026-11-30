@@ -1,0 +1,82 @@
+#usda 1.0
+
+def "MaterialX"
+{
+    def "NodeGraphs"
+    {
+        def NodeGraph "ND_checker_surface"
+        {
+            float2 inputs:scale = (8, 8)
+            token outputs:out.connect = </MaterialX/NodeGraphs/ND_checker_surface/surface.outputs:out>
+
+            def Shader "texcoord1"
+            {
+                uniform token info:id = "ND_texcoord_vector2"
+                int inputs:index = 0
+                float2 outputs:out
+            }
+
+            def Shader "mult1"
+            {
+                uniform token info:id = "ND_multiply_vector2"
+                float2 inputs:in1.connect = </MaterialX/NodeGraphs/ND_checker_surface/texcoord1.outputs:out>
+                float2 inputs:in2.connect = </MaterialX/NodeGraphs/ND_checker_surface.inputs:scale>
+                float2 outputs:out
+            }
+
+            def Shader "x"
+            {
+                uniform token info:id = "ND_extract_vector2"
+                float2 inputs:in.connect = </MaterialX/NodeGraphs/ND_checker_surface/mult1.outputs:out>
+                int inputs:index = 0
+                float outputs:out
+            }
+
+            def Shader "color"
+            {
+                uniform token info:id = "ND_convert_float_color3"
+                float inputs:in.connect = </MaterialX/NodeGraphs/ND_checker_surface/x.outputs:out>
+                color3f outputs:out
+            }
+
+            def Shader "surface"
+            {
+                uniform token info:id = "ND_UsdPreviewSurface_surfaceshader"
+                color3f inputs:diffuseColor.connect = </MaterialX/NodeGraphs/ND_checker_surface/color.outputs:out>
+                token outputs:out
+            }
+        }
+    }
+
+    def "Materials"
+    {
+        def Material "m" (
+            prepend apiSchemas = ["MaterialXConfigAPI"]
+        )
+        {
+            string config:mtlx:version = "1.39"
+            float2 inputs:scale = (4, 4)
+            token outputs:mtlx:surface.connect = </MaterialX/Materials/m/checker.outputs:surface>
+
+            def Shader "checker" (
+                prepend references = </MaterialX/Shaders/checker>
+            )
+            {
+                uniform token info:implementationSource = "sourceAsset"
+                uniform asset info:mtlx:sourceAsset = @Checker.mtlx@
+                uniform token info:mtlx:sourceAsset:subIdentifier = "ND_checker_surface"
+                float2 inputs:scale.connect = </MaterialX/Materials/m.inputs:scale>
+            }
+        }
+    }
+
+    def "Shaders"
+    {
+        def Shader "checker"
+        {
+            uniform token info:id = "ND_checker_surface"
+            token outputs:surface
+        }
+    }
+}
+

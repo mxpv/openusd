@@ -10,7 +10,7 @@
 use std::env;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
 use openusd::{ar, sdf, usd, vt};
 
@@ -295,8 +295,10 @@ fn cpp_baselines() -> Result {
         "collection:c_setgeom:includes: /X/Y/b//* is not a USD path, and is left out",
     ];
     // Each document, with the version it declares and its warnings.
-    let cases: [(&str, &str, &[&str]); 12] = [
+    let cases: [(&str, &str, &[&str]); 14] = [
         ("GraphlessNodes", "1.38", &[]),
+        ("NestedLocalCustomNodes", "1.39", &[]),
+        ("custom/CustomMaterial", "1.39", &[]),
         ("usd_preview_surface_gold", "1.38", &[]),
         ("Looks", "1.38", &looks),
         ("include/Include", "1.38", &looks),
@@ -339,6 +341,18 @@ fn cpp_baselines() -> Result {
     );
     for (document, name, version, noted) in documents.chain([packaged]) {
         let (text, warnings) = split_warnings(&document)?;
+        // A custom node's source asset is the document declaring its
+        // nodedef, by its absolute path; the baseline names it from the
+        // document's directory, where C++ ran its test.
+        let directory = document.parent().expect("a directory");
+        let anchor = format!("@{}{MAIN_SEPARATOR}", fs::canonicalize(directory)?.display());
+        let text: String = text
+            .lines()
+            .map(|line| match line.contains("info:mtlx:sourceAsset =") {
+                true => format!("{}\n", line.replace(&anchor, "@")),
+                false => format!("{line}\n"),
+            })
+            .collect();
         assert_eq!(warnings, noted, "{name}");
         let expected = fs::read_to_string(fixtures.join(name).with_extension("usda"))?
             .replace("\r\n", "\n")
@@ -679,5 +693,34 @@ fn included_files_anchor() -> Result {
     let pattern = Path::new(tiles.asset_path());
     assert!(pattern.is_absolute(), "{pattern:?}");
     assert!(pattern.ends_with("lib/tex/t.<UDIM>.png"), "{pattern:?}");
+    Ok(())
+}
+
+/// The defaults of a nodedef an included document declares anchor beside
+/// it, as the custom node's interface.
+#[test]
+fn included_defaults_anchor() -> Result {
+    let dir = tempfile::tempdir()?;
+    fs::create_dir_all(dir.path().join("lib"))?;
+    fs::write(
+        dir.path().join("lib/textured.mtlx"),
+        r#"<materialx version="1.39">
+             <nodedef name="ND_textured" node="textured">
+               <input name="file" type="filename" value="tex.png" />
+               <output name="out" type="color3" />
+             </nodedef>
+             <nodegraph name="NG_textured" nodedef="ND_textured">
+               <image name="img" type="color3"><input name="file" type="filename" interfacename="file" /></image>
+               <output name="out" type="color3" nodename="img" />
+             </nodegraph>
+           </materialx>"#,
+    )?;
+    let path = dir.path().join("look.mtlx");
+    fs::write(
+        &path,
+        r#"<materialx version="1.39"><xi:include href="lib/textured.mtlx" /></materialx>"#,
+    )?;
+    let file = asset(&stage(&path)?, "/MaterialX/NodeGraphs/ND_textured", "inputs:file")?;
+    assert_eq!(file.asset_path(), "lib/tex.png");
     Ok(())
 }

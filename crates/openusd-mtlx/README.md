@@ -33,6 +33,10 @@ translates the document and evaluates nothing.
 - `<nodegraph>`s and the nodes at the document's own level, as `NodeGraph`s
   under `/MaterialX/NodeGraphs` that a material brings under itself by an
   internal reference.
+- Custom nodes: a `<nodegraph>` implementing one of the document's
+  nodedefs is the `NodeGraph` named for the nodedef, with the nodedef's
+  inputs as its interface, and a node instantiating that nodedef carries
+  the document declaring it as its `sourceAsset`.
 - Nodedefs from MaterialX 1.39's libraries (`stdlib`, `pbrlib`, `nprlib`,
   `cmlib`, `lights` and `bxdf`), embedded under `libraries/` (Apache-2.0,
   see `libraries/LICENSE`), and from those the document declares, for the
@@ -67,8 +71,10 @@ Whatever the translation leaves out is listed in the layer's
 
 ## What it does not read yet
 
-- Custom nodedefs implemented by a `<nodegraph>`, and a shader node inside
-  a node graph.
+- A shader node inside a node graph.
+- An `<implementation>` naming the node graph of a nodedef: only a
+  graph's own `nodedef` makes a custom node, and an `<implementation>` of
+  a file does not keep a graph of the nodedef from making it one.
 - A document older than MaterialX 1.39 is not upgraded before it is read.
 - A reload that is not forced does not notice a change in an included
   document; only the document that was opened is checked.
@@ -83,6 +89,9 @@ Whatever the translation leaves out is listed in the layer's
   writes the version MaterialX upgraded the document to.
 - A node no nodedef matches by its inputs is given the nodedef of its
   category and type, with a warning. `usdMtlx` writes it with no `info:id`.
+- A custom node's `sourceAsset` is the path the resolver resolves the
+  document declaring its nodedef to (`\\?\D:\…` on Windows), where
+  `usdMtlx` writes it normalized (`D:/…`).
 - A qualified name (`ns:x`) is the USD name `ns__x` wherever it names a
   prim or property. `usdMtlx` takes it as written in places: it fails to
   read a document with a look of a namespaced included document, and

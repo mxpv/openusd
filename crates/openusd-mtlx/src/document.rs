@@ -66,6 +66,9 @@ pub(crate) struct Graph {
     pub name: String,
     /// The nodedef the graph implements, for a custom node's graph.
     pub node_def: Option<String>,
+    /// The namespace of the document it is read from, which qualifies the
+    /// name of its nodedef where that is looked up.
+    pub namespace: Option<String>,
     pub color_space: Option<String>,
     pub file_prefix: Option<String>,
     pub doc: Option<String>,
@@ -101,8 +104,8 @@ pub(crate) struct Node {
     pub tokens: Vec<(String, String)>,
 }
 
-/// An `<input>` of a node or a node graph.
-#[derive(Debug, Default)]
+/// An `<input>` of a node, a node graph or a nodedef.
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Input {
     pub name: String,
     pub type_name: String,
@@ -229,8 +232,8 @@ impl Document {
             .map(|def| def.context.as_deref().unwrap_or_default())
     }
 
-    /// Rewrites each `filename` value the document's nodes and node graphs
-    /// author as `anchor` gives it, its `fileprefix` folded in first, for a
+    /// Rewrites each `filename` value the document's nodes, node graphs,
+    /// variants and nodedefs author as `anchor` gives it, its `fileprefix` folded in first, for a
     /// document about to be imported by one that sits elsewhere: the layer
     /// anchors every asset path at the document that was opened.
     pub(crate) fn anchor_filenames(&mut self, anchor: &dyn Fn(&str) -> String) {
@@ -253,6 +256,12 @@ impl Document {
                 let outer = variant.file_prefix.as_deref().or(outer);
                 variant.inputs.iter_mut().for_each(|input| input.anchor(outer, anchor));
             }
+        }
+        // A custom node's graph takes these as its interface.
+        for def in &mut self.node_defs {
+            def.interface
+                .iter_mut()
+                .for_each(|input| input.anchor(document, anchor));
         }
     }
 
@@ -549,7 +558,10 @@ pub(crate) fn parse(text: &str, source_name: &str, include: &mut Include<'_>) ->
     for (el, name) in children(root, "the document", taken, &mut skipped) {
         match el.tag_name().name() {
             "nodegraph" => doc.graphs.push(graph(el, name, &mut skipped)),
-            "nodedef" => doc.node_defs.push(NodeDef::from_element(el, name, &mut skipped)),
+            "nodedef" => doc.node_defs.push(NodeDef {
+                source: Some(source_name.to_owned()),
+                ..NodeDef::from_element(el, name, &mut skipped)
+            }),
             "typedef" => doc.type_defs.push(TypeDef {
                 name,
                 semantic: attr(el, "semantic"),
@@ -564,8 +576,8 @@ pub(crate) fn parse(text: &str, source_name: &str, include: &mut Include<'_>) ->
             _ => doc.nodes.push(node(el, name, None, &mut skipped)),
         }
     }
-    // Each node, nodedef and look that the document it was included from
-    // gave no namespace takes this document's.
+    // Each node, nodedef, look and node graph that the document it was
+    // included from gave no namespace takes this document's.
     if let Some(namespace) = &doc.namespace {
         for node in doc
             .nodes
@@ -579,6 +591,9 @@ pub(crate) fn parse(text: &str, source_name: &str, include: &mut Include<'_>) ->
         }
         for look in &mut doc.looks {
             look.namespace.get_or_insert_with(|| namespace.clone());
+        }
+        for graph in &mut doc.graphs {
+            graph.namespace.get_or_insert_with(|| namespace.clone());
         }
     }
     doc.skipped.extend(skipped);
@@ -890,11 +905,11 @@ fn not_translated(tag: &str, notes: &mut Vec<String>) {
 }
 
 /// Whether `el` declares no `type`. C++ `usdMtlx` skips such an input.
-fn untyped(el: roxmltree::Node<'_, '_>) -> bool {
+pub(crate) fn untyped(el: roxmltree::Node<'_, '_>) -> bool {
     el.attribute("type").unwrap_or_default().is_empty()
 }
 
-fn input(el: roxmltree::Node<'_, '_>, name: String) -> Input {
+pub(crate) fn input(el: roxmltree::Node<'_, '_>, name: String) -> Input {
     Input {
         name,
         type_name: el.attribute("type").unwrap_or_default().to_owned(),

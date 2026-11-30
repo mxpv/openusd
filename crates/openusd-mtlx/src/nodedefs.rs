@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::iter;
 use std::sync::OnceLock;
 
-use crate::document::{self, Included, Node, qualified};
+use crate::document::{self, Included, Input, Node, qualified};
 
 /// The embedded definition documents, in the order a lookup reads them.
 const LIBRARIES: &[&str] = &[
@@ -66,6 +66,11 @@ pub(crate) struct NodeDef {
     /// them.
     pub inputs: Vec<(String, String)>,
     pub outputs: Vec<(String, String)>,
+    /// Its own `<input>`s, with the values they author: the interface of a
+    /// node graph implementing it. Empty for a standard one.
+    pub interface: Vec<Input>,
+    /// The document it is read from, `None` for a standard one.
+    pub source: Option<String>,
 }
 
 /// The nodedefs one lookup reads: a document's own, or the standard ones.
@@ -118,6 +123,12 @@ impl NodeDef {
             inherit: el.attribute("inherit").map(str::to_owned),
             inputs: ports("input"),
             outputs,
+            interface: children
+                .iter()
+                .filter(|(c, _)| c.has_tag_name("input") && !document::untyped(*c))
+                .map(|(c, name)| document::input(*c, name.clone()))
+                .collect(),
+            source: None,
         }
     }
 
@@ -155,6 +166,12 @@ impl Library {
                 .iter()
                 .filter_map(|text| document::parse(text, "an embedded library", &mut |_| Ok(Included::Unfound)).ok())
                 .flat_map(|doc| doc.node_defs)
+                // A standard nodedef is never a custom node's.
+                .map(|def| NodeDef {
+                    interface: Vec::new(),
+                    source: None,
+                    ..def
+                })
                 .collect();
             Self::with_base(defs, None)
         })

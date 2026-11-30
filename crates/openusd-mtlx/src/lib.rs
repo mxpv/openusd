@@ -33,7 +33,10 @@
 //! - a `<nodegraph>` is a `NodeGraph` at `/MaterialX/NodeGraphs/<name>`, and
 //!   the nodes at the document's own level are the `NodeGraph` at
 //!   `/MaterialX/NodeGraphs`; a material reading one brings it under itself
-//!   by an internal reference;
+//!   by an internal reference, and a `<nodegraph>` implementing one of the
+//!   document's nodedefs is the custom node's `NodeGraph`, named for the
+//!   nodedef, whose instances name the document declaring it as their
+//!   `sourceAsset`;
 //! - each `<look>` is a prim at `/MaterialX/Looks/<name>`, a variant of the
 //!   `LookVariant` set of `/ModelRoot`, with a prim under its `Materials` for
 //!   each material assign, referencing the material with the variants the
