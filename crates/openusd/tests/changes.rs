@@ -57,8 +57,8 @@ fn child_names(stage: &usd::Stage, path: &str) -> Vec<String> {
         .collect()
 }
 
-/// The composed-change path channels a [`usd::CommittedChange`] reports,
-/// accumulated across every notice an edit publishes.
+/// The composed-change path channels a commit's [`usd::ObjectsChanged`]
+/// reports, accumulated across every notice an edit publishes.
 #[derive(Default, Debug)]
 struct Notices {
     resynced: Vec<sdf::Path>,
@@ -73,13 +73,18 @@ fn capture_notices(stage: &usd::Stage) -> (Rc<RefCell<Notices>>, usd::Subscripti
     let notices = Rc::new(RefCell::new(Notices::default()));
     let sink = notices.clone();
     let subscription = stage
-        .add_sink(move |_stage: &usd::Stage, change: &usd::CommittedChange<'_>| {
-            let mut n = sink.borrow_mut();
-            n.resynced.extend(change.resynced.iter().cloned());
-            n.changed_info_only.extend(change.changed_info_only.iter().cloned());
-            n.asset_paths_resynced
-                .extend(change.asset_paths_resynced.iter().cloned());
-        })
+        .add_sink(usd::ObjectsSink(
+            move |_stage: &usd::Stage, change: &usd::ObjectsChanged<'_>| {
+                if !matches!(change.cause, usd::Cause::Commit(_)) {
+                    return;
+                }
+                let mut n = sink.borrow_mut();
+                n.resynced.extend(change.resynced.iter().cloned());
+                n.changed_info_only.extend(change.changed_info_only.iter().cloned());
+                n.asset_paths_resynced
+                    .extend(change.asset_paths_resynced.iter().cloned());
+            },
+        ))
         .unwrap();
     (notices, subscription)
 }
@@ -1484,27 +1489,38 @@ fn direct_edit_stage_paths() -> Result<()> {
     let stage = usd::Stage::open(root.to_str().expect("utf-8 temp path"))?;
     assert_eq!(stage.attribute("/P.v")?.get::<f64>()?, Some(0.0));
     assert_eq!(stage.attribute("/R.v")?.get::<f64>()?, Some(5.0));
-    let heard = Rc::new(RefCell::new(Vec::<DirectEdit>::new()));
-    let sink = Rc::clone(&heard);
-    let (p_v, r_v) = (sdf::path("/P.v")?, sdf::path("/R.v")?);
-    let asked = r_v.clone();
-    let _sink = stage.add_sink(move |_: &usd::Stage, change: &usd::CommittedChange<'_>| {
-        assert_eq!(
-            change.changed_fields(&asked).count(),
-            0,
-            "the stage's /R.v is untouched"
-        );
-        sink.borrow_mut().push(DirectEdit {
-            resynced: change.resynced.to_vec(),
-            changed_info_only: change.changed_info_only.to_vec(),
-            fields: change
+    /// Each transaction, its provenance from its record and the rest from
+    /// what it changed, which follows the record.
+    struct Heard(Rc<RefCell<Vec<DirectEdit>>>, sdf::Path);
+    impl usd::StageSink for Heard {
+        fn after_commit(&self, _: &usd::Stage, change: &usd::CommittedChange<'_>) {
+            self.0.borrow_mut().push(DirectEdit {
+                resynced: Vec::new(),
+                changed_info_only: Vec::new(),
+                fields: Vec::new(),
+                direct: matches!(change.provenance, usd::Provenance::DirectLayerEdit),
+            });
+        }
+        fn objects_changed(&self, _: &usd::Stage, change: &usd::ObjectsChanged<'_>) {
+            assert_eq!(
+                change.changed_fields(&self.1).count(),
+                0,
+                "the stage's /R.v is untouched"
+            );
+            let mut heard = self.0.borrow_mut();
+            let edit = heard.last_mut().expect("the commit's record came first");
+            edit.resynced = change.resynced.to_vec();
+            edit.changed_info_only = change.changed_info_only.to_vec();
+            edit.fields = change
                 .changed_info_only
                 .iter()
                 .map(|path| (path.clone(), change.changed_fields(path).cloned().collect()))
-                .collect(),
-            direct: matches!(change.provenance, usd::Provenance::DirectLayerEdit),
-        });
-    })?;
+                .collect();
+        }
+    }
+    let heard = Rc::new(RefCell::new(Vec::<DirectEdit>::new()));
+    let (p_v, r_v) = (sdf::path("/P.v")?, sdf::path("/R.v")?);
+    let _sink = stage.add_sink(Heard(Rc::clone(&heard), r_v.clone()))?;
     let layer = identifier_by_leaf(&stage, "t.usda");
 
     stage.edit_layer(&layer, |e| {
@@ -1572,49 +1588,54 @@ fn capture_rows(stage: &usd::Stage) -> (Rc<RefCell<Vec<Vec<Row>>>>, usd::Subscri
     let heard = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&heard);
     let subscription = stage
-        .add_sink(move |_: &usd::Stage, change: &usd::CommittedChange<'_>| {
-            let leaf = |key: &sdf::LayerKey| {
-                FsPath::new(&key.identifier)
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            };
-            let rows: Vec<Row> = change
-                .objects
-                .iter()
-                .map(|object| Row {
-                    path: object.path().to_string(),
-                    coverage: object.coverage(),
-                    asset: object.asset_subtree(),
-                    contributors: object
-                        .contributors()
-                        .iter()
-                        .map(|&id| {
-                            let (layer, path, _) = change.objects.resolve_entry(id).expect("a recorded entry");
-                            (leaf(layer), path.to_string())
-                        })
-                        .collect(),
-                    fields: object.changed_fields().map(|f| f.as_str().to_owned()).collect(),
-                })
-                .collect();
-            let covered = |keep: fn(Option<usd::ObjectCoverage>) -> bool| -> Vec<sdf::Path> {
-                change
+        .add_sink(usd::ObjectsSink(
+            move |_: &usd::Stage, change: &usd::ObjectsChanged<'_>| {
+                if !matches!(change.cause, usd::Cause::Commit(_)) {
+                    return;
+                }
+                let leaf = |key: &sdf::LayerKey| {
+                    FsPath::new(&key.identifier)
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                };
+                let rows: Vec<Row> = change
                     .objects
                     .iter()
-                    .filter(|object| keep(object.coverage()))
-                    .map(|object| object.path().clone())
-                    .collect()
-            };
-            assert_eq!(
-                change.resynced,
-                covered(|c| c > Some(usd::ObjectCoverage::Info)).as_slice()
-            );
-            assert_eq!(
-                change.changed_info_only,
-                covered(|c| c == Some(usd::ObjectCoverage::Info)).as_slice()
-            );
-            sink.borrow_mut().push(rows);
-        })
+                    .map(|object| Row {
+                        path: object.path().to_string(),
+                        coverage: object.coverage(),
+                        asset: object.asset_subtree(),
+                        contributors: object
+                            .contributors()
+                            .iter()
+                            .map(|&id| {
+                                let (layer, path, _) = change.objects.resolve_entry(id).expect("a recorded entry");
+                                (leaf(layer), path.to_string())
+                            })
+                            .collect(),
+                        fields: object.changed_fields().map(|f| f.as_str().to_owned()).collect(),
+                    })
+                    .collect();
+                let covered = |keep: fn(Option<usd::ObjectCoverage>) -> bool| -> Vec<sdf::Path> {
+                    change
+                        .objects
+                        .iter()
+                        .filter(|object| keep(object.coverage()))
+                        .map(|object| object.path().clone())
+                        .collect()
+                };
+                assert_eq!(
+                    change.resynced,
+                    covered(|c| c > Some(usd::ObjectCoverage::Info)).as_slice()
+                );
+                assert_eq!(
+                    change.changed_info_only,
+                    covered(|c| c == Some(usd::ObjectCoverage::Info)).as_slice()
+                );
+                sink.borrow_mut().push(rows);
+            },
+        ))
         .unwrap();
     (heard, subscription)
 }

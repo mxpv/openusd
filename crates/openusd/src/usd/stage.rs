@@ -58,7 +58,9 @@ use super::composition::{self, PendingEdit, StageComposition};
 
 use super::authoring::{Operation, PlanStamp, PlanState, PrimOp};
 use super::interp::{self, InterpolationType};
-use super::sink::{Interests, PendingChange, Provenance, ReplayId, ResyncPaths, StageSink, Subscription, TxnObserver};
+use super::sink::{
+    Cause, Interests, Payload, PendingChange, Provenance, ReplayId, StageSink, Subscription, TxnObserver,
+};
 use super::{PrimTypeId, PrimTypeInfo, SchemaRegistry, Schematics, StagePopulationMask};
 
 bitflags! {
@@ -1219,8 +1221,16 @@ impl composition::CompositionHooks for Stage {
     }
 
     fn notify(&self, notice: composition::CompositionNotice) {
-        let change = notice.record.committed_change(notice.payload.as_ref());
+        let record = &notice.record;
+        let change = record.committed_change();
         self.each_sink(|sink| sink.after_commit(self, &change));
+        // What the transaction changed follows its record, to every sink;
+        // an edit a sink makes in either is queued behind both.
+        if let Some(payload) = notice.payload.as_ref().filter(|payload| !payload.is_empty()) {
+            let cause = Cause::Commit(record.generation);
+            let objects = payload.objects_changed(&cause, &record.layer_changes);
+            self.each_sink(|sink| sink.objects_changed(self, &objects));
+        }
     }
 
     fn aborted(&self, generation: u64) {
@@ -1232,22 +1242,23 @@ impl composition::CompositionHooks for Stage {
         if observers.is_empty() {
             return;
         }
-        let change = notice.record.committed_change(notice.payload.as_ref());
+        let change = notice.record.committed_change();
         for observer in observers {
             observer.committed(self, &change, &notice.footprints);
         }
     }
 
     fn notify_stage(&self, notice: &composition::StageNotice) {
-        self.each_sink(|sink| match notice {
-            composition::StageNotice::EditTarget => sink.edit_target_changed(self),
-            composition::StageNotice::LoadRules(resynced) => sink.load_rules_changed(self, resynced.view()),
-            composition::StageNotice::LoadsRetried(resynced) => sink.loads_retried(self, resynced.view()),
-            composition::StageNotice::Recomposed(found) => sink.recomposed(self, found.view()),
-            composition::StageNotice::Muting { layer, muted, resynced } => {
-                sink.layer_muting_changed(self, layer, *muted, resynced.view());
+        match notice {
+            composition::StageNotice::EditTarget => self.each_sink(|sink| sink.edit_target_changed(self)),
+            composition::StageNotice::Muting { layer, muted } => {
+                self.each_sink(|sink| sink.layer_muting_changed(self, layer, *muted));
             }
-        });
+            composition::StageNotice::Objects(cause, payload) => {
+                let change = payload.objects_changed(cause, &[]);
+                self.each_sink(|sink| sink.objects_changed(self, &change));
+            }
+        }
     }
 
     fn observe_abort(&self, generation: u64) {
@@ -2228,7 +2239,7 @@ impl Stage {
     ///
     /// Returns `true` when a spec was present and removed, `false` when the
     /// edit-target layer had nothing at `path`. The removal is authored on the
-    /// current [`EditTarget`], delivers a `CommittedChange` to sinks, and invalidates
+    /// current [`EditTarget`], is delivered to sinks, and invalidates
     /// the affected composition subtree — a prim removed from the edit-target
     /// layer drops out of the composed stage when no weaker layer still defines
     /// it.
@@ -2249,7 +2260,7 @@ impl Stage {
     ///
     /// Returns `true` when a spec was present and removed, `false` when the
     /// edit-target layer had nothing at `path`. The removal is authored on the
-    /// current [`EditTarget`], delivers a `CommittedChange` to sinks, and invalidates
+    /// current [`EditTarget`], is delivered to sinks, and invalidates
     /// the owning prim.
     pub fn remove_property(&self, path: impl sdf::IntoPath) -> Result<bool, StageAuthoringError> {
         let path = sdf::try_into_path(path)?;
@@ -2328,7 +2339,8 @@ impl Stage {
     /// `Fn(&Stage, &CommittedChange)` closure is a sink, so this takes either a
     /// full sink type or a closure observer.
     ///
-    /// Sinks observe each recompose ([`after_commit`](StageSink::after_commit))
+    /// Sinks observe each transaction ([`after_commit`](StageSink::after_commit)),
+    /// each composed change ([`objects_changed`](StageSink::objects_changed))
     /// and lifecycle changes, fired after composition is invalidated and the
     /// stage borrows are released, so a sink may read or re-author the stage,
     /// and end any sink's subscription, but not install a sink from within a
@@ -2392,7 +2404,7 @@ impl Stage {
     }
 
     /// Delivers to the stage's sinks what reads found since the last drain
-    /// ([`StageSink::recomposed`]), with every edit pending: a read that
+    /// ([`Cause::Found`]), with every edit pending: a read that
     /// loads a layer recomposes prims, and tells the sinks no earlier than
     /// the next drain of an edit, or this call.
     ///
@@ -3157,8 +3169,8 @@ impl Stage {
     ///
     /// The edit authors at the layer's own paths. Edited through a non-local
     /// (referenced or payload) layer, it is flagged
-    /// [`Provenance::DirectLayerEdit`], and its
-    /// [`CommittedChange`](super::CommittedChange) names the stage paths that
+    /// [`Provenance::DirectLayerEdit`], and what it changed
+    /// ([`ObjectsChanged`](super::ObjectsChanged)) names the stage paths that
     /// compose what it authored.
     /// Returns [`StageAuthoringError::LayerNotFound`] if no such layer is in the
     /// stage.
@@ -3275,7 +3287,7 @@ impl Stage {
     /// on every recorded failure): a reference, payload or sublayer whose
     /// asset is missing or unreadable is opened again, the prims that
     /// recorded a failure compose again, and the stage's sinks hear them
-    /// through [`StageSink::loads_retried`]. An edit retries only what the
+    /// for [`Cause::LoadsRetried`]. An edit retries only what the
     /// prims it composes again name, and a `subLayers` or
     /// `expressionVariables` edit the failed sublayers; a missing or broken
     /// asset fixed on disk otherwise loads here, or at
@@ -3305,7 +3317,7 @@ impl Stage {
     /// The layers reload in one transaction ([`sdf::LayerHandle::reload_all`])
     /// attributed to no stage, as a reload through a handle is: the stage's
     /// sinks hear it as one committed change, and a retried load as
-    /// [`StageSink::loads_retried`]. Undo
+    /// [`Cause::LoadsRetried`]. Undo
     /// steps touching a reloaded layer are dropped. Every layer is tried; the
     /// first failure is returned.
     ///
@@ -3406,7 +3418,7 @@ impl Stage {
     /// no-op guarantee). `path` need not currently resolve to a composed
     /// prim, since loading a not-yet-visible descendant is the common case.
     ///
-    /// The stage's sinks hear [`StageSink::load_rules_changed`]: an observer
+    /// The stage's sinks hear [`Cause::LoadRules`]: an observer
     /// re-reads `path`'s subtree, and an ancestor whose own payload this
     /// loads, and re-reads alone an ancestor whose loaded state flipped
     /// with no payload to recompose.
@@ -3557,7 +3569,7 @@ impl Stage {
     /// without loading it — so this call transiently installs
     /// [`pcp::LoadRules::all`] to make every payload discoverable, walks the
     /// tree, and then restores the stage's original load rules. Neither swap
-    /// fires [`StageSink::load_rules_changed`], and [`load_rules`](Self::load_rules)
+    /// notifies [`Cause::LoadRules`], and [`load_rules`](Self::load_rules)
     /// reads back the original table afterward, so the *rules* are not
     /// observable — but if `root`'s current rules are not already the
     /// all-inclusive default, each swap can still evict cached prim indices
@@ -3853,14 +3865,14 @@ impl Stage {
     /// Override the stage-level interpolation mode at runtime (C++
     /// `UsdStage::SetInterpolationType`). Nothing recomposes: the next value
     /// resolution reads the new mode. A different mode tells sinks the whole
-    /// stage resynced ([`StageSink::recomposed`] with the absolute root), as
-    /// interpolated values may have moved anywhere; the current mode tells
-    /// them nothing.
+    /// stage resynced ([`StageSink::objects_changed`] with the absolute root,
+    /// for [`Cause::Interpolation`]), as interpolated values may have moved
+    /// anywhere; the current mode tells them nothing.
     pub fn set_interpolation(&self, mode: InterpolationType) {
         if self.interpolation.replace(mode) != mode && self.listeners.get().sinks > 0 {
-            let root = ResyncPaths::from_subtrees(vec![sdf::Path::abs_root()]);
-            self.composition
-                .announce(composition::StageNotice::Recomposed(root), self);
+            let root = Payload::structural(vec![sdf::Path::abs_root()], Vec::new());
+            let notice = composition::StageNotice::Objects(Cause::Interpolation, Box::new(root));
+            self.composition.announce(notice, self);
         }
     }
 
@@ -7940,8 +7952,8 @@ def \"Sub\" {}
             fn after_commit(&self, stage: &Stage, _: &usd::CommittedChange<'_>) {
                 stage.unload("/P").expect("the unload succeeds");
             }
-            fn load_rules_changed(&self, _: &Stage, _: usd::Resynced<'_>) {
-                panic!("the sink fails");
+            fn objects_changed(&self, _: &Stage, change: &usd::ObjectsChanged<'_>) {
+                assert_ne!(*change.cause, usd::Cause::LoadRules, "the sink fails");
             }
         }
         let dir = tempfile::tempdir()?;
@@ -8726,15 +8738,28 @@ def "P" (payload = @./clip.usda@</M>) {}
         Ok(())
     }
 
-    /// The subtrees of each [`StageSink::recomposed`] notice, in order.
+    /// The resyncs of each [`StageSink::objects_changed`] notice no
+    /// mutation of the stage caused, in order.
     type Heard = Rc<RefCell<Vec<Vec<sdf::Path>>>>;
 
-    /// Records the subtrees of each [`StageSink::recomposed`] notice.
+    /// Whether `cause` is what composition found, not a mutation's own
+    /// notice: what settling or reads found, or an interpolation change.
+    fn found(cause: &usd::Cause) -> bool {
+        matches!(
+            cause,
+            usd::Cause::Settlement(_) | usd::Cause::Found | usd::Cause::Interpolation
+        )
+    }
+
+    /// Records the resyncs of each [`StageSink::objects_changed`] notice
+    /// whose cause composition [`found`].
     struct Recomposed(Heard);
 
     impl StageSink for Recomposed {
-        fn recomposed(&self, _: &Stage, resynced: usd::Resynced<'_>) {
-            self.0.borrow_mut().push(resynced.subtrees.to_vec());
+        fn objects_changed(&self, _: &Stage, change: &usd::ObjectsChanged<'_>) {
+            if found(change.cause) {
+                self.0.borrow_mut().push(change.resynced.to_vec());
+            }
         }
     }
 
@@ -8763,10 +8788,9 @@ def "P" (payload = @./clip.usda@</M>) {}
 
         stage.flush()?;
         assert_eq!(*heard.borrow(), [vec![sdf::path("/A")?]]);
-        // Today the recovered clip reaches sinks only as one `recomposed`
-        // subtree, with no `after_commit`, and a second flush has nothing
-        // more to deliver. Folding the callbacks into one composed-change
-        // notice changes this.
+        // The recovered clip reaches sinks as one subtree of a
+        // `Cause::Found` notice, with no `after_commit`, and a second flush
+        // has nothing more to deliver.
         stage.flush()?;
         assert_eq!(*heard.borrow(), [vec![sdf::path("/A")?]]);
         assert_eq!(commits.get(), 0);
@@ -8778,11 +8802,12 @@ def "P" (payload = @./clip.usda@</M>) {}
     fn retry_after_discovery() -> Result<()> {
         struct Order(Rc<RefCell<Vec<&'static str>>>);
         impl StageSink for Order {
-            fn recomposed(&self, _: &Stage, _: usd::Resynced<'_>) {
-                self.0.borrow_mut().push("recomposed");
-            }
-            fn loads_retried(&self, _: &Stage, _: usd::Resynced<'_>) {
-                self.0.borrow_mut().push("retried");
+            fn objects_changed(&self, _: &Stage, change: &usd::ObjectsChanged<'_>) {
+                let heard = match change.cause {
+                    usd::Cause::LoadsRetried => "retried",
+                    _ => "found",
+                };
+                self.0.borrow_mut().push(heard);
             }
         }
         let dir = tempfile::tempdir()?;
@@ -8799,7 +8824,7 @@ def "P" (payload = @./clip.usda@</M>) {}
         assert_eq!(clip_x(&stage)?, Some(5.0));
 
         stage.retry_loads()?;
-        assert_eq!(*heard.borrow(), ["recomposed", "retried"]);
+        assert_eq!(*heard.borrow(), ["found", "retried"]);
         Ok(())
     }
 
@@ -8903,8 +8928,10 @@ def "P" (payload = @./clip.usda@</M>) {}
     fn demand_join_in_commit() -> Result<()> {
         struct Commits(Rc<RefCell<Vec<Vec<sdf::Path>>>>);
         impl StageSink for Commits {
-            fn after_commit(&self, _: &Stage, change: &usd::CommittedChange<'_>) {
-                self.0.borrow_mut().push(change.resynced.to_vec());
+            fn objects_changed(&self, _: &Stage, change: &usd::ObjectsChanged<'_>) {
+                if let usd::Cause::Commit(_) = change.cause {
+                    self.0.borrow_mut().push(change.resynced.to_vec());
+                }
             }
         }
         let dir = tempfile::tempdir()?;
@@ -9238,9 +9265,9 @@ def "P" (payload = @./clip.usda@</M>) {}
         assert!(b.prim("/A")?.is_valid()?);
         let resynced = Rc::new(RefCell::new(Vec::new()));
         let sink = Rc::clone(&resynced);
-        let _sink = b.add_sink(move |_: &Stage, change: &usd::CommittedChange<'_>| {
+        let _sink = b.add_sink(usd::ObjectsSink(move |_: &Stage, change: &usd::ObjectsChanged<'_>| {
             sink.borrow_mut().extend(change.resynced.iter().cloned());
-        })?;
+        }))?;
         sdf::layer::tests::append(FsPath::new(&root), "def \"Added\" {}\n")?;
         let handle = a.root_layer();
         assert!(handle.reload(false)?);
@@ -9323,13 +9350,22 @@ def "P" (payload = @./clip.usda@</M>) {}
         fs::write(&payload, text)?;
         let stage = Stage::open(&root)?;
         assert!(stage.prim("/P/C")?.is_valid()?);
+        /// Each transaction: whether it is a direct layer edit, from its
+        /// record, and whether it resyncs `/X`, from what it changed.
+        struct Seen(Rc<RefCell<Vec<(bool, bool)>>>);
+        impl StageSink for Seen {
+            fn after_commit(&self, _: &Stage, change: &usd::CommittedChange<'_>) {
+                let direct = matches!(change.provenance, usd::Provenance::DirectLayerEdit);
+                self.0.borrow_mut().push((direct, false));
+            }
+            fn objects_changed(&self, _: &Stage, change: &usd::ObjectsChanged<'_>) {
+                if let (usd::Cause::Commit(_), Some((_, added))) = (change.cause, self.0.borrow_mut().last_mut()) {
+                    *added = change.resynced.iter().any(|path| path.as_str() == "/X");
+                }
+            }
+        }
         let seen = Rc::new(RefCell::new(Vec::new()));
-        let sink = Rc::clone(&seen);
-        let _sink = stage.add_sink(move |_: &Stage, change: &usd::CommittedChange<'_>| {
-            let direct = matches!(change.provenance, usd::Provenance::DirectLayerEdit);
-            let added = change.resynced.iter().any(|path| path.as_str() == "/X");
-            sink.borrow_mut().push((direct, added));
-        })?;
+        let _sink = stage.add_sink(Seen(Rc::clone(&seen)))?;
         sdf::layer::tests::append(FsPath::new(&payload), "def \"Y\" {}\n")?;
         sdf::layer::tests::append(&sub, "def \"Z\" {}\n")?;
         stage.reload()?;
@@ -9375,8 +9411,10 @@ def "P" (payload = @./clip.usda@</M>) {}
     fn stage_reload_retries_sublayer() -> Result<()> {
         struct Retried(Rc<RefCell<Vec<Vec<sdf::Path>>>>);
         impl StageSink for Retried {
-            fn loads_retried(&self, _: &Stage, resynced: usd::Resynced<'_>) {
-                self.0.borrow_mut().push(resynced.subtrees.to_vec());
+            fn objects_changed(&self, _: &Stage, change: &usd::ObjectsChanged<'_>) {
+                if *change.cause == usd::Cause::LoadsRetried {
+                    self.0.borrow_mut().push(change.resynced.to_vec());
+                }
             }
         }
 
@@ -9430,7 +9468,7 @@ def "P" (payload = @./clip.usda@</M>) {}
             late: Rc<Cell<bool>>,
         }
         impl StageSink for DropOnTarget {
-            fn after_commit(&self, _: &Stage, change: &usd::CommittedChange<'_>) {
+            fn objects_changed(&self, _: &Stage, change: &usd::ObjectsChanged<'_>) {
                 self.late
                     .set(self.late.get() || change.resynced.iter().any(|path| path.as_str() == "/Late"));
             }
@@ -9546,12 +9584,18 @@ def "P" (payload = @./clip.usda@</M>) {}
     /// Unmuting a sublayer its mute freed resyncs the prims it composes into.
     #[test]
     fn unmute_freed_resyncs() -> Result<()> {
-        /// Each muting notice: whether it muted, and what it resynced.
-        type Notices = Rc<RefCell<Vec<(bool, Vec<sdf::Path>)>>>;
+        /// Each muting notice in order: the toggle itself, then what it
+        /// recomposed, with whether it muted and what it resynced.
+        type Notices = Rc<RefCell<Vec<(&'static str, bool, Vec<sdf::Path>)>>>;
         struct Log(Notices);
         impl StageSink for Log {
-            fn layer_muting_changed(&self, _: &Stage, _: &str, muted: bool, resynced: usd::Resynced<'_>) {
-                self.0.borrow_mut().push((muted, resynced.subtrees.to_vec()));
+            fn layer_muting_changed(&self, _: &Stage, _: &str, muted: bool) {
+                self.0.borrow_mut().push(("toggle", muted, Vec::new()));
+            }
+            fn objects_changed(&self, _: &Stage, change: &usd::ObjectsChanged<'_>) {
+                if let usd::Cause::Mute { muted, .. } = change.cause {
+                    self.0.borrow_mut().push(("objects", *muted, change.resynced.to_vec()));
+                }
             }
         }
 
@@ -9567,8 +9611,11 @@ def "P" (payload = @./clip.usda@</M>) {}
         stage.unmute_layer(&weak);
         assert!(stage.prim("/Sub")?.is_valid()?);
         let log = log.borrow();
-        let (muted, resynced) = log.last().expect("the unmute notified");
-        assert!(!muted);
+        let [.., toggle, (kind, muted, resynced)] = log.as_slice() else {
+            panic!("the unmute notified twice: {log:?}");
+        };
+        assert_eq!(*toggle, ("toggle", false, Vec::new()), "the toggle comes first");
+        assert_eq!((*kind, *muted), ("objects", false));
         assert!(!resynced.is_empty(), "the unmute resyncs what the layer reaches");
         Ok(())
     }
@@ -10577,11 +10624,13 @@ def "P" (payload = @./clip.usda@</M>) {}
     fn nested_mute_in_order() -> Result<()> {
         struct Log(Rc<RefCell<Vec<String>>>);
         impl StageSink for Log {
-            fn after_commit(&self, _: &Stage, change: &usd::CommittedChange<'_>) {
-                let paths: Vec<_> = change.resynced.iter().map(|path| path.as_str().to_owned()).collect();
-                self.0.borrow_mut().push(format!("commit {}", paths.join(",")));
+            fn objects_changed(&self, _: &Stage, change: &usd::ObjectsChanged<'_>) {
+                if let usd::Cause::Commit(_) = change.cause {
+                    let paths: Vec<_> = change.resynced.iter().map(|path| path.as_str().to_owned()).collect();
+                    self.0.borrow_mut().push(format!("commit {}", paths.join(",")));
+                }
             }
-            fn layer_muting_changed(&self, _: &Stage, layer: &str, _: bool, _: usd::Resynced<'_>) {
+            fn layer_muting_changed(&self, _: &Stage, layer: &str, _: bool) {
                 self.0.borrow_mut().push(format!("mute {layer}"));
             }
         }
@@ -11125,11 +11174,13 @@ def "P" (payload = @./clip.usda@</M>) {}
         let resyncs = Rc::new(RefCell::new(Vec::new()));
         let recorded = Rc::clone(&resyncs);
         let sink = stage
-            .add_sink(move |_: &Stage, change: &usd::CommittedChange<'_>| {
-                recorded
-                    .borrow_mut()
-                    .push(change.resynced.iter().map(ToString::to_string).collect());
-            })
+            .add_sink(usd::ObjectsSink(move |_: &Stage, change: &usd::ObjectsChanged<'_>| {
+                if let usd::Cause::Commit(_) = change.cause {
+                    recorded
+                        .borrow_mut()
+                        .push(change.resynced.iter().map(ToString::to_string).collect());
+                }
+            }))
             .unwrap();
         (resyncs, sink)
     }
@@ -11196,8 +11247,10 @@ def \"I\" (references = </Lib/Q>) {{}}
             fn interests(&self) -> usd::Interests {
                 usd::Interests::all()
             }
-            fn recomposed(&self, _: &Stage, resynced: usd::Resynced<'_>) {
-                self.0.borrow_mut().extend(resynced.subtrees.iter().cloned());
+            fn objects_changed(&self, _: &Stage, change: &usd::ObjectsChanged<'_>) {
+                if found(change.cause) {
+                    self.0.borrow_mut().extend(change.resynced.iter().cloned());
+                }
             }
         }
         let heard = Rc::new(RefCell::new(Vec::new()));
@@ -11225,15 +11278,40 @@ def \"I\" (references = </Lib/Q>) {{}}
                 false => usd::Interests::default(),
             }
         }
-        fn after_commit(&self, _: &Stage, change: &usd::CommittedChange<'_>) {
-            self.0.borrow_mut().push(("commit", change.resynced.to_vec()));
+        fn objects_changed(&self, _: &Stage, change: &usd::ObjectsChanged<'_>) {
+            assert!(
+                !(change.objects.is_empty() && change.discovered.is_empty()),
+                "a {:?} notice names nothing",
+                change.cause
+            );
+            let kind = match change.cause {
+                usd::Cause::Commit(_) => {
+                    self.0.borrow_mut().push(("commit", change.resynced.to_vec()));
+                    return;
+                }
+                usd::Cause::LoadRules => "load",
+                cause if found(cause) => "recomposed",
+                _ => return,
+            };
+            let mut events = self.0.borrow_mut();
+            let subtrees = subtrees(change);
+            if !subtrees.is_empty() {
+                events.push((kind, subtrees));
+            }
+            if !change.discovered.is_empty() {
+                events.push(("discovered", change.discovered.to_vec()));
+            }
         }
-        fn load_rules_changed(&self, _: &Stage, resynced: usd::Resynced<'_>) {
-            self.0.borrow_mut().push(("load", resynced.subtrees.to_vec()));
-        }
-        fn recomposed(&self, _: &Stage, resynced: usd::Resynced<'_>) {
-            self.0.borrow_mut().push(("recomposed", resynced.subtrees.to_vec()));
-        }
+    }
+
+    /// The subtree resyncs `change` names.
+    fn subtrees(change: &usd::ObjectsChanged<'_>) -> Vec<sdf::Path> {
+        change
+            .objects
+            .iter()
+            .filter(|row| row.coverage() == Some(usd::ObjectCoverage::SubtreeResync))
+            .map(|row| row.path().clone())
+            .collect()
     }
 
     /// A payload `w.usda` holding the instance `A` and `C`, whose reference
@@ -11643,10 +11721,10 @@ def \"I\" (
         let stage = hooked_stage(dir.path(), NESTED, &[], "none.usda")?;
         let heard: Rc<RefCell<Vec<sdf::Path>>> = Rc::default();
         let log = Rc::clone(&heard);
-        let _sink = stage.add_sink(move |_: &Stage, change: &usd::CommittedChange<'_>| {
+        let _sink = stage.add_sink(usd::ObjectsSink(move |_: &Stage, change: &usd::ObjectsChanged<'_>| {
             let paths = change.resynced.iter().chain(change.changed_info_only);
             log.borrow_mut().extend(paths.cloned());
-        })?;
+        }))?;
         stage.find_loadable("/A")?;
         stage.flush()?;
         assert_eq!(stage.cache().prototypes().len(), 2);
@@ -11716,9 +11794,10 @@ def \"I\" (
     fn private_mute_hidden() -> Result<()> {
         struct Muting(Rc<RefCell<Vec<sdf::Path>>>);
         impl usd::StageSink for Muting {
-            fn layer_muting_changed(&self, _: &Stage, _: &str, _: bool, resynced: usd::Resynced<'_>) {
-                let paths = resynced.subtrees.iter().chain(resynced.prims);
-                self.0.borrow_mut().extend(paths.cloned());
+            fn objects_changed(&self, _: &Stage, change: &usd::ObjectsChanged<'_>) {
+                if let usd::Cause::Mute { .. } = change.cause {
+                    self.0.borrow_mut().extend(change.resynced.iter().cloned());
+                }
             }
         }
         let dir = tempfile::tempdir()?;
@@ -11767,18 +11846,25 @@ def \"I\" (
     }
 
     /// A sink asking only for transaction records hears each edit's layer
-    /// records and no composed report, until a sink asking for one joins.
+    /// records and no composed report, until a sink asking for one joins: a
+    /// closure observing commits does not, one observing composed changes
+    /// does.
     #[test]
     fn interests_gate_report() -> Result<()> {
+        /// Each transaction's record count and how many paths what it
+        /// changed resyncs.
         struct Records(Rc<RefCell<Vec<(usize, usize)>>>);
         impl usd::StageSink for Records {
             fn interests(&self) -> usd::Interests {
                 usd::Interests::TRANSACTIONS
             }
             fn after_commit(&self, _: &Stage, change: &usd::CommittedChange<'_>) {
-                self.0
-                    .borrow_mut()
-                    .push((change.layer_changes.len(), change.resynced.len()));
+                self.0.borrow_mut().push((change.layer_changes.len(), 0));
+            }
+            fn objects_changed(&self, _: &Stage, change: &usd::ObjectsChanged<'_>) {
+                if let Some((_, resynced)) = self.0.borrow_mut().last_mut() {
+                    *resynced = change.resynced.len();
+                }
             }
         }
         let stage = Stage::builder().in_memory("anon.usda")?;
@@ -11786,9 +11872,12 @@ def \"I\" (
         let _sink = stage.add_sink(Records(Rc::clone(&heard)))?;
         stage.define_prim("/A")?;
         assert_eq!(*heard.borrow(), [(1, 0)]);
-        let _sink = stage.add_sink(|_: &Stage, _: &usd::CommittedChange<'_>| {})?;
+        let _commits = stage.add_sink(|_: &Stage, _: &usd::CommittedChange<'_>| {})?;
         stage.define_prim("/B")?;
-        assert_eq!(*heard.borrow(), [(1, 0), (1, 1)]);
+        assert_eq!(*heard.borrow(), [(1, 0), (1, 0)]);
+        let _objects = stage.add_sink(usd::ObjectsSink(|_: &Stage, _: &usd::ObjectsChanged<'_>| {}))?;
+        stage.define_prim("/C")?;
+        assert_eq!(*heard.borrow(), [(1, 0), (1, 0), (1, 1)]);
         Ok(())
     }
 
@@ -11814,9 +11903,17 @@ def \"I\" (
         let prototypes = stage.prototypes()?;
         assert_eq!(prototypes.len(), 2, "{prototypes:?}");
         assert!(prototypes.contains(&outer));
+        // The read discovered the outer prototype; the work it left composed
+        // the nested one, a change, in the same notice.
+        let inner = prototypes.into_iter().find(|prototype| *prototype != outer);
+        let inner = inner.expect("the nested prototype");
         assert_eq!(
             *events.borrow(),
-            [("recomposed", prototypes), ("commit", vec![sdf::path("/Later")?])]
+            [
+                ("recomposed", vec![inner]),
+                ("discovered", vec![outer]),
+                ("commit", vec![sdf::path("/Later")?])
+            ]
         );
         Ok(())
     }
@@ -12596,8 +12693,8 @@ def \"B\" (references = @lib.usda@</P>) {}
     /// failure, beside siblings composed ahead of it.
     #[test]
     fn settle_matches_serial() -> Result<()> {
-        /// Records each commit, muting and recompose notice, asking for
-        /// complete prototypes when it holds `true`.
+        /// Records each commit, muting and composed-objects notice, asking
+        /// for complete prototypes when it holds `true`.
         struct Notices(bool, Rc<RefCell<Vec<String>>>);
 
         impl StageSink for Notices {
@@ -12608,17 +12705,23 @@ def \"B\" (references = @lib.usda@</P>) {}
                 }
             }
 
-            fn after_commit(&self, _: &Stage, change: &usd::CommittedChange<'_>) {
+            fn after_commit(&self, _: &Stage, _: &usd::CommittedChange<'_>) {
+                self.1.borrow_mut().push("commit".to_owned());
+            }
+
+            fn layer_muting_changed(&self, _: &Stage, layer: &str, muted: bool) {
+                self.1.borrow_mut().push(format!("{layer} {muted}"));
+            }
+
+            fn objects_changed(&self, _: &Stage, change: &usd::ObjectsChanged<'_>) {
+                // Transaction ids differ from one run to the next.
+                let cause = match change.cause {
+                    usd::Cause::Commit(_) => "commit".to_owned(),
+                    usd::Cause::Settlement(_) => "settlement".to_owned(),
+                    cause => format!("{cause:?}"),
+                };
                 let resynced = change.resynced;
-                self.1.borrow_mut().push(format!("commit {resynced:?}"));
-            }
-
-            fn layer_muting_changed(&self, _: &Stage, layer: &str, muted: bool, resynced: usd::Resynced<'_>) {
-                self.1.borrow_mut().push(format!("{layer} {muted} {resynced:?}"));
-            }
-
-            fn recomposed(&self, _: &Stage, resynced: usd::Resynced<'_>) {
-                self.1.borrow_mut().push(format!("recomposed {resynced:?}"));
+                self.1.borrow_mut().push(format!("{cause} {resynced:?}"));
             }
         }
 

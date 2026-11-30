@@ -53,7 +53,7 @@
 //! in the change-notice scenarios: `none` (the default); `undo`, an
 //! [`UndoStage`], which observes transactions and has no listener time of
 //! its own; `closure`, one closure sink that reads every path set of each
-//! notice and asks [`usd::CommittedChange::changed_fields`] of every
+//! notice and asks [`usd::ObjectsChanged::changed_fields`] of every
 //! info-only path; `four`, four such sinks.
 //!
 //! The heap is tracked by a wrapping global allocator, as `open_bench` tracks
@@ -685,9 +685,9 @@ enum Listeners {
     None,
     /// An [`UndoStage`] records each transaction.
     Undo,
-    /// One closure sink reads each notice whole.
+    /// One closure sink reads each composed notice whole.
     Closure,
-    /// Four closure sinks read each notice whole.
+    /// Four closure sinks read each composed notice whole.
     Four,
 }
 
@@ -735,7 +735,9 @@ impl Listening {
         let sinks = (0..sinks)
             .map(|_| {
                 let heard = Rc::clone(heard);
-                stage.add_sink(move |_: &Stage, change: &usd::CommittedChange<'_>| heard.read(change))
+                stage.add_sink(usd::ObjectsSink(move |_: &Stage, change: &usd::ObjectsChanged<'_>| {
+                    heard.read(change);
+                }))
             })
             .collect::<openusd::Result<_>>()?;
         Ok(Self {
@@ -759,7 +761,7 @@ struct Heard {
 impl Heard {
     /// Reads every path set of `change`, and the changed fields of every
     /// info-only path.
-    fn read(&self, change: &usd::CommittedChange<'_>) {
+    fn read(&self, change: &usd::ObjectsChanged<'_>) {
         let start = Instant::now();
         let mut paths = 0;
         for path in change

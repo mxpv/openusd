@@ -132,7 +132,7 @@ fn replaced_while_installing() {
     /// Replaces the index's stage with `.1` at the first read discovery.
     struct Swap(Weak<StageSceneIndex>, RefCell<Option<usd::Stage>>);
     impl usd::StageSink for Swap {
-        fn recomposed(&self, _: &usd::Stage, _: usd::Resynced<'_>) {
+        fn objects_changed(&self, _: &usd::Stage, _: &usd::ObjectsChanged<'_>) {
             if let Some(index) = self.0.upgrade()
                 && let Some(stage) = self.1.take()
             {

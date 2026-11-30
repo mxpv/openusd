@@ -43,7 +43,7 @@ use std::thread;
 
 use crate::{Result, ar, pcp, sdf, tf};
 
-use super::sink::{Covering, Payload, Provenance, ReplayId, ResyncPaths, TxnRecord};
+use super::sink::{Cause, Covering, Payload, Provenance, ReplayId, TxnRecord};
 use super::stage::TargetLayer;
 
 /// One transaction outcome awaiting reconciliation, in commit order.
@@ -214,19 +214,29 @@ enum Notice {
 pub(super) enum StageNotice {
     /// The edit target changed.
     EditTarget,
-    /// The load rules changed, resyncing these paths.
-    LoadRules(ResyncPaths),
-    /// The failed loads were tried again, resyncing these paths.
-    LoadsRetried(ResyncPaths),
-    /// What an operation discovered that no other notice carries: the prims
-    /// a read's or a mutation's layer loads dropped or restaled.
-    Recomposed(ResyncPaths),
-    /// A layer was muted or unmuted, resyncing these paths.
-    Muting {
-        layer: String,
-        muted: bool,
-        resynced: ResyncPaths,
-    },
+    /// The layer `layer` was muted or unmuted.
+    Muting { layer: String, muted: bool },
+    /// The composed scene changed for this cause, as the report says
+    /// ([`StageSink::objects_changed`](super::StageSink::objects_changed)).
+    Objects(Cause, Box<Payload>),
+}
+
+impl StageNotice {
+    /// The notice of what `cause` resynced, each of `subtrees` with
+    /// everything beneath it, and of `discovered`, the prototype roots reads
+    /// composed.
+    fn objects(cause: Cause, subtrees: Vec<sdf::Path>, discovered: Vec<sdf::Path>) -> Self {
+        let mut payload = Payload::structural(subtrees, Vec::new());
+        if !discovered.is_empty() {
+            payload.discover(discovered);
+        }
+        Self::Objects(cause, Box::new(payload))
+    }
+
+    /// Whether the notice is a composed report that names nothing.
+    fn is_empty(&self) -> bool {
+        matches!(self, Self::Objects(_, payload) if payload.is_empty())
+    }
 }
 
 /// Whether a [`fixpoint`](StageComposition::fixpoint)'s caller drained the
@@ -256,7 +266,7 @@ pub(super) enum Interrupted {
 /// What an owner's registrations ([`pcp::Owner`]) are reported in.
 enum Target {
     /// A drain snapshot's: the commit's notice when it settled one
-    /// transaction, its [`StageNotice::Recomposed`] otherwise.
+    /// transaction, its [`Cause::Settlement`] notice otherwise.
     Snapshot,
     /// A mutation's own notice.
     Mutation,
@@ -267,11 +277,11 @@ enum Target {
     /// Nothing: registrations under temporary load rules, and work that
     /// only restores the population they left ([`SILENT`]).
     Discard,
-    /// A [`StageNotice::Recomposed`] behind its anchor, once its work
-    /// settles or the operation it ran inside returns: what a snapshot left
-    /// unsettled while an enclosing operation ran on, or what loads several
-    /// owners demanded together caused.
-    FollowUp(Anchor),
+    /// A notice of this cause behind its anchor, once its work settles or
+    /// the operation it ran inside returns: what a snapshot or a mutation
+    /// left unsettled while an enclosing operation ran on, or what loads
+    /// several owners demanded together caused.
+    FollowUp(Anchor, Cause),
 }
 
 /// Where a follow-up's notice goes ([`Target::FollowUp`]).
@@ -380,6 +390,11 @@ pub(super) struct StageComposition {
     /// carries ([`discover`](Self::discover)): the next drain's snapshot
     /// reports it with its own findings.
     discovered: RefCell<Vec<sdf::Path>>,
+    /// The prototype roots reads composed and made public for the first
+    /// time, reported with what operations found as discoveries
+    /// ([`ObjectsChanged::discovered`](super::ObjectsChanged::discovered)),
+    /// not as changes.
+    read_roots: RefCell<Vec<sdf::Path>>,
     /// Whether a sink is told of the prototypes composition registers
     /// ([`listen`](Self::listen)): owners are handed out and work is
     /// recorded for them only then.
@@ -446,6 +461,7 @@ impl StageComposition {
             pending: RefCell::new(Vec::new()),
             outbox: RefCell::default(),
             discovered: RefCell::default(),
+            read_roots: RefCell::default(),
             listening: Cell::new(false),
             scopes: RefCell::default(),
             targets: RefCell::default(),
@@ -761,6 +777,7 @@ impl StageComposition {
             self.pending.take();
             self.outbox.take();
             self.discovered.take();
+            self.read_roots.take();
             self.deferred.take();
             hooks.reap_sinks();
             return;
@@ -963,9 +980,10 @@ impl StageComposition {
             let retries = mem::take(&mut retry) && reloaded;
             // What operations found since the last drain is reported with
             // what this snapshot finds, after its transactions, less what
-            // their notices cover.
+            // their notices cover, with what reads discovered.
             let mut found = self.discovered.take();
-            let mut covered = Covering::composed();
+            let mut roots = self.read_roots.take();
+            let mut covered = Covering::default();
             let mut retries_sublayers = false;
             // The snapshot owns the work its transactions queue, and the
             // transactions it settles together are these.
@@ -1034,7 +1052,12 @@ impl StageComposition {
             // what the read found, a later edit covering it or not.
             found.extend(self.discovered.take());
             found.retain(|path| is_prototype_root(path) || !covered.covers(path));
-            self.report(None, StageNotice::Recomposed, found, hooks);
+            let cause = match edits.is_empty() {
+                true => Cause::Found,
+                false => Cause::Settlement(edits),
+            };
+            roots.extend(self.read_roots.take());
+            self.report(None, cause, found, roots, hooks);
             self.settle_follow_ups(hooks);
         }
         Ok(())
@@ -1151,9 +1174,9 @@ impl StageComposition {
     /// Closes a drain snapshot's scope: the roots credited to it go to the
     /// commit's notice when the snapshot settled one transaction, `edits`
     /// holding its generation alone, and to `found`, which its
-    /// [`StageNotice::Recomposed`] reports, when it settled several together
-    /// against the layers as the last of them left them. What work that
-    /// outlived its own operation registered goes to `found` too.
+    /// [`Cause::Settlement`] notice reports, when it settled several
+    /// together against the layers as the last of them left them. What work
+    /// that outlived its own operation registered goes to `found` too.
     fn close_snapshot(&self, owner: pcp::Owner, edits: &[u64], covered: &mut Covering, found: &mut Vec<sdf::Path>) {
         let (roots, remaining) = self.close_scope(owner);
         let single = match edits {
@@ -1180,7 +1203,8 @@ impl StageComposition {
         drop(outbox);
         found.extend(self.take_credits(CARRY));
         if remaining {
-            self.leave(owner, single.map_or(Anchor::Back, Anchor::Commit));
+            let anchor = single.map_or(Anchor::Back, Anchor::Commit);
+            self.leave(owner, anchor, Cause::Settlement(edits.to_vec()));
         }
     }
 
@@ -1194,15 +1218,15 @@ impl StageComposition {
         taken.into_iter().map(|(root, _)| root).collect()
     }
 
-    /// Hands the work `owner` left unsettled on: to a follow-up behind its
-    /// notice at `anchor` while an enclosing operation runs on, which may
-    /// settle it, and to [`CARRY`] once no scope is open.
-    fn leave(&self, owner: pcp::Owner, anchor: Anchor) {
+    /// Hands the work `owner` left unsettled on: to a follow-up of `cause`
+    /// behind its notice at `anchor` while an enclosing operation runs on,
+    /// which may settle it, and to [`CARRY`] once no scope is open.
+    fn leave(&self, owner: pcp::Owner, anchor: Anchor, cause: Cause) {
         if self.scopes.borrow().is_empty() {
             self.cache.borrow_mut().reown(owner, CARRY);
             return;
         }
-        let follow = self.new_owner(Target::FollowUp(anchor));
+        let follow = self.new_owner(Target::FollowUp(anchor, cause));
         self.cache.borrow_mut().reown(owner, follow);
         self.follow_ups.borrow_mut().push(follow);
     }
@@ -1228,12 +1252,12 @@ impl StageComposition {
                 self.cache.borrow_mut().reown(follow, CARRY);
             }
             let roots = self.take_credits(follow);
-            let anchor = match self.targets.borrow_mut().remove(&follow) {
-                Some(Target::FollowUp(anchor)) => anchor,
-                _ => Anchor::Back,
+            let (anchor, cause) = match self.targets.borrow_mut().remove(&follow) {
+                Some(Target::FollowUp(anchor, cause)) => (anchor, cause),
+                _ => (Anchor::Back, Cause::Settlement(Vec::new())),
             };
             if !roots.is_empty() && hooks.delivers() {
-                self.insert_after(anchor, StageNotice::Recomposed(ResyncPaths::from_subtrees(roots)));
+                self.insert_after(anchor, StageNotice::objects(cause, roots, Vec::new()));
             }
         }
         self.follow_ups.borrow_mut().extend(waiting);
@@ -1248,6 +1272,9 @@ impl StageComposition {
             return;
         }
         self.hide_private(&mut notice);
+        if notice.is_empty() {
+            return;
+        }
         let mut outbox = self.outbox.borrow_mut();
         let at = match anchor {
             Anchor::Commit(generation) => outbox
@@ -1345,7 +1372,7 @@ impl StageComposition {
     }
 
     /// Delivers what operations outside a drain found
-    /// ([`discover`](Self::discover)) as a [`StageNotice::Recomposed`], ahead
+    /// ([`discover`](Self::discover)) as a [`Cause::Found`] notice, ahead
     /// of the notices of the edits pending, which were committed after it:
     /// a boundary the stage's caller chooses. Inside a delivery the notice
     /// waits behind the ones being delivered.
@@ -1374,6 +1401,7 @@ impl StageComposition {
         // a round of its own, and is reported with what was found.
         let at = self.outbox.borrow().len();
         let mut found = self.discovered.take();
+        let mut roots = self.read_roots.take();
         found.extend(self.take_credits(CARRY));
         // The work operations left is the flush's from here on: what
         // settling it registers goes out in the flush's notice, settled by
@@ -1387,6 +1415,7 @@ impl StageComposition {
         {
             // What was found waits for the next delivery.
             self.discovered.borrow_mut().extend(found);
+            self.read_roots.borrow_mut().extend(roots);
             return Err(error);
         }
         if self.listening.get() {
@@ -1396,12 +1425,13 @@ impl StageComposition {
             });
         }
         if let Some(owner) = scope.close() {
-            self.close_mutation(owner, &mut found);
+            self.close_mutation(owner, Cause::Found, &mut found);
         }
         self.settle_follow_ups(hooks);
         found.extend(self.discovered.take());
-        if !found.is_empty() && hooks.delivers() {
-            self.queue_at(at, StageNotice::Recomposed(ResyncPaths::from_subtrees(found)), hooks);
+        roots.extend(self.read_roots.take());
+        if !(found.is_empty() && roots.is_empty()) && hooks.delivers() {
+            self.queue_at(at, StageNotice::objects(Cause::Found, found, roots), hooks);
         }
         self.process_pending(hooks);
         Ok(())
@@ -1411,6 +1441,7 @@ impl StageComposition {
     /// who the work is reported for: the last sink left.
     pub(super) fn forget_discovered(&self) {
         self.discovered.take();
+        self.read_roots.take();
         self.listening.set(false);
         self.scopes.take();
         self.targets.take();
@@ -1451,37 +1482,43 @@ impl StageComposition {
     }
 
     /// Queues what operations found ([`discover`](Self::discover)) as a
-    /// [`StageNotice::Recomposed`] behind every notice queued.
+    /// [`Cause::Found`] notice behind every notice queued.
     fn report_discovered(&self, hooks: &dyn CompositionHooks) {
         let found = self.discovered.take();
-        self.report(None, StageNotice::Recomposed, found, hooks);
+        self.report(None, Cause::Found, found, self.read_roots.take(), hooks);
     }
 
-    /// Queues `notice` naming `found`, the subtrees an operation resynced, at
-    /// `mark` ([`queue_at`](Self::queue_at)), or behind every notice queued
-    /// with none. Nothing is queued when it found nothing, or with no sink
-    /// to tell.
+    /// Queues the notice of `cause` naming `found`, the subtrees an
+    /// operation resynced, and `discovered`, the prototype roots reads
+    /// composed, at `mark` ([`queue_at`](Self::queue_at)), or behind every
+    /// notice queued with none. Nothing is queued when it names nothing, or
+    /// with no sink to tell.
     fn report(
         &self,
         mark: Option<usize>,
-        notice: fn(ResyncPaths) -> StageNotice,
+        cause: Cause,
         found: Vec<sdf::Path>,
+        discovered: Vec<sdf::Path>,
         hooks: &dyn CompositionHooks,
     ) {
-        if found.is_empty() || !hooks.delivers() {
+        if (found.is_empty() && discovered.is_empty()) || !hooks.delivers() {
             return;
         }
-        let notice = notice(ResyncPaths::from_subtrees(found));
+        let notice = StageNotice::objects(cause, found, discovered);
         match mark {
             Some(mark) => self.queue_at(mark, notice, hooks),
             None => self.enqueue(Notice::Stage(notice)),
         }
     }
 
-    /// Queues `notice` behind every notice queued.
+    /// Queues `notice` behind every notice queued, but for a composed
+    /// report left empty once what no sink may hear is dropped.
     fn enqueue(&self, mut notice: Notice) {
         if let Notice::Stage(notice) = &mut notice {
             self.hide_private(notice);
+            if notice.is_empty() {
+                return;
+            }
         }
         self.outbox.borrow_mut().push_back(notice);
     }
@@ -1489,26 +1526,20 @@ impl StageComposition {
     /// Drops from `notice` the paths in the namespace of a prototype no
     /// sink has been told of ([`pcp::IndexCache::is_private`]).
     fn hide_private(&self, notice: &mut StageNotice) {
-        let paths = match notice {
-            StageNotice::EditTarget => return,
-            StageNotice::LoadRules(paths)
-            | StageNotice::LoadsRetried(paths)
-            | StageNotice::Recomposed(paths)
-            | StageNotice::Muting { resynced: paths, .. } => paths,
+        let StageNotice::Objects(_, payload) = notice else {
+            return;
         };
         if self.cache.is_borrowed_mut() {
             return;
         }
         let cache = self.cache.borrow();
-        if !cache.has_private() {
-            return;
+        if cache.has_private() {
+            payload.hide(|path| cache.is_private(path));
         }
-        paths.subtrees.retain(|path| !cache.is_private(path));
-        paths.prims.retain(|path| !cache.is_private(path));
     }
 
     /// Opens a mutation's notice: queues what operations found before it
-    /// ([`discover`](Self::discover)) as a [`StageNotice::Recomposed`], and
+    /// ([`discover`](Self::discover)) as a [`Cause::Found`] notice, and
     /// returns the outbox's length, the mark its own notice goes at
     /// ([`queue_at`](Self::queue_at)).
     fn mark(&self, hooks: &dyn CompositionHooks) -> usize {
@@ -1557,7 +1588,7 @@ impl StageComposition {
     /// each failed sublayer entry is demanded again, a repaired one loading
     /// and a still-broken one recording the same diagnostic. The stage's
     /// sinks hear what this resyncs, its settling included
-    /// ([`StageNotice::LoadsRetried`]), at the next delivery.
+    /// ([`Cause::LoadsRetried`]), at the next delivery.
     fn retry(&self, settled: Settled, hooks: &dyn CompositionHooks) {
         // A held store could open nothing, and the failures cleared here
         // would be retried no more.
@@ -1583,9 +1614,9 @@ impl StageComposition {
         self.reclaim_stale_stacks();
         again.extend(self.discovered.take());
         if let Some(owner) = scope.and_then(Scope::close) {
-            self.close_mutation(owner, &mut again);
+            self.close_mutation(owner, Cause::LoadsRetried, &mut again);
         }
-        self.report(Some(mark), StageNotice::LoadsRetried, again, hooks);
+        self.report(Some(mark), Cause::LoadsRetried, again, Vec::new(), hooks);
         self.settle_follow_ups(hooks);
     }
 
@@ -1626,13 +1657,14 @@ impl StageComposition {
         }
     }
 
-    /// Closes a mutation's scope, its roots joining `found`, what its notice
-    /// reports. The work it left survives the mutation ([`CARRY`]).
-    fn close_mutation(&self, owner: pcp::Owner, found: &mut Vec<sdf::Path>) {
+    /// Closes the scope of a mutation of `cause`, its roots joining `found`,
+    /// what its notice reports. The work it left survives the mutation
+    /// ([`leave`](Self::leave)).
+    fn close_mutation(&self, owner: pcp::Owner, cause: Cause, found: &mut Vec<sdf::Path>) {
         let (roots, remaining) = self.close_scope(owner);
         found.extend(roots);
         if remaining {
-            self.leave(owner, Anchor::Back);
+            self.leave(owner, Anchor::Back, cause);
         }
     }
 
@@ -1654,8 +1686,13 @@ impl StageComposition {
         let scope = outermost.then(|| self.open_scope(Target::Found));
         let mut found = Vec::new();
         let result = read(&mut found);
+        // The prototypes the read itself announced are its discoveries.
         if let Some(owner) = scope.and_then(Scope::close) {
-            self.close_mutation(owner, &mut found);
+            let mut roots = Vec::new();
+            self.close_mutation(owner, Cause::Found, &mut roots);
+            if hooks.delivers() {
+                self.read_roots.borrow_mut().extend(roots);
+            }
             self.settle_follow_ups(hooks);
         }
         // A read delivers nothing.
@@ -1886,8 +1923,8 @@ impl StageComposition {
             // The prims the change resynced are walked for the instances
             // they register, those whose specs it touched included.
             if cache.is_complete() {
-                let walk = payload.walk();
-                cache.queue_resyncs(&walk.subtrees, &walk.prims);
+                let (subtrees, prims) = payload.walk();
+                cache.queue_resyncs(&subtrees, &prims);
             }
             drop(cache);
             if hooks.delivers() {
@@ -2852,7 +2889,7 @@ impl StageComposition {
                 _ => {
                     let held = joints.iter().find(|(held, _)| *held == owners).map(|(_, joint)| *joint);
                     if held.is_none() {
-                        let joint = self.new_owner(Target::FollowUp(Anchor::Back));
+                        let joint = self.new_owner(Target::FollowUp(Anchor::Back, Cause::Settlement(Vec::new())));
                         self.follow_ups.borrow_mut().push(joint);
                         joints.push((owners, joint));
                     }
@@ -2915,7 +2952,7 @@ impl StageComposition {
             })
         }) else {
             if let Some(owner) = scope.close() {
-                self.close_mutation(owner, &mut Vec::new());
+                self.close_mutation(owner, Cause::Settlement(Vec::new()), &mut Vec::new());
             }
             self.settle_follow_ups(hooks);
             return;
@@ -2938,17 +2975,19 @@ impl StageComposition {
         // them costs no notice; `LayerGraph::recompose_for_mute` carries the
         // argument.
         self.reclaim(hooks, pcp::Reclaim::Muted);
+        let cause = || Cause::Mute {
+            layer: changed.clone(),
+            muted,
+        };
         if let Some(owner) = scope.close() {
-            self.close_mutation(owner, &mut found);
+            self.close_mutation(owner, cause(), &mut found);
         }
         found.extend(self.discovered.take());
+        // The toggle is told ahead of what it recomposed, which is told
+        // only when it is anything.
         if hooks.delivers() {
-            let notice = StageNotice::Muting {
-                layer: changed,
-                muted,
-                resynced: ResyncPaths::from_subtrees(found),
-            };
-            self.queue_at(mark, notice, hooks);
+            self.queue_at(mark, StageNotice::objects(cause(), found, Vec::new()), hooks);
+            self.queue_at(mark, StageNotice::Muting { layer: changed, muted }, hooks);
         }
         self.settle_follow_ups(hooks);
     }
@@ -2966,6 +3005,9 @@ impl StageComposition {
         // ([`quiet`](Self::quiet)) or a retry inside a drain, which
         // delivers once it has reconciled, so the outbox only grew since.
         self.hide_private(&mut notice);
+        if notice.is_empty() {
+            return;
+        }
         let mut outbox = self.outbox.borrow_mut();
         debug_assert!(mark <= outbox.len(), "the outbox was delivered past the mark");
         let at = mark.min(outbox.len());
@@ -3143,7 +3185,7 @@ impl StageComposition {
     /// the stacks the change stranded — the deliberate mutation entry.
     ///
     /// Then tells the stage's sinks what the change means, normalized,
-    /// ahead of what its settling reconciled ([`StageNotice::LoadRules`]); a
+    /// ahead of what its settling reconciled ([`Cause::LoadRules`]); a
     /// no-op edit tells nothing, and what its settling found waits for the
     /// next drain. An unload can leave payload-target stacks unreferenced
     /// for a long stretch, so this reclaims while the seam is quiet,
@@ -3188,19 +3230,15 @@ impl StageComposition {
         });
         self.reclaim(hooks, pcp::Reclaim::Unused);
         if let Some(owner) = scope.close() {
-            self.close_mutation(owner, &mut found);
+            self.close_mutation(owner, Cause::LoadRules, &mut found);
         }
         found.extend(self.discovered.take());
         if victims.subtrees.is_empty() && victims.prims.is_empty() {
             self.discover(found, hooks);
         } else if hooks.delivers() {
-            let mut paths = ResyncPaths {
-                subtrees: found,
-                prims: victims.prims,
-            };
-            paths.subtrees.extend(victims.subtrees);
-            paths.normalize();
-            self.queue_at(mark, StageNotice::LoadRules(paths), hooks);
+            found.extend(victims.subtrees);
+            let payload = Payload::structural(found, victims.prims);
+            self.queue_at(mark, StageNotice::Objects(Cause::LoadRules, Box::new(payload)), hooks);
         }
         self.settle_follow_ups(hooks);
     }

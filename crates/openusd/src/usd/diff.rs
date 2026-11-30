@@ -1000,9 +1000,9 @@ pub(crate) mod tests {
 
     use crate::Result;
 
-    use super::super::sink::{ObjectChanges, Provenance};
+    use super::super::sink::Provenance;
     use super::*;
-    use crate::usd::{EditTargetArc, Subscription, TimeCode};
+    use crate::usd::{EditTargetArc, ObjectsChanged, ObjectsSink, Subscription, TimeCode};
 
     fn in_memory_stage() -> Result<Stage> {
         Stage::builder().in_memory("anon.usda")
@@ -1073,10 +1073,6 @@ pub(crate) mod tests {
         };
         let layer_changes = [(key.clone(), change_list)];
         let change = CommittedChange {
-            objects: ObjectChanges::default(),
-            resynced: &[],
-            changed_info_only: std::slice::from_ref(&size),
-            asset_paths_resynced: &[],
             layer: &key,
             layer_changes: &layer_changes,
             provenance: &provenance,
@@ -1952,9 +1948,9 @@ pub(crate) mod tests {
         let resynced: Rc<RefCell<Vec<sdf::Path>>> = Rc::new(RefCell::new(Vec::new()));
         let _id = {
             let resynced = resynced.clone();
-            b.add_sink(move |_: &Stage, change: &CommittedChange<'_>| {
+            b.add_sink(ObjectsSink(move |_: &Stage, change: &ObjectsChanged<'_>| {
                 resynced.borrow_mut().extend(change.resynced.iter().cloned());
-            })?
+            }))?
         };
         for diff in diffs.borrow().iter() {
             b.apply_diff(diff, ApplyMode::ExactLayer(&root_b))?;

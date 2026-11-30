@@ -13,8 +13,8 @@ use openusd::{sdf, tf, usd};
 pub struct Pending {
     /// Prims whose subtree must be repopulated.
     pub resynced: BTreeSet<sdf::Path>,
-    /// Prims recomposed in place (`usd::Resynced::prims`), none of them at
-    /// or under a resynced prim once
+    /// Prims recomposed in place by no edit (the ancestors whose loaded
+    /// state a load flips), none of them at or under a resynced prim once
     /// [`settle`](Self::settle)d: what is held for each is read again,
     /// without a notice.
     pub recomposed: BTreeSet<sdf::Path>,
@@ -31,9 +31,9 @@ pub struct Pending {
     /// asset-valued attributes' data are dirtied
     /// (`GetResolvedAssetPathsResyncedPaths`).
     pub asset_paths: BTreeSet<sdf::Path>,
-    /// The subtrees a `recomposed` notice names: prims a read's loads
-    /// dropped, and the prototypes reads composed, the index's own
-    /// population among them. Each joins [`resynced`](Self::resynced) once
+    /// The prototypes reads composed for the first time
+    /// (`usd::ObjectsChanged::discovered`), the index's own population
+    /// among them. Each joins [`resynced`](Self::resynced) once
     /// [`admit_read`](Self::admit_read) has left out what the index holds.
     pub read_subtrees: BTreeSet<sdf::Path>,
 }
@@ -45,31 +45,28 @@ impl Pending {
         }
     }
 
-    fn record_resyncs(&mut self, resynced: &[sdf::Path]) {
-        for path in resynced {
-            if path.is_property() {
-                Self::property(&mut self.resynced_properties, path);
-            } else {
-                self.resynced.insert(path.prim_path());
-            }
-        }
-    }
-
-    /// A committed change, row by row, as
+    /// A composed change, row by row, as
     /// `UsdImagingStageSceneIndex::_OnUsdObjectsChanged` queues it: a
-    /// resynced prim's subtree is repopulated, and a prim refreshed alone is
-    /// too, as C++ `UsdStage` names it among its resyncs; a property whose
-    /// spec came or went is resynced, and one whose info changed updated; a
-    /// prim whose info changed is resynced when one of its changed fields is
-    /// a plugin field (`plugin`), and otherwise notifies nothing. A change
-    /// to a prim's built-in fields alone notifies nothing: openusd reports
-    /// those C++ `UsdStage` resyncs for (`typeName`, `apiSchemas`, `kind`,
-    /// ...) as resyncs. An asset subtree is queued for its asset-valued
-    /// attributes beside whatever else its row reports.
-    fn record(&mut self, change: &usd::CommittedChange<'_>, plugin: impl Fn(&tf::Token) -> bool) {
+    /// resynced prim's subtree is repopulated, and a prim an edit refreshed
+    /// alone is too, as C++ `UsdStage` names it among its resyncs, while one
+    /// anything else recomposed in place is read again without a notice; a
+    /// property whose spec came or went is resynced, and one whose info
+    /// changed updated; a prim whose info changed is resynced when one of
+    /// its changed fields is a plugin field (`plugin`), and otherwise
+    /// notifies nothing. A change to a prim's built-in fields alone notifies
+    /// nothing: openusd reports those C++ `UsdStage` resyncs for
+    /// (`typeName`, `apiSchemas`, `kind`, ...) as resyncs. An asset subtree
+    /// is queued for its asset-valued attributes beside whatever else its
+    /// row reports. A prototype a read discovered waits for
+    /// [`admit_read`](Self::admit_read).
+    fn record(&mut self, change: &usd::ObjectsChanged<'_>, plugin: impl Fn(&tf::Token) -> bool) {
+        let edit = matches!(change.cause, usd::Cause::Commit(_));
         for object in change.objects.iter() {
             let path = object.path();
             match object.coverage() {
+                Some(usd::ObjectCoverage::ExactPrimRefresh) if !edit => {
+                    self.recomposed.insert(path.clone());
+                }
                 Some(usd::ObjectCoverage::SubtreeResync | usd::ObjectCoverage::ExactPrimRefresh) => {
                     self.resynced.insert(path.clone());
                 }
@@ -89,17 +86,12 @@ impl Pending {
                 self.asset_paths.insert(path.clone());
             }
         }
+        self.read_subtrees.extend(change.discovered.iter().cloned());
     }
 
-    /// A notice's subtree resyncs and the prims it recomposed in place.
-    fn record_resynced(&mut self, resynced: usd::Resynced<'_>) {
-        self.record_resyncs(resynced.subtrees);
-        self.recomposed.extend(resynced.prims.iter().cloned());
-    }
-
-    /// Resyncs each subtree a read reported, but for those `held` answers
-    /// for: a prototype the index populated after the read composed it is
-    /// already current, and UsdImaging, over a stage that composes its
+    /// Resyncs each prototype a read discovered, but for those `held`
+    /// answers for: a prototype the index populated after the read composed
+    /// it is already current, and UsdImaging, over a stage that composes its
     /// prototypes up front, is never told of it.
     pub fn admit_read(&mut self, held: impl Fn(&sdf::Path) -> bool) {
         for path in mem::take(&mut self.read_subtrees) {
@@ -149,29 +141,38 @@ impl usd::StageSink for Recorder {
         usd::Interests::all()
     }
 
-    fn after_commit(&self, stage: &usd::Stage, change: &usd::CommittedChange<'_>) {
+    fn objects_changed(&self, stage: &usd::Stage, change: &usd::ObjectsChanged<'_>) {
         let registry = stage.schema_registry();
         self.record(|pending| {
             pending.record(change, |field| registry.metadata_field(field.as_str()).is_some());
         });
     }
+}
 
-    fn load_rules_changed(&self, _stage: &usd::Stage, resynced: usd::Resynced<'_>) {
-        self.record(|pending| pending.record_resynced(resynced));
-    }
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    fn layer_muting_changed(&self, _stage: &usd::Stage, _layer: &str, _muted: bool, resynced: usd::Resynced<'_>) {
-        self.record(|pending| pending.record_resynced(resynced));
-    }
-
-    fn loads_retried(&self, _stage: &usd::Stage, resynced: usd::Resynced<'_>) {
-        self.record(|pending| pending.record_resynced(resynced));
-    }
-
-    fn recomposed(&self, _stage: &usd::Stage, resynced: usd::Resynced<'_>) {
-        self.record(|pending| {
-            pending.read_subtrees.extend(resynced.subtrees.iter().cloned());
-            pending.recomposed.extend(resynced.prims.iter().cloned());
-        });
+    /// A prototype a read discovered waits for `admit_read`, which resyncs
+    /// it only when the index does not hold it already.
+    #[test]
+    fn discovery_admits_unheld() {
+        let roots = [
+            sdf::path("/__Prototype_1").unwrap(),
+            sdf::path("/__Prototype_2").unwrap(),
+        ];
+        let change = usd::ObjectsChanged {
+            cause: &usd::Cause::Found,
+            objects: usd::ObjectChanges::default(),
+            resynced: &[],
+            changed_info_only: &[],
+            asset_paths_resynced: &[],
+            discovered: &roots,
+        };
+        let mut pending = Pending::default();
+        pending.record(&change, |_| false);
+        assert!(pending.resynced.is_empty());
+        pending.admit_read(|path| *path == roots[0]);
+        assert_eq!(pending.resynced.into_iter().collect::<Vec<_>>(), [roots[1].clone()]);
     }
 }

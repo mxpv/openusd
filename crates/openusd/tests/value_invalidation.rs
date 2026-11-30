@@ -149,9 +149,11 @@ def "Model" (
     let resynced: Rc<RefCell<Vec<sdf::Path>>> = Rc::new(RefCell::new(Vec::new()));
     let _token = {
         let resynced = resynced.clone();
-        stage.add_sink(move |_stage: &Stage, change: &usd::CommittedChange<'_>| {
-            resynced.borrow_mut().extend(change.resynced.iter().cloned());
-        })?
+        stage.add_sink(usd::ObjectsSink(
+            move |_stage: &Stage, change: &usd::ObjectsChanged<'_>| {
+                resynced.borrow_mut().extend(change.resynced.iter().cloned());
+            },
+        ))?
     };
 
     // Author into the clip layer through the stage. The clip cache and the graph
@@ -559,9 +561,11 @@ fn unculled_dependent_resyncs() -> Result<()> {
     let resynced: Rc<RefCell<Vec<sdf::Path>>> = Rc::new(RefCell::new(Vec::new()));
     let _token = {
         let resynced = resynced.clone();
-        stage.add_sink(move |_stage: &Stage, change: &usd::CommittedChange<'_>| {
-            resynced.borrow_mut().extend(change.resynced.iter().cloned());
-        })?
+        stage.add_sink(usd::ObjectsSink(
+            move |_stage: &Stage, change: &usd::ObjectsChanged<'_>| {
+                resynced.borrow_mut().extend(change.resynced.iter().cloned());
+            },
+        ))?
     };
 
     // An `over` in the referenced layer: inert, so the spec tier handles it. The

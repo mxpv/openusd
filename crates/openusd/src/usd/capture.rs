@@ -1140,7 +1140,10 @@ mod tests {
     use super::*;
     use crate::usd::diff::tests::create;
     use crate::usd::stage::tests::recorder_counts;
-    use crate::usd::{ApplyMode, CommittedChange, Diff, Edit, EditTarget, NamespaceEditor, StageSink, Subscription};
+    use crate::usd::{
+        ApplyMode, Cause, CommittedChange, Diff, Edit, EditTarget, NamespaceEditor, ObjectsChanged, StageSink,
+        Subscription,
+    };
     use crate::{Error, Result};
     use crate::{sdf, tf, vt};
 
@@ -2803,12 +2806,19 @@ mod tests {
         Ref::map(slot.borrow(), |undo| undo.as_ref().expect("the slot holds the stage"))
     }
 
-    /// Records the attribute each own commit changes, in order.
-    struct Order(Rc<RefCell<Vec<String>>>);
+    /// Records the attribute each own commit changes, in order: whether the
+    /// commit is own, from its record, and the attribute from what it
+    /// changed, which follows the record.
+    struct Order(Rc<RefCell<Vec<String>>>, Cell<bool>);
 
     impl StageSink for Order {
         fn after_commit(&self, _: &Stage, change: &CommittedChange<'_>) {
-            if change.is_own()
+            self.1.set(change.is_own());
+        }
+
+        fn objects_changed(&self, _: &Stage, change: &ObjectsChanged<'_>) {
+            if matches!(change.cause, Cause::Commit(_))
+                && self.1.get()
                 && let Some(path) = change.changed_info_only.first()
             {
                 self.0.borrow_mut().push(path.as_str().to_owned());
@@ -3026,7 +3036,7 @@ mod tests {
         let armed = Rc::new(Cell::new(0));
         let _sink = undo.add_sink(PanicBefore(Rc::clone(&armed)))?;
         let order = Rc::new(RefCell::new(Vec::new()));
-        let _sink = undo.add_sink(Order(Rc::clone(&order)))?;
+        let _sink = undo.add_sink(Order(Rc::clone(&order), Cell::new(false)))?;
         armed.set(2);
         let unwound = panic::catch_unwind(AssertUnwindSafe(|| undo.undo()));
         assert!(unwound.is_err());
@@ -3088,7 +3098,7 @@ mod tests {
         let veto = Rc::new(Cell::new(true));
         let vetoing = undo.root_layer().add_sink(VetoB(Rc::clone(&veto)))?;
         let order = Rc::new(RefCell::new(Vec::new()));
-        let _sink = undo.add_sink(Order(Rc::clone(&order)))?;
+        let _sink = undo.add_sink(Order(Rc::clone(&order), Cell::new(false)))?;
         let (slot, countdown, _sink) = hooked(undo, |undo| set(undo, "/O.x", 9.0).expect("the sink's edit"))?;
         countdown.set(1);
         {

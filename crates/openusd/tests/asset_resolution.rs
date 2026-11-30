@@ -1210,11 +1210,13 @@ fn clip_expression_reevaluated() {
     let _token = {
         let resynced = resynced.clone();
         stage
-            .add_sink(move |_stage: &Stage, change: &usd::CommittedChange<'_>| {
-                resynced
-                    .borrow_mut()
-                    .extend(change.asset_paths_resynced.iter().cloned());
-            })
+            .add_sink(usd::ObjectsSink(
+                move |_stage: &Stage, change: &usd::ObjectsChanged<'_>| {
+                    resynced
+                        .borrow_mut()
+                        .extend(change.asset_paths_resynced.iter().cloned());
+                },
+            ))
             .unwrap()
     };
 

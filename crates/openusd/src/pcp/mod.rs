@@ -198,7 +198,7 @@
 //! source does. A clip-sourced value is covered by the same set, since the prim
 //! reading it composes the node that introduced the clips. The stage reports
 //! that set on its own notice channel, distinct from a resync — see
-//! [`usd::CommittedChange::asset_paths_resynced`](crate::usd::CommittedChange::asset_paths_resynced).
+//! [`usd::ObjectsChanged::asset_paths_resynced`](crate::usd::ObjectsChanged::asset_paths_resynced).
 //!
 //! Layer muting ([`Stage::mute_layer`](crate::usd::Stage::mute_layer) /
 //! [`unmute_layer`](crate::usd::Stage::unmute_layer)) recomposes incrementally

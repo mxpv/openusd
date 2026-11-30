@@ -18,25 +18,55 @@ use openusd::Result;
 use openusd::ar::Resolver as _;
 use openusd::sdf::usdz::ArchiveWriter;
 use openusd::usd::{
-    CommittedChange, EditTarget, EditTargetArc, InitialLoadSet, LoadPolicy, PrimPredicate, PrimStatus, Resynced, Stage,
-    StageAuthoringError, StagePopulationMask, StageSink,
+    CommittedChange, EditTarget, EditTargetArc, InitialLoadSet, LoadPolicy, ObjectsChanged, PrimPredicate, PrimStatus,
+    Stage, StageAuthoringError, StagePopulationMask, StageSink,
 };
 use openusd::{ar, gf, kind, pcp, sdf, tf, usd, vt};
 
 /// A [`StageSink`] for tests: holds optional closures for the composed-change and
 /// lifecycle hooks a test cares about, recording into shared state it inspects
-/// afterward.
+/// afterward. An [`ObjectsChanged`] reaches the closure of its cause.
 #[derive(Default)]
 #[allow(clippy::type_complexity)]
 struct RecordingSink {
     after: Option<Box<dyn Fn(&Stage, &CommittedChange<'_>)>>,
+    /// What a committed transaction changed ([`usd::Cause::Commit`]).
+    objects: Option<Box<dyn Fn(&Stage, &ObjectsChanged<'_>)>>,
     edit_target: Option<Box<dyn Fn(&Stage)>>,
-    muting: Option<Box<dyn Fn(&Stage, &str, bool, Resynced<'_>)>>,
-    load_rules: Option<Box<dyn Fn(&Stage, Resynced<'_>)>>,
-    loads_retried: Option<Box<dyn Fn(&Stage, Resynced<'_>)>>,
-    recomposed: Option<Box<dyn Fn(&Stage, Resynced<'_>)>>,
+    /// A mute or unmute itself.
+    muting: Option<Box<dyn Fn(&Stage, &str, bool)>>,
+    /// What a mute or unmute recomposed.
+    mute_objects: Option<Box<dyn Fn(&Stage, &Resynced)>>,
+    load_rules: Option<Box<dyn Fn(&Stage, &Resynced)>>,
+    loads_retried: Option<Box<dyn Fn(&Stage, &Resynced)>>,
+    /// What settling or reads found, or an interpolation change resynced.
+    recomposed: Option<Box<dyn Fn(&Stage, &Resynced)>>,
+    /// The prototypes reads discovered, of a notice naming any.
+    discovered: Option<Box<dyn Fn(&Stage, &[sdf::Path])>>,
     /// Whether the sink asks for every prototype a resync covers.
     complete: bool,
+}
+
+/// The resynced rows of an [`ObjectsChanged`]: each subtree, and each prim
+/// recomposed alone.
+#[derive(Debug, Default)]
+struct Resynced {
+    subtrees: Vec<sdf::Path>,
+    prims: Vec<sdf::Path>,
+}
+
+impl Resynced {
+    fn of(change: &ObjectsChanged<'_>) -> Self {
+        let mut resynced = Self::default();
+        for row in change.objects.iter() {
+            match row.coverage() {
+                Some(usd::ObjectCoverage::SubtreeResync) => resynced.subtrees.push(row.path().clone()),
+                Some(usd::ObjectCoverage::ExactPrimRefresh) => resynced.prims.push(row.path().clone()),
+                _ => {}
+            }
+        }
+        resynced
+    }
 }
 
 impl StageSink for RecordingSink {
@@ -56,24 +86,38 @@ impl StageSink for RecordingSink {
             f(stage);
         }
     }
-    fn layer_muting_changed(&self, stage: &Stage, layer: &str, muted: bool, resynced: Resynced<'_>) {
+    fn layer_muting_changed(&self, stage: &Stage, layer: &str, muted: bool) {
         if let Some(f) = &self.muting {
-            f(stage, layer, muted, resynced);
+            f(stage, layer, muted);
         }
     }
-    fn load_rules_changed(&self, stage: &Stage, resynced: Resynced<'_>) {
-        if let Some(f) = &self.load_rules {
-            f(stage, resynced);
+    fn objects_changed(&self, stage: &Stage, change: &ObjectsChanged<'_>) {
+        assert!(
+            !(change.objects.is_empty() && change.discovered.is_empty()),
+            "a {:?} notice names nothing",
+            change.cause
+        );
+        let f = match change.cause {
+            usd::Cause::Commit(_) => {
+                if let Some(f) = &self.objects {
+                    f(stage, change);
+                }
+                return;
+            }
+            usd::Cause::Mute { .. } => &self.mute_objects,
+            usd::Cause::LoadRules => &self.load_rules,
+            usd::Cause::LoadsRetried => &self.loads_retried,
+            usd::Cause::Settlement(_) | usd::Cause::Found | usd::Cause::Interpolation => &self.recomposed,
+        };
+        if let Some(f) = f
+            && !change.objects.is_empty()
+        {
+            f(stage, &Resynced::of(change));
         }
-    }
-    fn loads_retried(&self, stage: &Stage, resynced: Resynced<'_>) {
-        if let Some(f) = &self.loads_retried {
-            f(stage, resynced);
-        }
-    }
-    fn recomposed(&self, stage: &Stage, resynced: Resynced<'_>) {
-        if let Some(f) = &self.recomposed {
-            f(stage, resynced);
+        if let Some(f) = &self.discovered
+            && !change.discovered.is_empty()
+        {
+            f(stage, change.discovered);
         }
     }
 }
@@ -193,8 +237,11 @@ struct Notices {
     load_rules_prims: Vec<sdf::Path>,
     /// What settling or a delivery's walks found, as subtrees.
     recomposed: Vec<sdf::Path>,
-    /// Each `after_commit` and `recomposed` callback in the order it came,
-    /// with the resyncs (subtrees for `recomposed`) it carried.
+    /// The prototypes reads discovered.
+    discovered: Vec<sdf::Path>,
+    /// Each `after_commit`, commit `objects_changed`, `recomposed` and
+    /// discovery in the order it came, with the resyncs (subtrees for
+    /// `recomposed`, none for `after_commit`) or roots it carried.
     deliveries: Vec<(&'static str, Vec<sdf::Path>)>,
 }
 
@@ -216,27 +263,34 @@ fn capture_complete(stage: &Stage) -> (Rc<RefCell<Notices>>, usd::Subscription) 
 fn capture(stage: &Stage, complete: bool) -> (Rc<RefCell<Notices>>, usd::Subscription) {
     let notices = Rc::new(RefCell::new(Notices::default()));
     let (commit, muting, load_rules, recomposed) = (notices.clone(), notices.clone(), notices.clone(), notices.clone());
+    let (record, discovered) = (notices.clone(), notices.clone());
     let sink = stage
         .add_sink(RecordingSink {
-            recomposed: Some(Box::new(move |_stage: &Stage, resynced: Resynced<'_>| {
+            discovered: Some(Box::new(move |_stage: &Stage, roots: &[sdf::Path]| {
+                let mut n = discovered.borrow_mut();
+                n.discovered.extend(roots.iter().cloned());
+                n.deliveries.push(("discovered", roots.to_vec()));
+            })),
+            after: Some(Box::new(move |_stage: &Stage, _change: &CommittedChange<'_>| {
+                record.borrow_mut().deliveries.push(("after_commit", Vec::new()));
+            })),
+            recomposed: Some(Box::new(move |_stage: &Stage, resynced: &Resynced| {
                 let mut n = recomposed.borrow_mut();
                 n.recomposed.extend(resynced.subtrees.iter().cloned());
-                n.deliveries.push(("recomposed", resynced.subtrees.to_vec()));
+                n.deliveries.push(("recomposed", resynced.subtrees.clone()));
             })),
-            after: Some(Box::new(move |_stage: &Stage, change: &CommittedChange<'_>| {
+            objects: Some(Box::new(move |_stage: &Stage, change: &ObjectsChanged<'_>| {
                 let mut n = commit.borrow_mut();
-                n.deliveries.push(("after_commit", change.resynced.to_vec()));
+                n.deliveries.push(("objects", change.resynced.to_vec()));
                 n.resynced.extend(change.resynced.iter().cloned());
                 n.changed_info_only.extend(change.changed_info_only.iter().cloned());
                 n.asset_paths_resynced
                     .extend(change.asset_paths_resynced.iter().cloned());
             })),
-            muting: Some(Box::new(
-                move |_stage: &Stage, _layer: &str, _muted, resynced: Resynced<'_>| {
-                    muting.borrow_mut().muting.extend(resynced.subtrees.iter().cloned());
-                },
-            )),
-            load_rules: Some(Box::new(move |_stage: &Stage, resynced: Resynced<'_>| {
+            mute_objects: Some(Box::new(move |_stage: &Stage, resynced: &Resynced| {
+                muting.borrow_mut().muting.extend(resynced.subtrees.iter().cloned());
+            })),
+            load_rules: Some(Box::new(move |_stage: &Stage, resynced: &Resynced| {
                 let mut notices = load_rules.borrow_mut();
                 notices.load_rules.extend(resynced.subtrees.iter().cloned());
                 notices.load_rules_prims.extend(resynced.prims.iter().cloned());
@@ -1124,14 +1178,14 @@ fn open_broken_targets(dir: &FsPath, targets: &[&str]) -> Result<(Stage, Heard, 
     let heard: Heard = Rc::new(RefCell::new(Vec::new()));
     let (commits, retried, recomposed) = (Rc::clone(&heard), Rc::clone(&heard), Rc::clone(&heard));
     let sink = stage.add_sink(RecordingSink {
-        after: Some(Box::new(move |_, change| {
+        objects: Some(Box::new(move |_, change| {
             commits.borrow_mut().push(("commit", change.resynced.to_vec()));
         })),
         loads_retried: Some(Box::new(move |_, resynced| {
-            retried.borrow_mut().push(("retried", resynced.subtrees.to_vec()));
+            retried.borrow_mut().push(("retried", resynced.subtrees.clone()));
         })),
         recomposed: Some(Box::new(move |_, resynced| {
-            recomposed.borrow_mut().push(("recomposed", resynced.subtrees.to_vec()));
+            recomposed.borrow_mut().push(("recomposed", resynced.subtrees.clone()));
         })),
         ..Default::default()
     })?;
@@ -1199,11 +1253,11 @@ fn mute_names_other_referrers() -> Result<()> {
     let heard: Heard = Rc::new(RefCell::new(Vec::new()));
     let (muted, recomposed) = (Rc::clone(&heard), Rc::clone(&heard));
     let _sink = stage.add_sink(RecordingSink {
-        muting: Some(Box::new(move |_, _, _, resynced| {
-            muted.borrow_mut().push(("muted", resynced.subtrees.to_vec()));
+        mute_objects: Some(Box::new(move |_, resynced| {
+            muted.borrow_mut().push(("muted", resynced.subtrees.clone()));
         })),
         recomposed: Some(Box::new(move |_, resynced| {
-            recomposed.borrow_mut().push(("recomposed", resynced.subtrees.to_vec()));
+            recomposed.borrow_mut().push(("recomposed", resynced.subtrees.clone()));
         })),
         ..Default::default()
     })?;
@@ -1539,9 +1593,9 @@ def "Source" {
 
     let resynced = Rc::new(RefCell::new(Vec::new()));
     let sink = resynced.clone();
-    let _sink = stage.add_sink(move |_: &Stage, change: &usd::CommittedChange<'_>| {
+    let _sink = stage.add_sink(usd::ObjectsSink(move |_: &Stage, change: &ObjectsChanged<'_>| {
         sink.borrow_mut().extend(change.resynced.iter().cloned());
-    })?;
+    }))?;
     stage.remove_prim("/A")?;
 
     assert_eq!(stage.prim("/B")?.prototype()?, Some(prototype.clone()));
@@ -1607,9 +1661,9 @@ over "W"
     )
 }
 
-/// A prototype a read composes while a sink listens reaches the sink with
-/// what the read found, at the next delivery: an edit whose instance joins
-/// it resyncs the instance alone.
+/// A prototype a read composes while a sink listens reaches the sink as a
+/// discovery, at the next delivery: an edit whose instance joins it resyncs
+/// the instance alone.
 #[test]
 fn read_mint_recomposed() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -1618,7 +1672,8 @@ fn read_mint_recomposed() -> Result<()> {
     let prototype = stage.prim("/W/B")?.prototype()?.expect("/W/B is an instance");
     stage.prim("/W/A")?.set_instanceable(true)?;
     assert_eq!(notices.borrow().resynced, paths(&["/W/A"]));
-    assert_eq!(notices.borrow().recomposed, [prototype]);
+    assert!(notices.borrow().recomposed.is_empty());
+    assert_eq!(notices.borrow().discovered, [prototype]);
     Ok(())
 }
 
@@ -1635,6 +1690,10 @@ fn new_prototype_notified() -> Result<()> {
     stage.prim("/W/A")?.set_instanceable(true)?;
     let prototype = first_prototype(&stage)?;
     assert_eq!(notices.borrow().resynced, [sdf::path("/W/A")?, prototype.clone()]);
+    assert!(
+        notices.borrow().discovered.is_empty(),
+        "an edit's prototype is a change"
+    );
     notices.borrow_mut().resynced.clear();
     stage.prim("/W/B")?.set_instanceable(true)?;
     assert_eq!(stage.prim("/W/B")?.prototype()?, Some(prototype));
@@ -1677,7 +1736,8 @@ fn edit_covers_read_find() -> Result<()> {
     let prototype = stage.prim("/F/I")?.prototype()?.expect("/F/I is an instance");
     stage.prim("/F")?.set_active(true)?;
     assert_eq!(notices.borrow().resynced, [sdf::path("/F")?, prototype.clone()]);
-    assert_eq!(notices.borrow().recomposed, [prototype]);
+    assert!(notices.borrow().recomposed.is_empty());
+    assert_eq!(notices.borrow().discovered, [prototype]);
     Ok(())
 }
 
@@ -1693,7 +1753,7 @@ fn sink_edits_attributed() -> Result<()> {
     let fired = Rc::new(Cell::new(false));
     let (log, once) = (commits.clone(), fired.clone());
     let _sink = stage.add_sink(RecordingSink {
-        after: Some(Box::new(move |stage: &Stage, change: &CommittedChange<'_>| {
+        objects: Some(Box::new(move |stage: &Stage, change: &ObjectsChanged<'_>| {
             log.borrow_mut().push(change.resynced.to_vec());
             if !once.replace(true) {
                 stage.prim("/W").unwrap().set_active(true).unwrap();
@@ -1817,11 +1877,14 @@ def "A" (
     assert_eq!(notices.borrow().resynced, paths(&["/Z"]));
     let prototypes = stage.prototypes()?;
     assert_eq!(prototypes.len(), 2, "{prototypes:?}");
-    let recomposed = notices.borrow().recomposed.clone();
+    // The read discovered the outer prototype; the work it left composed
+    // the nested one after it.
+    let notices = notices.borrow();
+    let found: Vec<&sdf::Path> = notices.recomposed.iter().chain(&notices.discovered).collect();
     for prototype in &prototypes {
-        assert!(recomposed.contains(prototype), "{recomposed:?}");
+        assert!(found.contains(&prototype), "{found:?}");
     }
-    assert!(recomposed.contains(&outer));
+    assert!(notices.discovered.contains(&outer), "{found:?}");
     Ok(())
 }
 
@@ -1930,6 +1993,7 @@ fn retarget_names_nested() -> Result<()> {
     for path in [sdf::path("/A")?, retired, outer, inner] {
         assert!(resynced.contains(&path), "{path} in {resynced:?}");
     }
+    assert!(notices.borrow().discovered.is_empty(), "a changed source is a change");
     Ok(())
 }
 
@@ -1946,10 +2010,11 @@ fn flush_names_read_nested() -> Result<()> {
     stage.flush()?;
     let inner = stage.prim("/A/Inner")?.prototype()?.expect("/A/Inner is an instance");
     stage.flush()?;
-    let recomposed = notices.borrow().recomposed.clone();
+    let notices = notices.borrow();
+    let found: Vec<&sdf::Path> = notices.recomposed.iter().chain(&notices.discovered).collect();
     for prototype in [&outer, &inner] {
-        let named = recomposed.iter().filter(|path| *path == prototype).count();
-        assert_eq!(named, 1, "{prototype} in {recomposed:?}");
+        let named = found.iter().filter(|path| **path == prototype).count();
+        assert_eq!(named, 1, "{prototype} in {found:?}");
     }
     Ok(())
 }
@@ -2027,7 +2092,8 @@ fn cold_resync_lazy() -> Result<()> {
     let prototype = stage.prim("/W/A")?.prototype()?.expect("/W/A is an instance");
     stage.flush()?;
     assert_eq!(notices.borrow().resynced, paths(&["/W"]));
-    assert_eq!(notices.borrow().recomposed, [prototype]);
+    assert!(notices.borrow().recomposed.is_empty());
+    assert_eq!(notices.borrow().discovered, [prototype]);
     Ok(())
 }
 
@@ -2227,14 +2293,13 @@ fn read_prototype_notified() -> Result<()> {
     let (notices, _sink) = capture_notices(&stage);
     let prototype = stage.prim("/F/I")?.prototype()?.expect("/F/I is an instance");
     stage.flush()?;
-    let heard = notices.borrow().recomposed.clone();
-    assert!(heard.contains(&sdf::path("/F")?), "{heard:?}");
-    assert!(heard.contains(&prototype), "{heard:?}");
-    // One `recomposed` callback carries both today, as for a drained edit
-    // (`read_prototype_before_edit`).
+    assert_eq!(notices.borrow().recomposed, paths(&["/F"]));
+    assert_eq!(notices.borrow().discovered, slice::from_ref(&prototype));
+    // One notice carries both, the repaired `/F` a change and the prototype
+    // a discovery, as for a drained edit (`read_prototype_before_edit`).
     assert_eq!(
         notices.borrow().deliveries,
-        [("recomposed", vec![sdf::path("/F")?, prototype])]
+        [("recomposed", paths(&["/F"])), ("discovered", vec![prototype])]
     );
     Ok(())
 }
@@ -2250,16 +2315,19 @@ fn read_prototype_before_edit() -> Result<()> {
     let prototype = stage.prim("/F/I")?.prototype()?.expect("/F/I is an instance");
     stage.define_prim("/Z")?;
     assert_eq!(notices.borrow().resynced, paths(&["/Z"]));
-    assert_eq!(notices.borrow().recomposed, [sdf::path("/F")?, prototype.clone()]);
-    // Today the repaired `/F`, a real invalidation, and the prototype the
-    // read composed for the first time arrive together, in one `recomposed`
-    // callback after the edit's own notice. Labelling read discoveries as
-    // their own category changes this.
+    assert_eq!(notices.borrow().recomposed, paths(&["/F"]));
+    assert_eq!(notices.borrow().discovered, slice::from_ref(&prototype));
+    // The edit's record comes first, then what it changed, then what the
+    // drain found, in one notice: the repaired `/F`, a real invalidation,
+    // and the prototype the read composed for the first time, labelled a
+    // discovery.
     assert_eq!(
         notices.borrow().deliveries,
         [
-            ("after_commit", paths(&["/Z"])),
-            ("recomposed", vec![sdf::path("/F")?, prototype])
+            ("after_commit", Vec::new()),
+            ("objects", paths(&["/Z"])),
+            ("recomposed", paths(&["/F"])),
+            ("discovered", vec![prototype])
         ]
     );
     Ok(())
@@ -2279,7 +2347,8 @@ fn edit_joins_read_prototype() -> Result<()> {
     stage.prim("/Z")?.set_instanceable(true)?;
     assert_eq!(stage.prim("/Z")?.prototype()?, Some(prototype.clone()));
     assert_eq!(notices.borrow().resynced, paths(&["/Z"]));
-    assert_eq!(notices.borrow().recomposed, [sdf::path("/F")?, prototype]);
+    assert_eq!(notices.borrow().recomposed, paths(&["/F"]));
+    assert_eq!(notices.borrow().discovered, [prototype]);
     Ok(())
 }
 
@@ -4390,7 +4459,7 @@ fn mute_alternate_spelling() -> Result<()> {
     let _token = {
         let (muted, unmuted) = (muted.clone(), unmuted.clone());
         stage.add_sink(RecordingSink {
-            muting: Some(Box::new(move |_stage, layer, is_muted, _resynced: Resynced<'_>| {
+            muting: Some(Box::new(move |_stage, layer, is_muted| {
                 if is_muted {
                     muted.borrow_mut().push(layer.to_string());
                 } else {
@@ -6125,7 +6194,7 @@ fn load_and_unload_resyncs_both() -> Result<()> {
         let notices = notices.clone();
         stage.add_sink(RecordingSink {
             load_rules: Some(Box::new(move |_stage, resynced| {
-                notices.borrow_mut().push(resynced.subtrees.to_vec());
+                notices.borrow_mut().push(resynced.subtrees.clone());
             })),
             ..Default::default()
         })?
@@ -10205,11 +10274,11 @@ fn interpolation_resyncs_root() -> Result<()> {
     let heard: Heard = Rc::new(RefCell::new(Vec::new()));
     let (commits, recomposed) = (Rc::clone(&heard), Rc::clone(&heard));
     let _sink = stage.add_sink(RecordingSink {
-        after: Some(Box::new(move |_, change| {
+        objects: Some(Box::new(move |_, change| {
             commits.borrow_mut().push(("commit", change.resynced.to_vec()));
         })),
         recomposed: Some(Box::new(move |_, resynced| {
-            recomposed.borrow_mut().push(("recomposed", resynced.subtrees.to_vec()));
+            recomposed.borrow_mut().push(("recomposed", resynced.subtrees.clone()));
         })),
         ..Default::default()
     })?;
@@ -14755,10 +14824,10 @@ fn target_edit_is_info_only_not_resync() -> Result<()> {
     let info: Rc<RefCell<Vec<sdf::Path>>> = Rc::new(RefCell::new(Vec::new()));
     let _token = {
         let (resynced, info) = (resynced.clone(), info.clone());
-        stage.add_sink(move |_stage: &Stage, oc: &CommittedChange<'_>| {
+        stage.add_sink(usd::ObjectsSink(move |_stage: &Stage, oc: &ObjectsChanged<'_>| {
             resynced.borrow_mut().extend(oc.resynced.iter().cloned());
             info.borrow_mut().extend(oc.changed_info_only.iter().cloned());
-        })?
+        }))?
     };
     stage.relationship("/A.r")?.set_targets(["/C"])?;
 
@@ -14786,10 +14855,10 @@ fn attr_removal_not_info_only() -> Result<()> {
     let resynced: Rc<RefCell<Vec<sdf::Path>>> = Rc::new(RefCell::new(Vec::new()));
     let _token = {
         let (info, resynced) = (info.clone(), resynced.clone());
-        stage.add_sink(move |_stage: &Stage, oc: &CommittedChange<'_>| {
+        stage.add_sink(usd::ObjectsSink(move |_stage: &Stage, oc: &ObjectsChanged<'_>| {
             info.borrow_mut().extend(oc.changed_info_only.iter().cloned());
             resynced.borrow_mut().extend(oc.resynced.iter().cloned());
-        })?
+        }))?
     };
     assert!(stage.remove_property("/P.size")?);
 
@@ -14818,9 +14887,9 @@ fn rel_removal_not_info_only() -> Result<()> {
     let info: Rc<RefCell<Vec<sdf::Path>>> = Rc::new(RefCell::new(Vec::new()));
     let _token = {
         let info = info.clone();
-        stage.add_sink(move |_stage: &Stage, oc: &CommittedChange<'_>| {
+        stage.add_sink(usd::ObjectsSink(move |_stage: &Stage, oc: &ObjectsChanged<'_>| {
             info.borrow_mut().extend(oc.changed_info_only.iter().cloned());
-        })?
+        }))?
     };
     assert!(stage.remove_property("/A.r")?);
 
@@ -15554,10 +15623,10 @@ fn listener_fires_on_define() -> Result<()> {
     let count = Rc::new(Cell::new(0u32));
     let _token = {
         let (resynced, count) = (resynced.clone(), count.clone());
-        stage.add_sink(move |_stage: &Stage, oc: &CommittedChange<'_>| {
+        stage.add_sink(usd::ObjectsSink(move |_stage: &Stage, oc: &ObjectsChanged<'_>| {
             count.set(count.get() + 1);
             resynced.borrow_mut().extend(oc.resynced.iter().cloned());
-        })?
+        }))?
     };
     stage.define_prim("/World")?;
     assert_eq!(count.get(), 1);
@@ -15578,13 +15647,13 @@ fn listener_info_only() -> Result<()> {
     let _token = {
         let (info, resynced, has_default) = (info.clone(), resynced.clone(), has_default.clone());
         let size = sdf::Path::new("/World.size")?;
-        stage.add_sink(move |_stage: &Stage, oc: &CommittedChange<'_>| {
+        stage.add_sink(usd::ObjectsSink(move |_stage: &Stage, oc: &ObjectsChanged<'_>| {
             info.borrow_mut().extend(oc.changed_info_only.iter().cloned());
             resynced.borrow_mut().extend(oc.resynced.iter().cloned());
             if oc.changed_fields(&size).any(|t| t.as_str() == "default") {
                 has_default.set(true);
             }
-        })?
+        }))?
     };
     attr.set(2.0_f64)?;
     assert!(info.borrow().contains(&sdf::Path::new("/World.size")?));
@@ -15627,14 +15696,14 @@ fn listener_info_under_variant_target() -> Result<()> {
     let _token = {
         let (info, has_default) = (info.clone(), has_default.clone());
         let size = sdf::path("/Prim.size")?;
-        stage.add_sink(move |_stage: &Stage, oc: &CommittedChange<'_>| {
+        stage.add_sink(usd::ObjectsSink(move |_stage: &Stage, oc: &ObjectsChanged<'_>| {
             info.borrow_mut().extend(oc.changed_info_only.iter().cloned());
             // `changed_fields` takes the stage-namespace path from
             // `changed_info_only` and finds the field under the layer key.
             if oc.changed_fields(&size).any(|t| t.as_str() == "default") {
                 has_default.set(true);
             }
-        })?
+        }))?
     };
     attr.set(2.0_f64)?;
 
@@ -15662,9 +15731,9 @@ fn listener_resync_under_variant_target() -> Result<()> {
     let resynced: Rc<RefCell<Vec<sdf::Path>>> = Rc::new(RefCell::new(Vec::new()));
     let _token = {
         let resynced = resynced.clone();
-        stage.add_sink(move |_stage: &Stage, oc: &CommittedChange<'_>| {
+        stage.add_sink(usd::ObjectsSink(move |_stage: &Stage, oc: &ObjectsChanged<'_>| {
             resynced.borrow_mut().extend(oc.resynced.iter().cloned());
-        })?
+        }))?
     };
     stage.define_prim("/Prim/child")?;
 
@@ -15756,9 +15825,9 @@ def \"MyPrim\" (
     let resynced: Rc<RefCell<Vec<sdf::Path>>> = Rc::new(RefCell::new(Vec::new()));
     let _token = {
         let resynced = resynced.clone();
-        stage.add_sink(move |_stage: &Stage, oc: &CommittedChange<'_>| {
+        stage.add_sink(usd::ObjectsSink(move |_stage: &Stage, oc: &ObjectsChanged<'_>| {
             resynced.borrow_mut().extend(oc.resynced.iter().cloned());
-        })?
+        }))?
     };
     stage.define_prim("/MyPrim/New")?;
 
@@ -15852,13 +15921,13 @@ fn listener_layer_muting() -> Result<()> {
     let _token = {
         let (muted, unmuted) = (muted.clone(), unmuted.clone());
         stage.add_sink(RecordingSink {
-            muting: Some(Box::new(move |_stage, layer, is_muted, resynced: Resynced<'_>| {
-                // No such layer is loaded, so the toggle invalidates nothing —
-                // and is still reported, unlike a no-op load-rules edit.
-                assert!(
-                    resynced.subtrees.is_empty() && resynced.prims.is_empty(),
-                    "nothing was cached against {layer}"
-                );
+            // No such layer is loaded, so the toggle recomposes nothing: it
+            // is reported, unlike a no-op load-rules edit, and no composed
+            // change follows it.
+            mute_objects: Some(Box::new(|_, resynced| {
+                panic!("nothing was cached against the layer: {resynced:?}");
+            })),
+            muting: Some(Box::new(move |_stage, layer, is_muted| {
                 if is_muted {
                     muted.borrow_mut().push(layer.to_string());
                 } else {
@@ -16171,9 +16240,9 @@ fn listener_layer_stack_resync() -> Result<()> {
     let resynced: Rc<RefCell<Vec<sdf::Path>>> = Rc::new(RefCell::new(Vec::new()));
     let _token = {
         let resynced = resynced.clone();
-        stage.add_sink(move |_stage: &Stage, oc: &CommittedChange<'_>| {
+        stage.add_sink(usd::ObjectsSink(move |_stage: &Stage, oc: &ObjectsChanged<'_>| {
             resynced.borrow_mut().extend(oc.resynced.iter().cloned());
-        })?
+        }))?
     };
     stage.set_time_codes_per_second(48.0)?;
     assert!(resynced.borrow().contains(&sdf::Path::abs_root()));
@@ -16200,13 +16269,77 @@ fn listener_reentrant_author() -> Result<()> {
     Ok(())
 }
 
+/// Each transaction's record reaches every sink before what it changed does,
+/// and an edit a sink makes from either callback is heard after both. A
+/// transaction that changes nothing composed is heard as a record alone.
+#[test]
+fn commit_before_objects() -> Result<()> {
+    /// Logs each callback under its tag, authoring the prim it names once,
+    /// from `after_commit` for `s1` and from `objects_changed` for `s2`.
+    struct Log(&'static str, Rc<RefCell<Vec<String>>>, Cell<bool>);
+    impl StageSink for Log {
+        fn after_commit(&self, stage: &Stage, _: &CommittedChange<'_>) {
+            self.1.borrow_mut().push(format!("{} commit", self.0));
+            if self.0 == "s1" && !self.2.replace(true) {
+                stage.define_prim("/FromCommit").expect("the nested edit");
+            }
+        }
+        fn objects_changed(&self, stage: &Stage, change: &ObjectsChanged<'_>) {
+            let paths: Vec<&str> = change.resynced.iter().map(sdf::Path::as_str).collect();
+            self.1
+                .borrow_mut()
+                .push(format!("{} objects {}", self.0, paths.join(",")));
+            if self.0 == "s2" && !self.2.replace(true) {
+                stage.define_prim("/FromObjects").expect("the nested edit");
+            }
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("ref.usda"),
+        "#usda 1.0\ndef \"A\" {}\ndef \"Unused\" {}\n",
+    )?;
+    let stage = open_text(&dir, "#usda 1.0\ndef \"R\" (references = @./ref.usda@</A>) {}\n")?;
+    assert!(stage.prim("/R")?.is_valid()?);
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let _s1 = stage.add_sink(Log("s1", Rc::clone(&log), Cell::new(false)))?;
+    let _s2 = stage.add_sink(Log("s2", Rc::clone(&log), Cell::new(false)))?;
+    stage.define_prim("/World")?;
+    assert_eq!(
+        log.take(),
+        [
+            "s1 commit",
+            "s2 commit",
+            "s1 objects /World",
+            "s2 objects /World",
+            "s1 commit",
+            "s2 commit",
+            "s1 objects /FromCommit",
+            "s2 objects /FromCommit",
+            "s1 commit",
+            "s2 commit",
+            "s1 objects /FromObjects",
+            "s2 objects /FromObjects",
+        ]
+    );
+
+    // Nothing on the stage composes `ref.usda`'s `/Unused`.
+    let layer = identifier_by_leaf(&stage, "ref.usda");
+    stage.edit_layer(&layer, |e| {
+        sdf::PrimSpec::new(e.data_mut(), "/Unused/New", sdf::Specifier::Def, "")?;
+        Ok(())
+    })?;
+    assert_eq!(log.take(), ["s1 commit", "s2 commit"]);
+    Ok(())
+}
+
 /// Two sinks, the first authoring once from `after_commit`, see the outer
 /// event before the nested one whichever route the nested edit takes: a
 /// stage-routed edit reconciles inside the fan-out but is delivered after it,
 /// and a direct layer edit is picked up by the quiescence loop.
 #[test]
 fn two_sink_reentrant_order() -> Result<()> {
-    fn record(tag: &'static str, log: &Rc<RefCell<Vec<String>>>, change: &CommittedChange<'_>) {
+    fn record(tag: &'static str, log: &Rc<RefCell<Vec<String>>>, change: &ObjectsChanged<'_>) {
         let prim = change
             .resynced
             .iter()
@@ -16222,16 +16355,18 @@ fn two_sink_reentrant_order() -> Result<()> {
     let _first = {
         let log = log.clone();
         let done = Cell::new(false);
-        stage.add_sink(move |stage: &Stage, change: &CommittedChange<'_>| {
+        stage.add_sink(usd::ObjectsSink(move |stage: &Stage, change: &ObjectsChanged<'_>| {
             record("s1", &log, change);
             if !done.replace(true) {
                 stage.define_prim("/Nested").unwrap();
             }
-        })?
+        }))?
     };
     let _second = {
         let log = log.clone();
-        stage.add_sink(move |_: &Stage, change: &CommittedChange<'_>| record("s2", &log, change))?
+        stage.add_sink(usd::ObjectsSink(move |_: &Stage, change: &ObjectsChanged<'_>| {
+            record("s2", &log, change);
+        }))?
     };
     stage.define_prim("/World")?;
     assert_eq!(
@@ -16246,7 +16381,7 @@ fn two_sink_reentrant_order() -> Result<()> {
     let _first = {
         let log = log.clone();
         let done = Cell::new(false);
-        stage.add_sink(move |stage: &Stage, change: &CommittedChange<'_>| {
+        stage.add_sink(usd::ObjectsSink(move |stage: &Stage, change: &ObjectsChanged<'_>| {
             record("s1", &log, change);
             if !done.replace(true) {
                 stage
@@ -16257,11 +16392,13 @@ fn two_sink_reentrant_order() -> Result<()> {
                     })
                     .unwrap();
             }
-        })?
+        }))?
     };
     let _second = {
         let log = log.clone();
-        stage.add_sink(move |_: &Stage, change: &CommittedChange<'_>| record("s2", &log, change))?
+        stage.add_sink(usd::ObjectsSink(move |_: &Stage, change: &ObjectsChanged<'_>| {
+            record("s2", &log, change);
+        }))?
     };
     stage.define_prim("/World")?;
     assert_eq!(
@@ -16517,7 +16654,7 @@ fn set_stamps_then_writes() -> Result<()> {
     let _token = {
         let heard = heard.clone();
         stage.add_sink(RecordingSink {
-            after: Some(Box::new(move |_stage, change| {
+            objects: Some(Box::new(move |_stage, change| {
                 heard
                     .borrow_mut()
                     .push((change.resynced.to_vec(), change.changed_info_only.to_vec()));
@@ -16553,7 +16690,7 @@ fn listed_properties() -> Result<(Stage, Notified, usd::Subscription)> {
     let heard = Rc::new(RefCell::new(Vec::new()));
     let recorder = heard.clone();
     let sink = stage.add_sink(RecordingSink {
-        after: Some(Box::new(move |_stage, change| {
+        objects: Some(Box::new(move |_stage, change| {
             recorder
                 .borrow_mut()
                 .push((change.resynced.to_vec(), change.changed_info_only.to_vec()));
@@ -16658,7 +16795,7 @@ fn restored_fps_names_rate() -> Result<()> {
     let fields = Rc::new(RefCell::new(Vec::new()));
     let recorder = fields.clone();
     let _sink = stage.add_sink(RecordingSink {
-        after: Some(Box::new(move |_stage, change| {
+        objects: Some(Box::new(move |_stage, change| {
             let root = sdf::Path::abs_root();
             let mut names: Vec<String> = change.changed_fields(&root).map(|f| f.to_string()).collect();
             names.sort();
@@ -16733,7 +16870,7 @@ fn restored_variant_set_resyncs() -> Result<()> {
     let heard = Rc::new(RefCell::new(Vec::new()));
     let recorder = heard.clone();
     let _sink = stage.add_sink(RecordingSink {
-        after: Some(Box::new(move |_stage, change| {
+        objects: Some(Box::new(move |_stage, change| {
             let p = sdf::Path::new("/P").expect("path");
             let fields: Vec<String> = change.changed_fields(&p).map(|f| f.to_string()).collect();
             recorder.borrow_mut().push((change.resynced.to_vec(), fields));
@@ -16814,7 +16951,7 @@ fn removed_property_history() -> Result<()> {
     let fields = Rc::new(RefCell::new(Vec::new()));
     let recorder = fields.clone();
     let _sink = stage.add_sink(RecordingSink {
-        after: Some(Box::new(move |_stage, change| {
+        objects: Some(Box::new(move |_stage, change| {
             let named = |path: &str| {
                 let path = sdf::Path::new(path).expect("path");
                 let mut names: Vec<String> = change.changed_fields(&path).map(|f| f.to_string()).collect();
@@ -16888,7 +17025,7 @@ fn restored_sublayers_info_only() -> Result<()> {
     let fields = Rc::new(RefCell::new(Vec::new()));
     let recorder = fields.clone();
     let _sink = stage.add_sink(RecordingSink {
-        after: Some(Box::new(move |_stage, change| {
+        objects: Some(Box::new(move |_stage, change| {
             let mut names: Vec<String> = change
                 .changed_fields(&sdf::Path::abs_root())
                 .map(|f| f.to_string())
@@ -16955,7 +17092,7 @@ fn created_restored_named() -> Result<()> {
     let fields = Rc::new(RefCell::new(Vec::new()));
     let recorder = fields.clone();
     let _sink = stage.add_sink(RecordingSink {
-        after: Some(Box::new(move |_stage, change| {
+        objects: Some(Box::new(move |_stage, change| {
             let p = sdf::Path::new("/P").expect("path");
             recorder
                 .borrow_mut()
@@ -16995,7 +17132,7 @@ fn restored_field_notified() -> Result<()> {
     let _token = {
         let heard = heard.clone();
         stage.add_sink(RecordingSink {
-            after: Some(Box::new(move |_stage, change| {
+            objects: Some(Box::new(move |_stage, change| {
                 heard
                     .borrow_mut()
                     .push((change.resynced.to_vec(), change.changed_info_only.to_vec()));

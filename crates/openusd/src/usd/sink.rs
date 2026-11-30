@@ -3,8 +3,9 @@
 //! A [`StageSink`] is the high tier of the two-level change pipeline. The low
 //! tier is [`sdf::LayerSink`], fired at each layer's commit seam. The stage
 //! subscribes to every layer it holds and records each committed edit as it
-//! lands, so it can recompose and, once composition is invalidated, deliver a
-//! composed [`CommittedChange`] to every `StageSink`.
+//! lands, so it can recompose and, once composition is invalidated, deliver
+//! to every `StageSink` the transaction's record ([`CommittedChange`]) and
+//! then what it changed in the composed scene ([`ObjectsChanged`]).
 //! Higher-level features (change notification, undo/redo, replay, validation)
 //! are built as sinks; `Stage` installs none by default, so the no-sink path
 //! costs nothing extra.
@@ -17,7 +18,8 @@
 //! of the stage's layers, from user code (a resolver, a file format) the
 //! stage's composition runs, and from a sink's callback. A plain
 //! `Fn(&Stage, &CommittedChange)` closure is itself a `StageSink`, so
-//! `add_sink` takes either a full sink type or a quick closure observer.
+//! `add_sink` takes either a full sink type or a quick closure observer;
+//! [`ObjectsSink`] wraps a closure observing composed changes.
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -42,41 +44,46 @@ use crate::{pcp, sdf, tf};
 /// further author) the `stage`, and end any sink's [`Subscription`], but not
 /// install a sink from within a callback.
 ///
-/// Notices arrive in commit order: each transaction's
-/// [`after_commit`](Self::after_commit), then what settling its snapshot
-/// found ([`recomposed`](Self::recomposed)). A mutation's own notice (load
-/// rules, muting, retried loads) comes ahead of the edits its settling
-/// reconciled. Nothing is delivered while a read, an edit of a layer or a
-/// mutation runs: what reads find waits for the next drained edit, the
-/// next mutation (ahead of its own notice) or [`Stage::flush`], and an edit
-/// a sink makes is heard after the notices being delivered.
+/// A stage tells two things apart, as C++ sends a layer notice and a stage
+/// notice: transactions, each edit of its layers as it landed
+/// ([`before_commit`](Self::before_commit), then exactly one of
+/// [`after_commit`](Self::after_commit) or [`aborted`](Self::aborted) per
+/// transaction), and changes of the composed scene
+/// ([`objects_changed`](Self::objects_changed)), each with its [`Cause`].
 ///
-/// Each notice names the prototypes its operation created
-/// ([`CommittedChange::resynced`]): the ones an edit, a load or a mutation
-/// composed as it settled, and, in [`recomposed`](Self::recomposed), the
-/// ones reads composed. The stage composes on demand, so a resynced
-/// subtree nothing has read since names no prototype under it. A sink
-/// whose [`interests`](Self::interests) hold [`Interests::PROTOTYPES`] is
-/// told every prototype a resync creates beneath it.
+/// Notices arrive in commit order: each transaction's `after_commit`, to
+/// every sink, then the composed change it made, to every sink, when it
+/// made one ([`Cause::Commit`]), then what settling its snapshot found. A
+/// mutation's own notice (load rules, muting, retried loads) comes ahead of
+/// the edits its settling reconciled. Nothing is delivered while a read, an
+/// edit of a layer or a mutation runs: what reads find waits for the next
+/// drained edit, the next mutation (ahead of its own notice) or
+/// [`Stage::flush`], and an edit a sink makes, from any callback, is heard
+/// after the notices being delivered.
+///
+/// Each composed change names the prototypes its operation created
+/// ([`ObjectsChanged::resynced`]): the ones an edit, a load or a mutation
+/// composed as it settled. The ones a read composed for the first time are
+/// labelled discoveries apart from the changes
+/// ([`ObjectsChanged::discovered`]). The stage composes on demand, so a
+/// resynced subtree nothing has read since names no prototype under it. A
+/// sink whose [`interests`](Self::interests) hold
+/// [`Interests::PROTOTYPES`] is told every prototype a resync creates
+/// beneath it.
 pub trait StageSink {
-    /// Observe a committed edit in composed (stage) namespace, after composition
-    /// has been invalidated and the stage's borrows released — so the callback
-    /// may read or re-author the `stage`.
+    /// Observe a committed transaction: the record of each layer it edited,
+    /// after composition has been invalidated and the stage's borrows
+    /// released — so the callback may read or re-author the `stage`.
     ///
-    /// This is the composed counterpart to [`sdf::LayerSink::after_commit`]:
-    /// where a layer sink sees one layer's raw [`ChangeList`](sdf::ChangeList) in
-    /// that layer's own namespace the instant it commits, a stage sink sees the
-    /// resulting change to the composed scene — the resynced, changed-info, and
-    /// asset-path-resynced prim paths in stage namespace, after PCP has
-    /// invalidated the affected indices.
-    ///
-    /// The two are bridged by the stage's subscription to each layer it holds:
-    /// each layer commit records its edit, and the recorded edits are processed
-    /// together in one recompose. So an authoring operation that touches
-    /// several layers at once — a batched namespace edit spanning the local
-    /// layer stack — fires this once with the union of every layer's effect on
-    /// the composed scene, not once per layer, with each layer's own record
-    /// ([`CommittedChange::layer_changes`]).
+    /// The stage-tier counterpart to [`sdf::LayerSink::after_commit`]: the
+    /// stage subscribes to each layer it holds and records each commit, so an
+    /// authoring operation that touches several layers at once — a batched
+    /// namespace edit spanning the local layer stack — fires this once, with
+    /// each layer's own record ([`CommittedChange::layer_changes`]). It fires
+    /// for every transaction that landed, including one that changed nothing
+    /// composed; what it changed follows in
+    /// [`objects_changed`](Self::objects_changed), after every sink has heard
+    /// this.
     fn after_commit(&self, stage: &Stage, change: &CommittedChange<'_>) {
         let _ = (stage, change);
     }
@@ -123,70 +130,25 @@ pub trait StageSink {
         let _ = stage;
     }
 
-    /// Observe a layer mute/unmute (C++ `UsdNotice::LayerMutingChanged`, which
-    /// C++ pairs with the `ObjectsChanged` its recompose sends).
+    /// Observe a layer mute/unmute (C++ `UsdNotice::LayerMutingChanged`).
     ///
-    /// `resynced` names what the toggle invalidated, as subtrees: the cached
-    /// indices dropped, the prototype roots retired with them and their
-    /// instances, what the
-    /// loads settling them ran dropped, and the anchors whose value clips
-    /// read a layer those loads joined. Unlike
-    /// [`load_rules_changed`](Self::load_rules_changed) it may be empty, since
-    /// muting an identifier that resolves to nothing loaded still toggles the
-    /// muted set, and the toggle is reported either way.
-    fn layer_muting_changed(&self, stage: &Stage, layer: &str, muted: bool, resynced: Resynced<'_>) {
-        let _ = (stage, layer, muted, resynced);
+    /// Delivered for every real toggle, even of an identifier that resolves
+    /// to nothing loaded, ahead of the [`objects_changed`](Self::objects_changed)
+    /// naming what the toggle recomposed ([`Cause::Mute`]), which is sent
+    /// only when the toggle recomposed something.
+    fn layer_muting_changed(&self, stage: &Stage, layer: &str, muted: bool) {
+        let _ = (stage, layer, muted);
     }
 
-    /// Observe a payload load/unload change (C++ `UsdNotice::ObjectsChanged`
-    /// fired by `Load`/`Unload`/`LoadAndUnload`/`SetLoadRules`).
-    ///
-    /// `resynced` names, as subtrees, the paths whose own payload inclusion
-    /// [`Stage::load`]/[`Stage::unload`]/[`Stage::load_and_unload`]/
-    /// [`Stage::set_load_rules`] changed, with an ancestor whose own payload
-    /// it includes or leaves out, the prototype roots retired with them and
-    /// their instances;
-    /// and, as prims, the ancestors whose loaded state flipped with no
-    /// payload to recompose. Loading `/world/element_0` on a stage that loads
-    /// nothing names `/world/element_0` as a subtree and, when `/world` has
-    /// no payload of its own, `/world` as a prim, leaving `/world/element_1`
-    /// out. What the
-    /// loads settling the change ran dropped joins the subtrees, with the
-    /// anchors whose value clips read a layer they joined.
-    /// Never empty, since a no-op edit fires no notification at all.
-    fn load_rules_changed(&self, stage: &Stage, resynced: Resynced<'_>) {
-        let _ = (stage, resynced);
-    }
-
-    /// Observe the loads the stage tried again: at [`Stage::retry_loads`],
-    /// or once a reload reached its layers, through [`Stage::reload`] or a
-    /// layer handle (C++ `UsdNotice::ObjectsChanged` fired by `Reload` for an
-    /// asset that may now load, treating every reported path as a full
-    /// resync).
-    ///
-    /// `resynced` names, as subtrees, the prims that recompose with a
-    /// reference, payload or sublayer that failed to load, with what the
-    /// loads settling them ran dropped and the anchors whose value clips
-    /// read a layer the retry joined. Never empty, since a retry that
-    /// resyncs nothing fires no notification.
-    fn loads_retried(&self, stage: &Stage, resynced: Resynced<'_>) {
-        let _ = (stage, resynced);
-    }
-
-    /// Observe what composition found that no other notice carries: as
-    /// subtrees, the prims dropped by the layer loads a read, an authoring
-    /// call or a drain's settling ran (a joined layer that relocates, a
-    /// failed load recorded), and the anchors whose value clips now read a
-    /// layer they found missing before, for the values they source below
-    /// them. A [`flush`](Stage::flush) delivers it too.
-    /// A drain of edits to the stage's layers reports what its snapshot
-    /// found, with what was found outside a drain since the last one, after
-    /// the snapshot's transaction notices and less what those resynced: a
-    /// read delivers nothing. A change of [`Stage::set_interpolation`]
-    /// delivers the absolute root, as C++ `UsdStage::SetInterpolationType`
-    /// resyncs it. Never empty.
-    fn recomposed(&self, stage: &Stage, resynced: Resynced<'_>) {
-        let _ = (stage, resynced);
+    /// Observe a change of the composed scene (C++
+    /// `UsdNotice::ObjectsChanged`): what a committed edit changed, after
+    /// its [`after_commit`](Self::after_commit), a load-rules change, a
+    /// retry of the failed loads, a mute, what settling transactions
+    /// together composed, what reads found, an interpolation change. Its
+    /// [`cause`](ObjectsChanged::cause) says which. Never empty. A commit's
+    /// is built only while a sink asks for it ([`Interests::OBJECTS`]).
+    fn objects_changed(&self, stage: &Stage, change: &ObjectsChanged<'_>) {
+        let _ = (stage, change);
     }
 }
 
@@ -281,13 +243,8 @@ bitflags! {
         /// while any sink is installed. A sink asking for this alone leaves
         /// the composed report unbuilt.
         const TRANSACTIONS = 1 << 0;
-        /// The composed report of each edit: the
-        /// [`objects`](CommittedChange::objects) of a [`CommittedChange`]
-        /// and the path sets derived from them
-        /// ([`resynced`](CommittedChange::resynced),
-        /// [`changed_info_only`](CommittedChange::changed_info_only) and
-        /// [`asset_paths_resynced`](CommittedChange::asset_paths_resynced)),
-        /// which are empty while no sink asks for it.
+        /// The composed report of each edit ([`ObjectsChanged`] for a
+        /// [`Cause::Commit`]), which is not sent while no sink asks for it.
         const OBJECTS = 1 << 1;
         /// Every prototype a resync creates named in the composed report,
         /// which this includes, and not only the ones the stage's operations
@@ -314,8 +271,8 @@ impl Default for Interests {
 
 /// Where a committed edit originated, which says how the layer-namespace
 /// paths of its [`layer_changes`](CommittedChange::layer_changes) relate to
-/// stage namespace. The composed report is in stage namespace whatever the
-/// provenance ([`CommittedChange`]).
+/// stage namespace. What the edit changed is in stage namespace whatever the
+/// provenance ([`ObjectsChanged`]).
 ///
 /// Distinguishing the three cases removes the ambiguity of a bare "no mapping"
 /// signal: a local edit and a direct non-local edit both carry no mapping, but
@@ -361,85 +318,14 @@ impl Provenance {
     }
 }
 
-/// A committed edit handed to [`StageSink::after_commit`] (the data the former
-/// `ObjectsChanged` notice carried).
+/// A committed transaction handed to [`StageSink::after_commit`]: the
+/// record of each layer it edited, where it came from and who made it.
 ///
 /// A flat, borrowed view valid only for the callback. Clone what must outlive it
-/// ([`sdf::ChangeList`] is [`Clone`]).
-///
-/// Its [`objects`](Self::objects) and the path sets derived from them are the
-/// composed report, built only while a sink installed on the stage asks for
-/// [`Interests::OBJECTS`] and empty otherwise; the rest is the transaction
-/// record.
-///
-/// Every path of the composed report is a composed stage path, whatever the
-/// [`provenance`](Self::provenance): each is a prim or property the edit
-/// reaches through the stage's composition dependencies, or the edited path
-/// itself where the stage's root layer stack holds the edited layer and the
-/// path names no variant selection (C++ `UsdStage::_ProcessPendingChanges`).
-/// A path an edit authors in a referenced layer is not one unless something
-/// on the stage composes it, and then it is named where that composes.
-///
-/// A stage path beneath an instance whose prototype the stage holds is named
-/// in that prototype's `/__Prototype_N` namespace, where the prim it stands
-/// for composes (C++ `UsdStage` remaps its changes to prototypes the same
-/// way).
+/// ([`sdf::ChangeList`] is [`Clone`]). What the transaction changed in the
+/// composed scene follows in [`StageSink::objects_changed`]
+/// ([`Cause::Commit`]).
 pub struct CommittedChange<'a> {
-    /// The composed report, one row per stage path: how the change covers
-    /// the object there and which of the edit's entries reached it.
-    pub objects: ObjectChanges<'a>,
-    /// The paths a consumer must re-resolve outright (C++ `ResyncedPaths`):
-    /// the [`objects`](Self::objects) covered by a
-    /// [`SubtreeResync`](ObjectCoverage::SubtreeResync), an
-    /// [`ExactPrimRefresh`](ObjectCoverage::ExactPrimRefresh) or a
-    /// [`PropertyResync`](ObjectCoverage::PropertyResync), sorted.
-    ///
-    /// A prim path is one to rebuild: from that prim down when its index and
-    /// namespace descendants were dropped, or C++ `UsdStage` would recompose
-    /// it for notification, keeping its index: its children reordered, or its
-    /// `typeName`, `apiSchemas`, `kind`, `specifier`, `active` or clip metadata
-    /// edited; the prim alone when a spec of it appeared or vanished. The
-    /// absolute root is here for the same edits at `/`, its root prims
-    /// reordered, or the stage's root or session layer editing
-    /// `fallbackPrimTypes`. A *property* path is one whose spec appeared or
-    /// vanished: the owning prim composes exactly as it did, but the property
-    /// itself is a different object than it was, so a handle to it must be
-    /// re-resolved rather than re-read.
-    ///
-    /// The prims the transaction's own layer loads dropped are here too;
-    /// what settling the drain's work finds reaches
-    /// [`StageSink::recomposed`]. The `/__Prototype_N` roots the change's
-    /// settling composed are here as well, as C++ names each prototype
-    /// `Usd_InstanceCache` adds or gives a new source; when several
-    /// transactions settle together, as edits that queue while the stage
-    /// cannot reconcile do, those roots reach [`StageSink::recomposed`]
-    /// instead. Settling composes the whole of each resynced subtree only
-    /// while a sink asks for it ([`Interests::PROTOTYPES`]), and
-    /// otherwise recomposes what reads had composed there. A prototype
-    /// root is a namespace of its own, so one stands beside a resynced `/`.
-    ///
-    /// No path lies beneath a subtree resync: a resynced `/foo` appears
-    /// without `/foo/bar`.
-    pub resynced: &'a [sdf::Path],
-    /// The paths that changed only in field or target info, without
-    /// restructuring composition (C++ `ChangedInfoOnlyPaths`): the
-    /// [`objects`](Self::objects) covered by [`Info`](ObjectCoverage::Info),
-    /// sorted. Disjoint from [`resynced`](Self::resynced), and none lies
-    /// beneath a subtree resync.
-    pub changed_info_only: &'a [sdf::Path],
-    /// The subtrees that may resolve `asset` values to a different location
-    /// even though no authored value changed — an `expressionVariables` edit
-    /// re-pointed a value-time `` `${VAR}` `` expression (C++
-    /// `ObjectsChanged::GetResolvedAssetPathsResyncedPaths`): the
-    /// [`objects`](Self::objects) whose
-    /// [`asset_subtree`](PathChange::asset_subtree) is set, sorted. Minimal in
-    /// ancestors, and none lies at or beneath a subtree resync, which already
-    /// implies re-reading everything beneath it. An instance's shared
-    /// composition is named by its `/__Prototype_N` path, the key it composes
-    /// under (C++ reports prototype paths the same way); a proxy reaches it
-    /// through its instance root, which is named in its own right, or through
-    /// [`Prim::prototype`](super::Prim::prototype).
-    pub asset_paths_resynced: &'a [sdf::Path],
     /// The layer the edit landed on: the edit target's, or the first a
     /// [`batch_edit`](super::Stage::batch_edit) names. Its
     /// [`location`](sdf::LayerKey::location) tells it apart from another
@@ -465,20 +351,110 @@ pub struct CommittedChange<'a> {
     pub(crate) replay: Option<ReplayId>,
 }
 
-impl<'a> CommittedChange<'a> {
+impl CommittedChange<'_> {
     /// Whether this stage made the edit, through its authoring methods or
     /// [`Stage::edit_layer`](super::Stage::edit_layer). An edit made through a
     /// [`sdf::LayerHandle`], or by another stage holding the layer, is not.
     pub fn is_own(&self) -> bool {
         self.own
     }
+}
 
-    /// The fields the edit's entries authored at the stage path `path` (C++
+/// A change of the composed scene handed to [`StageSink::objects_changed`]
+/// (C++ `UsdNotice::ObjectsChanged`): what changed, as rows of stage paths,
+/// and why ([`cause`](Self::cause)).
+///
+/// A borrowed view valid only for the callback.
+///
+/// Every path is a composed stage path. For a [`Cause::Commit`], each is a
+/// prim or property the edit reaches through the stage's composition
+/// dependencies, or the edited path itself where the stage's root layer
+/// stack holds the edited layer and the path names no variant selection
+/// (C++ `UsdStage::_ProcessPendingChanges`), whatever the transaction's
+/// [`Provenance`]. A path an edit authors in a referenced layer is not one
+/// unless something on the stage composes it, and then it is named where
+/// that composes.
+///
+/// A stage path beneath an instance whose prototype the stage holds is named
+/// in that prototype's `/__Prototype_N` namespace, where the prim it stands
+/// for composes (C++ `UsdStage` remaps its changes to prototypes the same
+/// way).
+pub struct ObjectsChanged<'a> {
+    /// What changed the composed scene.
+    pub cause: &'a Cause,
+    /// The changed objects, one row per stage path: how the change covers
+    /// the object there and which of the edit's entries reached it.
+    pub objects: ObjectChanges<'a>,
+    /// The paths a consumer must re-resolve outright (C++ `ResyncedPaths`):
+    /// the [`objects`](Self::objects) covered by a
+    /// [`SubtreeResync`](ObjectCoverage::SubtreeResync), an
+    /// [`ExactPrimRefresh`](ObjectCoverage::ExactPrimRefresh) or a
+    /// [`PropertyResync`](ObjectCoverage::PropertyResync), sorted.
+    ///
+    /// A prim path is one to rebuild: from that prim down when its index and
+    /// namespace descendants were dropped, or C++ `UsdStage` would recompose
+    /// it for notification, keeping its index: its children reordered, or its
+    /// `typeName`, `apiSchemas`, `kind`, `specifier`, `active` or clip metadata
+    /// edited; the prim alone when a spec of it appeared or vanished, or its
+    /// loaded state flipped with no payload to recompose. The absolute root is
+    /// here for the same edits at `/`, its root prims reordered, or the
+    /// stage's root or session layer editing `fallbackPrimTypes`. A
+    /// *property* path is one whose spec appeared or vanished: the owning
+    /// prim composes exactly as it did, but the property itself is a
+    /// different object than it was, so a handle to it must be re-resolved
+    /// rather than re-read.
+    ///
+    /// A commit names the prims the transaction's own layer loads dropped
+    /// too, and the `/__Prototype_N` roots its settling composed, as C++
+    /// names each prototype `Usd_InstanceCache` adds or gives a new source;
+    /// when several transactions settle together, as edits that queue while
+    /// the stage cannot reconcile do, those roots reach a
+    /// [`Cause::Settlement`] notice instead. Settling composes the whole of
+    /// each resynced subtree only while a sink asks for it
+    /// ([`Interests::PROTOTYPES`]), and otherwise recomposes what reads had
+    /// composed there. A prototype root is a namespace of its own, so one
+    /// stands beside a resynced `/`.
+    ///
+    /// No path lies beneath a subtree resync: a resynced `/foo` appears
+    /// without `/foo/bar`.
+    pub resynced: &'a [sdf::Path],
+    /// The paths that changed only in field or target info, without
+    /// restructuring composition (C++ `ChangedInfoOnlyPaths`): the
+    /// [`objects`](Self::objects) covered by [`Info`](ObjectCoverage::Info),
+    /// sorted. Disjoint from [`resynced`](Self::resynced), and none lies
+    /// beneath a subtree resync.
+    pub changed_info_only: &'a [sdf::Path],
+    /// The subtrees that may resolve `asset` values to a different location
+    /// even though no authored value changed — an `expressionVariables` edit
+    /// re-pointed a value-time `` `${VAR}` `` expression (C++
+    /// `ObjectsChanged::GetResolvedAssetPathsResyncedPaths`): the
+    /// [`objects`](Self::objects) whose
+    /// [`asset_subtree`](PathChange::asset_subtree) is set, sorted. Minimal in
+    /// ancestors, and none lies at or beneath a subtree resync, which already
+    /// implies re-reading everything beneath it. An instance's shared
+    /// composition is named by its `/__Prototype_N` path, the key it composes
+    /// under (C++ reports prototype paths the same way); a proxy reaches it
+    /// through its instance root, which is named in its own right, or through
+    /// [`Prim::prototype`](super::Prim::prototype).
+    pub asset_paths_resynced: &'a [sdf::Path],
+    /// The `/__Prototype_N` roots a read composed and made public for the
+    /// first time, sorted. A read made them, and a consumer that holds one
+    /// already need not re-read it. The stage finds a prototype as a read
+    /// reaches its first instance, where C++ `UsdStage` composes every
+    /// prototype as it populates. Only a [`Cause::Found`] or
+    /// [`Cause::Settlement`] notice names any, and none is among the
+    /// [`objects`](Self::objects). A prototype an edit created, or gave a new
+    /// source, is a [`resynced`](Self::resynced) row.
+    pub discovered: &'a [sdf::Path],
+}
+
+impl<'a> ObjectsChanged<'a> {
+    /// The fields the change's entries authored at the stage path `path` (C++
     /// `GetChangedFields`): those of every entry reaching
     /// [`objects`](Self::objects)' row at `path`
     /// ([`PathChange::changed_fields`]), sorted and each once. None for a
     /// path no row names, a strict descendant of a subtree resync among
-    /// them, or with no composed report built.
+    /// them, or one a structural outcome alone put there.
     ///
     /// To tell a field that appeared or disappeared from one re-authored in
     /// place, read [`sdf::ChangeEntry::presence_changed`] off the entry
@@ -488,7 +464,66 @@ impl<'a> CommittedChange<'a> {
     }
 }
 
-/// How a [`CommittedChange`] covers the composed object at one stage path,
+/// What changed the composed scene an [`ObjectsChanged`] reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Cause {
+    /// What the transaction with this id changed, delivered right after its
+    /// [`StageSink::after_commit`]: what its entries reach, with the prims
+    /// its own layer loads dropped and the prototypes its settling composed.
+    /// Its rows' entries index that transaction's
+    /// [`layer_changes`](CommittedChange::layer_changes).
+    Commit(u64),
+    /// What settling the transactions with these ids composed, together and
+    /// against the layers as the last of them left them: the prims the
+    /// loads it ran dropped and the prototypes it created, with what
+    /// operations found since the last delivery ([`Found`](Self::Found)),
+    /// its discoveries included. Empty for work several operations left
+    /// together, or that outlived the operation that queued it.
+    Settlement(Vec<u64>),
+    /// [`Stage::load`], [`Stage::unload`], [`Stage::load_and_unload`] or
+    /// [`Stage::set_load_rules`] changed the load rules (C++ `UsdStage::Load`
+    /// and its siblings). Its subtrees are the paths whose own payload
+    /// inclusion changed, with an ancestor whose own payload it includes or
+    /// leaves out, the prototype roots retired with them and their
+    /// instances, and what settling the change dropped; its exact prims are
+    /// the ancestors whose loaded state flipped with no payload to
+    /// recompose. Loading `/world/element_0` on a stage that loads nothing
+    /// names `/world/element_0` as a subtree and, when `/world` has no
+    /// payload of its own, `/world` as an exact prim, leaving
+    /// `/world/element_1` out.
+    LoadRules,
+    /// The stage tried its failed loads again: at [`Stage::retry_loads`], or
+    /// once a reload reached its layers (C++ `UsdNotice::ObjectsChanged`
+    /// fired by `Reload` for an asset that may now load). Its subtrees are
+    /// the prims that recompose with a reference, payload or sublayer that
+    /// failed to load, and what settling them dropped.
+    LoadsRetried,
+    /// The layer `layer` was muted or unmuted, which
+    /// [`StageSink::layer_muting_changed`] told first. Its subtrees are the
+    /// cached indices the toggle dropped, the prototype roots retired with
+    /// them and their instances, and what settling them dropped.
+    Mute {
+        /// The canonical identifier of the layer toggled.
+        layer: String,
+        /// Whether it was muted.
+        muted: bool,
+    },
+    /// What operations outside a drain found: the prims the layer loads a
+    /// read ran dropped, the anchors whose value clips now read a layer they
+    /// found missing before, and the prototypes the work a read left
+    /// composed, all changes, and the prototypes reads composed themselves,
+    /// discoveries ([`ObjectsChanged::discovered`]). Delivered by
+    /// [`Stage::flush`], ahead of the edits pending, and ahead of a
+    /// mutation's own notice; a drain of edits reports it with its
+    /// [`Settlement`](Self::Settlement), behind them.
+    Found,
+    /// [`Stage::set_interpolation`] changed the interpolation mode, which
+    /// resyncs the absolute root, as C++ `UsdStage::SetInterpolationType`
+    /// does.
+    Interpolation,
+}
+
+/// How an [`ObjectsChanged`] covers the composed object at one stage path,
 /// weakest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ObjectCoverage {
@@ -517,7 +552,7 @@ pub struct EntryId {
     pub entry: usize,
 }
 
-/// The composed report of a [`CommittedChange`]: one row per stage path,
+/// The composed report of an [`ObjectsChanged`]: one row per stage path,
 /// sorted by path ([`PathChange`]). The default reports nothing.
 #[derive(Clone, Copy, Default)]
 pub struct ObjectChanges<'a> {
@@ -584,7 +619,7 @@ impl<'a> PathChange<'a> {
 
     /// Whether `asset` values in the subtree at the path may resolve
     /// elsewhere though no authored value changed
-    /// ([`CommittedChange::asset_paths_resynced`]). Independent of
+    /// ([`ObjectsChanged::asset_paths_resynced`]). Independent of
     /// [`coverage`](Self::coverage): an info change and an asset subtree can
     /// share a path.
     pub fn asset_subtree(&self) -> bool {
@@ -751,64 +786,31 @@ pub(crate) trait TxnObserver {
     }
 }
 
-/// A bare closure is a [`StageSink`] that only observes committed edits — the
-/// ergonomic "just watch changes" case, installed straight through
-/// [`Stage::add_sink`](super::Stage::add_sink) with no wrapper type. `Fn` (not
-/// `FnMut`) because a sink is invoked through a shared `&self`; capture
-/// interior-mutable state (a `Cell`/`RefCell`) to accumulate.
+/// A bare closure is a [`StageSink`] that only observes committed
+/// transactions — the ergonomic "just watch edits" case, installed straight
+/// through [`Stage::add_sink`](super::Stage::add_sink) with no wrapper type,
+/// asking for [`Interests::TRANSACTIONS`] alone. `Fn` (not `FnMut`) because
+/// a sink is invoked through a shared `&self`; capture interior-mutable
+/// state (a `Cell`/`RefCell`) to accumulate. [`ObjectsSink`] wraps one
+/// observing composed changes.
 impl<F: Fn(&Stage, &CommittedChange<'_>)> StageSink for F {
+    fn interests(&self) -> Interests {
+        Interests::TRANSACTIONS
+    }
+
     fn after_commit(&self, stage: &Stage, change: &CommittedChange<'_>) {
         self(stage, change);
     }
 }
 
-/// The paths a stage notice reports, apart by what an observer re-reads:
-/// each of [`subtrees`](Self::subtrees) with everything beneath it, each of
-/// [`prims`](Self::prims) alone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Resynced<'a> {
-    /// Subtree resyncs, minimal in ancestors. A `/__Prototype_N` root the
-    /// change composed is a namespace of its own, so it stands beside a
-    /// resynced `/`.
-    pub subtrees: &'a [sdf::Path],
-    /// Prims recomposed in place, none of them at or under a subtree resync.
-    pub prims: &'a [sdf::Path],
-}
+/// A closure that observes only composed changes, as a [`StageSink`]: its
+/// [`objects_changed`](StageSink::objects_changed), whatever the
+/// [`Cause`].
+pub struct ObjectsSink<F>(pub F);
 
-/// The owned paths behind a [`Resynced`], normalized once they are all in.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(super) struct ResyncPaths {
-    /// Subtree resyncs ([`Resynced::subtrees`]).
-    pub(super) subtrees: Vec<sdf::Path>,
-    /// Prims recomposed in place ([`Resynced::prims`]).
-    pub(super) prims: Vec<sdf::Path>,
-}
-
-impl ResyncPaths {
-    /// The subtree resyncs `paths` name, normalized.
-    pub(super) fn from_subtrees(mut paths: Vec<sdf::Path>) -> Self {
-        let _ = keep_ancestors(&mut paths, true);
-        Self {
-            subtrees: paths,
-            prims: Vec::new(),
-        }
-    }
-
-    /// Keeps [`subtrees`](Self::subtrees) minimal in ancestors and drops a
-    /// prim a subtree covers.
-    pub(super) fn normalize(&mut self) {
-        let covering = keep_ancestors(&mut self.subtrees, true);
-        self.prims.sort();
-        self.prims.dedup();
-        self.prims.retain(|prim| !covering.covers(prim));
-    }
-
-    /// Borrows the paths for a sink.
-    pub(super) fn view(&self) -> Resynced<'_> {
-        Resynced {
-            subtrees: &self.subtrees,
-            prims: &self.prims,
-        }
+impl<F: Fn(&Stage, &ObjectsChanged<'_>)> StageSink for ObjectsSink<F> {
+    fn objects_changed(&self, stage: &Stage, change: &ObjectsChanged<'_>) {
+        (self.0)(stage, change);
     }
 }
 
@@ -831,26 +833,9 @@ pub(super) struct TxnRecord {
 }
 
 impl TxnRecord {
-    /// Borrows the record as a [`CommittedChange`], with `payload`'s
-    /// composed report, or an empty one when none was built.
-    pub(super) fn committed_change<'a>(&'a self, payload: Option<&'a Payload>) -> CommittedChange<'a> {
-        let (rows, resynced, changed_info_only, asset_paths_resynced): (&[_], &[_], &[_], &[_]) = match payload {
-            Some(payload) => (
-                &payload.rows,
-                &payload.resynced,
-                &payload.changed_info_only,
-                &payload.asset_paths_resynced,
-            ),
-            None => (&[], &[], &[], &[]),
-        };
+    /// Borrows the record as a [`CommittedChange`].
+    pub(super) fn committed_change(&self) -> CommittedChange<'_> {
         CommittedChange {
-            objects: ObjectChanges {
-                rows,
-                layer_changes: &self.layer_changes,
-            },
-            resynced,
-            changed_info_only,
-            asset_paths_resynced,
             layer: self.layer_changes.first().map_or(&NO_LAYER, |(layer, _)| layer),
             layer_changes: &self.layer_changes,
             provenance: &self.provenance,
@@ -861,15 +846,17 @@ impl TxnRecord {
     }
 }
 
-/// The composed report of one [`CommittedChange`]: its rows, and the path
+/// The composed report behind an [`ObjectsChanged`]: its rows, and the path
 /// sets derived from them, in stage namespace.
 ///
-/// A `CommittedChange` is a borrowed view valid only for the `after_commit`
-/// call, so the rows it points at must outlive it. The stage takes a
-/// `Payload` from the classified [`pcp::Changes`] before applying them,
-/// [finishes](Self::finish) it with what applying found, then lends it out
-/// through [`TxnRecord::committed_change`]. The stage builds one only while
-/// a sink asks for [`Interests::OBJECTS`].
+/// An `ObjectsChanged` is a borrowed view valid only for the
+/// `objects_changed` call, so the rows it points at must outlive it. For a
+/// commit, the stage takes a `Payload` from the classified [`pcp::Changes`]
+/// before applying them, [finishes](Self::finish) it with what applying
+/// found, then lends it out through [`objects_changed`](Self::objects_changed),
+/// building one only while a sink asks for [`Interests::OBJECTS`]; any other
+/// cause's is [`structural`](Self::structural).
+#[derive(Default)]
 pub(super) struct Payload {
     /// The entries' projections, until [`finish`](Self::finish) folds them
     /// into [`rows`](Self::rows).
@@ -883,12 +870,14 @@ pub(super) struct Payload {
     /// One row per reported stage path, sorted by path and reduced
     /// ([`reduce`](Self::reduce)).
     rows: Vec<Row>,
-    /// [`CommittedChange::resynced`], derived from the rows.
+    /// [`ObjectsChanged::resynced`], derived from the rows.
     resynced: Vec<sdf::Path>,
-    /// [`CommittedChange::changed_info_only`], derived from the rows.
+    /// [`ObjectsChanged::changed_info_only`], derived from the rows.
     changed_info_only: Vec<sdf::Path>,
-    /// [`CommittedChange::asset_paths_resynced`], derived from the rows.
+    /// [`ObjectsChanged::asset_paths_resynced`], derived from the rows.
     asset_paths_resynced: Vec<sdf::Path>,
+    /// [`ObjectsChanged::discovered`], sorted, none of them a row.
+    discovered: Vec<sdf::Path>,
 }
 
 /// One reported stage path ([`PathChange`]).
@@ -950,33 +939,21 @@ static NO_LAYER: sdf::LayerKey = sdf::LayerKey {
     location: String::new(),
 };
 
-/// The subtrees a set of resyncs stands for, answering whether a path lies
-/// in one. In composed stage namespace the pseudo-root stands for the stage
+/// The subtrees a set of composed stage resyncs stands for, answering
+/// whether a path lies in one. The pseudo-root stands for the stage
 /// namespace alone: a `/__Prototype_N` root is a namespace of its own,
 /// which no stage path holds, so it is named beside a resynced `/`, as C++
 /// `UsdStage::_RecomposePrims` keeps each prototype it names beside the
-/// pseudo-root. A layer's own namespace has no such namespaces, and `/`
-/// holds every path in it, which is the default.
+/// pseudo-root.
 #[derive(Debug, Default, Clone)]
 pub(super) struct Covering {
     /// Whether the pseudo-root is among the subtrees.
     root: bool,
-    /// Whether the paths are composed stage paths, whose pseudo-root stops
-    /// at the prototype namespaces.
-    composed: bool,
     /// The subtrees below the pseudo-root, prototype namespaces included.
     below: sdf::Covering,
 }
 
 impl Covering {
-    /// An empty covering of composed stage paths.
-    pub(super) fn composed() -> Self {
-        Self {
-            composed: true,
-            ..Self::default()
-        }
-    }
-
     /// Adds `path`, which stands for its subtree.
     pub(super) fn insert(&mut self, path: sdf::Path) {
         match path.is_abs_root() {
@@ -987,7 +964,7 @@ impl Covering {
 
     /// Whether the pseudo-root, when among the subtrees, holds `path`.
     fn under_root(&self, path: &sdf::Path) -> bool {
-        self.root && !(self.composed && pcp::is_prototype_namespace(path))
+        self.root && !pcp::is_prototype_namespace(path)
     }
 
     /// Whether `path` lies at or beneath one of the subtrees.
@@ -1015,10 +992,64 @@ impl Payload {
             projections: reported.projections,
             spec_sites: reported.spec_sites,
             restructured: changes.cache.significant_stage.iter().cloned().collect(),
-            rows: Vec::new(),
-            resynced: Vec::new(),
-            changed_info_only: Vec::new(),
-            asset_paths_resynced: Vec::new(),
+            ..Self::default()
+        }
+    }
+
+    /// A report of structural outcomes alone, no entry reaching any of
+    /// them: each of `subtrees` with everything beneath it, each of `prims`
+    /// alone.
+    pub(super) fn structural(subtrees: Vec<sdf::Path>, prims: Vec<sdf::Path>) -> Self {
+        let with = |coverage| {
+            move |path| Row {
+                path,
+                object: Some(coverage),
+                asset_subtree: false,
+                contributors: Contributors::None,
+            }
+        };
+        let mut payload = Self {
+            rows: subtrees
+                .into_iter()
+                .map(with(ObjectCoverage::SubtreeResync))
+                .chain(prims.into_iter().map(with(ObjectCoverage::ExactPrimRefresh)))
+                .collect(),
+            ..Self::default()
+        };
+        payload.reduce();
+        payload
+    }
+
+    /// Labels `roots`, the prototype roots reads composed for the first time,
+    /// discoveries ([`ObjectsChanged::discovered`]), but for one the report
+    /// names a change of already.
+    pub(super) fn discover(&mut self, roots: Vec<sdf::Path>) {
+        self.discovered.extend(roots);
+        self.reduce();
+    }
+
+    /// Whether the report names no stage path.
+    pub(super) fn is_empty(&self) -> bool {
+        self.rows.is_empty() && self.discovered.is_empty()
+    }
+
+    /// Borrows the report for [`StageSink::objects_changed`], for `cause`,
+    /// its rows' entries indexing `layer_changes`.
+    pub(super) fn objects_changed<'a>(
+        &'a self,
+        cause: &'a Cause,
+        layer_changes: &'a [(sdf::LayerKey, sdf::ChangeList)],
+    ) -> ObjectsChanged<'a> {
+        ObjectsChanged {
+            cause,
+            objects: ObjectChanges {
+                rows: &self.rows,
+                layer_changes,
+            },
+            resynced: &self.resynced,
+            changed_info_only: &self.changed_info_only,
+            asset_paths_resynced: &self.asset_paths_resynced,
+            discovered: &self.discovered,
         }
     }
 
@@ -1127,8 +1158,8 @@ impl Payload {
         }
         // A path sorts before every path it prefixes, so each covering
         // ancestor is seen before its descendants.
-        let mut subtrees = Covering::composed();
-        let mut assets = Covering::composed();
+        let mut subtrees = Covering::default();
+        let mut assets = Covering::default();
         merged.retain_mut(|row| {
             if subtrees.covers_below(&row.path) {
                 return false;
@@ -1156,6 +1187,12 @@ impl Payload {
         self.resynced = paths(|row| row.object > Some(ObjectCoverage::Info));
         self.changed_info_only = paths(|row| row.object == Some(ObjectCoverage::Info));
         self.asset_paths_resynced = paths(|row| row.asset_subtree);
+        // A root the report names a change of is no discovery.
+        self.discovered.sort();
+        self.discovered.dedup();
+        let rows = &self.rows;
+        self.discovered
+            .retain(|root| rows.binary_search_by(|row| row.path.cmp(root)).is_err());
     }
 
     /// The subtrees the finished payload resyncs, each standing for
@@ -1167,9 +1204,9 @@ impl Payload {
             .map(|row| &row.path)
     }
 
-    /// The prims the finished payload resyncs, apart by what stands for its
-    /// subtree.
-    pub(super) fn walk(&self) -> ResyncPaths {
+    /// The prims the finished payload resyncs: those standing for their
+    /// subtree, then those recomposed alone.
+    pub(super) fn walk(&self) -> (Vec<sdf::Path>, Vec<sdf::Path>) {
         // Each subtree whole, and a prim recomposed alone: a spec of it
         // appeared or vanished, and nothing beneath it is implied.
         let prims = |coverage| {
@@ -1179,10 +1216,10 @@ impl Payload {
                 .map(|row| row.path.clone())
                 .collect()
         };
-        ResyncPaths {
-            subtrees: prims(ObjectCoverage::SubtreeResync),
-            prims: prims(ObjectCoverage::ExactPrimRefresh),
-        }
+        (
+            prims(ObjectCoverage::SubtreeResync),
+            prims(ObjectCoverage::ExactPrimRefresh),
+        )
     }
 
     /// Adds `prototypes`, the `/__Prototype_N` roots the change composed, to
@@ -1203,6 +1240,7 @@ impl Payload {
     /// other prim.
     pub(super) fn hide(&mut self, hidden: impl Fn(&sdf::Path) -> bool) {
         self.rows.retain(|row| !hidden(&row.path));
+        self.discovered.retain(|root| !hidden(root));
         self.reduce();
     }
 }
@@ -1215,29 +1253,6 @@ fn resolve(
     let (layer, changes) = layer_changes.get(id.record)?;
     let (path, entry) = changes.entries().get(id.entry)?;
     Some((layer, path, entry))
-}
-
-/// Orders a path set and reduces it to its ancestors, dropping every entry a
-/// shallower entry already stands for (C++ `_RemoveDescendentEntries`).
-/// Duplicates fall out with them, since a path covers its own copy. The
-/// result is sorted, and returned as a [`Covering`] too, of composed stage
-/// paths when `composed`, else of a layer's own.
-fn keep_ancestors(paths: &mut Vec<sdf::Path>, composed: bool) -> Covering {
-    let mut kept = Covering {
-        composed,
-        ..Covering::default()
-    };
-    // A path sorts before every path it prefixes, so each ancestor is kept
-    // before any of its descendants is tested.
-    paths.sort();
-    paths.retain(|path| {
-        let covered = kept.covers(path);
-        if !covered {
-            kept.insert(path.clone());
-        }
-        !covered
-    });
-    kept
 }
 
 #[cfg(test)]
@@ -1339,8 +1354,8 @@ mod tests {
     /// prototype's own subtree folds into its root as any other.
     #[test]
     fn prototype_root_beside_root() {
-        let resync = ResyncPaths::from_subtrees(paths(&["/__Prototype_1/A", "/A", "/", "/__Prototype_1"]));
-        assert_eq!(resync.subtrees, paths(&["/", "/__Prototype_1"]));
+        let resync = Payload::structural(paths(&["/__Prototype_1/A", "/A", "/", "/__Prototype_1"]), Vec::new());
+        assert_eq!(resync.resynced, paths(&["/", "/__Prototype_1"]));
 
         let outcome = pcp::ApplyOutcome {
             resynced: paths(&["/", "/__Prototype_1"]),
@@ -1348,13 +1363,39 @@ mod tests {
         };
         let payload = shaped(&[], &[], outcome);
         assert_eq!(payload.resynced, paths(&["/", "/__Prototype_1"]));
-        assert_eq!(payload.walk().subtrees, paths(&["/", "/__Prototype_1"]));
+        assert_eq!(payload.walk().0, paths(&["/", "/__Prototype_1"]));
+    }
 
-        // A layer's own namespace has no prototype namespaces: `/` holds a
-        // prim of that name like any other.
-        let mut subtrees = paths(&["/", "/__Prototype_1"]);
-        let _ = keep_ancestors(&mut subtrees, false);
-        assert_eq!(subtrees, paths(&["/"]));
+    /// A discovery the report names a change of is a change: the label
+    /// holds only the roots no row names, sorted and each once, and a
+    /// report of discoveries alone is not empty.
+    #[test]
+    fn change_beats_discovery() {
+        let roots = || paths(&["/__Prototype_2", "/__Prototype_1", "/__Prototype_2"]);
+        let mut payload = Payload::structural(paths(&["/__Prototype_1"]), Vec::new());
+        payload.discover(roots());
+        assert_eq!(payload.resynced, paths(&["/__Prototype_1"]));
+        assert_eq!(payload.discovered, paths(&["/__Prototype_2"]));
+
+        let mut payload = Payload::default();
+        payload.discover(roots());
+        assert!(!payload.is_empty());
+        payload.hide(|path| path.as_str() != "/__Prototype_1");
+        assert_eq!(payload.discovered, paths(&["/__Prototype_1"]));
+    }
+
+    /// A structural report keeps an exact prim alone and folds one a
+    /// subtree covers into it.
+    #[test]
+    fn structural_exact_prims() {
+        let payload = Payload::structural(paths(&["/A"]), paths(&["/A/B", "/C", "/C"]));
+        assert_eq!(
+            rows(&payload),
+            [
+                ("/A".into(), Some(ObjectCoverage::SubtreeResync), false),
+                ("/C".into(), Some(ObjectCoverage::ExactPrimRefresh), false),
+            ]
+        );
     }
 
     /// A prototype root the change composed is a subtree resync with no
@@ -1417,8 +1458,8 @@ mod tests {
 
     /// The fields of every entry reaching a path are named, sorted and each
     /// once (C++ `ObjectsChanged::PathRange::const_iterator::GetChangedFields`
-    /// sorting and uniquing the entries' `infoChanged`), and none when no
-    /// composed report was built.
+    /// sorting and uniquing the entries' `infoChanged`), and none for a
+    /// path no row names.
     #[test]
     fn changed_fields_across_layers() {
         let record = |fields: &[&str]| {
@@ -1442,20 +1483,15 @@ mod tests {
             own: true,
             replay: None,
         };
-        let change = record.committed_change(None);
-        assert_eq!(
-            change.changed_fields(&p("/A")).count(),
-            0,
-            "no composed report was built"
-        );
-        assert!(change.resynced.is_empty());
-        assert_eq!(change.layer.identifier, "strong.usda");
+        assert_eq!(record.committed_change().layer.identifier, "strong.usda");
 
         let mut payload = shaped(&[], &[("/A", pcp::Report::Info, 0)], pcp::ApplyOutcome::default());
         payload.rows[0]
             .contributors
             .merge(Contributors::One(EntryId { record: 1, entry: 0 }));
-        let change = record.committed_change(Some(&payload));
+        let cause = Cause::Commit(record.generation);
+        let change = payload.objects_changed(&cause, &record.layer_changes);
+        assert_eq!(change.changed_fields(&p("/B")).count(), 0, "no row names /B");
         let fields: Vec<&str> = change.changed_fields(&p("/A")).map(tf::Token::as_str).collect();
         assert_eq!(fields, ["comment", "documentation", "kind"]);
         let row = change.objects.get(&p("/A")).expect("a row at /A");
