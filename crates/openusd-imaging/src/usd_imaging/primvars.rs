@@ -25,8 +25,7 @@
 use std::cell::OnceCell;
 use std::rc::Rc;
 
-use openusd::vt::Value;
-use openusd::{sdf, tf, usd};
+use openusd::{sdf, tf, usd, vt};
 use openusd_schemas::geom::{self, PointInstancer, Primvar, PrimvarsAPI};
 
 use crate::hd::data_source::retained::value;
@@ -336,7 +335,7 @@ impl Container for PrimvarEntry {
         let indexed = self.indexed();
         match name.as_str() {
             t::PRIMVAR_VALUE if !indexed => match &self.source {
-                Source::Relationship(r) => Some(value(Value::PathVec(r.forwarded_targets().unwrap_or_default()))),
+                Source::Relationship(r) => Some(value(vt::Value::PathVec(r.forwarded_targets().unwrap_or_default()))),
                 _ => Some(AttributeValue::data_source(
                     self.attribute()?.clone(),
                     &self.ctx,
@@ -356,10 +355,10 @@ impl Container for PrimvarEntry {
                 )),
                 _ => None,
             },
-            t::INTERPOLATION => Some(value(Value::Token(self.interpolation()))),
-            t::ROLE => self.role().map(|r| value(Value::Token(r))),
+            t::INTERPOLATION => Some(value(vt::Value::Token(self.interpolation()))),
+            t::ROLE => self.role().map(|r| value(vt::Value::Token(r))),
             t::ELEMENT_SIZE => self.element_size().map(value),
-            t::COLOR_SPACE => self.color_space().map(|c| value(Value::Token(c))),
+            t::COLOR_SPACE => self.color_space().map(|c| value(vt::Value::Token(c))),
             _ => None,
         }
     }

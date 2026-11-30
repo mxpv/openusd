@@ -293,15 +293,21 @@ impl StageSceneIndex {
             resynced_properties.retain(|p, _| !repopulated.contains_ancestor(p));
             updated_properties.retain(|p, _| !repopulated.contains_ancestor(p));
         }
+        // A prim the stage exposes is dirtied though population never
+        // reached it (a material's descendant that is not a shader), as C++
+        // invalidates any prim through its adapters.
+        let stage = self.stage();
         let mut dirtied: Vec<Dirtied> = Vec::new();
         for (properties, resync) in [(resynced_properties, true), (updated_properties, false)] {
             for (prim, names) in properties {
                 // A shader or node graph is represented by its material or
                 // light filter, which invalidates for it.
                 let (path, locators) = if let Some((ancestor, descendant)) = self.representing_ancestor(&prim) {
-                    let locators = self.invalidate_from_descendant(&ancestor, &descendant, &names);
+                    let locators = self.invalidate_from_descendant(&ancestor, &descendant, &names, resync);
                     (ancestor.path().clone(), locators)
-                } else if self.populated.borrow().contains_key(&prim) {
+                } else if self.populated.borrow().contains_key(&prim)
+                    || stage.as_ref().and_then(|s| self.exposes(s, &prim)) == Some(true)
+                {
                     let locators = self.invalidate(&prim, &names, resync);
                     (prim, locators)
                 } else {
@@ -312,6 +318,10 @@ impl StageSceneIndex {
                 }
             }
         }
+        // A resync under a prim the stage newly exposes is added again with
+        // the prim's subtree: each path is announced once.
+        let mut announced = BTreeSet::new();
+        added.retain(|a| announced.insert(a.path.clone()));
         self.observers.send_removed(self, &removed);
         self.observers.send_added(self, &added);
         self.observers.send_dirtied(self, &dirtied);
@@ -572,17 +582,19 @@ impl StageSceneIndex {
     }
 
     /// What a change to `properties` of `descendant` dirties on `ancestor`,
-    /// which represents it (`InvalidateImagingSubprimFromDescendent`).
+    /// which represents it (`InvalidateImagingSubprimFromDescendent`): come
+    /// or gone where `resync`, changed otherwise.
     fn invalidate_from_descendant(
         &self,
         ancestor: &usd::Prim,
         descendant: &usd::Prim,
         properties: &BTreeSet<String>,
+        resync: bool,
     ) -> LocatorSet {
         self.adapters(ancestor)
             .primary
             .as_ref()
-            .map(|a| a.invalidate_from_descendant(ancestor, descendant, properties))
+            .map(|a| a.invalidate_from_descendant(ancestor, descendant, properties, resync))
             .unwrap_or_default()
     }
 

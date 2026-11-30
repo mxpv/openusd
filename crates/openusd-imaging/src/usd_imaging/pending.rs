@@ -6,15 +6,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 use std::rc::Weak;
 
-use openusd::usd::{CommittedChange, Resynced, Stage, StageSink};
-use openusd::{sdf, tf};
+use openusd::{sdf, tf, usd};
 
 /// What changed on the stage since updates were last applied.
 #[derive(Default)]
 pub struct Pending {
     /// Prims whose subtree must be repopulated.
     pub resynced: BTreeSet<sdf::Path>,
-    /// Prims recomposed in place (openusd's `recomposed` and `Resynced::prims`),
+    /// Prims recomposed in place (openusd's `recomposed` and `usd::Resynced::prims`),
     /// none of them at or under a resynced prim once
     /// [`settle`](Self::settle)d: what is held for each is read again,
     /// without a notice.
@@ -62,7 +61,7 @@ impl Pending {
     /// a prim's built-in fields alone notifies nothing: openusd reports
     /// those C++ `UsdStage` resyncs for (`typeName`, `apiSchemas`, `kind`,
     /// ...) as resyncs.
-    fn record(&mut self, change: &CommittedChange<'_>, plugin: impl Fn(&tf::Token) -> bool) {
+    fn record(&mut self, change: &usd::CommittedChange<'_>, plugin: impl Fn(&tf::Token) -> bool) {
         self.record_resyncs(change.resynced);
         for path in change.changed_info_only {
             if path.is_property() {
@@ -78,7 +77,7 @@ impl Pending {
     }
 
     /// A notice's subtree resyncs and the prims it recomposed in place.
-    fn record_resynced(&mut self, resynced: Resynced<'_>) {
+    fn record_resynced(&mut self, resynced: usd::Resynced<'_>) {
         self.record_resyncs(resynced.subtrees);
         self.recomposed.extend(resynced.prims.iter().cloned());
     }
@@ -116,7 +115,7 @@ impl Pending {
 }
 
 /// The stage sink that records into a [`Pending`]. It holds the queue
-/// weakly: a sink a busy stage refused to remove (`Stage::remove_sink`)
+/// weakly: a sink a busy stage refused to remove (`usd::Stage::remove_sink`)
 /// records nothing once the index has dropped the queue.
 pub struct Recorder(pub Weak<RefCell<Pending>>);
 
@@ -128,7 +127,7 @@ impl Recorder {
     }
 }
 
-impl StageSink for Recorder {
+impl usd::StageSink for Recorder {
     /// UsdImaging resyncs every prototype a change creates, which C++
     /// `UsdStage` names in its notice.
     fn complete_prototypes(&self) -> bool {
@@ -139,28 +138,28 @@ impl StageSink for Recorder {
     // layer authors are in that layer's namespace, reported with the stage
     // paths of the prims referencing it, so a stage prim spelled the same is
     // dirtied too. The core keeps the two apart until it builds the notice;
-    // a stage-namespace view of a `CommittedChange` would let the index read
-    // only that half.
-    fn after_commit(&self, stage: &Stage, change: &CommittedChange<'_>) {
+    // a stage-namespace view of a `CommittedChange` would let the index
+    // read only that half.
+    fn after_commit(&self, stage: &usd::Stage, change: &usd::CommittedChange<'_>) {
         let registry = stage.schema_registry();
         self.record(|pending| {
             pending.record(change, |field| registry.metadata_field(field.as_str()).is_some());
         });
     }
 
-    fn load_rules_changed(&self, _stage: &Stage, resynced: Resynced<'_>) {
+    fn load_rules_changed(&self, _stage: &usd::Stage, resynced: usd::Resynced<'_>) {
         self.record(|pending| pending.record_resynced(resynced));
     }
 
-    fn layer_muting_changed(&self, _stage: &Stage, _layer: &str, _muted: bool, resynced: Resynced<'_>) {
+    fn layer_muting_changed(&self, _stage: &usd::Stage, _layer: &str, _muted: bool, resynced: usd::Resynced<'_>) {
         self.record(|pending| pending.record_resynced(resynced));
     }
 
-    fn loads_retried(&self, _stage: &Stage, resynced: Resynced<'_>) {
+    fn loads_retried(&self, _stage: &usd::Stage, resynced: usd::Resynced<'_>) {
         self.record(|pending| pending.record_resynced(resynced));
     }
 
-    fn recomposed(&self, _stage: &Stage, resynced: Resynced<'_>) {
+    fn recomposed(&self, _stage: &usd::Stage, resynced: usd::Resynced<'_>) {
         self.record(|pending| {
             pending.read_subtrees.extend(resynced.subtrees.iter().cloned());
             pending.recomposed.extend(resynced.prims.iter().cloned());

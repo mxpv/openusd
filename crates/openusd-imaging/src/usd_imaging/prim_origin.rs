@@ -1,8 +1,7 @@
 //! `primOrigin`: the USD prim a Hydra prim comes from, as
 //! `UsdImagingDataSourcePrimOrigin` builds `HdPrimOriginSchema`.
 
-use openusd::vt::Value;
-use openusd::{sdf, tf};
+use openusd::{sdf, tf, vt};
 
 use crate::hd::data_source::DataSource;
 use crate::hd::data_source::retained::{container, value};
@@ -22,7 +21,7 @@ impl Adapter for PrimOriginAdapter {
         if name != t::PRIM_ORIGIN {
             return None;
         }
-        Some(container([(t::SCENE_PATH, value(Value::Path(scene_path(ctx))))]))
+        Some(container([(t::SCENE_PATH, value(vt::Value::Path(scene_path(ctx))))]))
     }
 }
 

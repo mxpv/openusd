@@ -3,8 +3,7 @@
 //! every prim has (material bindings among them). The consumer gathers a
 //! mesh's subsets from its children; a subset edit does not dirty the mesh.
 
-use openusd::tf;
-use openusd::vt::Value;
+use openusd::{tf, vt};
 
 use crate::hd::data_source::DataSource;
 use crate::hd::data_source::retained::container;
@@ -17,20 +16,6 @@ use crate::usd_imaging::attribute::{AttributeValue, MappedAttributeValue};
 
 /// The adapter of `GeomSubset` prims.
 pub struct GeomSubsetAdapter;
-
-/// USD's `elementType` as Hydra's subset type: `face` and `point` only;
-/// `edge` and `tetrahedron` give the empty token, as UsdImaging's.
-fn hydra_type(value: Value) -> Option<Value> {
-    let Value::Token(element) = value else {
-        return Some(Value::Token(tf::Token::default()));
-    };
-    let ty = match element.as_str() {
-        "face" => t::TYPE_FACE_SET,
-        "point" => t::TYPE_POINT_SET,
-        _ => "",
-    };
-    Some(Value::Token(tf::Token::new(ty)))
-}
 
 impl Adapter for GeomSubsetAdapter {
     fn prim_type(&self, _ctx: &PrimContext) -> tf::Token {
@@ -66,4 +51,18 @@ impl Adapter for GeomSubsetAdapter {
             _ => LocatorSet::new(),
         }
     }
+}
+
+/// USD's `elementType` as Hydra's subset type: `face` and `point` only;
+/// `edge` and `tetrahedron` give the empty token, as UsdImaging's.
+fn hydra_type(value: vt::Value) -> Option<vt::Value> {
+    let vt::Value::Token(element) = value else {
+        return Some(vt::Value::Token(tf::Token::default()));
+    };
+    let ty = match element.as_str() {
+        "face" => t::TYPE_FACE_SET,
+        "point" => t::TYPE_POINT_SET,
+        _ => "",
+    };
+    Some(vt::Value::Token(tf::Token::new(ty)))
 }

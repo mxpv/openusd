@@ -73,13 +73,15 @@ pub trait Adapter {
     }
 
     /// What a change to `properties` of `descendant` dirties on `ancestor`,
-    /// a prim of this type that represents it
-    /// (`InvalidateImagingSubprimFromDescendent`).
+    /// a prim of this type that represents it: the properties came or went
+    /// where `resync`, changed otherwise
+    /// (`InvalidateImagingSubprimFromDescendent` and its invalidation type).
     fn invalidate_from_descendant(
         &self,
         _ancestor: &usd::Prim,
         _descendant: &usd::Prim,
         _properties: &BTreeSet<String>,
+        _resync: bool,
     ) -> LocatorSet {
         LocatorSet::new()
     }
@@ -127,11 +129,12 @@ impl Adapter for Composite {
         ancestor: &usd::Prim,
         descendant: &usd::Prim,
         properties: &BTreeSet<String>,
+        resync: bool,
     ) -> LocatorSet {
         unite(
             self.0
                 .iter()
-                .map(|a| a.invalidate_from_descendant(ancestor, descendant, properties)),
+                .map(|a| a.invalidate_from_descendant(ancestor, descendant, properties, resync)),
         )
     }
 }

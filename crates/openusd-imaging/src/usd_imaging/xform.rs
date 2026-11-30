@@ -4,8 +4,7 @@
 
 use std::rc::Rc;
 
-use openusd::tf;
-use openusd::vt::Value;
+use openusd::{tf, vt};
 use openusd_schemas::geom::{self, RotationOrder, XformCommonAPI, XformQuery, Xformable};
 
 use crate::hd::data_source::retained::{container, value};
@@ -75,11 +74,11 @@ struct LocalMatrix {
 }
 
 impl Sampled for LocalMatrix {
-    fn value(&self, offset: f32) -> Option<Value> {
+    fn value(&self, offset: f32) -> Option<vt::Value> {
         self.query
             .local_transform(self.globals.time_at(offset))
             .ok()
-            .map(Value::Matrix4d)
+            .map(vt::Value::Matrix4d)
     }
 
     /// The samples within the shutter, with its edges where no sample falls
@@ -109,12 +108,13 @@ fn query(ctx: &PrimContext) -> Option<XformQuery> {
 }
 
 /// Whether the prim authors its `Xformable` schema attribute
-/// (`xformOpOrder`), UsdImaging's `_HasAuthoredXform`.
+/// (`xformOpOrder`), a value or not: a spec of it in some layer
+/// (UsdImaging's `_HasAuthoredXform`, which asks `UsdProperty::IsAuthored`).
 fn has_authored_xform(ctx: &PrimContext) -> bool {
     ctx.prim().is_some_and(|p| {
         p.attribute(geom::tokens::XFORM_OP_ORDER)
-            .has_authored_value()
-            .unwrap_or(false)
+            .property_stack()
+            .is_ok_and(|stack| !stack.is_empty())
     })
 }
 
@@ -128,13 +128,13 @@ fn xform_vectors(ctx: &PrimContext) -> Option<DataSource> {
         .xform_vectors_by_accumulation(ctx.globals.time())
         .ok()?;
     Some(container([
-        (v::TRANSLATION, value(Value::Vec3d(vectors.translation))),
-        (v::ROTATION, value(Value::Vec3f(vectors.rotation))),
-        (v::SCALE, value(Value::Vec3f(vectors.scale))),
-        (v::PIVOT, value(Value::Vec3f(vectors.pivot))),
+        (v::TRANSLATION, value(vt::Value::Vec3d(vectors.translation))),
+        (v::ROTATION, value(vt::Value::Vec3f(vectors.rotation))),
+        (v::SCALE, value(vt::Value::Vec3f(vectors.scale))),
+        (v::PIVOT, value(vt::Value::Vec3f(vectors.pivot))),
         (
             v::ROTATION_ORDER,
-            value(Value::Token(tf::Token::new(rotation_order(vectors.rotation_order)))),
+            value(vt::Value::Token(tf::Token::new(rotation_order(vectors.rotation_order)))),
         ),
     ]))
 }
