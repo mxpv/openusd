@@ -393,6 +393,7 @@ def Xform "world"
     assert_eq!(index.children(&p("/world")), [p("/world/a"), p("/world/b")]);
     let root = stage.root_layer().identifier().to_owned();
     let diff = Diff {
+        layer: openusd::sdf::LayerKey::default(),
         edits: vec![Edit::SetField {
             path: p("/world"),
             spec_type: openusd::sdf::SpecType::Prim,
