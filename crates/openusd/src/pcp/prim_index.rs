@@ -1135,8 +1135,8 @@ impl PrimIndex {
         out
     }
 
-    /// Like `build_with_context` but with access to
-    /// previously-composed prim indices. A cached index at `path` is returned
+    /// Builds the prim index at `path` with access to previously-composed
+    /// prim indices. A cached index at `path` is returned
     /// as it is, and a build seeds its graph from the cached index of
     /// `path`'s parent, the one other entry it reads ([`Seeds`]). Arc
     /// targets are composed by nested builds.

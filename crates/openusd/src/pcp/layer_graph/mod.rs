@@ -316,15 +316,14 @@ impl LoadFailure {
 }
 
 impl LayerGraph {
-    /// Builds the graph from collected layers in strength order (session layers
-    /// first, then the root layer and the rest). The recoverable layer-stack
-    /// errors it detects (sublayer cycles, invalid relocates) are stored on the
-    /// graph and read back through [`errors`](Self::errors). An empty graph
-    /// that opens layers through `registry`. Layers join via
-    /// [`ensure_layer`](Self::ensure_layer); [`finalize`](Self::finalize) wires
-    /// the sublayer DAG once they are all added. The stage builds a graph this
-    /// way so it can attach a change sink to each layer as it joins;
-    /// `from_layers` is the all-at-once convenience.
+    /// An empty graph that opens layers through `registry`. Layers join via
+    /// [`ensure_layer`](Self::ensure_layer) in strength order (session layers
+    /// first, then the root layer and the rest), and
+    /// [`finalize`](Self::finalize) wires the sublayer DAG once they are all
+    /// added. The recoverable layer-stack errors the graph detects (sublayer
+    /// cycles, invalid relocates) are stored on it and read back through
+    /// [`errors`](Self::errors). The stage builds a graph this way so it can
+    /// attach a change sink to each layer as it joins.
     pub(crate) fn new(registry: sdf::LayerRegistry) -> Self {
         let state = GraphState {
             nodes: HashMap::new(),
@@ -362,8 +361,8 @@ impl LayerGraph {
     /// authored `subLayers` metadata (resolving relocates), after the layers
     /// have been added. `root` is the stage root layer's id and
     /// `session_layer_count` the number of distinct session layers at the front
-    /// of the collection. The post-add half of construction, shared by
-    /// `from_layers` and the stage builder, which adds layers one at a time.
+    /// of the collection. The post-add half of construction, run once every
+    /// layer has joined through [`ensure_layer`](Self::ensure_layer).
     ///
     /// `session_count` counts only the distinct session-region layers that
     /// survive into [`order`](GraphState::order), so
@@ -766,8 +765,8 @@ impl LayerGraph {
     }
 
     /// Mints a root-sourced stack instance for every sublayer-DAG root that
-    /// lacks one — a reference/payload target interned eagerly by `from_layers`
-    /// rather than through the demand path. The stacks are keyed `{root, Root}`
+    /// lacks one — a reference/payload target interned before finalize,
+    /// outside the demand path. The stacks are keyed `{root, Root}`
     /// and seeded by the root stack's composed variables: a stack whose
     /// variable source is the root composes under the root stack's set (C++
     /// `PcpLayerStackIdentifier` with no explicit override source), so a
