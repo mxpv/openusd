@@ -1002,10 +1002,7 @@ pub struct StageInner {
     /// re-author the stage, and may end any sink's [`Subscription`], which
     /// marks it inactive at once; a sink stays in the list, hearing nothing,
     /// until the stage reaps it at a boundary ([`Stage::reap_sinks`]).
-    sinks: RefCell<Vec<Installed>>,
-    /// How many sinks were ever installed: the next one's
-    /// [`seq`](Installed::seq).
-    installed: Cell<u64>,
+    sinks: RefCell<sdf::sink::Set<dyn StageSink, Installed>>,
     /// The id of the last group [`Stage::grouped`] opened.
     groups: Cell<u64>,
     /// How many active sinks there are, and how many ask for each part of a
@@ -1040,19 +1037,13 @@ pub struct StageInner {
     color_config_fallbacks: ColorConfigFallbacks,
 }
 
-/// A sink installed on a stage ([`Stage::add_sink`]).
+/// What a stage keeps beside a sink installed on it ([`Stage::add_sink`]).
 struct Installed {
-    /// Where the sink stands in installation order, which a fan-out resumed
-    /// after a sink unwound out of it goes on from
-    /// ([`CompositionHooks::deliver`](composition::CompositionHooks::deliver)).
-    seq: u64,
     /// Whether the sink's [`Subscription`] still lives, shared with it.
     active: Rc<Cell<bool>>,
     /// What the sink asks for ([`StageSink::interests`]), read once as it
     /// was installed.
     interests: Interests,
-    /// The sink.
-    sink: Box<dyn StageSink>,
 }
 
 /// How many active sinks a stage has, and how many of them ask for each part
@@ -1320,7 +1311,7 @@ impl composition::CompositionHooks for Stage {
         let Ok(mut sinks) = self.sinks.try_borrow_mut() else {
             return;
         };
-        let ended: Vec<Installed> = sinks.extract_if(.., |installed| !installed.active.get()).collect();
+        let ended = sinks.take_if(|installed| !installed.active.get());
         drop(sinks);
         self.sinks_changed.set(false);
         if self.listeners.get().objects == 0 {
@@ -1379,20 +1370,18 @@ impl Stage {
         self.each_sink_from(&Cell::new(0), asking, deliver);
     }
 
-    /// [`each_sink`](Self::each_sink) from the sink `next` names
-    /// ([`Installed::seq`]) on, `next` moving past each sink before it is
-    /// called: a sink that unwinds leaves `next` at the one after it.
+    /// [`each_sink`](Self::each_sink) from the sink `next` names on
+    /// ([`sdf::sink::Set::iter_from`]).
     fn each_sink_from(&self, next: &Cell<u64>, asking: Interests, mut deliver: impl FnMut(&dyn StageSink)) {
-        for installed in self.sinks.borrow().iter() {
-            if self.composition.is_poisoned() {
-                return;
-            }
-            if installed.seq < next.get() {
-                continue;
-            }
-            next.set(installed.seq + 1);
+        if self.composition.is_poisoned() {
+            return;
+        }
+        for (installed, sink) in self.sinks.borrow().iter_from(next) {
             if installed.active.get() && installed.interests.contains(asking) {
-                deliver(&*installed.sink);
+                deliver(sink);
+                if self.composition.is_poisoned() {
+                    return;
+                }
             }
         }
     }
@@ -2394,18 +2383,14 @@ impl Stage {
         // after it was installed.
         self.flush_sinks()?;
         let active = Rc::new(Cell::new(true));
-        let seq = self.installed.get();
         let installed = Installed {
-            seq,
             active: Rc::clone(&active),
             interests,
-            sink: Box::new(sink),
         };
         self.sinks
             .try_borrow_mut()
             .map_err(|_| sdf::LayerError::Busy)?
-            .push(installed);
-        self.installed.set(seq + 1);
+            .insert(Rc::new(sink), installed);
         if interests.contains(Interests::OBJECTS) {
             self.composition.listen();
         }
@@ -5668,7 +5653,6 @@ impl StageBuilder {
             saved_edit_targets: RefCell::default(),
             layer_stack_id,
             sinks: RefCell::default(),
-            installed: Cell::new(0),
             groups: Cell::new(0),
             listeners: Cell::default(),
             sinks_changed: Cell::new(false),
