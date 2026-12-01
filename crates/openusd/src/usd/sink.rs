@@ -441,11 +441,11 @@ pub struct ObjectsChanged<'a> {
     /// [`objects`](Self::objects) whose
     /// [`asset_subtree`](PathChange::asset_subtree) is set, sorted. Minimal in
     /// ancestors, and none lies at or beneath a subtree resync, which already
-    /// implies re-reading everything beneath it. An instance's shared
-    /// composition is named by its `/__Prototype_N` path, the key it composes
-    /// under (C++ reports prototype paths the same way); a proxy reaches it
-    /// through its instance root, which is named in its own right, or through
-    /// [`Prim::prototype`](super::Prim::prototype).
+    /// implies re-reading everything beneath it. A path beneath an instance
+    /// is named in its prototype's namespace, as C++ remaps it. The root of
+    /// a prototype whose instances lie in the stage namespace is named at
+    /// those instances, which are named in their own right; the root of a
+    /// prototype nested in another is named as `/__Prototype_N`.
     pub asset_paths_resynced: &'a [sdf::Path],
     /// The `/__Prototype_N` roots a read composed and made public for the
     /// first time, sorted. A read made them, and a consumer that holds one
@@ -1077,11 +1077,19 @@ impl Payload {
     /// `remap` names each stage path as the notice reports it, or drops it
     /// ([`pcp::IndexCache::notice_path`]): a path beneath an instance in its
     /// prototype's namespace, with the entries that reached it.
+    ///
+    /// `at_instances` names the prototype roots whose changes the instances
+    /// sharing them report ([`pcp::IndexCache::names_at_instances`]). Such a
+    /// root holds no asset value of its own, so no asset row names it: C++
+    /// remaps only the paths strictly beneath an instance. Its info and
+    /// property rows are left to the instances as [`Self::leave_to_instances`]
+    /// decides.
     pub(super) fn finish(
         reported: pcp::ReportedPaths,
         outcome: pcp::ApplyOutcome,
         found: Vec<sdf::Path>,
         remap: impl Fn(&sdf::Path) -> Option<sdf::Path>,
+        at_instances: impl Fn(&sdf::Path) -> bool,
     ) -> Self {
         let pcp::ApplyOutcome {
             resynced,
@@ -1118,9 +1126,11 @@ impl Payload {
             let remap = &remap;
             move |path: sdf::Path| Some(Row::structural(remap(&path)?, coverage))
         };
+        // Dropped before the rows reduce, where a root's asset row would
+        // stand for those beneath it.
         let assets = asset_paths_resynced.into_iter().filter_map(|path| {
             Some(Row {
-                path: remap(&path)?,
+                path: remap(&path).filter(|path| !at_instances(path))?,
                 object: None,
                 asset_subtree: true,
                 contributors: Contributors::None,
@@ -1146,6 +1156,7 @@ impl Payload {
             ..Self::default()
         };
         payload.reduce();
+        payload.leave_to_instances(at_instances);
         payload
     }
 
@@ -1346,23 +1357,15 @@ impl Payload {
     /// `at_instances` names, to the instances that share the root, whose own
     /// rows name it ([`pcp::IndexCache::names_at_instances`]). The reduced
     /// coverage decides: a root the change recomposes keeps its row and the
-    /// entries that reached it, and an asset subtree keeps its bit.
-    pub(super) fn leave_to_instances(&mut self, at_instances: impl Fn(&sdf::Path) -> bool) {
-        let mut left = false;
-        self.rows.retain_mut(|row| {
-            if row
-                .object
+    /// entries that reached it.
+    fn leave_to_instances(&mut self, at_instances: impl Fn(&sdf::Path) -> bool) {
+        let rows = self.rows.len();
+        self.rows.retain(|row| {
+            row.object
                 .is_none_or(|coverage| coverage >= ObjectCoverage::ExactPrimRefresh)
                 || !at_instances(&row.path)
-            {
-                return true;
-            }
-            left = true;
-            row.object = None;
-            row.contributors = Contributors::None;
-            row.asset_subtree
         });
-        if left {
+        if self.rows.len() != rows {
             self.derived.take();
         }
     }
@@ -1393,10 +1396,17 @@ mod tests {
     /// Builds a payload whose entries project as `projections` (path,
     /// report, entry ordinal in record 0), then folds `outcome` in with
     /// `subtrees` resynced beside its own, no entry reaching them.
-    fn shaped(
+    fn shaped(subtrees: &[&str], projections: &[(&str, pcp::Report, usize)], outcome: pcp::ApplyOutcome) -> Payload {
+        shaped_at(subtrees, projections, outcome, |_| false)
+    }
+
+    /// [`shaped`], leaving the changes of the prototype roots `at_instances`
+    /// names to their instances.
+    fn shaped_at(
         subtrees: &[&str],
         projections: &[(&str, pcp::Report, usize)],
         mut outcome: pcp::ApplyOutcome,
+        at_instances: impl Fn(&sdf::Path) -> bool,
     ) -> Payload {
         outcome.resynced.extend(paths(subtrees));
         let reported = pcp::ReportedPaths {
@@ -1410,7 +1420,7 @@ mod tests {
                 .collect(),
             spec_sites: Vec::new(),
         };
-        Payload::finish(reported, outcome, Vec::new(), |path| Some(path.clone()))
+        Payload::finish(reported, outcome, Vec::new(), |path| Some(path.clone()), at_instances)
     }
 
     /// The rows as `(path, coverage, asset bit)`.
@@ -1487,7 +1497,7 @@ mod tests {
             ..pcp::ApplyOutcome::default()
         };
         let info = pcp::Report::Info;
-        let mut payload = shaped(
+        let payload = shaped_at(
             &[],
             &[
                 ("/__Prototype_1", info, 0),
@@ -1496,8 +1506,8 @@ mod tests {
                 ("/__Prototype_2/C.y", info, 3),
             ],
             outcome,
+            |path| path.prim_element_count() == 1,
         );
-        payload.leave_to_instances(|path| path.prim_element_count() == 1);
         assert_eq!(
             rows(&payload),
             [
@@ -1510,6 +1520,22 @@ mod tests {
             [EntryId { record: 0, entry: 0 }]
         );
         assert_eq!(payload.derived().changed_info_only, paths(&["/__Prototype_2/C.y"]));
+    }
+
+    /// A prototype root its instances answer for is named by no asset row,
+    /// and a path beneath it keeps its own, which the root's would have
+    /// covered.
+    #[test]
+    fn root_assets_left_to_instances() {
+        let outcome = pcp::ApplyOutcome {
+            asset_paths_resynced: paths(&["/A", "/__Prototype_1", "/__Prototype_1/Inner"]),
+            ..pcp::ApplyOutcome::default()
+        };
+        let payload = shaped_at(&[], &[], outcome, |path| path == &p("/__Prototype_1"));
+        assert_eq!(
+            rows(&payload),
+            [("/A".into(), None, true), ("/__Prototype_1/Inner".into(), None, true),]
+        );
     }
 
     /// A prototype root is a namespace of its own: a resynced `/` stands for

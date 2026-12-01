@@ -2212,11 +2212,13 @@ impl StageComposition {
         let retries_sublayers = outcome.retries_sublayers;
         let mut payload = reported.map(|reported| {
             let cache = self.cache.borrow();
-            let mut payload = Payload::finish(reported, outcome, found, |path| cache.notice_path(path));
-            if cache.has_prototypes() {
-                payload.leave_to_instances(|path| cache.names_at_instances(path));
-            }
-            payload
+            Payload::finish(
+                reported,
+                outcome,
+                found,
+                |path| cache.notice_path(path),
+                |path| cache.names_at_instances(path),
+            )
         });
         if let Some(payload) = payload.as_mut() {
             let mut cache = self.cache.borrow_mut();

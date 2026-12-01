@@ -1160,11 +1160,6 @@ impl IndexCache {
         self.minted.retain(|minted| minted.owner != owner);
     }
 
-    /// Whether any prototype is registered.
-    pub(crate) fn has_prototypes(&self) -> bool {
-        !self.prototypes.by_root.is_empty()
-    }
-
     /// Whether any prototype root is private
     /// ([`set_private`](Self::set_private)).
     pub(crate) fn has_private(&self) -> bool {

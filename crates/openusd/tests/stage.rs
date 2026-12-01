@@ -3417,12 +3417,19 @@ def "P" {
     Ok(())
 }
 
-/// Instancing: the channel names the composed cache keys, so two instances
-/// sharing a prototype contribute their own roots and the shared
-/// `/__Prototype_N` (C++ reports prototype paths the same way). A nested
-/// instance whose prototype composes no content from the edited stack is
-/// correctly absent, and so is any prototype no proxy query has materialized —
-/// it has produced no asset value to re-read.
+/// Instancing: two instances sharing a prototype are named at their own
+/// roots. The shared `/__Prototype_N` root is not named: C++ remaps only the
+/// paths strictly beneath an instance into its prototype, and the root holds
+/// no asset value of its own. A prototype no proxy query has materialized is
+/// absent: it has produced no asset value to re-read.
+///
+/// C++ 26.08 names `/A`, `/B`, `/__Prototype_1/Nested` and `/__Prototype_2`
+/// for this edit.
+// TODO: C++ names only the prims with an arc of their own
+// (`FindSiteDependencies` with `recurseOnIndex` off), which leaves out
+// `/__Prototype_1/Inner`, and names each prototype an index beneath an
+// instance serves (`GetPrimsInPrototypesUsingPrimIndexPath`), which adds the
+// nested `/__Prototype_2`.
 #[test]
 fn instance_vars_notify_prototype() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -3493,9 +3500,10 @@ def "Q" {
     assert!(stage.prim("/A")?.is_valid()?);
     assert_eq!(
         notices.borrow().asset_paths_resynced,
-        paths(&["/A", "/B", "/__Prototype_1"]),
-        "both instance roots and the shared prototype compose against the edited stack; \
-         the nested prototype holds only u.usda content, so it is untouched"
+        paths(&["/A", "/B", "/__Prototype_1/Inner", "/__Prototype_1/Nested"]),
+        "both instance roots compose against the edited stack, and their shared \
+         prototype's root is named at them; `/__Prototype_1/Inner` in place of \
+         `/__Prototype_2` is the divergence the TODO above names"
     );
 
     // A stage where no proxy was ever queried materializes no prototype, so the
