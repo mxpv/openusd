@@ -116,6 +116,39 @@ fn retyped_resynced() {
 }
 
 #[test]
+fn typed_over_removed() {
+    // Removing the `over` that alone types a prim a weaker layer defines
+    // resyncs the prim, which is re-added untyped.
+    let dir = common::TempDir::new().unwrap();
+    dir.write("base.usda", "#usda 1.0\ndef \"mat\" {}\n");
+    let root = dir.write(
+        "root.usda",
+        "#usda 1.0\n(\n    subLayers = [@./base.usda@]\n)\nover Mesh \"mat\" {}\n",
+    );
+    let index = StageSceneIndex::new();
+    index.set_stage(common::open(&root));
+    let recorder = RecordingObserver::on(index.as_ref());
+    assert_eq!(index.prim(&p("/mat")).ty, "mesh");
+    let stage = index.stage().unwrap();
+    let layer = stage.root_layer().identifier().to_owned();
+    stage
+        .edit_layer(&layer, |e| {
+            e.remove_spec(&p("/mat"))?;
+            Ok(())
+        })
+        .unwrap();
+    index.apply_pending_updates();
+    assert_eq!(
+        recorder.take(),
+        [Notice::Added(Added {
+            path: p("/mat"),
+            ty: tf::Token::default()
+        })]
+    );
+    assert_eq!(index.prim(&p("/mat")).ty, "");
+}
+
+#[test]
 fn several_edits_one_application() {
     let (_dir, index, recorder) = setup();
     set_int(&index, "/world/geo.primvars:myRenderer:rayMask", 7);

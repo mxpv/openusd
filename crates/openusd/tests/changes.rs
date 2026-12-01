@@ -1897,6 +1897,82 @@ fn removal_below_mount_attributed() -> Result<()> {
     Ok(())
 }
 
+/// Removing a typed `over` that holds a prim's only type opinion is a
+/// non-inert removal (C++ `SdfLayer::_IsInert`, layer.cpp:4943-4955), so it
+/// resyncs the prim (pcp/changes.cpp:1183-1184) and the prim loses its type.
+#[test]
+fn typed_over_removal_resyncs() -> Result<()> {
+    use usd::ObjectCoverage::SubtreeResync;
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("base.usda"), "#usda 1.0\ndef \"mat\" {}\n")?;
+    let root = dir.path().join("root.usda");
+    fs::write(
+        &root,
+        "#usda 1.0\n(\n    subLayers = [@./base.usda@]\n)\nover Xform \"mat\" {}\n",
+    )?;
+    let stage = usd::Stage::open(root.to_str().expect("utf-8 temp path"))?;
+    assert_eq!(stage.prim("/mat")?.type_name()?.unwrap_or_default().as_str(), "Xform");
+    let (heard, _sink) = capture_rows(&stage);
+    let target = identifier_by_leaf(&stage, "root.usda");
+    stage.edit_layer(&target, |e| {
+        e.remove_spec(&sdf::path("/mat")?)?;
+        Ok(())
+    })?;
+    assert_eq!(
+        *heard.borrow(),
+        [vec![row(
+            "/mat",
+            Some(SubtreeResync),
+            &[("root.usda", "/mat")],
+            &["typeName"]
+        )]]
+    );
+    assert_eq!(stage.prim("/mat")?.type_name()?.unwrap_or_default().as_str(), "");
+    Ok(())
+}
+
+/// Removing an untyped `over` weighs its own fields alone: the defining
+/// child and the valued property removed with it report themselves, so the
+/// prim the weaker layer defines loses both.
+#[test]
+fn over_subtree_removal_covered() -> Result<()> {
+    use usd::ObjectCoverage::{Info, PropertyResync, SubtreeResync};
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("base.usda"), "#usda 1.0\ndef \"A\" {}\n")?;
+    let root = dir.path().join("root.usda");
+    fs::write(
+        &root,
+        "#usda 1.0\n(\n    subLayers = [@./base.usda@]\n)\nover \"A\" {\n    double x = 1\n    def Xform \"B\" {}\n}\n",
+    )?;
+    let stage = usd::Stage::open(root.to_str().expect("utf-8 temp path"))?;
+    assert!(exists(&stage, "/A/B"));
+    assert!(stage.attribute("/A.x")?.is_defined()?);
+    let (heard, _sink) = capture_rows(&stage);
+    let target = identifier_by_leaf(&stage, "root.usda");
+    stage.edit_layer(&target, |e| {
+        e.remove_spec(&sdf::path("/A")?)?;
+        Ok(())
+    })?;
+    assert!(!exists(&stage, "/A/B"));
+    assert!(!stage.attribute("/A.x")?.is_defined()?);
+    // C++ resyncs `/A` itself, its removal weighed with its subtree
+    // (`SdfLayer::_IsInertSubtree`, layer.cpp:4820, 5010-5065).
+    assert_eq!(
+        *heard.borrow(),
+        [vec![
+            row(
+                "/A",
+                Some(Info),
+                &[("root.usda", "/A")],
+                &["primChildren", "propertyChildren"]
+            ),
+            row("/A.x", Some(PropertyResync), &[("root.usda", "/A.x")], &[]),
+            row("/A/B", Some(SubtreeResync), &[("root.usda", "/A/B")], &["typeName"]),
+        ]]
+    );
+    Ok(())
+}
+
 /// A significant edit of a referenced layer retires only the prototypes of
 /// the prims it restructures: a stage instance spelled like the edited path,
 /// reading another layer, keeps its prototype (C++ `UsdStage` recomposing

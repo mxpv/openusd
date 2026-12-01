@@ -99,18 +99,22 @@ pub enum FieldChange {
 bitflags! {
     /// Shape-change bits mirroring `SdfChangeList::Entry`'s bitfield.
     ///
-    /// "Inert" matches C++ usage: an inert prim spec has `specifier = over`
-    /// and carries no composition arc fields. Adding or removing it leaves
-    /// the composition graph topology unchanged.
+    /// "Inert" matches C++ usage: an inert prim spec brings nothing into the
+    /// scene, so adding or removing it leaves the composition graph topology
+    /// unchanged. A created prim is inert when it is an `over` with no type
+    /// name (C++ `SdfPrimSpec::_New`); the other fields it authors are
+    /// reported as changed fields. A removed prim is inert when it is an
+    /// `over` holding no field but its specifier and child names (C++
+    /// `SdfLayer::_IsInert`).
     #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
     pub struct ChangeFlags: u16 {
-        /// `over` spec created at a previously-unspecified path.
+        /// Untyped `over` spec created at a previously-unspecified path.
         const ADD_INERT_PRIM = 1 << 0;
-        /// `def`/`class` spec created.
+        /// `def`/`class` or typed spec created.
         const ADD_NON_INERT_PRIM = 1 << 1;
-        /// `over` spec removed.
+        /// Inert prim spec removed.
         const REMOVE_INERT_PRIM = 1 << 2;
-        /// `def`/`class` spec removed.
+        /// Prim spec removed that was not inert.
         const REMOVE_NON_INERT_PRIM = 1 << 3;
         /// Property spec (attribute or relationship) created.
         const ADD_PROPERTY = 1 << 4;
@@ -132,7 +136,7 @@ bitflags! {
         /// Set bit when the change adds or removes a non-inert prim spec
         /// (anything that may shift composition graph topology).
         const NON_INERT_PRIM = Self::ADD_NON_INERT_PRIM.bits() | Self::REMOVE_NON_INERT_PRIM.bits();
-        /// Set bit when the change adds or removes an inert (`over`) prim spec.
+        /// Set bit when the change adds or removes an inert prim spec.
         const INERT_PRIM = Self::ADD_INERT_PRIM.bits() | Self::REMOVE_INERT_PRIM.bits();
         /// Set bit when the change creates a prim or property spec outright.
         const ADD = Self::ADD_NON_INERT_PRIM.bits() | Self::ADD_INERT_PRIM.bits() | Self::ADD_PROPERTY.bits();
@@ -338,9 +342,14 @@ impl ChangeList {
                     // the same base-versus-final-overlay model every other patch
                     // uses, so a field the replacement retains reads as a value
                     // change rather than as one that appeared.
-                    let replaced = base.has_spec(path);
-                    if replaced {
-                        entry.flags |= remove_flag(base, path).unwrap_or_default();
+                    let base_type = base.spec_type(path);
+                    let replaced = base_type.is_some();
+                    let base_fields = match replaced {
+                        true => base.list_fields(path).unwrap_or_default(),
+                        false => Vec::new(),
+                    };
+                    if let Some(ty) = base_type {
+                        entry.flags |= remove_flag(base, path, ty, &base_fields);
                     }
                     match spec.ty {
                         SpecType::Prim | SpecType::Attribute | SpecType::Relationship => {
@@ -373,11 +382,12 @@ impl ChangeList {
                     // spec does not re-author is gone. A replacement keeps the
                     // spec, so every base field counts here — unlike a removal,
                     // which surfaces only what a consumer must see torn down.
-                    if replaced {
-                        for field in base_fields(base, path) {
-                            if !spec.fields.iter().any(|(authored, _)| *authored == field) {
-                                note_presence(&mut entry, &field);
-                            }
+                    for field in base_fields
+                        .iter()
+                        .filter(|field| *field != FieldKey::Specifier.as_str())
+                    {
+                        if !spec.fields.iter().any(|(authored, _)| authored == field) {
+                            note_presence(&mut entry, field);
                         }
                     }
                     // The `specifier` a create stamps is implied by its flag.
@@ -565,96 +575,89 @@ fn children_change(field: &str, old: Option<&Value>, new: &Value) -> (bool, Chan
 /// memoized; an attribute's value fields are not info changes on removal, so
 /// surfacing them would misreport the removal as a changed-info edit on a property
 /// that no longer exists. Scaffolding specs (variant, pseudo-root) carry no removal
-/// flag and `remove_flag` filters them out before the field walk.
+/// flag and no fields.
 //
 // TODO(perf): the prim path's `list_fields` allocates a `Vec<String>` and clones
 // every field name on the `Data` backend, and `note_field` re-interns each
 // survivor; a borrowing field-name iterator on `AbstractData` would drop the Vec
 // and the clones (the token intern stays, since the backend keys are `String`).
 fn note_removal(entry: &mut ChangeEntry, data: &dyn AbstractData, path: &Path) {
-    let Some(flag) = remove_flag(data, path) else {
-        return;
-    };
-    entry.flags |= flag;
-    for field in torn_down_fields(data, path, flag) {
-        entry.note(&field, FieldChange::Presence);
+    match data.spec_type(path) {
+        Some(ty @ SpecType::Prim) => {
+            let fields = data.list_fields(path).unwrap_or_default();
+            entry.flags |= remove_flag(data, path, ty, &fields);
+            for field in fields.iter().filter(|field| *field != FieldKey::Specifier.as_str()) {
+                entry.note(field, FieldChange::Presence);
+            }
+        }
+        Some(SpecType::Attribute | SpecType::Relationship) => {
+            entry.flags |= ChangeFlags::REMOVE_PROPERTY;
+            for field in [FieldKey::TargetPaths, FieldKey::ConnectionPaths] {
+                if data.has_field(path, field.as_str()) {
+                    entry.note(field.as_str(), FieldChange::Presence);
+                }
+            }
+        }
+        _ => {}
     }
 }
 
-/// The authored fields a removal of the spec at `path` surfaces, given the
-/// removal `flag` it recorded. See [`note_removal`] for which fields those are
-/// and why.
-fn torn_down_fields(data: &dyn AbstractData, path: &Path, flag: ChangeFlags) -> Vec<String> {
-    if flag.intersects(ChangeFlags::REMOVE_INERT_PRIM | ChangeFlags::REMOVE_NON_INERT_PRIM) {
-        return base_fields(data, path);
-    }
-    [FieldKey::TargetPaths, FieldKey::ConnectionPaths]
-        .iter()
-        .map(|key| key.as_str())
-        .filter(|field| data.has_field(path, field))
-        .map(str::to_owned)
-        .collect()
-}
-
-/// The fields `data` authors at `path`, less the auto-stamped `specifier` the
-/// create side also skips.
-fn base_fields(data: &dyn AbstractData, path: &Path) -> Vec<String> {
-    data.list_fields(path)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|field| field != FieldKey::Specifier.as_str())
-        .collect()
-}
-
-/// The add flag a created `spec` implies, by its final type and specifier: a
-/// `def`/`class` prim is a non-inert add, an `over` prim an inert add, an
-/// attribute/relationship a property add. Scaffolding specs (pseudo-root,
-/// variant set/variant) imply no add flag.
+/// The add flag a created `spec` implies, by its final type, specifier and
+/// type name: an untyped `over` prim is an inert add, any other prim a
+/// non-inert one (C++ `SdfPrimSpec::_New`), an attribute/relationship a
+/// property add. Scaffolding specs (pseudo-root, variant set/variant) imply no
+/// add flag.
 fn add_flag(spec: &SpecData) -> ChangeFlags {
     match spec.ty {
-        SpecType::Prim => match specifier_of_spec(spec) {
-            Some(Specifier::Over) | None => ChangeFlags::ADD_INERT_PRIM,
-            Some(_) => ChangeFlags::ADD_NON_INERT_PRIM,
-        },
+        SpecType::Prim => {
+            let over = !defining(spec.get(FieldKey::Specifier.as_str()));
+            let typed = matches!(spec.get(FieldKey::TypeName.as_str()), Some(Value::Token(name)) if !name.is_empty());
+            match over && !typed {
+                true => ChangeFlags::ADD_INERT_PRIM,
+                false => ChangeFlags::ADD_NON_INERT_PRIM,
+            }
+        }
         SpecType::Attribute | SpecType::Relationship => ChangeFlags::ADD_PROPERTY,
         _ => ChangeFlags::empty(),
     }
 }
 
-/// The [`Specifier`] a `specifier`-field value holds, if it is one.
-fn as_specifier(value: Option<&Value>) -> Option<Specifier> {
-    match value {
-        Some(Value::Specifier(s)) => Some(*s),
-        _ => None,
+/// The removal flag for the spec of type `ty` at `path`, holding `fields`. A
+/// prim removal is inert when the prim holds no field but its `specifier` and
+/// child names, and is not a `def` or `class` (C++ `SdfLayer::_IsInert`).
+/// Scaffolding specs (variant set/variant, pseudo-root) carry no removal flag.
+//
+// TODO: C++ `SdfLayer::_DeleteSpec` weighs the whole subtree it removes
+// (`_IsInertSubtree`), so an inert `over` removed with a non-inert descendant
+// is a non-inert removal. Here each removed spec is weighed on its own and the
+// descendant reports its own removal. Weighing the subtree needs the removal
+// to classify it before erasing (`remove_spec`) and carry the result on its
+// tombstone, since the overlay keeps neither the order of removals nor which
+// specs one took together.
+fn remove_flag(data: &dyn AbstractData, path: &Path, ty: SpecType, fields: &[String]) -> ChangeFlags {
+    match ty {
+        SpecType::Prim => {
+            let inert = super::holds_only_required(fields, true)
+                && !defining(
+                    data.try_field(path, FieldKey::Specifier.as_str())
+                        .ok()
+                        .flatten()
+                        .as_deref(),
+                );
+            match inert {
+                true => ChangeFlags::REMOVE_INERT_PRIM,
+                false => ChangeFlags::REMOVE_NON_INERT_PRIM,
+            }
+        }
+        SpecType::Attribute | SpecType::Relationship => ChangeFlags::REMOVE_PROPERTY,
+        _ => ChangeFlags::empty(),
     }
 }
 
-/// The prim `specifier` carried by a created `spec`, if any.
-fn specifier_of_spec(spec: &SpecData) -> Option<Specifier> {
-    as_specifier(spec.get(FieldKey::Specifier.as_str()))
-}
-
-/// The prim `specifier` authored at `path`, if any.
-fn specifier_of(data: &dyn AbstractData, path: &Path) -> Option<Specifier> {
-    as_specifier(
-        data.try_field(path, FieldKey::Specifier.as_str())
-            .ok()
-            .flatten()
-            .as_deref(),
-    )
-}
-
-/// The removal flag for the spec currently at `path`, or `None` for spec types
-/// that carry no shape change (variant scaffolding, pseudo-root).
-fn remove_flag(data: &dyn AbstractData, path: &Path) -> Option<ChangeFlags> {
-    match data.spec_type(path)? {
-        SpecType::Prim => Some(match specifier_of(data, path) {
-            Some(Specifier::Over) | None => ChangeFlags::REMOVE_INERT_PRIM,
-            Some(_) => ChangeFlags::REMOVE_NON_INERT_PRIM,
-        }),
-        SpecType::Attribute | SpecType::Relationship => Some(ChangeFlags::REMOVE_PROPERTY),
-        _ => None,
-    }
+/// Whether a `specifier` field holding `value` makes its prim a `def` or a
+/// `class`. As C++ reads one, any other value falls back on `over`.
+fn defining(value: Option<&Value>) -> bool {
+    matches!(value, Some(Value::Specifier(Specifier::Def | Specifier::Class)))
 }
 
 /// The shape flag a field write implies. Target/connection edits set a
@@ -672,6 +675,7 @@ fn flag_for_field(field: &str) -> ChangeFlags {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sdf::spec::remove_spec;
     use crate::sdf::{AttributeSpec, ChildrenKey, Data, PathListOp, PrimSpec, ReferenceListOp, Variability};
 
     fn p(s: &str) -> Path {
@@ -849,7 +853,8 @@ mod tests {
     }
 
     /// Erasing an `over` surfaces its authored fields (except `specifier`), so a
-    /// structural removal carries the same signal as the matching add.
+    /// structural removal carries the same signal as the matching add. One
+    /// holding an arc is not an inert removal (C++ `SdfLayer::_IsInert`).
     #[test]
     fn erased_over_records_fields() {
         let mut base = Data::new();
@@ -867,7 +872,7 @@ mod tests {
 
         let cl = derive(base, |c| c.erase_spec(&p("/X")));
         let entry = &cl.entries()[0].1;
-        assert!(entry.flags.contains(ChangeFlags::REMOVE_INERT_PRIM));
+        assert!(entry.flags.contains(ChangeFlags::REMOVE_NON_INERT_PRIM));
         assert!(entry.info_changed().any(|t| references(t)));
         assert!(!entry.info_changed().any(|t| specifier(t)));
     }
@@ -921,7 +926,11 @@ mod tests {
             );
         });
         let entry = &cl.entries()[0].1;
-        assert!(entry.flags.contains(ChangeFlags::REMOVE_INERT_PRIM));
+        assert!(
+            entry
+                .flags
+                .contains(ChangeFlags::REMOVE_NON_INERT_PRIM | ChangeFlags::ADD_INERT_PRIM)
+        );
         assert!(entry.info_changed().any(|t| references(t)));
     }
 
@@ -954,6 +963,45 @@ mod tests {
             c.erase_spec(&p("/X"));
         });
         assert!(cl.entries()[0].1.flags.contains(ChangeFlags::REMOVE_INERT_PRIM));
+    }
+
+    /// A typed `over` is not inert: creating or erasing it records a
+    /// non-inert prim change (C++ `SdfPrimSpec::_New`, `SdfLayer::_IsInert`).
+    #[test]
+    fn typed_over_non_inert() {
+        let added = derive(Data::rooted(), |c| {
+            PrimSpec::new(c, "/X", Specifier::Over, "Xform").unwrap();
+        });
+        assert!(has_flag(&added, "/X", ChangeFlags::ADD_NON_INERT_PRIM));
+        let mut base = Data::rooted();
+        PrimSpec::new(&mut base, "/X", Specifier::Over, "Xform").unwrap();
+        let removed = derive(base, |c| {
+            remove_spec(c, &p("/X")).unwrap();
+        });
+        assert!(has_flag(&removed, "/X", ChangeFlags::REMOVE_NON_INERT_PRIM));
+        assert!(entry_at(&removed, "/X").changed(FieldKey::TypeName.as_str()));
+    }
+
+    /// A removed prim is weighed by its own fields: an `over` holding only
+    /// its specifier and child names is an inert removal, one holding any
+    /// other opinion is not (C++ `SdfLayer::_IsInert`), and a defining child
+    /// removed with it reports itself.
+    #[test]
+    fn removal_weighs_own_fields() {
+        let mut base = Data::rooted();
+        PrimSpec::over(&mut base, "/A/B").unwrap();
+        AttributeSpec::new(&mut base, "/A/B.x", "double", Variability::Varying, false).unwrap();
+        PrimSpec::new(&mut base, "/A/C", Specifier::Def, "").unwrap();
+        PrimSpec::over(&mut base, "/K").unwrap();
+        base.set_field(&p("/K"), FieldKey::Kind.as_str(), Value::token("component"));
+        let cl = derive(base, |c| {
+            remove_spec(c, &p("/A")).unwrap();
+            remove_spec(c, &p("/K")).unwrap();
+        });
+        assert!(has_flag(&cl, "/A", ChangeFlags::REMOVE_INERT_PRIM));
+        assert!(has_flag(&cl, "/A/B", ChangeFlags::REMOVE_INERT_PRIM));
+        assert!(has_flag(&cl, "/A/C", ChangeFlags::REMOVE_NON_INERT_PRIM));
+        assert!(has_flag(&cl, "/K", ChangeFlags::REMOVE_NON_INERT_PRIM));
     }
 
     /// Editing relationship targets / attribute connections sets the dedicated

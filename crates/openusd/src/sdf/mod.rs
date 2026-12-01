@@ -91,7 +91,7 @@ pub use spec::{
     PropertySpecMut, PropertySpecRef, PseudoRootSpec, PseudoRootSpecMut, PseudoRootSpecRef, RelationshipSpec,
     RelationshipSpecMut, RelationshipSpecRef, Spec, SpecData, SpecError, SpecMut, SpecRef, SpecType,
 };
-pub(crate) use spec::{declare_prim, declare_property, prim_chain, remove_inert};
+pub(crate) use spec::{declare_prim, declare_property, holds_only_required, prim_chain, remove_inert};
 pub use unit::{Unit, UnitCategory};
 pub use usd_format::UsdFileFormat;
 pub use value_type::{Dimensions, Role, ValueTypeError, ValueTypeName};

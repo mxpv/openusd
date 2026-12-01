@@ -1928,7 +1928,7 @@ fn is_inert_prim(data: &dyn sdf::AbstractData, path: &sdf::Path) -> Result<bool,
     if data.spec_type(path) != Some(sdf::SpecType::Prim)
         || data
             .list_fields(path)
-            .is_some_and(|fields| fields.iter().any(|field| field != specifier))
+            .is_some_and(|fields| !holds_only_required(&fields, false))
     {
         return Ok(false);
     }
@@ -1936,6 +1936,15 @@ fn is_inert_prim(data: &dyn sdf::AbstractData, path: &sdf::Path) -> Result<bool,
         data.try_field(path, specifier)?.as_deref(),
         None | Some(vt::Value::Specifier(sdf::Specifier::Over))
     ))
+}
+
+/// Whether a prim holding `fields` holds nothing but the `specifier` every
+/// prim requires, its child names aside when `ignore_children`: the field
+/// test of C++ `SdfLayer::_IsInert`.
+pub(crate) fn holds_only_required(fields: &[String], ignore_children: bool) -> bool {
+    fields
+        .iter()
+        .all(|field| field == sdf::FieldKey::Specifier.as_str() || (ignore_children && sdf::is_children_field(field)))
 }
 
 /// Verify that an authored child-list field is either absent or a `TokenVec`.

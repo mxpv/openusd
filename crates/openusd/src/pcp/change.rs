@@ -41,7 +41,10 @@
 //!   and `relocates` are significant here too, slightly broader than C++ (which
 //!   routes `active` / `specifier` through separate mechanisms).
 //! - `typeName` → value + type. `apiSchemas` → significant + type.
-//! - an inert `over` add or remove carrying no significant field → spec.
+//! - an inert prim add or remove carrying no significant field → spec. Any
+//!   other prim add or remove → significant: a `def`, a `class` or a typed
+//!   `over`, and a removed `over` holding more than its specifier and child
+//!   names (`sdf::ChangeFlags`).
 //! - `subLayers`, `subLayerOffsets`, `layerRelocates`, `timeCodesPerSecond` /
 //!   `framesPerSecond`, `expressionVariables` on the root → layer-stack tier.
 //! - `defaultPrim` on the root → its own channel: the prims whose builds
