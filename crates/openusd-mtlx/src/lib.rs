@@ -92,7 +92,6 @@ mod encoding;
 mod node_defs;
 mod reader;
 
-use std::collections::HashSet;
 use std::str;
 
 use openusd::{ar, sdf, tf};
@@ -129,23 +128,17 @@ impl sdf::FileFormat for MtlxFileFormat {
         layer(decode(&bytes, source_name, &mut |_| Ok(Included::Unfound)))
     }
 
-    /// Reads the document at `resolved` and the documents it includes.
-    ///
-    /// The layer does not record which documents it included. A reload that
-    /// is not forced reads it again only when the document at `resolved`
-    /// itself changed.
-    // TODO: list the included documents in `sdf::Read::dependencies`, so a
-    // reload reads the layer again when one of them changed.
+    /// Reads the document at `resolved` and the documents it includes,
+    /// which are the layer's [dependencies](sdf::Read::dependencies): a
+    /// reload reads the layer again when one of them changed.
     fn read(&self, resolver: ar::ResolverView<'_>, resolved: &ar::ResolvedPath) -> Result<sdf::Read, sdf::FormatError> {
         let bytes = resolver.resolver.open_asset(resolved)?.into_buffer()?;
-        layer(located(
-            resolver,
-            resolved,
-            &bytes,
-            &mut Vec::new(),
-            &mut HashSet::new(),
-        ))
-        .map(sdf::Read::from)
+        let mut included = Vec::new();
+        let data = layer(located(resolver, resolved, &bytes, &mut Vec::new(), &mut included))?;
+        Ok(sdf::Read {
+            data,
+            dependencies: included,
+        })
     }
 
     fn write(
@@ -192,14 +185,15 @@ const MAX_INCLUDE_DEPTH: usize = 256;
 /// view's context, and opened through `resolver` (C++
 /// `UsdMtlxReadDocument`). `parents` are the
 /// documents being read, the outermost first, and `included` every document
-/// included so far. One of those is not read again: its elements' names are
-/// taken, and a second copy would add nothing.
+/// included so far, in the order each was first included. One of those is
+/// not read again: its elements' names are taken, and a second copy would
+/// add nothing.
 fn located(
     resolver: ar::ResolverView<'_>,
     resolved: &ar::ResolvedPath,
     bytes: &[u8],
     parents: &mut Vec<String>,
-    included: &mut HashSet<String>,
+    included: &mut Vec<ar::ResolvedPath>,
 ) -> Result<document::Document, ReadError> {
     let source_name = resolved.to_string();
     parents.push(source_name.clone());
@@ -240,9 +234,10 @@ fn located(
                 href: href.to_owned(),
             });
         }
-        if !included.insert(included_name.clone()) {
+        if included.contains(&target) {
             return Ok(Included::Already);
         }
+        included.push(target.clone());
         let bytes = resolver
             .resolver
             .open_asset(&target)

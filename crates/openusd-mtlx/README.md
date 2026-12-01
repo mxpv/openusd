@@ -55,6 +55,10 @@ translates the document and evaluates nothing.
   the categories of its nodedefs. As in `usdMtlx`, a `nodename`,
   `nodegraph` or `inherit` inside it naming another of its elements by
   plain name no longer finds it; a node's `nodedef` does.
+- The included documents as the layer's external dependencies
+  (`sdf::Layer::external_dependencies`): a reload reads the layer again
+  when one of them changed, and `usd_utils::all_dependencies` and
+  `create_usdz_package` report and package them.
 - Values of every MaterialX type USD has a value type for; a type it has
   none for (`BSDF`) is a `token` with the type as its `renderType`.
 - A 1.38 document, upgraded to 1.39 as MaterialX upgrades it on read:
@@ -86,13 +90,14 @@ Whatever the translation leaves out is listed in the layer's
 - A document older than MaterialX 1.38 is not upgraded before it is read:
   it keeps its declared version, and a 1.37 `<material>` with its
   `<shaderref>`s is not translated.
-- A reload that is not forced does not notice a change in an included
-  document; only the document that was opened is checked.
 
 ## Differences from `usdMtlx`
 
 - A node no nodedef matches by its inputs is given the nodedef of its
   category and type, with a warning. `usdMtlx` writes it with no `info:id`.
+- A layer reports the documents it includes as its external
+  dependencies. `usdMtlx` reports none, so a reload of its layer misses a
+  change to an included document.
 - Bytes a document read as UTF-8 does not hold in UTF-8 are read as
   U+FFFD, with a warning. `usdMtlx` keeps them as they are.
 - An input of a node at the document's own level that reads a

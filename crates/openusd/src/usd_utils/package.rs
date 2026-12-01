@@ -18,8 +18,8 @@ use crate::{Error, Result, ar, pcp, sdf::usdz, tf};
 
 /// Writes `root` and everything it depends on into a new USDZ package at
 /// `usdz_file_path`, as C++ `UsdUtilsCreateNewUsdzPackage` does. Returns the
-/// layer dependencies that did not resolve and were left out, as C++ warns
-/// about them.
+/// layer dependencies that did not resolve and the external dependencies
+/// that could not be placed, which were left out, as C++ warns about them.
 ///
 /// The dependencies are the ones [`all_dependencies`] walks, plus
 /// deleted reference and payload items, so a delete still matches its target
@@ -44,6 +44,15 @@ use crate::{Error, Result, ar, pcp, sdf::usdz, tf};
 /// later path to it, from wherever it is authored, is rewritten to the entry
 /// it already has. That keeps a reference deleted in one layer matching the
 /// one another layer adds.
+///
+/// The [external dependencies](sdf::Layer::external_dependencies) of a
+/// layer, such as the documents a `.mtlx` layer includes, are stored beside
+/// its entry where they lie beside its file, as C++
+/// `UsdUtils_AssetLocalizationPackage` stores them, since the layer reaches
+/// them there, in a rebuilt package too. One the package holding the layer
+/// holds is in place already. One elsewhere, one that does not open, one
+/// whose entry holds another file, and those of a layer read from inside a
+/// package that lie outside it, are left out.
 ///
 /// A `.usdz` dependency is stored whole, as a package nested in the new one.
 /// The layers in it that `stage` holds, at any depth of nesting, are
@@ -108,11 +117,16 @@ pub fn create_usdz_package<'a>(
         }
         .into());
     }
-    let entries = assign_entries(graph.layer_registry().resolver(), &discovery, &name, HashSet::new());
+    let resolver = graph.layer_registry().resolver();
+    let entries = assign_entries(resolver, &discovery, &name, HashSet::new());
+    let external = external_entries(resolver, &discovery, &entries, None, &HashSet::new(), &mut skipped);
 
     let mut temp = tf::SafeOutputFile::create(usdz_file_path.as_ref())?;
     let mut archive = usdz::ArchiveWriter::new(temp.file());
-    write_entries(&graph, &discovery, &entries, &mut archive)?;
+    write_entries(&graph, &discovery, &entries, &mut archive, &mut skipped)?;
+    for (entry, bytes) in external {
+        archive.add_layer(&entry, &bytes)?;
+    }
     archive.finish()?;
     temp.persist()?;
     Ok(skipped)
@@ -191,6 +205,76 @@ fn assign_entries(
         by_source: entries,
         again,
     }
+}
+
+/// The entry and bytes of each external dependency of a layer a scope
+/// stores (C++ `_AddExternalAssetDependenciesToPackage`): its path from the
+/// layer's directory, taken from the layer's entry. In the scope of the
+/// package at `package`, a dependency inside that package is in place
+/// already. `reserved` holds the names of the entries the package has. A
+/// dependency that lies elsewhere, that of a layer read from inside a
+/// package, one whose entry would be no entry name, one whose entry holds
+/// another file, and one that does not open, are pushed onto `skipped`. One
+/// whose entry holds it already is stored there once.
+fn external_entries(
+    resolver: &dyn ar::Resolver,
+    discovery: &Discovery<'_>,
+    entries: &Entries,
+    package: Option<&str>,
+    reserved: &HashSet<String>,
+    skipped: &mut Vec<String>,
+) -> Vec<(String, Vec<u8>)> {
+    // What each entry holds, by location; an entry the package has holds
+    // none the walk knows.
+    let mut stored: HashMap<Cow<'_, str>, &str> = reserved
+        .iter()
+        .map(|entry| (Cow::Borrowed(entry.as_str()), ""))
+        .collect();
+    for (source, entry) in discovery.sources.iter().zip(&entries.by_source) {
+        stored.insert(Cow::Borrowed(entry), located(source));
+    }
+    for (index, entry) in &entries.again {
+        stored.insert(Cow::Borrowed(entry), located(&discovery.sources[*index]));
+    }
+    let mut external = Vec::new();
+    for (source, entry) in discovery.sources.iter().zip(&entries.by_source) {
+        let Content::Layer { layer, .. } = &source.content else {
+            continue;
+        };
+        let directory = layer
+            .resolved_path()
+            .filter(|path| !ar::is_package_relative_path(path))
+            .and_then(|path| Path::new(path).parent());
+        for dependency in layer.external_dependencies() {
+            let inside = ar::split_package_relative_path_outer(dependency.as_str())
+                .is_some_and(|(outer, _)| Some(outer.as_str()) == package);
+            if inside {
+                continue;
+            }
+            let target = directory
+                .and_then(|directory| Path::new(dependency.as_str()).strip_prefix(directory).ok())
+                .and_then(|relative| ar::join_within_package(ar::packaged_parent(entry), &relative.to_string_lossy()))
+                .filter(|target| ar::is_entry_path(target));
+            let placed = target.filter(|target| match stored.get(target.as_str()) {
+                Some(&held) => held == dependency.as_str(),
+                None => true,
+            });
+            let Some(target) = placed else {
+                skipped.push(dependency.to_string());
+                continue;
+            };
+            if stored.contains_key(target.as_str()) {
+                continue;
+            }
+            let Ok(bytes) = read_asset(resolver, dependency) else {
+                skipped.push(dependency.to_string());
+                continue;
+            };
+            stored.insert(Cow::Owned(target.clone()), dependency.as_str());
+            external.push((target, bytes));
+        }
+    }
+    external
 }
 
 /// Whether `entry` is free for `source`, given the `entries` assigned so far
@@ -295,6 +379,7 @@ fn write_entries<W: Write + Seek>(
     discovery: &Discovery<'_>,
     entries: &Entries,
     archive: &mut usdz::ArchiveWriter<W>,
+    skipped: &mut Vec<String>,
 ) -> Result<()> {
     let stored: Vec<(&Source<'_>, &str)> = discovery
         .sources
@@ -332,7 +417,7 @@ fn write_entries<W: Write + Seek>(
         for (&(source, entry), produced) in window.iter().zip(produced) {
             let bytes = match produced {
                 Some(bytes) => bytes?,
-                None => source_bytes(graph, source, entry, &entries.by_source, None)?,
+                None => source_bytes(graph, source, entry, &entries.by_source, None, skipped)?,
             };
             archive.add_layer(entry, &bytes)?;
         }
@@ -452,13 +537,15 @@ impl<'s> StoredLayer<'s> {
 /// `entries`: a layer with its paths rewritten to reach their entries, a
 /// package rebuilt around the layers the stage holds in it from `original`
 /// (its bytes as an entry of the enclosing package) or from its location, any
-/// other file as it is.
+/// other file as it is. What a rebuilt package leaves out is pushed onto
+/// `skipped`.
 fn source_bytes(
     graph: &pcp::LayerGraph,
     source: &Source<'_>,
     location: &str,
     entries: &[String],
     original: Option<Vec<u8>>,
+    skipped: &mut Vec<String>,
 ) -> Result<Vec<u8>> {
     let registry = graph.layer_registry();
     let resolver = registry.resolver();
@@ -470,7 +557,7 @@ fn source_bytes(
                 Some(bytes) => bytes,
                 None => read_asset(resolver, resolved)?,
             };
-            return rebuild_package(graph, resolved, bytes, inside);
+            return rebuild_package(graph, resolved, bytes, inside, skipped);
         }
         Content::Tiles(_) => unreachable!("a set of tiles is stored as no entry"),
     };
@@ -492,6 +579,7 @@ fn rebuild_package(
     resolved: &ar::ResolvedPath,
     bytes: Vec<u8>,
     inside: &Discovery<'_>,
+    skipped: &mut Vec<String>,
 ) -> Result<Vec<u8>> {
     if inside.sources.is_empty() {
         return Ok(bytes);
@@ -509,12 +597,14 @@ fn rebuild_package(
         return Err(sdf::ExportError::NotWritable { format }.into());
     }
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes.as_slice())).map_err(usdz::ArchiveError::from)?;
-    let reserved = archive
+    let reserved: HashSet<String> = archive
         .file_names()
         .map(|name| name.map(Cow::into_owned))
         .collect::<Result<_, _>>()
         .map_err(usdz::ArchiveError::from)?;
-    let entries = assign_entries(graph.layer_registry().resolver(), inside, "", reserved);
+    let resolver = registry.resolver();
+    let entries = assign_entries(resolver, inside, "", reserved.clone());
+    let external = external_entries(resolver, inside, &entries, Some(location), &reserved, skipped);
     let existing: HashMap<&str, usize> = inside
         .sources
         .iter()
@@ -548,6 +638,7 @@ fn rebuild_package(
                 &name,
                 &entries.by_source,
                 Some(contents),
+                skipped,
             )?,
             None => contents,
         };
@@ -555,13 +646,23 @@ fn rebuild_package(
     }
     for (index, source) in inside.sources.iter().enumerate() {
         if matches!(source.placement, Placement::Named { .. } | Placement::Tile { .. }) && source.stored() {
-            let contents = source_bytes(graph, source, &entries.by_source[index], &entries.by_source, None)?;
+            let contents = source_bytes(
+                graph,
+                source,
+                &entries.by_source[index],
+                &entries.by_source,
+                None,
+                skipped,
+            )?;
             rebuilt.add_layer(&entries.by_source[index], &contents)?;
         }
     }
     for (index, entry) in &entries.again {
-        let contents = source_bytes(graph, &inside.sources[*index], entry, &entries.by_source, None)?;
+        let contents = source_bytes(graph, &inside.sources[*index], entry, &entries.by_source, None, skipped)?;
         rebuilt.add_layer(entry, &contents)?;
+    }
+    for (entry, bytes) in external {
+        rebuilt.add_layer(&entry, &bytes)?;
     }
     Ok(rebuilt.finish()?.into_inner())
 }

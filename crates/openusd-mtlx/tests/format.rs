@@ -11,8 +11,9 @@ use std::env;
 use std::fs;
 use std::io;
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
+use std::time::Duration;
 
-use openusd::{ar, sdf, usd, vt};
+use openusd::{ar, sdf, usd, usd_utils, vt};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -410,29 +411,7 @@ fn split_warnings(path: &Path) -> Result<(String, Vec<String>)> {
 #[test]
 fn includes_read() -> Result {
     let dir = tempfile::tempdir()?;
-    fs::create_dir_all(dir.path().join("lib/deep"))?;
-    fs::write(
-        dir.path().join("lib/deep/defs.mtlx"),
-        r#"<materialx version="1.39">
-             <nodedef name="ND_mine" node="mine"><input name="tint" type="color3" /><output name="out" type="surfaceshader" /></nodedef>
-           </materialx>"#,
-    )?;
-    fs::write(
-        dir.path().join("lib/shaders.mtlx"),
-        r#"<materialx version="1.39" xmlns:xi="http://www.w3.org/2001/XInclude">
-             <xi:include href="deep/defs.mtlx" />
-             <mine name="s" type="surfaceshader"><input name="tint" type="color3" value="1, 0, 0" /></mine>
-           </materialx>"#,
-    )?;
-    let path = dir.path().join("look.mtlx");
-    fs::write(
-        &path,
-        r#"<materialx version="1.39">
-             <xi:include href="lib/shaders.mtlx" />
-             <surfacematerial name="m" type="material"><input name="surfaceshader" type="surfaceshader" nodename="s" /></surfacematerial>
-           </materialx>"#,
-    )?;
-    let stage = stage(&path)?;
+    let stage = stage(&included(dir.path())?)?;
     assert_eq!(
         value(&stage, "/MaterialX/Materials/m/s", "info:id")?,
         Some(vt::Value::token("ND_mine"))
@@ -441,6 +420,183 @@ fn includes_read() -> Result {
         value(&stage, "/MaterialX/Materials/m", "inputs:tint")?,
         Some(vt::Value::Vec3f([1.0, 0.0, 0.0].into()))
     );
+    Ok(())
+}
+
+/// Writes `look.mtlx` into `dir`, including `lib/shaders.mtlx`, which
+/// includes `lib/deep/defs.mtlx`, and returns its path. The shader is red.
+fn included(dir: &Path) -> Result<PathBuf> {
+    fs::create_dir_all(dir.join("lib/deep"))?;
+    fs::write(
+        dir.join("lib/deep/defs.mtlx"),
+        r#"<materialx version="1.39">
+             <nodedef name="ND_mine" node="mine"><input name="tint" type="color3" /><output name="out" type="surfaceshader" /></nodedef>
+           </materialx>"#,
+    )?;
+    shaders(dir, "1, 0, 0")?;
+    let path = dir.join("look.mtlx");
+    fs::write(
+        &path,
+        r#"<materialx version="1.39">
+             <xi:include href="lib/shaders.mtlx" />
+             <surfacematerial name="m" type="material"><input name="surfaceshader" type="surfaceshader" nodename="s" /></surfacematerial>
+           </materialx>"#,
+    )?;
+    Ok(path)
+}
+
+/// Writes `lib/shaders.mtlx` into `dir`, its shader of the color `tint`.
+fn shaders(dir: &Path, tint: &str) -> Result {
+    fs::write(
+        dir.join("lib/shaders.mtlx"),
+        format!(
+            r#"<materialx version="1.39" xmlns:xi="http://www.w3.org/2001/XInclude">
+             <xi:include href="deep/defs.mtlx" />
+             <mine name="s" type="surfaceshader"><input name="tint" type="color3" value="{tint}" /></mine>
+           </materialx>"#
+        ),
+    )?;
+    Ok(())
+}
+
+/// The documents a document includes are its layer's external
+/// dependencies: a reload of the stage reads the layer again when one of
+/// them changed.
+#[test]
+fn included_reload() -> Result {
+    let dir = tempfile::tempdir()?;
+    let stage = stage(&included(dir.path())?)?;
+    let dependencies = stage
+        .root_layer()
+        .borrow()
+        .external_dependencies()
+        .map(|dependency| Path::new(dependency.as_str()).canonicalize())
+        .collect::<io::Result<Vec<_>>>()?;
+    let lib = dir.path().join("lib").canonicalize()?;
+    assert_eq!(
+        dependencies,
+        [lib.join("shaders.mtlx"), lib.join("deep").join("defs.mtlx")]
+    );
+    let path = dir.path().join("lib/shaders.mtlx");
+    let read = fs::metadata(&path)?.modified()?;
+    shaders(dir.path(), "0, 1, 0")?;
+    fs::File::options()
+        .write(true)
+        .open(&path)?
+        .set_modified(read + Duration::from_secs(60))?;
+    stage.reload()?;
+    assert_eq!(
+        value(&stage, "/MaterialX/Materials/m", "inputs:tint")?,
+        Some(vt::Value::Vec3f([0.0, 1.0, 0.0].into()))
+    );
+    Ok(())
+}
+
+/// The documents a document includes are among the dependencies of a layer
+/// referencing it, and are packaged beside it, where it finds them.
+#[test]
+fn included_packaged() -> Result {
+    let dir = tempfile::tempdir()?;
+    included(dir.path())?;
+    let root = dir.path().join("root.usda");
+    fs::write(
+        &root,
+        "#usda 1.0\ndef \"Look\" (references = @./look.mtlx@</MaterialX>) {}\n",
+    )?;
+    let scene = stage(&root)?;
+    let root = root.to_str().expect("utf-8 path");
+    let assets = usd_utils::all_dependencies(&scene, root)?
+        .assets
+        .iter()
+        .map(|asset| Path::new(asset).canonicalize())
+        .collect::<io::Result<Vec<_>>>()?;
+    let lib = dir.path().join("lib").canonicalize()?;
+    assert_eq!(assets, [lib.join("deep").join("defs.mtlx"), lib.join("shaders.mtlx")]);
+    let output = dir.path().join("look.usdz");
+    assert!(usd_utils::create_usdz_package(&scene, root, &output, None)?.is_empty());
+    let mut names = sdf::usdz::Archive::open(&output)?.entry_names()?;
+    names.sort();
+    assert_eq!(
+        names,
+        ["lib/deep/defs.mtlx", "lib/shaders.mtlx", "look.mtlx", "root.usda"]
+    );
+    let packaged = stage(&output)?;
+    assert_eq!(
+        value(&packaged, "/Look/Materials/m", "inputs:tint")?,
+        Some(vt::Value::Vec3f([1.0, 0.0, 0.0].into()))
+    );
+    Ok(())
+}
+
+/// A document a layer inside a package references from outside it is
+/// carried into the package, with the documents it includes beside it.
+#[test]
+fn included_nested_packaged() -> Result {
+    let dir = tempfile::tempdir()?;
+    let look = included(dir.path())?.canonicalize()?;
+    let model = dir.path().join("model.usdz");
+    let mut writer = sdf::usdz::ArchiveWriter::new(fs::File::create(&model)?);
+    let text = format!(
+        "#usda 1.0\n(defaultPrim = \"Model\")\ndef \"Model\" (references = @{}@</MaterialX>) {{}}\n",
+        look.to_str().expect("utf-8 path")
+    );
+    writer.add_layer("model.usda", text.as_bytes())?;
+    writer.finish()?;
+    let root = dir.path().join("root.usda");
+    fs::write(&root, "#usda 1.0\ndef \"Model\" (references = @./model.usdz@) {}\n")?;
+    let scene = stage(&root)?;
+    assert_eq!(
+        value(&scene, "/Model/Materials/m", "inputs:tint")?,
+        Some(vt::Value::Vec3f([1.0, 0.0, 0.0].into()))
+    );
+    let output = dir.path().join("scene.usdz");
+    let skipped = usd_utils::create_usdz_package(&scene, root.to_str().expect("utf-8 path"), &output, None)?;
+    assert!(skipped.is_empty(), "{skipped:?}");
+    let nested = sdf::usdz::Archive::open(&output)?.entry("model.usdz")?;
+    let mut names = sdf::usdz::Archive::from_bytes(nested)?.entry_names()?;
+    names.sort();
+    assert_eq!(names.len(), 4, "{names:?}");
+    assert!(
+        names.iter().any(|name| name.ends_with("lib/deep/defs.mtlx")),
+        "{names:?}"
+    );
+    let packaged = stage(&output)?;
+    assert_eq!(
+        value(&packaged, "/Model/Materials/m", "inputs:tint")?,
+        Some(vt::Value::Vec3f([1.0, 0.0, 0.0].into()))
+    );
+    Ok(())
+}
+
+/// A document a document includes from outside its directory is left out
+/// of a package, and reported.
+#[test]
+fn included_outside_skipped() -> Result {
+    let dir = tempfile::tempdir()?;
+    fs::create_dir_all(dir.path().join("looks"))?;
+    let outside = dir.path().join("defs.mtlx");
+    fs::write(&outside, "<materialx version=\"1.39\" />")?;
+    fs::write(
+        dir.path().join("looks/look.mtlx"),
+        r#"<materialx version="1.39"><xi:include href="../defs.mtlx" /></materialx>"#,
+    )?;
+    let root = dir.path().join("root.usda");
+    fs::write(
+        &root,
+        "#usda 1.0\ndef \"Look\" (references = @./looks/look.mtlx@</MaterialX>) {}\n",
+    )?;
+    let stage = stage(&root)?;
+    let skipped = usd_utils::create_usdz_package(
+        &stage,
+        root.to_str().expect("utf-8 path"),
+        dir.path().join("look.usdz"),
+        None,
+    )?;
+    let skipped = skipped
+        .iter()
+        .map(|path| Path::new(path).canonicalize())
+        .collect::<io::Result<Vec<_>>>()?;
+    assert_eq!(skipped, [outside.canonicalize()?]);
     Ok(())
 }
 

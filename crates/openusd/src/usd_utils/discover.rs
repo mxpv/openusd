@@ -71,6 +71,10 @@ impl<'a> From<&'a sdf::Layer> for Root<'a> {
 /// layer. The layers and assets inside it are reported by their
 /// package-relative path.
 ///
+/// The [external dependencies](sdf::Layer::external_dependencies) of each
+/// layer, such as the documents a `.mtlx` layer includes, are assets too,
+/// the root's among them, which C++ leaves out.
+///
 /// A UDIM path names the tiles the resolver finds, each an asset, and is
 /// unresolved where it finds none. Clip templates, which C++ expands by
 /// listing the filesystem, and variable expressions, which C++ anchors
@@ -86,7 +90,12 @@ pub fn all_dependencies<'a>(stage: &Stage, root: impl Into<Root<'a>>) -> Result<
     let mut dependencies = Dependencies::default();
     for source in &discovery.sources {
         match &source.content {
-            Content::Layer { .. } | Content::Package { .. } => dependencies.layers.push(source.identifier.clone()),
+            Content::Layer { layer, .. } => {
+                dependencies.layers.push(source.identifier.clone());
+                let external = layer.external_dependencies().map(ToString::to_string);
+                dependencies.assets.extend(external);
+            }
+            Content::Package { .. } => dependencies.layers.push(source.identifier.clone()),
             Content::Asset(resolved) => dependencies.assets.push(resolved.to_string()),
             Content::Tiles(_) => {}
         }
@@ -98,6 +107,7 @@ pub fn all_dependencies<'a>(stage: &Stage, root: impl Into<Root<'a>>) -> Result<
         .collect();
     dependencies.layers[1..].sort();
     dependencies.assets.sort();
+    dependencies.assets.dedup();
     dependencies.unresolved.sort();
     Ok(dependencies)
 }
