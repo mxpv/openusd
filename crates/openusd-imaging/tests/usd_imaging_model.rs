@@ -4,6 +4,8 @@
 
 mod common;
 
+use std::rc::Rc;
+
 use common::{Notice, RecordingObserver};
 use common::{p, stage};
 use openusd::gf;
@@ -43,7 +45,7 @@ def Xform "set" (
 }
 "#;
 
-fn index() -> (common::TempDir, std::rc::Rc<StageSceneIndex>) {
+fn index() -> (common::TempDir, Rc<StageSceneIndex>) {
     let (dir, usd) = stage(SCENE);
     let index = StageSceneIndex::new();
     index.set_stage(usd);

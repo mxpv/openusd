@@ -5,79 +5,81 @@
 //! `UsdComputePathExpressionFromCollectionMembershipQueryRuleMap`), and
 //! expression-based ones resolve their authored expression's references.
 
-use openusd::sdf::PathExpression;
-use openusd::tf::Token;
-use openusd::usd::{CollectionAPI, complete_membership_expression, rule_map_expression};
-use openusd::vt::Value;
+use std::rc::Rc;
 
-use crate::hd::data_source::DataSource;
+use openusd::{sdf, tf, usd, vt};
+
 use crate::hd::data_source::retained::{container, value};
+use crate::hd::data_source::{Container, DataSource};
 use crate::hd::locator::{Locator, LocatorSet};
 use crate::hd::tokens::collections as t;
 use crate::usd_imaging::PrimContext;
 use crate::usd_imaging::adapter::Adapter;
 
-/// The complete membership expression of `collection`.
-pub fn complete_expression(collection: &CollectionAPI) -> Option<PathExpression> {
-    let query = collection.membership_query().ok()?;
-    if query.uses_rule_map() {
-        Some(rule_map_expression(query.rule_map()))
-    } else {
-        complete_membership_expression(collection).ok()
-    }
-}
-
-/// The `collections` data of prims applying `CollectionAPI` instances: each
-/// instance's complete membership expression, as UsdImaging's collection
-/// adapter exposes it.
+/// The `collections` data of a prim applying a `CollectionAPI` instance:
+/// the served instance's complete membership expression, as UsdImaging's
+/// collection adapter exposes it. The overlay of the prim's adapters
+/// gathers every instance's.
 pub struct CollectionsAdapter;
 
-const PREFIX: &str = "CollectionAPI:";
-
-/// The instances the adapter serves: the one it is applied for
-/// (`appliedInstanceName`), else every one the prim applies.
-fn instance_names(ctx: &PrimContext) -> Vec<Token> {
-    if let Some(instance) = &ctx.instance {
-        return vec![instance.clone()];
-    }
-    ctx.prim()
-        .and_then(|p| p.api_schemas().ok())
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|api| api.as_str().strip_prefix(PREFIX).map(Token::from))
-        .collect()
-}
-
 impl Adapter for CollectionsAdapter {
-    fn names(&self, _ctx: &PrimContext) -> Vec<Token> {
-        vec![Token::from(t::COLLECTIONS)]
+    fn names(&self, _ctx: &PrimContext) -> Vec<tf::Token> {
+        vec![tf::Token::from(t::COLLECTIONS)]
     }
 
-    fn get(&self, ctx: &PrimContext, name: &Token) -> Option<DataSource> {
+    fn get(&self, ctx: &PrimContext, name: &tf::Token) -> Option<DataSource> {
         if name != t::COLLECTIONS {
             return None;
         }
-        let prim = ctx.prim()?;
-        let entries: Vec<(Token, DataSource)> = instance_names(ctx)
-            .into_iter()
-            .filter_map(|instance| {
-                let collection = CollectionAPI::from_prim_unchecked(prim.clone(), instance.clone());
-                let expression = complete_expression(&collection)?;
-                let entry = container([(t::MEMBERSHIP_EXPRESSION, value(Value::PathExpression(expression)))]);
-                Some((instance, entry))
-            })
-            .collect();
-        Some(container(entries))
+        let instance = ctx.instance.clone()?;
+        let collection = usd::CollectionAPI::from_prim_unchecked(ctx.prim()?, instance.clone());
+        let entry = DataSource::Container(Rc::new(Collection(collection)));
+        Some(container([(instance, entry)]))
     }
 
+    /// As `UsdImagingCollectionAPIAdapter::InvalidateImagingSubprim`: a
+    /// property under `collection:<instance>:` dirties that instance's
+    /// entry. The served instance name is matched whole, as it may itself
+    /// hold a namespace (`lighting:key`).
     fn invalidate(&self, ctx: &PrimContext, name: &str) -> LocatorSet {
-        let Some(rest) = name.strip_prefix("collection:") else {
+        let Some(instance) = &ctx.instance else {
             return LocatorSet::new();
         };
-        let instance = rest.split(':').next().unwrap_or(rest);
-        if ctx.instance.as_ref().is_some_and(|served| served != instance) {
-            return LocatorSet::new();
+        let owned = name
+            .strip_prefix("collection:")
+            .and_then(|rest| rest.strip_prefix(instance.as_str()))
+            .is_some_and(|rest| rest.starts_with(':'));
+        if owned {
+            LocatorSet::from(Locator::new([t::COLLECTIONS, instance.as_str()]))
+        } else {
+            LocatorSet::new()
         }
-        LocatorSet::from(Locator::new([t::COLLECTIONS, instance]))
+    }
+}
+
+/// One instance's entry, its expression found when it is read
+/// (`_CollectionContainerDataSource`).
+struct Collection(usd::CollectionAPI);
+
+impl Container for Collection {
+    fn names(&self) -> Vec<tf::Token> {
+        vec![tf::Token::from(t::MEMBERSHIP_EXPRESSION)]
+    }
+
+    fn get(&self, name: &tf::Token) -> Option<DataSource> {
+        if name != t::MEMBERSHIP_EXPRESSION {
+            return None;
+        }
+        complete_expression(&self.0).map(|expression| value(vt::Value::PathExpression(expression)))
+    }
+}
+
+/// The complete membership expression of `collection`.
+pub fn complete_expression(collection: &usd::CollectionAPI) -> Option<sdf::PathExpression> {
+    let query = collection.membership_query().ok()?;
+    if query.uses_rule_map() {
+        Some(usd::rule_map_expression(query.rule_map()))
+    } else {
+        usd::complete_membership_expression(collection).ok()
     }
 }

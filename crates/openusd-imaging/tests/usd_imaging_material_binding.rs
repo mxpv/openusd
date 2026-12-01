@@ -2,6 +2,8 @@
 
 mod common;
 
+use std::rc::Rc;
+
 use common::{Notice, RecordingObserver};
 use common::{p, stage};
 use openusd::tf::Token;
@@ -58,7 +60,7 @@ fn element(
     vector.get(0).unwrap().as_container().unwrap().clone()
 }
 
-fn setup() -> (common::TempDir, std::rc::Rc<StageSceneIndex>) {
+fn setup() -> (common::TempDir, Rc<StageSceneIndex>) {
     let (dir, stage) = stage(SCENE);
     let index = StageSceneIndex::new();
     index.set_stage(stage);

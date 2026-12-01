@@ -2,6 +2,9 @@
 
 mod common;
 
+use std::fs;
+use std::path::Path;
+
 use common::{p, stage};
 use openusd::tf::Token;
 use openusd::vt::Value;
@@ -60,6 +63,12 @@ fn volumes_and_fields() {
         read(&index, "/world/smoke", "volumeFieldBinding/temperature"),
         Some(Value::Path(p("/world/smoke/temperature")))
     );
+    // Asked by the relationship's own name, as `UsdVolVolume::GetFieldPath`
+    // takes it.
+    assert_eq!(
+        read(&index, "/world/smoke", "volumeFieldBinding/field:density"),
+        Some(Value::Path(p("/world/smoke/density")))
+    );
     assert_eq!(index.prim(&p("/world/smoke/density")).ty, "openvdbAsset");
     assert_eq!(index.prim(&p("/world/smoke/temperature")).ty, "field3dAsset");
     assert_eq!(
@@ -70,8 +79,8 @@ fn volumes_and_fields() {
         panic!()
     };
     assert_eq!(file.as_str(), "smoke.vdb");
-    let resolved = std::path::Path::new(file.resolved_path().unwrap());
-    assert_eq!(resolved.parent().unwrap(), std::fs::canonicalize(dir.path()).unwrap());
+    let resolved = Path::new(file.resolved_path().unwrap());
+    assert_eq!(resolved.parent().unwrap(), fs::canonicalize(dir.path()).unwrap());
 }
 
 #[test]

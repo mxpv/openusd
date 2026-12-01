@@ -8,11 +8,9 @@
 
 use std::rc::Rc;
 
-use openusd::sdf;
-
-use openusd::tf::Token;
+use openusd::tf;
 use openusd::usd;
-use openusd::vt::Value;
+use openusd::vt;
 
 use crate::hd::data_source::retained::value;
 use crate::hd::data_source::{Container, DataSource};
@@ -21,21 +19,25 @@ use crate::hd::tokens::prim_type;
 use crate::hd::tokens::render as t;
 use crate::usd_imaging::PrimContext;
 use crate::usd_imaging::adapter::Adapter;
-use crate::usd_imaging::attribute::AttributeValue;
+use crate::usd_imaging::attribute::{AttributeValue, forwarded_targets};
 use crate::usd_imaging::tokens::render as u;
-
-/// Which UsdRender prim an adapter reads.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Settings,
-    Product,
-    Var,
-    Pass,
-}
 
 /// A UsdRender prim's adapter.
 pub struct RenderAdapter {
     kind: Kind,
+}
+
+/// Which UsdRender prim an adapter reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// `RenderSettings`: `__usdRenderSettings`.
+    Settings,
+    /// `RenderProduct`: `__usdRenderProduct`.
+    Product,
+    /// `RenderVar`: `__usdRenderVar`.
+    Var,
+    /// `RenderPass`: `renderPass`.
+    Pass,
 }
 
 /// `UsdRenderSettingsBase::GetSchemaAttributeNames()`, which settings and
@@ -68,9 +70,13 @@ const RI_RELATIONSHIPS: &[&str] = &[
     "ri:energyFilters",
 ];
 
+/// The adapter of `RenderSettings` prims.
 pub const SETTINGS: RenderAdapter = RenderAdapter { kind: Kind::Settings };
+/// The adapter of `RenderProduct` prims.
 pub const PRODUCT: RenderAdapter = RenderAdapter { kind: Kind::Product };
+/// The adapter of `RenderVar` prims.
 pub const VAR: RenderAdapter = RenderAdapter { kind: Kind::Var };
+/// The adapter of `RenderPass` prims.
 pub const PASS: RenderAdapter = RenderAdapter { kind: Kind::Pass };
 
 impl Kind {
@@ -120,15 +126,15 @@ impl Kind {
 }
 
 impl Adapter for RenderAdapter {
-    fn prim_type(&self, _ctx: &PrimContext) -> Token {
-        Token::from(self.kind.prim_type())
+    fn prim_type(&self, _ctx: &PrimContext) -> tf::Token {
+        tf::Token::from(self.kind.prim_type())
     }
 
-    fn names(&self, _ctx: &PrimContext) -> Vec<Token> {
-        vec![Token::from(self.kind.schema())]
+    fn names(&self, _ctx: &PrimContext) -> Vec<tf::Token> {
+        vec![tf::Token::from(self.kind.schema())]
     }
 
-    fn get(&self, ctx: &PrimContext, name: &Token) -> Option<DataSource> {
+    fn get(&self, ctx: &PrimContext, name: &tf::Token) -> Option<DataSource> {
         (name == self.kind.schema()).then(|| {
             DataSource::Container(Rc::new(RenderData {
                 ctx: ctx.clone(),
@@ -139,7 +145,8 @@ impl Adapter for RenderAdapter {
 
     /// A listed property dirties its member; any other property dirties
     /// `namespacedSettings` (a pass: nothing), as UsdImaging's render prims'
-    /// `Invalidate`.
+    /// `Invalidate`, and the member of its own name too, since `get`
+    /// answers any attribute by name.
     fn invalidate(&self, _ctx: &PrimContext, name: &str) -> LocatorSet {
         let base = Locator::new([self.kind.schema()]);
         if self.kind.names().contains(&name) && name != t::NAMESPACED_SETTINGS {
@@ -147,34 +154,26 @@ impl Adapter for RenderAdapter {
         } else if self.kind == Kind::Pass {
             LocatorSet::new()
         } else {
-            LocatorSet::from(base.append(t::NAMESPACED_SETTINGS))
+            [base.append(t::NAMESPACED_SETTINGS), base.append(name)]
+                .into_iter()
+                .collect()
         }
     }
 }
 
-/// The first forwarded target of a relationship, as a single path.
-fn first_target(prim: &usd::Prim, name: &str) -> Option<DataSource> {
-    let target = prim.relationship(name).forwarded_targets().ok()?.into_iter().next()?;
-    Some(value(Value::Path(target)))
-}
-
-/// Every forwarded target of a relationship, as a path array.
-fn targets(prim: &usd::Prim, name: &str) -> DataSource {
-    let targets = prim.relationship(name).forwarded_targets().unwrap_or_default();
-    value(Value::PathVec(targets))
-}
-
+/// A render prim's schema container, its listed names in UsdImaging's
+/// order.
 struct RenderData {
     ctx: PrimContext,
     kind: Kind,
 }
 
 impl Container for RenderData {
-    fn names(&self) -> Vec<Token> {
-        self.kind.names().into_iter().map(Token::from).collect()
+    fn names(&self) -> Vec<tf::Token> {
+        self.kind.names().into_iter().map(tf::Token::from).collect()
     }
 
-    fn get(&self, name: &Token) -> Option<DataSource> {
+    fn get(&self, name: &tf::Token) -> Option<DataSource> {
         let prim = self.ctx.prim()?;
         let schema = self.kind.schema();
         let name = name.as_str();
@@ -189,18 +188,19 @@ impl Container for RenderData {
                 return first_target(&prim, name);
             }
             (Kind::Settings, u::PRODUCTS) | (Kind::Product, u::ORDERED_VARS) => {
-                return Some(targets(&prim, name));
+                return Some(forwarded_targets(&prim.relationship(name)));
             }
             (Kind::Pass, t::PASS_TYPE) => {
-                return prim.attribute(name).get::<Value>().ok().flatten().map(value);
+                return prim.attribute(name).get::<vt::Value>().ok().flatten().map(value);
             }
             (Kind::Pass, _) => return None,
             _ => {}
         }
-        if !self.kind.names().contains(&name) {
+        // Any attribute of the prim answers by name, listed or not.
+        let attribute = prim.attribute(name);
+        if !attribute.is_defined().unwrap_or(false) {
             return None;
         }
-        let attribute = prim.attribute(name);
         // A product answers a settings-base attribute only when it authors
         // it, so the flattening takes the settings' opinion otherwise.
         if self.kind == Kind::Product && BASE.contains(&name) && !attribute.has_authored_value().unwrap_or(false) {
@@ -233,34 +233,39 @@ struct NamespacedSettings {
 }
 
 impl Container for NamespacedSettings {
-    fn names(&self) -> Vec<Token> {
+    fn names(&self) -> Vec<tf::Token> {
         let Some(prim) = self.ctx.prim() else {
             return Vec::new();
         };
-        let mut names: Vec<Token> = prim
-            .authored_property_names()
+        // `GetAuthoredAttributes`: relationships are left out.
+        let mut names: Vec<tf::Token> = prim
+            .authored_attributes()
             .unwrap_or_default()
-            .into_iter()
-            .filter(|name| is_namespaced(name.as_str()))
-            .filter(|name| {
-                // `GetAuthoredAttributes`: relationships are left out.
-                prim.attribute(name.clone()).is_defined().unwrap_or(false)
-            })
+            .iter()
+            .map(|attribute| attribute.name())
+            .filter(|name| is_namespaced(name))
+            .map(tf::Token::from)
             .collect();
+        // A relationship authoring an empty target list is listed too.
         for relationship in RI_RELATIONSHIPS {
-            let targets = prim.relationship(*relationship).targets().unwrap_or_default();
-            if !targets.is_empty() {
-                names.push(Token::from(*relationship));
+            if prim.relationship(*relationship).has_authored_targets().unwrap_or(false) {
+                names.push(tf::Token::from(*relationship));
             }
         }
         names
     }
 
-    fn get(&self, name: &Token) -> Option<DataSource> {
+    fn get(&self, name: &tf::Token) -> Option<DataSource> {
         let prim = self.ctx.prim()?;
         if RI_RELATIONSHIPS.contains(&name.as_str()) {
-            let targets: Vec<sdf::Path> = prim.relationship(name.clone()).targets().ok()?;
-            return Some(value(Value::PathVec(targets)));
+            // `UsdImagingDataSourceRelationship`: the forwarded targets of a
+            // relationship the prim has.
+            let relationship = prim.relationship(name.clone());
+            if !relationship.is_defined().unwrap_or(false) {
+                return None;
+            }
+            let targets = relationship.forwarded_targets().ok()?;
+            return Some(value(vt::Value::PathVec(targets)));
         }
         let attribute = prim.attribute(name.clone());
         if !attribute.is_defined().unwrap_or(false) {
@@ -272,4 +277,10 @@ impl Container for NamespacedSettings {
             self.locator.append(name.clone()),
         ))
     }
+}
+
+/// The first forwarded target of a relationship, as a single path.
+fn first_target(prim: &usd::Prim, name: &str) -> Option<DataSource> {
+    let target = prim.relationship(name).forwarded_targets().ok()?.into_iter().next()?;
+    Some(value(vt::Value::Path(target)))
 }

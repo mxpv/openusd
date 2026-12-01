@@ -2,6 +2,8 @@
 
 mod common;
 
+use std::rc::Rc;
+
 use common::{Notice, RecordingObserver};
 use common::{p, stage};
 use openusd::tf::Token;
@@ -40,7 +42,7 @@ def Xform "world"
 }
 "#;
 
-fn setup() -> (common::TempDir, std::rc::Rc<StageSceneIndex>) {
+fn setup() -> (common::TempDir, Rc<StageSceneIndex>) {
     let (dir, usd) = stage(SCENE);
     let index = StageSceneIndex::new();
     index.set_stage(usd);

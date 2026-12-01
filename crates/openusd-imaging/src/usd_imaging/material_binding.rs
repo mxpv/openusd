@@ -7,9 +7,8 @@
 use std::rc::Rc;
 
 use openusd::sdf;
-
-use openusd::tf::Token;
-use openusd::vt::Value;
+use openusd::tf;
+use openusd::vt;
 use openusd_schemas::shade::{BindingStrength, MATERIAL_PURPOSES, MaterialBindingAPI};
 
 use crate::hd::data_source::retained::{RetainedVector, container, value};
@@ -22,16 +21,68 @@ use crate::usd_imaging::tokens::material_bindings as u;
 /// The adapter of prims applying `MaterialBindingAPI`.
 pub struct MaterialBindingAdapter;
 
-fn strength(strength: BindingStrength) -> DataSource {
-    let token = match strength {
-        BindingStrength::StrongerThanDescendants => u::STRONGER_THAN_DESCENDANTS,
-        BindingStrength::WeakerThanDescendants => u::WEAKER_THAN_DESCENDANTS,
-    };
-    value(Value::Token(Token::from(token)))
+impl Adapter for MaterialBindingAdapter {
+    fn names(&self, _ctx: &PrimContext) -> Vec<tf::Token> {
+        vec![tf::Token::from(u::USD_MATERIAL_BINDINGS)]
+    }
+
+    fn get(&self, ctx: &PrimContext, name: &tf::Token) -> Option<DataSource> {
+        if name != u::USD_MATERIAL_BINDINGS {
+            return None;
+        }
+        Some(DataSource::Container(Rc::new(Purposes(api(ctx)?))))
+    }
+
+    fn invalidate(&self, _ctx: &PrimContext, name: &str) -> LocatorSet {
+        // A collection's membership decides which collection binding applies.
+        if MaterialBindingAPI::owns_property(name) || name.starts_with("collection:") {
+            LocatorSet::from(Locator::new([u::USD_MATERIAL_BINDINGS]))
+        } else {
+            LocatorSet::new()
+        }
+    }
 }
 
-fn path(path: &sdf::Path) -> DataSource {
-    value(Value::Path(path.clone()))
+/// One level of opinions, naming both kinds of binding whether or not it
+/// has them (`_MaterialBindingContainerDataSource`).
+struct Level {
+    direct: Option<DataSource>,
+    collections: Option<DataSource>,
+}
+
+impl Container for Level {
+    fn names(&self) -> Vec<tf::Token> {
+        vec![
+            tf::Token::from(u::DIRECT_MATERIAL_BINDING),
+            tf::Token::from(u::COLLECTION_MATERIAL_BINDINGS),
+        ]
+    }
+
+    fn get(&self, name: &tf::Token) -> Option<DataSource> {
+        match name.as_str() {
+            u::DIRECT_MATERIAL_BINDING => self.direct.clone(),
+            u::COLLECTION_MATERIAL_BINDINGS => self.collections.clone(),
+            _ => None,
+        }
+    }
+}
+
+/// A prim's opinions by purpose, naming every material purpose whether or
+/// not it binds one (`_MaterialBindingsContainerDataSource`).
+struct Purposes(MaterialBindingAPI);
+
+impl Container for Purposes {
+    fn names(&self) -> Vec<tf::Token> {
+        MATERIAL_PURPOSES.iter().map(|p| tf::Token::from(*p)).collect()
+    }
+
+    fn get(&self, purpose: &tf::Token) -> Option<DataSource> {
+        bindings(&self.0, purpose.as_str())
+    }
+}
+
+fn api(ctx: &PrimContext) -> Option<MaterialBindingAPI> {
+    MaterialBindingAPI::get(&ctx.stage, ctx.path.clone()).ok().flatten()
 }
 
 /// One purpose's opinions on this prim, one level naming both kinds of
@@ -60,7 +111,10 @@ fn bindings(api: &MaterialBindingAPI, purpose: &str) -> Option<DataSource> {
             );
             container([
                 (u::COLLECTION_PRIM_PATH, path(&prim)),
-                (u::COLLECTION_NAME, value(Value::Token(Token::from(name.as_str())))),
+                (
+                    u::COLLECTION_NAME,
+                    value(vt::Value::Token(tf::Token::from(name.as_str()))),
+                ),
                 (u::MATERIAL_PATH, path(binding.material_path())),
                 (u::BINDING_STRENGTH, strength(binding.strength().unwrap_or_default())),
             ])
@@ -71,66 +125,10 @@ fn bindings(api: &MaterialBindingAPI, purpose: &str) -> Option<DataSource> {
     Some(RetainedVector::new([level]).into_data_source())
 }
 
-/// One level of opinions, naming both kinds of binding whether or not it
-/// has them (`_MaterialBindingContainerDataSource`).
-struct Level {
-    direct: Option<DataSource>,
-    collections: Option<DataSource>,
+fn strength(strength: BindingStrength) -> DataSource {
+    value(vt::Value::Token(tf::Token::from(strength.as_token())))
 }
 
-impl Container for Level {
-    fn names(&self) -> Vec<Token> {
-        vec![
-            Token::from(u::DIRECT_MATERIAL_BINDING),
-            Token::from(u::COLLECTION_MATERIAL_BINDINGS),
-        ]
-    }
-
-    fn get(&self, name: &Token) -> Option<DataSource> {
-        match name.as_str() {
-            u::DIRECT_MATERIAL_BINDING => self.direct.clone(),
-            u::COLLECTION_MATERIAL_BINDINGS => self.collections.clone(),
-            _ => None,
-        }
-    }
-}
-
-/// A prim's opinions by purpose, naming every material purpose whether or
-/// not it binds one (`_MaterialBindingsContainerDataSource`).
-struct Purposes(MaterialBindingAPI);
-
-impl Container for Purposes {
-    fn names(&self) -> Vec<Token> {
-        MATERIAL_PURPOSES.iter().map(|p| Token::from(*p)).collect()
-    }
-
-    fn get(&self, purpose: &Token) -> Option<DataSource> {
-        bindings(&self.0, purpose.as_str())
-    }
-}
-
-fn api(ctx: &PrimContext) -> Option<MaterialBindingAPI> {
-    MaterialBindingAPI::get(&ctx.stage, ctx.path.clone()).ok().flatten()
-}
-
-impl Adapter for MaterialBindingAdapter {
-    fn names(&self, _ctx: &PrimContext) -> Vec<Token> {
-        vec![Token::from(u::USD_MATERIAL_BINDINGS)]
-    }
-
-    fn get(&self, ctx: &PrimContext, name: &Token) -> Option<DataSource> {
-        if name != u::USD_MATERIAL_BINDINGS {
-            return None;
-        }
-        Some(DataSource::Container(Rc::new(Purposes(api(ctx)?))))
-    }
-
-    fn invalidate(&self, _ctx: &PrimContext, name: &str) -> LocatorSet {
-        // A collection's membership decides which collection binding applies.
-        if MaterialBindingAPI::owns_property(name) || name.starts_with("collection:") {
-            LocatorSet::from(Locator::new([u::USD_MATERIAL_BINDINGS]))
-        } else {
-            LocatorSet::new()
-        }
-    }
+fn path(path: &sdf::Path) -> DataSource {
+    value(vt::Value::Path(path.clone()))
 }

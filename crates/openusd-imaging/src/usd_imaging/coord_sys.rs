@@ -21,9 +21,8 @@
 //! that relationship changes (UsdImaging tracks no such dependency; its
 //! stage globals track asset paths only), and is read anew when next asked.
 
-use openusd::tf::Token;
-use openusd::vt::Value;
-use openusd_schemas::shade::CoordSysAPI;
+use openusd::{sdf, tf, vt};
+use openusd_schemas::shade::{CoordSysAPI, tokens as shade};
 
 use crate::hd::data_source::DataSource;
 use crate::hd::data_source::retained::{container, value};
@@ -31,52 +30,39 @@ use crate::hd::locator::{Locator, LocatorSet};
 use crate::hd::tokens::coord_sys as t;
 use crate::usd_imaging::PrimContext;
 use crate::usd_imaging::adapter::Adapter;
-use crate::usd_imaging::tokens::coord_sys as u;
 
-/// The adapter of prims applying `CoordSysAPI` instances.
+/// The adapter of prims applying `CoordSysAPI` instances, one per applied
+/// instance.
 pub struct CoordSysAdapter;
 
-/// Each applied instance's name and the path its binding targets, in
-/// applied order, skipping an instance that targets nothing: only the
-/// instance the adapter serves (`appliedInstanceName`) when it has one.
-fn bindings(ctx: &PrimContext) -> Vec<(Token, DataSource)> {
-    let Some(prim) = ctx.prim() else {
-        return Vec::new();
-    };
-    CoordSysAPI::all(&prim)
-        .unwrap_or_default()
-        .iter()
-        .filter(|instance| ctx.instance.as_ref().is_none_or(|served| served == instance.name()))
-        .filter_map(|instance| {
-            let binding = instance.local_binding().ok().flatten()?;
-            Some((
-                instance.name().clone(),
-                value(Value::Path(binding.coord_sys_path().clone())),
-            ))
-        })
-        .collect()
-}
-
 impl Adapter for CoordSysAdapter {
-    fn names(&self, ctx: &PrimContext) -> Vec<Token> {
-        if bindings(ctx).is_empty() {
-            return Vec::new();
+    fn names(&self, ctx: &PrimContext) -> Vec<tf::Token> {
+        match binding(ctx) {
+            Some(_) => vec![tf::Token::from(t::COORD_SYS_BINDING)],
+            None => Vec::new(),
         }
-        vec![Token::from(t::COORD_SYS_BINDING)]
     }
 
-    fn get(&self, ctx: &PrimContext, name: &Token) -> Option<DataSource> {
+    fn get(&self, ctx: &PrimContext, name: &tf::Token) -> Option<DataSource> {
         if name != t::COORD_SYS_BINDING {
             return None;
         }
-        let bindings = bindings(ctx);
-        (!bindings.is_empty()).then(|| container(bindings))
+        binding(ctx).map(|(name, path)| container([(name, value(vt::Value::Path(path)))]))
     }
 
-    fn invalidate(&self, _ctx: &PrimContext, name: &str) -> LocatorSet {
-        if name.starts_with(u::COORD_SYS_PROPERTY_PREFIX) {
+    fn invalidate(&self, ctx: &PrimContext, name: &str) -> LocatorSet {
+        if ctx.instance.is_some() && name.starts_with(shade::COORD_SYS) {
             return LocatorSet::from(Locator::new([t::COORD_SYS_BINDING]));
         }
         LocatorSet::new()
     }
+}
+
+/// The served instance's binding (C++ `GetLocalBinding`): its name and the
+/// path it targets, `None` where it targets nothing.
+fn binding(ctx: &PrimContext) -> Option<(tf::Token, sdf::Path)> {
+    let instance = ctx.instance.clone()?;
+    let api = CoordSysAPI::from_prim_unchecked(ctx.prim()?, instance.clone());
+    let binding = api.local_binding().ok().flatten()?;
+    Some((instance, binding.coord_sys_path().clone()))
 }

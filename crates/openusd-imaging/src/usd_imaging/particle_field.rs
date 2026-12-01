@@ -27,63 +27,27 @@
 //! whatever the prim's type: the attributes come from the particle field
 //! attribute APIs, not from the splat type.
 
-use openusd::tf::Token;
+use std::iter;
+
+use openusd::tf;
 use openusd::usd;
-use openusd_schemas::vol::{ParticleField3DGaussianSplat, SplatData};
+use openusd_schemas::vol::{ParticleField3DGaussianSplat, SplatData, tokens as t};
 
 use crate::hd::locator::{Locator, LocatorSet};
 use crate::hd::tokens::prim_type;
 use crate::hd::tokens::primvars::{CONSTANT, PRIMVARS, VERTEX};
 use crate::usd_imaging::PrimContext;
 use crate::usd_imaging::adapter::Adapter;
-use crate::usd_imaging::tokens::particle_field as t;
 
 /// The USD type the adapter is registered for, with its derived types.
 pub const PARTICLE_FIELD: &str = "ParticleField";
-
-/// The pairs stored at two precisions: `(primvar, the pair, float
-/// attribute, half attribute)`. The primvar is named as the float
-/// attribute.
-const PAIRS: &[(&str, SplatData, &str)] = &[
-    (t::POSITIONS, SplatData::Positions, "positionsh"),
-    (t::ORIENTATIONS, SplatData::Orientations, "orientationsh"),
-    (t::SCALES, SplatData::Scales, "scalesh"),
-    (t::OPACITIES, SplatData::Opacities, "opacitiesh"),
-    (
-        t::RADIANCE_SPHERICAL_HARMONICS_COEFFICIENTS,
-        SplatData::RadianceCoefficients,
-        "radiance:sphericalHarmonicsCoefficientsh",
-    ),
-];
-
-/// The custom primvars' names, in `_GetCustomPrimvarMappings`' order: the
-/// degree first, then the pairs.
-pub(crate) fn custom_names() -> impl Iterator<Item = &'static str> {
-    std::iter::once(t::RADIANCE_SPHERICAL_HARMONICS_DEGREE).chain(PAIRS.iter().map(|(name, ..)| *name))
-}
-
-/// The attribute the custom primvar `name` reads and its interpolation, if
-/// `name` is one. A pair asks which of its attributes holds the data only
-/// here, for the one primvar asked for: the question reads the float
-/// attribute's whole array.
-pub(crate) fn custom(prim: &usd::Prim, name: &str) -> Option<(usd::Attribute, &'static str)> {
-    if name == t::RADIANCE_SPHERICAL_HARMONICS_DEGREE {
-        return Some((prim.attribute(name), CONSTANT));
-    }
-    let (_, data, half) = PAIRS.iter().find(|(primvar, ..)| *primvar == name)?;
-    let splat = ParticleField3DGaussianSplat::from_prim_unchecked(prim.clone());
-    // A float attribute that cannot be read holds no elements, so the half
-    // one answers, as C++ `_UsesFloatAttr` does when `Get` fails.
-    let attribute = splat.attribute_in_use(*data).unwrap_or_else(|_| prim.attribute(*half));
-    Some((attribute, VERTEX))
-}
 
 /// The adapter of `ParticleField` prims and the types derived from them.
 pub struct ParticleFieldAdapter;
 
 impl Adapter for ParticleFieldAdapter {
-    fn prim_type(&self, _ctx: &PrimContext) -> Token {
-        Token::from(prim_type::PARTICLE_FIELD)
+    fn prim_type(&self, _ctx: &PrimContext) -> tf::Token {
+        tf::Token::from(prim_type::PARTICLE_FIELD)
     }
 
     /// `UsdImagingDataSourceParticleFieldPrim::Invalidate`: either
@@ -101,4 +65,40 @@ impl Adapter for ParticleFieldAdapter {
         }
         locators
     }
+}
+
+/// The pairs stored at two precisions: `(primvar, the pair, half
+/// attribute)`. The primvar is named as the float attribute.
+const PAIRS: &[(&str, SplatData, &str)] = &[
+    (t::POSITIONS, SplatData::Positions, t::POSITIONSH),
+    (t::ORIENTATIONS, SplatData::Orientations, t::ORIENTATIONSH),
+    (t::SCALES, SplatData::Scales, t::SCALESH),
+    (t::OPACITIES, SplatData::Opacities, t::OPACITIESH),
+    (
+        t::RADIANCE_SPHERICAL_HARMONICS_COEFFICIENTS,
+        SplatData::RadianceCoefficients,
+        t::RADIANCE_SPHERICAL_HARMONICS_COEFFICIENTSH,
+    ),
+];
+
+/// The custom primvars' names, in `_GetCustomPrimvarMappings`' order: the
+/// degree first, then the pairs.
+pub(crate) fn custom_names() -> impl Iterator<Item = &'static str> {
+    iter::once(t::RADIANCE_SPHERICAL_HARMONICS_DEGREE).chain(PAIRS.iter().map(|(name, ..)| *name))
+}
+
+/// The attribute the custom primvar `name` reads and its interpolation, if
+/// `name` is one. A pair asks which of its attributes holds the data only
+/// here, for the one primvar asked for: the question reads the float
+/// attribute's whole array.
+pub(crate) fn custom(prim: &usd::Prim, name: &str) -> Option<(usd::Attribute, &'static str)> {
+    if name == t::RADIANCE_SPHERICAL_HARMONICS_DEGREE {
+        return Some((prim.attribute(name), CONSTANT));
+    }
+    let (_, data, half) = PAIRS.iter().find(|(primvar, ..)| *primvar == name)?;
+    let splat = ParticleField3DGaussianSplat::from_prim_unchecked(prim.clone());
+    // A float attribute that cannot be read holds no elements, so the half
+    // one answers, as C++ `_UsesFloatAttr` does when `Get` fails.
+    let attribute = splat.attribute_in_use(*data).unwrap_or_else(|_| prim.attribute(*half));
+    Some((attribute, VERTEX))
 }

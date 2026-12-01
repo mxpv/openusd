@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use openusd::{ar, sdf, usd, vt};
 
-use crate::hd::data_source::{DataSource, Sampled};
+use crate::hd::data_source::{DataSource, Sampled, retained};
 use crate::hd::locator::Locator;
 use crate::usd_imaging::{Globals, PrimContext};
 
@@ -193,6 +193,13 @@ impl Sampled for MappedAttributeValue {
     fn sample_times(&self, start: f32, end: f32) -> Option<Vec<f32>> {
         self.inner.sample_times(start, end)
     }
+}
+
+/// The forwarded targets of `relationship` as a path array, empty where
+/// they cannot be read (`UsdImagingDataSourceRelationship`).
+pub(crate) fn forwarded_targets(relationship: &usd::Relationship) -> DataSource {
+    let targets = relationship.forwarded_targets().unwrap_or_default();
+    retained::value(vt::Value::PathVec(targets))
 }
 
 /// `times` as offsets from `now`, as Hydra samples them.

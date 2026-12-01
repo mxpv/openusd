@@ -78,3 +78,45 @@ fn a_light_link_collection() {
         "{notices:?}"
     );
 }
+
+#[test]
+fn namespaced_instance_edit() {
+    let (_dir, stage) = stage(
+        r#"#usda 1.0
+def Xform "world" (
+    prepend apiSchemas = ["CollectionAPI:lighting:key"]
+)
+{
+    rel collection:lighting:key:includes = </world/a>
+    def Xform "a"
+    {
+    }
+    def Xform "b"
+    {
+    }
+}
+"#,
+    );
+    let index = StageSceneIndex::new();
+    index.set_stage(stage);
+    let expression = Locator::new(["collections", "lighting:key", "membershipExpression"]);
+    assert!(locate(&index.prim(&p("/world")).data.unwrap(), &expression).is_some());
+
+    let recorder = RecordingObserver::on(index.as_ref());
+    index
+        .stage()
+        .unwrap()
+        .relationship("/world.collection:lighting:key:includes")
+        .unwrap()
+        .set_targets([p("/world/b")])
+        .unwrap();
+    index.apply_pending_updates();
+    let notices = recorder.take();
+    let entry = Locator::new(["collections", "lighting:key"]);
+    assert!(
+        notices
+            .iter()
+            .any(|n| matches!(n, Notice::Dirtied(d) if d.path == p("/world") && d.locators.contains(&entry))),
+        "the whole instance name is matched: {notices:?}"
+    );
+}
