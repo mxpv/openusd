@@ -14,7 +14,7 @@ use std::ptr;
 use openusd::sdf;
 
 use super::{Context, ROOT, input_name, make_name, split};
-use crate::document::{Collection, Document, Input, Look, MaterialAssign, ReadError, Variant, VariantSet, qualified};
+use crate::document::{Collection, Document, Look, MaterialAssign, ReadError, Variant, VariantSet, qualified};
 
 /// The prim the looks are variants of (C++ `UsdMtlxRead`'s default
 /// `externalPath`).
@@ -157,10 +157,7 @@ impl<'d> Context<'d> {
             .iter()
             .find(|(name, taken)| **taken == instance && **name != collection.name);
         if let Some((owner, _)) = owner {
-            self.warn(format!(
-                "{}: not translated, its USD name is that of {owner}",
-                collection.name
-            ));
+            self.collides(&collection.name, owner);
             return Ok(None);
         }
         self.apply_collection(&collections.path, &instance);
@@ -302,7 +299,7 @@ impl<'d> Context<'d> {
     /// Authors the variant `variant` of `set` on the material called
     /// `material`, with the variant's values as the material's inputs
     /// inside it (C++ `_Context::AddMaterialVariant`).
-    fn material_variant(&mut self, material: &str, set: &VariantSet, variant: &Variant) -> Result<(), ReadError> {
+    fn material_variant(&mut self, material: &str, set: &VariantSet, variant: &'d Variant) -> Result<(), ReadError> {
         let Some(path) = self.material_path(material)? else {
             return Ok(());
         };
@@ -313,11 +310,14 @@ impl<'d> Context<'d> {
             .variant_sets
             .append_to(sdf::ListOpType::Prepended, set.name.clone());
         self.prim(&inside, "");
-        let mut inputs: Vec<&Input> = variant.inputs.iter().collect();
+        let mut inputs = self.ports(Some(&variant.name), &variant.inputs, |input| &input.name);
         inputs.sort_by(|a, b| a.name.cmp(&b.name));
         let outer_prefix = variant.file_prefix.as_deref().or(set.file_prefix.as_deref());
         let outer_space = variant.color_space.as_deref().or(set.color_space.as_deref());
         for input in inputs {
+            if !self.claim(&path.append_property(input_name(&input.name))?, &input.name) {
+                continue;
+            }
             let value = input
                 .value
                 .as_deref()

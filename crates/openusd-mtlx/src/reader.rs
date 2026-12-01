@@ -199,9 +199,35 @@ impl<'d> Context<'d> {
     fn claim(&mut self, path: &sdf::Path, name: &'d str) -> bool {
         let owner = *self.named.entry(path.clone()).or_insert(name);
         if owner != name {
-            self.warn(format!("{name}: not translated, its USD name is that of {owner}"));
+            self.collides(name, owner);
         }
         owner == name
+    }
+
+    /// The ports of the element called `element` (`None` for the document)
+    /// that are translated, in order: each but one whose USD name an earlier
+    /// port of another name has (`ns__gain` after `ns:gain`), which is
+    /// reported. A connection naming such a port finds none.
+    fn ports<'a, T>(&mut self, element: Option<&str>, ports: &'a [T], name: impl Fn(&'a T) -> &'a str) -> Vec<&'a T> {
+        let at = element.map_or_else(String::new, |element| format!("{element}."));
+        let mut first: HashMap<String, &str> = HashMap::new();
+        let mut kept = Vec::new();
+        for port in ports {
+            let own = name(port);
+            let owner = *first.entry(make_name(own)).or_insert(own);
+            if owner == own {
+                kept.push(port);
+            } else {
+                self.collides(&format!("{at}{own}"), &format!("{at}{owner}"));
+            }
+        }
+        kept
+    }
+
+    /// Reports the element called `name` as not translated, `owner` having
+    /// its USD name.
+    fn collides(&mut self, name: &str, owner: &str) {
+        self.warn(format!("{name}: not translated, its USD name is that of {owner}"));
     }
 
     /// The attribute `name` of the prim at `path`, declared with the
@@ -279,12 +305,13 @@ impl<'d> Context<'d> {
     /// the connection names, or the one of several it names. `None` for a
     /// node with no nodedef, which has no outputs, and where the connection
     /// names none of several.
-    fn output_of(&self, node: &Node, output: Option<&str>) -> Option<&'d str> {
+    fn output_of(&mut self, node: &Node, output: Option<&str>) -> Option<&'d str> {
         let (Match::Exact(def) | Match::Closest(def)) = node_defs::find(self.local, node)?;
         match def.outputs.as_slice() {
             [(only, _)] => Some(only),
-            outputs => outputs
-                .iter()
+            outputs => self
+                .ports(Some(&def.name), outputs, |(name, _)| name)
+                .into_iter()
                 .map(|(name, _)| name.as_str())
                 .find(|name| Some(*name) == output),
         }
@@ -391,9 +418,9 @@ impl<'d> Context<'d> {
             return Ok(());
         }
         // Each shader output, with the material output it drives.
-        let outputs: BTreeSet<(&str, &str)> = def
-            .outputs
-            .iter()
+        let outputs: BTreeSet<(&str, &str)> = self
+            .ports(Some(&def.name), &def.outputs, |(name, _)| name)
+            .into_iter()
             .filter_map(|(_, ty)| self.shader_output(ty, Some(def)))
             .collect();
         let id = vt::Value::token(def.name.clone());
@@ -426,13 +453,21 @@ impl<'d> Context<'d> {
         // C++ reads them.
         let in_graph = !doc.nodes.as_ptr_range().contains(&ptr::from_ref(node));
         // Every nodedef input is an interface input of the material, which
-        // the shader's input reads.
-        for (input, ty) in &def.inputs {
+        // the shader's input reads. Of the inputs of the material's shader
+        // nodes, their nodedefs and its variants whose names make one USD
+        // name, the first has the material's input.
+        for (input, ty) in self.ports(Some(&def.name), &def.inputs, |(name, _)| name) {
             let name = input_name(input);
-            self.attr(mat, &name, ty);
-            self.attr(&shader, &name, ty).connect = Some(mat.append_property(&name)?);
+            let interface = mat.append_property(&name)?;
+            if self.claim(&interface, input) {
+                self.attr(mat, &name, ty);
+                self.attr(&shader, &name, ty).connect = Some(interface);
+            }
         }
-        for input in &node.inputs {
+        for input in self.ports(Some(&node.name), &node.inputs, |input| &input.name) {
+            if !self.claim(&mat.append_property(input_name(&input.name))?, &input.name) {
+                continue;
+            }
             self.input(mat, Some(node), input, Some(def), None);
             let source = match (&input.node_graph, &input.output, &input.node_name) {
                 (Some(graph), Some(_), _) => {
@@ -505,7 +540,8 @@ impl<'d> Context<'d> {
             return Ok(None);
         }
         self.prim(&referencing, "").reference(graph_path);
-        if let Some(output) = graph_output(outputs_of(doc, graph), input) {
+        let outputs = self.ports(graph.map(|g| g.name.as_str()), outputs_of(doc, graph), |o| &o.name);
+        if let Some(output) = graph_output(&outputs, input) {
             return Ok(Some(referencing.append_property(output_name(output))?));
         }
         let Some(node_name) = input.node_name.as_deref() else {
@@ -566,11 +602,13 @@ impl<'d> Context<'d> {
         // nodedefs of the document it inherits from, as its interface before
         // its own (C++ `_NodeGraphBuilder::Build`).
         let defs = implemented.map(|def| self.inheritance(def)).unwrap_or_default();
-        let interface: Vec<(Option<&'d NodeDef>, &'d Input)> = defs
-            .iter()
-            .flat_map(|&def| def.interface.iter().map(move |input| (Some(def), input)))
-            .chain(graph.iter().flat_map(|g| &g.inputs).map(|input| (None, input)))
-            .collect();
+        let mut interface: Vec<(Option<&'d NodeDef>, &'d Input)> = Vec::new();
+        for def in defs {
+            let inputs = self.ports(Some(&def.name), &def.interface, |input| &input.name);
+            interface.extend(inputs.into_iter().map(|input| (Some(def), input)));
+        }
+        interface.extend(graph.iter().flat_map(|g| &g.inputs).map(|input| (None, input)));
+        let interface = self.ports(key, &interface, |(_, input)| &input.name);
         let names = interface.iter().map(|(_, input)| input.name.as_str()).collect();
         let built = Built {
             path: path.clone(),
@@ -583,14 +621,14 @@ impl<'d> Context<'d> {
         }
         // A nodedef's input is read with its nodedef, as the node it
         // declares.
-        for (def, input) in interface {
+        for &(def, input) in interface {
             self.input(&path, None, input, def, graph);
             self.ui(&path, input);
         }
         for node in nodes {
             self.graph_node(&path, node, graph)?;
         }
-        for output in outputs_of(doc, graph) {
+        for output in self.ports(key, outputs_of(doc, graph), |o| &o.name) {
             if let Some(channels) = &output.channels {
                 self.warn(format!("{}: its channels {channels} is not translated", output.name));
             }
@@ -616,7 +654,7 @@ impl<'d> Context<'d> {
                 .uniform_value(vt::Value::token(def.name.clone()));
             self.custom_node(&path, def);
         }
-        for input in &node.inputs {
+        for input in self.ports(Some(&node.name), &node.inputs, |input| &input.name) {
             self.input(&path, Some(node), input, def, graph);
             self.ui(&path, input);
             let from = format!("{}.{}", node.name, input.name);
@@ -641,7 +679,7 @@ impl<'d> Context<'d> {
             }
         }
         if let Some(def) = def {
-            for (output, ty) in &def.outputs {
+            for (output, ty) in self.ports(Some(&def.name), &def.outputs, |(name, _)| name) {
                 self.output(&path, output, ty, Some(def));
             }
         }
@@ -671,7 +709,8 @@ impl<'d> Context<'d> {
             self.warn(format!("{from}: no node graph {name}"));
             return Ok(None);
         };
-        let Some(output) = graph_output(&read.outputs, input) else {
+        let outputs = self.ports(Some(name), &read.outputs, |o| &o.name);
+        let Some(output) = graph_output(&outputs, input) else {
             match &input.output {
                 Some(output) => self.warn(format!("{from}: no output {output} of the node graph {name}")),
                 None => self.warn(format!(
@@ -1159,9 +1198,6 @@ impl Attr {
 }
 
 /// The property name of the input a MaterialX element calls `name`.
-// TODO: two ports of one element whose names make one USD name (`ns:gain`
-// and `ns__gain`) share a property; keep the first and report the second, as
-// `Context::claim` does for prims.
 fn input_name(name: &str) -> String {
     format!("inputs:{}", make_name(name))
 }
@@ -1207,27 +1243,34 @@ fn usd_type(mtype: &str) -> (&'static str, Option<String>) {
 /// through `Input::getConnectedNode`). That is the node behind the output
 /// of the node graph the input names, the graph's first where it names no
 /// output; else the node it names; else the node behind the document's own
-/// output it names.
+/// output it names. An output whose USD name an earlier output has is not
+/// translated, and the input reads no node through it.
 fn read_node<'d>(doc: &'d Document, input: &Input) -> Option<&'d Node> {
+    let named = |outputs: &'d [Output], name: &str| {
+        let usd = make_name(name);
+        outputs
+            .iter()
+            .find(|o| make_name(&o.name) == usd)
+            .filter(|o| o.name == name)
+    };
     let (graph, output) = if let Some(name) = input.node_graph.as_deref() {
         let graph = doc.graph(name)?;
         let output = match &input.output {
-            Some(output) => graph.outputs.iter().find(|o| o.name == *output)?,
+            Some(output) => named(&graph.outputs, output)?,
             None => graph.outputs.first()?,
         };
         (Some(graph), output)
     } else if let Some(name) = &input.node_name {
         return doc.node(name);
     } else {
-        let output = input.output.as_deref()?;
-        (None, doc.outputs.iter().find(|o| o.name == output)?)
+        (None, named(&doc.outputs, input.output.as_deref()?)?)
     };
     let name = output.node_name.as_deref()?;
     graph.map_or(&doc.nodes, |g| &g.nodes).iter().find(|n| n.name == name)
 }
 
 /// The output of `outputs` that `input` names.
-fn graph_output<'a>(outputs: &[Output], input: &'a Input) -> Option<&'a str> {
+fn graph_output<'a>(outputs: &[&Output], input: &'a Input) -> Option<&'a str> {
     input.output.as_deref().filter(|o| outputs.iter().any(|x| x.name == *o))
 }
 
@@ -1492,6 +1535,107 @@ mod tests {
         assert!(text.contains("other: no node ns__c"), "{text}");
         assert!(
             text.contains("ns__c: not translated, its USD name is that of ns:c"),
+            "{text}"
+        );
+    }
+
+    /// Of two ports of one element whose names make one USD name, the first
+    /// is translated and the second is reported; a connection naming the
+    /// second finds no port.
+    #[test]
+    fn port_collision_reported() {
+        let text = translated(
+            r#"<materialx version="1.39">
+                 <nodegraph name="g">
+                   <input name="ns:gain" type="float" value="1" />
+                   <input name="ns__gain" type="float" value="2" />
+                   <constant name="c" type="float">
+                     <input name="value" type="float" interfacename="ns__gain" />
+                     <input name="ns:x" type="float" value="3" />
+                     <input name="ns__x" type="float" value="4" />
+                   </constant>
+                   <output name="ns:o" type="float" nodename="c" />
+                   <output name="ns__o" type="float" nodename="c" />
+                 </nodegraph>
+                 <standard_surface name="s" type="surfaceshader"><input name="base" type="float" nodegraph="g" output="ns__o" /></standard_surface>
+                 <surfacematerial name="m" type="material"><input name="surfaceshader" type="surfaceshader" nodename="s" /></surfacematerial>
+               </materialx>"#,
+        );
+        assert!(text.contains("float inputs:ns__gain = 1"), "{text}");
+        assert!(text.contains("float inputs:ns__x = 3"), "{text}");
+        assert!(!text.contains("= 2") && !text.contains("= 4"), "{text}");
+        for warning in [
+            "g.ns__gain: not translated, its USD name is that of g.ns:gain",
+            "c.ns__x: not translated, its USD name is that of c.ns:x",
+            "g.ns__o: not translated, its USD name is that of g.ns:o",
+            "c.value: no interface input ns__gain",
+            "base: no output ns__o to read",
+        ] {
+            assert!(text.contains(warning), "no {warning} in:\n{text}");
+        }
+        assert!(!text.contains("inputs:value.connect"), "{text}");
+        assert!(
+            !text.contains("inputs:base.connect = </MaterialX/Materials/m/g"),
+            "{text}"
+        );
+    }
+
+    /// A material's input is that of the first of its shader nodes' inputs
+    /// and their nodedefs' inputs whose names make its USD name. An output a
+    /// nodedef or a node graph leaves out drives no material output and
+    /// selects no shader node.
+    #[test]
+    fn port_collision_material() {
+        let text = translated(
+            r#"<materialx version="1.39">
+                 <nodedef name="ND_s" node="s">
+                   <input name="ns:gain" type="float" value="1" />
+                   <input name="ns__gain" type="float" value="2" />
+                   <output name="ns:o" type="surfaceshader" />
+                   <output name="ns__o" type="displacementshader" />
+                 </nodedef>
+                 <s name="n" type="surfaceshader" nodedef="ND_s"><input name="ns__gain" type="float" value="7" /></s>
+                 <surfacematerial name="m" type="material"><input name="surfaceshader" type="surfaceshader" nodename="n" /></surfacematerial>
+                 <nodegraph name="g">
+                   <standard_surface name="a" type="surfaceshader" />
+                   <standard_surface name="b" type="surfaceshader" />
+                   <output name="ns:o" type="surfaceshader" nodename="a" />
+                   <output name="ns__o" type="surfaceshader" nodename="b" />
+                 </nodegraph>
+                 <surfacematerial name="m2" type="material"><input name="surfaceshader" type="surfaceshader" nodegraph="g" output="ns__o" /></surfacematerial>
+               </materialx>"#,
+        );
+        assert!(text.contains("float inputs:ns__gain\n"), "{text}");
+        assert!(!text.contains("= 7"), "{text}");
+        assert!(text.contains("outputs:mtlx:surface"), "{text}");
+        assert!(!text.contains("outputs:mtlx:displacement"), "{text}");
+        assert!(!text.contains("Shader \"b\""), "{text}");
+        for warning in [
+            "ND_s.ns__gain: not translated, its USD name is that of ND_s.ns:gain",
+            "ND_s.ns__o: not translated, its USD name is that of ND_s.ns:o",
+            "ns__gain: not translated, its USD name is that of ns:gain",
+        ] {
+            assert!(text.contains(warning), "no {warning} in:\n{text}");
+        }
+    }
+
+    /// A variant's input whose USD name an input of the material's nodedef
+    /// has, by another name, is reported and left out.
+    #[test]
+    fn port_collision_variant() {
+        let text = translated(
+            r#"<materialx version="1.39">
+                 <nodedef name="nd" node="lgt"><input name="ns:gain" type="float" /><output name="out" type="lightshader" /></nodedef>
+                 <lgt name="s" type="lightshader" />
+                 <surfacematerial name="m" type="material"><input name="lightshader" type="lightshader" nodename="s" /></surfacematerial>
+                 <variantset name="a"><variant name="x"><input name="ns__gain" type="float" value="5" /></variant></variantset>
+                 <look name="l"><materialassign name="m1" material="m"><variantassign name="v" variantset="a" variant="x" /></materialassign></look>
+               </materialx>"#,
+        );
+        assert!(text.contains(r#"prepend variantSets = "a""#), "{text}");
+        assert!(!text.contains("= 5"), "{text}");
+        assert!(
+            text.contains("ns__gain: not translated, its USD name is that of ns:gain"),
             "{text}"
         );
     }

@@ -111,3 +111,7 @@ Whatever the translation leaves out is listed in the layer's
   read a document with a look of a namespaced included document, and
   leaves unconnected a shader input reading a qualified node graph output
   or node of the document's own nodes.
+- Of two inputs or outputs whose names make one USD name (`ns:x` and
+  `ns__x`), on one element or on a material through its shader nodes and
+  variants, the first is translated and the second is reported. `usdMtlx`
+  writes both to one property.
