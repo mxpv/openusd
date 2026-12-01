@@ -352,14 +352,21 @@ fn mode_change_replaces() {
     );
     assert!(!index.prim(&p("/world/chair/geo")).is_defined());
 
-    // bounds -> default: the input subtree is added back.
+    // bounds -> default: re-adding the prim drops its standin and adds the
+    // input subtree back; the dirty that follows changes nothing more.
     input.add_prims([(p("/world/chair"), Prim::new("", model("default", &[])))]);
-    recorder.take();
+    let notices = recorder.take();
     input.dirty_prims([(
         p("/world/chair"),
         LocatorSet::from(Locator::parse("geomModel/drawMode")),
     )]);
-    let notices = recorder.take();
+    assert!(
+        recorder
+            .take()
+            .iter()
+            .all(|n| !matches!(n, Notice::Removed(_) | Notice::Added(_))),
+        "nothing left to replace"
+    );
     assert_eq!(
         notices[..3],
         [
@@ -507,8 +514,17 @@ const DRAW_MODES: StandardOptions = StandardOptions {
 };
 
 #[test]
+fn chain_default_draws_modes() {
+    assert_eq!(StandardOptions::default(), DRAW_MODES, "UsdImaging's defaults");
+}
+
+#[test]
 fn chain_without_draw_modes() {
-    let (_dir, _usd, _stage, chain) = chain(MODELS, StandardOptions::default());
+    let options = StandardOptions {
+        add_draw_mode_scene_index: false,
+        ..DRAW_MODES
+    };
+    let (_dir, _usd, _stage, chain) = chain(MODELS, options);
     assert_eq!(chain.prim(&p("/set/chair/geo")).ty, "mesh");
     assert!(!chain.prim(&p("/set/chair/boundsCurves")).is_defined());
 }
@@ -693,10 +709,10 @@ def Xform "set" (
 }
 
 #[test]
-fn loaded_payload_keeps_bounds() {
-    // UsdImaging 26.08's quirk, kept for parity: the stage index re-adds the
-    // loaded prim without removing it, and the draw mode index forwards it
-    // without dropping its standin, so the loaded children stay hidden.
+fn loaded_payload_drops_bounds() {
+    // The stage index re-adds the loaded prim without removing it. The draw
+    // mode index drops the bounds standin and shows the loaded subtree
+    // (UsdImaging 26.08 keeps the standin, hiding the loaded children).
     let dir = TempDir::new().unwrap();
     dir.write(
         "element.usda",
@@ -723,12 +739,17 @@ fn loaded_payload_keeps_bounds() {
     usd.load("/world/elem", openusd::usd::LoadPolicy::WithDescendants)
         .unwrap();
     stage_index.apply_pending_updates();
+    let notices = recorder.take();
     assert_eq!(
-        recorder.take(),
-        [Notice::Added(Added {
-            path: p("/world/elem"),
-            ty: Token::default()
-        })]
+        notices.first(),
+        Some(&Notice::Removed(Removed { path: p("/world/elem") })),
+        "the standin goes: {notices:?}"
     );
-    assert_eq!(chain.children(&p("/world/elem")), [p("/world/elem/boundsCurves")]);
+    assert!(
+        notices
+            .iter()
+            .any(|n| matches!(n, Notice::Added(a) if a.path == p("/world/elem/geo") && a.ty == "mesh")),
+        "{notices:?}"
+    );
+    assert_eq!(chain.children(&p("/world/elem")), [p("/world/elem/geo")]);
 }

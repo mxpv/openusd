@@ -26,20 +26,19 @@
 use std::collections::BTreeSet;
 use std::rc::{Rc, Weak};
 
-use openusd::sdf;
-
-use openusd::tf::Token;
-use openusd::vt::Value;
+use openusd::{sdf, tf, vt};
 
 use crate::hd::data_source::retained::{RetainedVector, container, value};
 use crate::hd::data_source::{Container, ContainerHandle, DataSource, Sampled, SampledHandle};
 use crate::hd::locator::Locator;
 use crate::hd::scene_index::{
     Added, Dirtied, Observer, Observers, Prim, Removed, Renamed, SceneIndex, SceneIndexHandle,
+    renamed_as_removed_and_added,
 };
 use crate::hd::schema::DependencySchema;
 use crate::hd::tokens::{dependencies, prim_type, render as t};
 use crate::usd_imaging::child_container;
+use crate::usd_imaging::tokens::render;
 
 /// A scene index flattening render settings.
 pub struct RenderSettingsFlatteningSceneIndex {
@@ -49,8 +48,8 @@ pub struct RenderSettingsFlatteningSceneIndex {
 }
 
 fn targets(container: &ContainerHandle, name: &str) -> Vec<sdf::Path> {
-    match container.get(&Token::from(name)).and_then(|d| d.value()) {
-        Some(Value::PathVec(v)) => v,
+    match container.get(&tf::Token::from(name)).and_then(|d| d.value()) {
+        Some(vt::Value::PathVec(v)) => v,
         _ => Vec::new(),
     }
 }
@@ -153,7 +152,7 @@ const SELF_DEPENDENCIES: &[(&str, &str, &[&str])] = &[
     ),
     (
         "__dependencies_depOn_usdRenderSettings_products",
-        crate::usd_imaging::tokens::render::PRODUCTS,
+        render::PRODUCTS,
         &[dependencies::DEPENDENCIES],
     ),
 ];
@@ -163,9 +162,9 @@ const SELF_DEPENDENCIES: &[(&str, &str, &[&str])] = &[
 struct AsToken(SampledHandle);
 
 impl Sampled for AsToken {
-    fn value(&self, offset: f32) -> Option<Value> {
+    fn value(&self, offset: f32) -> Option<vt::Value> {
         match self.0.value(offset)? {
-            Value::String(s) => Some(Value::Token(Token::from(s.as_str()))),
+            vt::Value::String(s) => Some(vt::Value::Token(tf::Token::from(s.as_str()))),
             other => Some(other),
         }
     }
@@ -200,19 +199,19 @@ fn schema(input: &SceneIndexHandle, path: &sdf::Path, schema: &str) -> Option<Co
 fn product_and_var_paths(input: &SceneIndexHandle, settings: &ContainerHandle) -> (Vec<sdf::Path>, Vec<sdf::Path>) {
     let mut products = Vec::new();
     let mut vars: BTreeSet<sdf::Path> = BTreeSet::new();
-    let Some(usd_settings) = child_container(settings, crate::usd_imaging::tokens::render::USD_RENDER_SETTINGS) else {
+    let Some(usd_settings) = child_container(settings, render::USD_RENDER_SETTINGS) else {
         return (products, Vec::new());
     };
-    for product in targets(&usd_settings, crate::usd_imaging::tokens::render::PRODUCTS) {
-        let Some(usd_product) = schema(input, &product, crate::usd_imaging::tokens::render::USD_RENDER_PRODUCT) else {
+    for product in targets(&usd_settings, render::PRODUCTS) {
+        let Some(usd_product) = schema(input, &product, render::USD_RENDER_PRODUCT) else {
             continue;
         };
-        vars.extend(targets(&usd_product, crate::usd_imaging::tokens::render::ORDERED_VARS));
+        vars.extend(targets(&usd_product, render::ORDERED_VARS));
         products.push(product);
     }
     let vars = vars
         .into_iter()
-        .filter(|var| schema(input, var, crate::usd_imaging::tokens::render::USD_RENDER_VAR).is_some())
+        .filter(|var| schema(input, var, render::USD_RENDER_VAR).is_some())
         .collect();
     (products, vars)
 }
@@ -221,14 +220,14 @@ fn product_and_var_paths(input: &SceneIndexHandle, settings: &ContainerHandle) -
 /// (`_GetRenderSettingsDependenciesDataSource`).
 fn dependencies_data_source(input: &SceneIndexHandle, settings: &ContainerHandle, path: &sdf::Path) -> DataSource {
     let (products, vars) = product_and_var_paths(input, settings);
-    let mut entries: Vec<(Token, DataSource)> = SELF_DEPENDENCIES
+    let mut entries: Vec<(tf::Token, DataSource)> = SELF_DEPENDENCIES
         .iter()
         .map(|(name, field, affected)| {
             (
-                Token::from(*name),
+                tf::Token::from(*name),
                 DependencySchema::build(
                     Some(path),
-                    &Locator::new([crate::usd_imaging::tokens::render::USD_RENDER_SETTINGS, field]),
+                    &Locator::new([render::USD_RENDER_SETTINGS, field]),
                     &Locator::new(affected.iter().copied()),
                 ),
             )
@@ -236,16 +235,12 @@ fn dependencies_data_source(input: &SceneIndexHandle, settings: &ContainerHandle
         .collect();
     let render_products = Locator::new([t::RENDER_SETTINGS, t::RENDER_PRODUCTS]);
     for (kind, paths, locator) in [
-        (
-            "product",
-            &products,
-            crate::usd_imaging::tokens::render::USD_RENDER_PRODUCT,
-        ),
-        ("var", &vars, crate::usd_imaging::tokens::render::USD_RENDER_VAR),
+        ("product", &products, render::USD_RENDER_PRODUCT),
+        ("var", &vars, render::USD_RENDER_VAR),
     ] {
         for (i, dependency) in paths.iter().enumerate() {
             entries.push((
-                Token::from(format!("renderSettings_depOn_{kind}_{i}")),
+                tf::Token::from(format!("renderSettings_depOn_{kind}_{i}")),
                 DependencySchema::build(Some(dependency), &Locator::new([locator]), &render_products),
             ));
         }
@@ -261,58 +256,53 @@ struct Flattened {
 
 impl Flattened {
     fn var(&self, path: &sdf::Path) -> Option<DataSource> {
-        let var = child_container(
-            &self.input.prim(path).data?,
-            crate::usd_imaging::tokens::render::USD_RENDER_VAR,
-        )?;
-        let mut entries: Vec<(Token, DataSource)> = vec![(Token::from(t::PATH), value(Value::Path(path.clone())))];
+        let var = child_container(&self.input.prim(path).data?, render::USD_RENDER_VAR)?;
+        let mut entries: Vec<(tf::Token, DataSource)> =
+            vec![(tf::Token::from(t::PATH), value(vt::Value::Path(path.clone())))];
         for name in [t::DATA_TYPE, t::SOURCE_NAME, t::SOURCE_TYPE, t::NAMESPACED_SETTINGS] {
-            let Some(source) = var.get(&Token::from(name)) else {
+            let Some(source) = var.get(&tf::Token::from(name)) else {
                 continue;
             };
             let source = match (name, source) {
                 (t::SOURCE_NAME, DataSource::Sampled(s)) => DataSource::Sampled(Rc::new(AsToken(s))),
                 (_, source) => source,
             };
-            entries.push((Token::from(name), source));
+            entries.push((tf::Token::from(name), source));
         }
         Some(container(entries))
     }
 
     fn product(&self, path: &sdf::Path) -> Option<DataSource> {
-        let product = child_container(
-            &self.input.prim(path).data?,
-            crate::usd_imaging::tokens::render::USD_RENDER_PRODUCT,
-        )?;
+        let product = child_container(&self.input.prim(path).data?, render::USD_RENDER_PRODUCT)?;
         let resolve = |name: &str| -> Option<DataSource> {
             product
-                .get(&Token::from(name))
-                .or_else(|| self.settings.get(&Token::from(name)))
+                .get(&tf::Token::from(name))
+                .or_else(|| self.settings.get(&tf::Token::from(name)))
         };
-        let vars: Vec<DataSource> = targets(&product, crate::usd_imaging::tokens::render::ORDERED_VARS)
+        let vars: Vec<DataSource> = targets(&product, render::ORDERED_VARS)
             .iter()
             .filter_map(|v| self.var(v))
             .collect();
-        let mut entries: Vec<(Token, Option<DataSource>)> = vec![
-            (Token::from(t::PATH), Some(value(Value::Path(path.clone())))),
+        let mut entries: Vec<(tf::Token, Option<DataSource>)> = vec![
+            (tf::Token::from(t::PATH), Some(value(vt::Value::Path(path.clone())))),
             (
-                Token::from(t::TYPE),
-                product.get(&Token::from(crate::usd_imaging::tokens::render::PRODUCT_TYPE)),
+                tf::Token::from(t::TYPE),
+                product.get(&tf::Token::from(render::PRODUCT_TYPE)),
             ),
             (
-                Token::from(t::NAME),
-                product.get(&Token::from(crate::usd_imaging::tokens::render::PRODUCT_NAME)),
+                tf::Token::from(t::NAME),
+                product.get(&tf::Token::from(render::PRODUCT_NAME)),
             ),
             (
-                Token::from(t::RENDER_VARS),
+                tf::Token::from(t::RENDER_VARS),
                 Some(RetainedVector::new(vars).into_data_source()),
             ),
-            (Token::from(t::CAMERA_PRIM), resolve(t::CAMERA)),
+            (tf::Token::from(t::CAMERA_PRIM), resolve(t::CAMERA)),
         ];
-        entries.extend(RESOLVED.iter().map(|name| (Token::from(*name), resolve(name))));
+        entries.extend(RESOLVED.iter().map(|name| (tf::Token::from(*name), resolve(name))));
         entries.push((
-            Token::from(t::NAMESPACED_SETTINGS),
-            product.get(&Token::from(t::NAMESPACED_SETTINGS)),
+            tf::Token::from(t::NAMESPACED_SETTINGS),
+            product.get(&tf::Token::from(t::NAMESPACED_SETTINGS)),
         ));
         Some(container(
             entries.into_iter().filter_map(|(name, source)| Some((name, source?))),
@@ -320,7 +310,7 @@ impl Flattened {
     }
 
     fn products(&self) -> DataSource {
-        let products: Vec<DataSource> = targets(&self.settings, crate::usd_imaging::tokens::render::PRODUCTS)
+        let products: Vec<DataSource> = targets(&self.settings, render::PRODUCTS)
             .iter()
             .filter_map(|p| self.product(p))
             .collect();
@@ -329,13 +319,13 @@ impl Flattened {
 }
 
 impl Container for Flattened {
-    fn names(&self) -> Vec<Token> {
-        let mut names: Vec<Token> = COPIED.iter().map(|n| Token::from(*n)).collect();
-        names.insert(4, Token::from(t::RENDER_PRODUCTS));
+    fn names(&self) -> Vec<tf::Token> {
+        let mut names: Vec<tf::Token> = COPIED.iter().map(|n| tf::Token::from(*n)).collect();
+        names.insert(4, tf::Token::from(t::RENDER_PRODUCTS));
         names
     }
 
-    fn get(&self, name: &Token) -> Option<DataSource> {
+    fn get(&self, name: &tf::Token) -> Option<DataSource> {
         if name == t::RENDER_PRODUCTS {
             return Some(self.products());
         }
@@ -355,7 +345,7 @@ impl SceneIndex for RenderSettingsFlatteningSceneIndex {
         let Some(local) = input.data.clone() else {
             return input;
         };
-        let Some(settings) = child_container(&local, crate::usd_imaging::tokens::render::USD_RENDER_SETTINGS) else {
+        let Some(settings) = child_container(&local, render::USD_RENDER_SETTINGS) else {
             return input;
         };
         let flattened = DataSource::Container(Rc::new(Flattened {
@@ -401,8 +391,9 @@ impl Observer for RenderSettingsFlatteningSceneIndex {
         self.observers.send_dirtied(self, entries);
     }
 
-    fn renamed(&self, _: &dyn SceneIndex, entries: &[Renamed]) {
-        self.observers.send_renamed(self, entries);
+    fn renamed(&self, sender: &dyn SceneIndex, entries: &[Renamed]) {
+        // `HdSingleInputFilteringSceneIndexBase`'s default.
+        renamed_as_removed_and_added(self, sender, entries);
     }
 }
 
@@ -416,17 +407,17 @@ struct SettingsPrim {
 }
 
 impl Container for SettingsPrim {
-    fn names(&self) -> Vec<Token> {
+    fn names(&self) -> Vec<tf::Token> {
         let mut names = self.local.names();
         for name in [t::RENDER_SETTINGS, dependencies::DEPENDENCIES] {
             if !names.iter().any(|n| n == name) {
-                names.push(Token::from(name));
+                names.push(tf::Token::from(name));
             }
         }
         names
     }
 
-    fn get(&self, name: &Token) -> Option<DataSource> {
+    fn get(&self, name: &tf::Token) -> Option<DataSource> {
         match name.as_str() {
             t::RENDER_SETTINGS => Some(self.flattened.clone()),
             dependencies::DEPENDENCIES => Some(dependencies_data_source(&self.input, &self.local, &self.path)),

@@ -5,10 +5,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use openusd::gf;
-use openusd::sdf;
-use openusd::tf::Token;
-use openusd::vt::Value;
+use openusd::{gf, sdf, tf, vt};
 
 use crate::hd::data_source::retained::{RetainedContainer, RetainedVector, container, value};
 use crate::hd::data_source::{Container, ContainerHandle, DataSource, Sampled, SampledHandle, locate};
@@ -19,51 +16,44 @@ use crate::hd::tokens::{
     builtin_material, curves, display_style, geom_subset, imageable, instancing, material, material_bindings, mesh,
     prim_origin, prim_type, primvars, xform,
 };
+use crate::usd_imaging::tokens::{draw_mode, geom_model, primvars as usd_primvars, usd_up_axis};
 
 /// The draw mode `geomModel` resolves a prim to (`_GetDrawMode`): the
 /// empty token unless `applyDrawMode` is true and `drawMode` is given.
-pub(super) fn draw_mode(data: Option<&ContainerHandle>) -> Token {
-    let Some(geom) = data.and_then(|d| member_container(d, crate::usd_imaging::tokens::geom_model::GEOM_MODEL)) else {
-        return Token::default();
+pub(super) fn draw_mode(data: Option<&ContainerHandle>) -> tf::Token {
+    let Some(geom) = data.and_then(|d| member_container(d, geom_model::GEOM_MODEL)) else {
+        return tf::Token::default();
     };
     let apply = geom
-        .get(&Token::from(crate::usd_imaging::tokens::geom_model::APPLY_DRAW_MODE))
+        .get(&tf::Token::from(geom_model::APPLY_DRAW_MODE))
         .and_then(|d| d.value());
-    if apply != Some(Value::Bool(true)) {
-        return Token::default();
+    if apply != Some(vt::Value::Bool(true)) {
+        return tf::Token::default();
     }
     match geom
-        .get(&Token::from(crate::usd_imaging::tokens::geom_model::DRAW_MODE))
+        .get(&tf::Token::from(geom_model::DRAW_MODE))
         .and_then(|d| d.value())
     {
-        Some(Value::Token(mode)) => mode,
-        _ => Token::default(),
+        Some(vt::Value::Token(mode)) => mode,
+        _ => tf::Token::default(),
     }
 }
 
 /// The standin for `draw_mode` at `path`, `None` for any mode but
 /// `origin`, `bounds` and `cards` (`UsdImaging_GetDrawModeStandin`): the
 /// empty token, `default` and `inherited` keep the prim's geometry.
-pub(super) fn standin(draw_mode: &Token, path: &sdf::Path, source: Option<ContainerHandle>) -> Option<Standin> {
+pub(super) fn standin(draw_mode: &tf::Token, path: &sdf::Path, source: Option<ContainerHandle>) -> Option<Standin> {
     let kind = match draw_mode.as_str() {
-        crate::usd_imaging::tokens::draw_mode::BOUNDS => Kind::Bounds,
-        crate::usd_imaging::tokens::draw_mode::ORIGIN => Kind::Origin,
-        crate::usd_imaging::tokens::draw_mode::CARDS => {
+        draw_mode::BOUNDS => Kind::Bounds,
+        draw_mode::ORIGIN => Kind::Origin,
+        draw_mode::CARDS => {
             let up_axis = source
                 .as_ref()
-                .and_then(|s| {
-                    locate(
-                        s,
-                        &Locator::new([
-                            crate::usd_imaging::tokens::usd_up_axis::USD_UP_AXIS,
-                            crate::usd_imaging::tokens::usd_up_axis::UP_AXIS,
-                        ]),
-                    )
-                })
+                .and_then(|s| locate(s, &Locator::new([usd_up_axis::USD_UP_AXIS, usd_up_axis::UP_AXIS])))
                 .and_then(|d| d.value());
             let up_axis = match up_axis {
-                Some(Value::Token(axis)) => axis,
-                _ => Token::default(),
+                Some(vt::Value::Token(axis)) => axis,
+                _ => tf::Token::default(),
             };
             Kind::Cards(Rc::new(CardsCache {
                 path: path.clone(),
@@ -99,8 +89,8 @@ enum Relative {
     Root,
     Curves,
     CardsMesh,
-    Material(Token),
-    Subset(Token),
+    Material(tf::Token),
+    Subset(tf::Token),
     None,
 }
 
@@ -112,16 +102,16 @@ impl Standin {
     /// The draw mode it stands in for.
     pub(super) fn draw_mode(&self) -> &'static str {
         match self.kind {
-            Kind::Origin => crate::usd_imaging::tokens::draw_mode::ORIGIN,
-            Kind::Bounds => crate::usd_imaging::tokens::draw_mode::BOUNDS,
-            Kind::Cards(_) => crate::usd_imaging::tokens::draw_mode::CARDS,
+            Kind::Origin => draw_mode::ORIGIN,
+            Kind::Bounds => draw_mode::BOUNDS,
+            Kind::Cards(_) => draw_mode::CARDS,
         }
     }
 
     fn curves_name(&self) -> &'static str {
         match self.kind {
-            Kind::Bounds => crate::usd_imaging::tokens::draw_mode::BOUNDS_CURVES,
-            _ => crate::usd_imaging::tokens::draw_mode::ORIGIN_CURVES,
+            Kind::Bounds => draw_mode::BOUNDS_CURVES,
+            _ => draw_mode::ORIGIN_CURVES,
         }
     }
 
@@ -144,19 +134,19 @@ impl Standin {
             Kind::Cards(cache) => {
                 let data = cache.data();
                 if parent == self.path {
-                    if name == crate::usd_imaging::tokens::draw_mode::CARDS_MESH {
+                    if name == draw_mode::CARDS_MESH {
                         return Relative::CardsMesh;
                     }
                     if data.materials.iter().any(|(n, _)| n == name) {
-                        return Relative::Material(Token::from(name));
+                        return Relative::Material(tf::Token::from(name));
                     }
                     return Relative::None;
                 }
                 if parent.parent().as_ref() == Some(&self.path)
-                    && parent.name() == Some(crate::usd_imaging::tokens::draw_mode::CARDS_MESH)
+                    && parent.name() == Some(draw_mode::CARDS_MESH)
                     && data.subsets.iter().any(|(n, _)| n == name)
                 {
-                    return Relative::Subset(Token::from(name));
+                    return Relative::Subset(tf::Token::from(name));
                 }
                 Relative::None
             }
@@ -191,7 +181,7 @@ impl Standin {
         }
     }
 
-    fn cards_member(&self, name: &Token, subset: bool, ty: &str) -> Prim {
+    fn cards_member(&self, name: &tf::Token, subset: bool, ty: &str) -> Prim {
         let Kind::Cards(cache) = &self.kind else {
             return Prim::default();
         };
@@ -211,7 +201,7 @@ impl Standin {
         match &self.kind {
             Kind::Origin | Kind::Bounds => paths.push(child(&self.path, self.curves_name())),
             Kind::Cards(cache) => {
-                let mesh = child(&self.path, crate::usd_imaging::tokens::draw_mode::CARDS_MESH);
+                let mesh = child(&self.path, draw_mode::CARDS_MESH);
                 paths.push(mesh.clone());
                 let data = cache.data();
                 paths.extend(data.materials.iter().map(|(n, _)| child(&self.path, n.as_str())));
@@ -230,8 +220,8 @@ impl Standin {
         }
     }
 
-    fn prim_type(&self, path: &sdf::Path) -> Token {
-        Token::from(match self.relative(path) {
+    fn prim_type(&self, path: &sdf::Path) -> tf::Token {
+        tf::Token::from(match self.relative(path) {
             Relative::Curves => prim_type::BASIS_CURVES,
             Relative::CardsMesh => prim_type::MESH,
             Relative::Material(_) => prim_type::MATERIAL,
@@ -244,11 +234,8 @@ impl Standin {
     /// the standin's prims (`ProcessDirtyLocators`). Returns whether the
     /// standin must be made again (its prims changed).
     pub(super) fn dirty(&self, locators: &LocatorSet, entries: &mut Vec<Dirtied>) -> bool {
-        let color = Locator::new([
-            crate::usd_imaging::tokens::geom_model::GEOM_MODEL,
-            crate::usd_imaging::tokens::geom_model::DRAW_MODE_COLOR,
-        ]);
-        let display_color = Locator::new([primvars::PRIMVARS, crate::usd_imaging::tokens::primvars::DISPLAY_COLOR]);
+        let color = Locator::new([geom_model::GEOM_MODEL, geom_model::DRAW_MODE_COLOR]);
+        let display_color = Locator::new([primvars::PRIMVARS, usd_primvars::DISPLAY_COLOR]);
         let all = |entries: &mut Vec<Dirtied>, locators: &LocatorSet| {
             for path in self.prim_paths() {
                 entries.push(Dirtied {
@@ -286,29 +273,26 @@ impl Standin {
             }
             Kind::Cards(cache) => {
                 let mut card_locators: Vec<Locator> = [
-                    crate::usd_imaging::tokens::geom_model::CARD_GEOMETRY,
-                    crate::usd_imaging::tokens::geom_model::CARD_VISIBILITY,
-                    crate::usd_imaging::tokens::geom_model::CARD_TEXTURE_X_POS,
-                    crate::usd_imaging::tokens::geom_model::CARD_TEXTURE_Y_POS,
-                    crate::usd_imaging::tokens::geom_model::CARD_TEXTURE_Z_POS,
-                    crate::usd_imaging::tokens::geom_model::CARD_TEXTURE_X_NEG,
-                    crate::usd_imaging::tokens::geom_model::CARD_TEXTURE_Y_NEG,
-                    crate::usd_imaging::tokens::geom_model::CARD_TEXTURE_Z_NEG,
+                    geom_model::CARD_GEOMETRY,
+                    geom_model::CARD_VISIBILITY,
+                    geom_model::CARD_TEXTURE_X_POS,
+                    geom_model::CARD_TEXTURE_Y_POS,
+                    geom_model::CARD_TEXTURE_Z_POS,
+                    geom_model::CARD_TEXTURE_X_NEG,
+                    geom_model::CARD_TEXTURE_Y_NEG,
+                    geom_model::CARD_TEXTURE_Z_NEG,
                 ]
                 .into_iter()
-                .map(|member| Locator::new([crate::usd_imaging::tokens::geom_model::GEOM_MODEL, member]))
+                .map(|member| Locator::new([geom_model::GEOM_MODEL, member]))
                 .collect();
-                card_locators.push(Locator::new([
-                    crate::usd_imaging::tokens::usd_up_axis::USD_UP_AXIS,
-                    crate::usd_imaging::tokens::usd_up_axis::UP_AXIS,
-                ]));
+                card_locators.push(Locator::new([usd_up_axis::USD_UP_AXIS, usd_up_axis::UP_AXIS]));
                 if card_locators.iter().any(|l| locators.intersects(l)) {
                     // Blast the entire thing.
                     all(entries, &LocatorSet::universal());
                     cache.reset();
                     return true;
                 }
-                let mesh = child(&self.path, crate::usd_imaging::tokens::draw_mode::CARDS_MESH);
+                let mesh = child(&self.path, draw_mode::CARDS_MESH);
                 if locators.intersects(&color) {
                     let mut forwarded = locators.clone();
                     forwarded.insert(display_color.append(primvars::PRIMVAR_VALUE));
@@ -342,20 +326,19 @@ fn material_color_inputs() -> LocatorSet {
     let nodes = Locator::new([material::UNIVERSAL, material::NODES]);
     let mut set = LocatorSet::new();
     for (node, parameter) in [
-        (crate::usd_imaging::tokens::draw_mode::CARD_TEXTURE, "fallback"),
-        (crate::usd_imaging::tokens::draw_mode::CARD_SURFACE, "diffuseColor"),
-        (crate::usd_imaging::tokens::draw_mode::CARD_SURFACE, "opacity"),
+        (draw_mode::CARD_TEXTURE, "fallback"),
+        (draw_mode::CARD_SURFACE, "diffuseColor"),
+        (draw_mode::CARD_SURFACE, "opacity"),
     ] {
         set.insert(nodes.append(node).append(material::PARAMETERS).append(parameter));
     }
     set
 }
 
-// ---------------------------------------------------------------------------
 // Data sources shared by every standin.
 
 fn get(source: &Option<ContainerHandle>, name: &str) -> Option<DataSource> {
-    source.as_ref()?.get(&Token::from(name))
+    source.as_ref()?.get(&tf::Token::from(name))
 }
 
 /// The sample times of `sources` merged
@@ -386,18 +369,15 @@ struct DrawModeColor {
 
 impl DrawModeColor {
     fn sampled(&self) -> Option<SampledHandle> {
-        let geom = member_container(
-            self.source.as_ref()?,
-            crate::usd_imaging::tokens::geom_model::GEOM_MODEL,
-        )?;
-        geom.get(&Token::from(crate::usd_imaging::tokens::geom_model::DRAW_MODE_COLOR))?
+        let geom = member_container(self.source.as_ref()?, geom_model::GEOM_MODEL)?;
+        geom.get(&tf::Token::from(geom_model::DRAW_MODE_COLOR))?
             .as_sampled()
             .cloned()
     }
 
     fn color(&self, offset: f32) -> gf::Vec3f {
         match self.sampled().and_then(|s| s.value(offset)) {
-            Some(Value::Vec3f(c)) => c,
+            Some(vt::Value::Vec3f(c)) => c,
             _ => gf::Vec3f {
                 x: 0.18,
                 y: 0.18,
@@ -408,8 +388,8 @@ impl DrawModeColor {
 }
 
 impl Sampled for DrawModeColor {
-    fn value(&self, offset: f32) -> Option<Value> {
-        Some(Value::Vec3f(self.color(offset)))
+    fn value(&self, offset: f32) -> Option<vt::Value> {
+        Some(vt::Value::Vec3f(self.color(offset)))
     }
 
     fn sample_times(&self, start: f32, end: f32) -> Option<Vec<f32>> {
@@ -422,9 +402,9 @@ impl Sampled for DrawModeColor {
 struct DrawModeColorAlpha(Rc<DrawModeColor>);
 
 impl Sampled for DrawModeColorAlpha {
-    fn value(&self, offset: f32) -> Option<Value> {
+    fn value(&self, offset: f32) -> Option<vt::Value> {
         let c = self.0.color(offset);
-        Some(Value::Vec4f(gf::Vec4f {
+        Some(vt::Value::Vec4f(gf::Vec4f {
             x: c.x,
             y: c.y,
             z: c.z,
@@ -441,8 +421,8 @@ impl Sampled for DrawModeColorAlpha {
 fn primvar(primvar_value: DataSource, interpolation: &str, role: &str) -> DataSource {
     container([
         (primvars::PRIMVAR_VALUE, primvar_value),
-        (primvars::INTERPOLATION, value(Token::from(interpolation))),
-        (primvars::ROLE, value(Token::from(role))),
+        (primvars::INTERPOLATION, value(tf::Token::from(interpolation))),
+        (primvars::ROLE, value(tf::Token::from(role))),
     ])
 }
 
@@ -452,21 +432,21 @@ fn constant_one() -> DataSource {
 }
 
 /// The primvars of every standin (`_PrimvarsDataSource`).
-fn base_primvar_names() -> Vec<Token> {
+fn base_primvar_names() -> Vec<tf::Token> {
     [
         primvars::WIDTHS,
-        crate::usd_imaging::tokens::primvars::DISPLAY_COLOR,
-        crate::usd_imaging::tokens::primvars::DISPLAY_OPACITY,
+        usd_primvars::DISPLAY_COLOR,
+        usd_primvars::DISPLAY_OPACITY,
     ]
     .into_iter()
-    .map(Token::from)
+    .map(tf::Token::from)
     .collect()
 }
 
-fn base_primvar(source: &Option<ContainerHandle>, name: &Token) -> Option<DataSource> {
+fn base_primvar(source: &Option<ContainerHandle>, name: &tf::Token) -> Option<DataSource> {
     match name.as_str() {
-        primvars::WIDTHS | crate::usd_imaging::tokens::primvars::DISPLAY_OPACITY => Some(constant_one()),
-        crate::usd_imaging::tokens::primvars::DISPLAY_COLOR => Some(primvar(
+        primvars::WIDTHS | usd_primvars::DISPLAY_OPACITY => Some(constant_one()),
+        usd_primvars::DISPLAY_COLOR => Some(primvar(
             DataSource::Sampled(Rc::new(DrawModeColor { source: source.clone() })),
             primvars::CONSTANT,
             primvars::COLOR,
@@ -476,7 +456,7 @@ fn base_primvar(source: &Option<ContainerHandle>, name: &Token) -> Option<DataSo
 }
 
 /// The data every standin prim names (`_PrimDataSource`).
-fn base_names() -> Vec<Token> {
+fn base_names() -> Vec<tf::Token> {
     [
         xform::XFORM,
         imageable::PURPOSE,
@@ -486,11 +466,11 @@ fn base_names() -> Vec<Token> {
         prim_origin::PRIM_ORIGIN,
     ]
     .into_iter()
-    .map(Token::from)
+    .map(tf::Token::from)
     .collect()
 }
 
-fn base_get(source: &Option<ContainerHandle>, name: &Token) -> Option<DataSource> {
+fn base_get(source: &Option<ContainerHandle>, name: &tf::Token) -> Option<DataSource> {
     match name.as_str() {
         xform::XFORM
         | imageable::PURPOSE
@@ -498,15 +478,15 @@ fn base_get(source: &Option<ContainerHandle>, name: &Token) -> Option<DataSource
         | instancing::INSTANCED_BY
         | prim_origin::PRIM_ORIGIN => get(source, name.as_str()),
         display_style::DISPLAY_STYLE => Some(container([
-            (display_style::CULL_STYLE, value(Token::from(display_style::BACK))),
+            (display_style::CULL_STYLE, value(tf::Token::from(display_style::BACK))),
             (display_style::MATERIAL_IS_FINAL, value(true)),
         ])),
         _ => None,
     }
 }
 
-fn with(mut names: Vec<Token>, more: &[&str]) -> Vec<Token> {
-    names.extend(more.iter().copied().map(Token::from));
+fn with(mut names: Vec<tf::Token>, more: &[&str]) -> Vec<tf::Token> {
+    names.extend(more.iter().copied().map(tf::Token::from));
     names
 }
 
@@ -516,7 +496,7 @@ fn extent_corners(source: &Option<ContainerHandle>) -> [Option<SampledHandle>; 2
     let corner = |name: &str| {
         extent
             .as_ref()
-            .and_then(|e| e.get(&Token::from(name)))
+            .and_then(|e| e.get(&tf::Token::from(name)))
             .and_then(|d| d.as_sampled().cloned())
     };
     [corner(imageable::MIN), corner(imageable::MAX)]
@@ -524,7 +504,7 @@ fn extent_corners(source: &Option<ContainerHandle>) -> [Option<SampledHandle>; 2
 
 fn corner(source: &Option<SampledHandle>, offset: f32) -> gf::Vec3f {
     match source.as_ref().and_then(|s| s.value(offset)) {
-        Some(Value::Vec3d(v)) => gf::Vec3f {
+        Some(vt::Value::Vec3d(v)) => gf::Vec3f {
             x: v.x as f32,
             y: v.y as f32,
             z: v.z as f32,
@@ -541,14 +521,13 @@ fn segments_topology(indices: Vec<i32>) -> DataSource {
         container([
             (curves::CURVE_VERTEX_COUNTS, value(vec![count])),
             (curves::CURVE_INDICES, value(indices)),
-            (curves::BASIS, value(Token::from(curves::BEZIER))),
-            (curves::TYPE, value(Token::from(curves::LINEAR))),
-            (curves::WRAP, value(Token::from(curves::SEGMENTED))),
+            (curves::BASIS, value(tf::Token::from(curves::BEZIER))),
+            (curves::TYPE, value(tf::Token::from(curves::LINEAR))),
+            (curves::WRAP, value(tf::Token::from(curves::SEGMENTED))),
         ]),
     )])
 }
 
-// ---------------------------------------------------------------------------
 // origin and bounds
 
 /// The eight corners of the box `extent` spans
@@ -558,7 +537,7 @@ struct BoundsPoints {
 }
 
 impl Sampled for BoundsPoints {
-    fn value(&self, offset: f32) -> Option<Value> {
+    fn value(&self, offset: f32) -> Option<vt::Value> {
         let [min, max] = extent_corners(&self.source);
         let exts = [corner(&min, offset), corner(&max, offset)];
         let mut points = Vec::with_capacity(8);
@@ -569,7 +548,7 @@ impl Sampled for BoundsPoints {
                 }
             }
         }
-        Some(Value::Vec3fVec(points))
+        Some(vt::Value::Vec3fVec(points))
     }
 
     fn sample_times(&self, start: f32, end: f32) -> Option<Vec<f32>> {
@@ -591,11 +570,11 @@ struct CurvesPrimvars {
 }
 
 impl Container for CurvesPrimvars {
-    fn names(&self) -> Vec<Token> {
+    fn names(&self) -> Vec<tf::Token> {
         with(base_primvar_names(), &[primvars::POINTS])
     }
 
-    fn get(&self, name: &Token) -> Option<DataSource> {
+    fn get(&self, name: &tf::Token) -> Option<DataSource> {
         if name == primvars::POINTS {
             let points = if self.bounds {
                 DataSource::Sampled(Rc::new(BoundsPoints {
@@ -603,7 +582,7 @@ impl Container for CurvesPrimvars {
                 }))
             } else {
                 let p = |x, y, z| gf::Vec3f { x, y, z };
-                value(Value::Vec3fVec(vec![
+                value(vt::Value::Vec3fVec(vec![
                     p(0.0, 0.0, 0.0),
                     p(1.0, 0.0, 0.0),
                     p(0.0, 1.0, 0.0),
@@ -617,14 +596,14 @@ impl Container for CurvesPrimvars {
 }
 
 impl Container for CurvesPrim {
-    fn names(&self) -> Vec<Token> {
+    fn names(&self) -> Vec<tf::Token> {
         with(
             base_names(),
             &[curves::BASIS_CURVES, primvars::PRIMVARS, imageable::EXTENT],
         )
     }
 
-    fn get(&self, name: &Token) -> Option<DataSource> {
+    fn get(&self, name: &tf::Token) -> Option<DataSource> {
         match name.as_str() {
             curves::BASIS_CURVES => Some(if self.bounds {
                 // Bottom face, top face, then the vertical edges.
@@ -646,7 +625,6 @@ impl Container for CurvesPrim {
     }
 }
 
-// ---------------------------------------------------------------------------
 // cards
 
 /// The faces, in the order of the schema values: `XPos, YPos, ZPos, XNeg,
@@ -654,12 +632,12 @@ impl Container for CurvesPrim {
 const AXES: [&str; 6] = ["XPos", "YPos", "ZPos", "XNeg", "YNeg", "ZNeg"];
 
 const CARD_TEXTURES: [&str; 6] = [
-    crate::usd_imaging::tokens::geom_model::CARD_TEXTURE_X_POS,
-    crate::usd_imaging::tokens::geom_model::CARD_TEXTURE_Y_POS,
-    crate::usd_imaging::tokens::geom_model::CARD_TEXTURE_Z_POS,
-    crate::usd_imaging::tokens::geom_model::CARD_TEXTURE_X_NEG,
-    crate::usd_imaging::tokens::geom_model::CARD_TEXTURE_Y_NEG,
-    crate::usd_imaging::tokens::geom_model::CARD_TEXTURE_Z_NEG,
+    geom_model::CARD_TEXTURE_X_POS,
+    geom_model::CARD_TEXTURE_Y_POS,
+    geom_model::CARD_TEXTURE_Z_POS,
+    geom_model::CARD_TEXTURE_X_NEG,
+    geom_model::CARD_TEXTURE_Y_NEG,
+    geom_model::CARD_TEXTURE_Z_NEG,
 ];
 
 /// The data of a cards standin, computed once from the replaced prim's
@@ -668,7 +646,7 @@ const CARD_TEXTURES: [&str; 6] = [
 struct CardsCache {
     path: sdf::Path,
     source: Option<ContainerHandle>,
-    up_axis: Token,
+    up_axis: tf::Token,
     data: RefCell<Option<Rc<CardsData>>>,
 }
 
@@ -679,19 +657,19 @@ impl CardsCache {
         }
         let values = SchemaValues::new(&self.source, &self.up_axis);
         let data = Rc::new(CardsData::new(&values, &self.path, &self.source));
-        *self.data.borrow_mut() = Some(data.clone());
+        self.data.replace(Some(data.clone()));
         data
     }
 
     fn reset(&self) {
-        *self.data.borrow_mut() = None;
+        self.data.take();
     }
 }
 
 /// What the cards read of `geomModel` (`_SchemaValues`), at offset 0: the
 /// card attributes are not motion blurred.
 struct SchemaValues {
-    card_geometry: Token,
+    card_geometry: tf::Token,
     world_to_screen: [gf::Mat4d; 6],
     has_texture: [bool; 6],
     has_face: [bool; 6],
@@ -700,7 +678,7 @@ struct SchemaValues {
 
 fn asset_path_is_empty(source: &Option<DataSource>) -> bool {
     match source.as_ref().and_then(|d| d.value()) {
-        Some(Value::AssetPath(path)) => path.asset_path().is_empty(),
+        Some(vt::Value::AssetPath(path)) => path.asset_path().is_empty(),
         _ => true,
     }
 }
@@ -710,21 +688,23 @@ fn asset_path_is_empty(source: &Option<DataSource>) -> bool {
 ///
 /// openusd reads no images (C++ opens the texture with `HioImage`), so no
 /// matrix is ever found: a `fromTexture` card has no face, as in UsdImaging
-/// when the image cannot be opened. An upstream candidate (`ROADMAP.md`).
+/// when the image cannot be opened.
+///
+/// TODO: an image metadata reader, which a host could supply, giving a
+/// texture's `worldtoscreen` or `worldToNDC` matrix as `HioImage` does.
 fn world_to_screen_from_image_metadata(_texture: &Option<DataSource>) -> Option<gf::Mat4d> {
     None
 }
 
 impl SchemaValues {
-    fn new(source: &Option<ContainerHandle>, up_axis: &Token) -> Self {
+    fn new(source: &Option<ContainerHandle>, up_axis: &tf::Token) -> Self {
         let geom = source
             .as_ref()
-            .and_then(|s| member_container(s, crate::usd_imaging::tokens::geom_model::GEOM_MODEL));
-        let member = |name: &str| geom.as_ref().and_then(|g| g.get(&Token::from(name)));
-        let card_geometry = match member(crate::usd_imaging::tokens::geom_model::CARD_GEOMETRY).and_then(|d| d.value())
-        {
-            Some(Value::Token(token)) => token,
-            _ => Token::default(),
+            .and_then(|s| member_container(s, geom_model::GEOM_MODEL));
+        let member = |name: &str| geom.as_ref().and_then(|g| g.get(&tf::Token::from(name)));
+        let card_geometry = match member(geom_model::CARD_GEOMETRY).and_then(|d| d.value()) {
+            Some(vt::Value::Token(token)) => token,
+            _ => tf::Token::default(),
         };
         let texture_paths = CARD_TEXTURES.map(member);
         let mut values = Self {
@@ -734,7 +714,7 @@ impl SchemaValues {
             has_face: [false; 6],
             texture_paths,
         };
-        if values.card_geometry == crate::usd_imaging::tokens::draw_mode::FROM_TEXTURE {
+        if values.card_geometry == draw_mode::FROM_TEXTURE {
             for k in 0..6 {
                 if let Some(matrix) = world_to_screen_from_image_metadata(&values.texture_paths[k]) {
                     values.world_to_screen[k] = matrix;
@@ -764,9 +744,8 @@ impl SchemaValues {
                 values.has_face = [true; 6];
             }
         }
-        if let Some(Value::Token(visibility)) =
-            member(crate::usd_imaging::tokens::geom_model::CARD_VISIBILITY).and_then(|d| d.value())
-            && visibility == crate::usd_imaging::tokens::draw_mode::SIMPLE
+        if let Some(vt::Value::Token(visibility)) = member(geom_model::CARD_VISIBILITY).and_then(|d| d.value())
+            && visibility == draw_mode::SIMPLE
         {
             // An up axis of x is not valid: y and z only.
             for (i, axis) in [(1, "Y"), (2, "Z")] {
@@ -788,7 +767,7 @@ impl SchemaValues {
 
 /// The data of a cards standin (`_CardsData`).
 struct CardsData {
-    card_geometry: Token,
+    card_geometry: tf::Token,
     /// The points, in the unit cube unless `fromTexture` (the extent is
     /// applied when they are read).
     points: Vec<gf::Vec3f>,
@@ -797,15 +776,14 @@ struct CardsData {
     extent: Option<DataSource>,
     uvs: Vec<gf::Vec2f>,
     face_count: usize,
-    subsets: Vec<(Token, ContainerHandle)>,
-    materials: Vec<(Token, ContainerHandle)>,
+    subsets: Vec<(tf::Token, ContainerHandle)>,
+    materials: Vec<(tf::Token, ContainerHandle)>,
 }
 
 impl CardsData {
     fn new(values: &SchemaValues, path: &sdf::Path, source: &Option<ContainerHandle>) -> Self {
         let points = points(values);
-        let extent = (values.card_geometry == crate::usd_imaging::tokens::draw_mode::FROM_TEXTURE)
-            .then(|| points_extent(&points));
+        let extent = (values.card_geometry == draw_mode::FROM_TEXTURE).then(|| points_extent(&points));
         Self {
             card_geometry: values.card_geometry.clone(),
             extent,
@@ -845,7 +823,7 @@ fn axis(i: usize) -> gf::Vec3f {
 /// ZPos, ZNeg` (`_ComputePoints`).
 fn points(values: &SchemaValues) -> Vec<gf::Vec3f> {
     let mut points = Vec::with_capacity(4 * values.face_count());
-    if values.card_geometry == crate::usd_imaging::tokens::draw_mode::FROM_TEXTURE {
+    if values.card_geometry == draw_mode::FROM_TEXTURE {
         let quad = [
             v3(1.0, -1.0, 0.0),
             v3(-1.0, -1.0, 0.0),
@@ -873,12 +851,12 @@ fn points(values: &SchemaValues) -> Vec<gf::Vec3f> {
     // The unit cube's faces (box), or the quads halving it (cross): the
     // extent is applied when the points are read. A cross keeps a small gap
     // between a face and its opposite, against coplanarity.
-    let x = if values.card_geometry == crate::usd_imaging::tokens::draw_mode::BOX {
+    let x = if values.card_geometry == draw_mode::BOX {
         1.0
     } else {
         0.5
     };
-    let eps = if values.card_geometry == crate::usd_imaging::tokens::draw_mode::CROSS {
+    let eps = if values.card_geometry == draw_mode::CROSS {
         f32::EPSILON
     } else {
         0.0
@@ -925,8 +903,8 @@ fn points_extent(points: &[gf::Vec3f]) -> DataSource {
         };
     }
     container([
-        (imageable::MIN, value(Value::Vec3d(lo))),
-        (imageable::MAX, value(Value::Vec3d(hi))),
+        (imageable::MIN, value(vt::Value::Vec3d(lo))),
+        (imageable::MAX, value(vt::Value::Vec3d(hi))),
     ])
 }
 
@@ -941,7 +919,7 @@ fn fill_uvs(flip_u: bool, flip_v: bool, uvs: &mut Vec<gf::Vec2f>) {
 /// The `cardsUv` of each face drawn (`_ComputeUVs`).
 fn uvs(values: &SchemaValues) -> Vec<gf::Vec2f> {
     let mut uvs = Vec::with_capacity(4 * values.face_count());
-    if values.card_geometry == crate::usd_imaging::tokens::draw_mode::FROM_TEXTURE {
+    if values.card_geometry == draw_mode::FROM_TEXTURE {
         for _ in values.has_face.iter().filter(|f| **f) {
             fill_uvs(false, false, &mut uvs);
         }
@@ -969,7 +947,7 @@ fn uvs(values: &SchemaValues) -> Vec<gf::Vec2f> {
 /// A subset per face drawn, when any face is textured, bound to its
 /// material or its opposite face's (`_ComputeGeomSubsets`). The binding is
 /// Hydra's resolved `materialBindings`, untouched by USD bindings above.
-fn subsets(values: &SchemaValues, path: &sdf::Path) -> Vec<(Token, ContainerHandle)> {
+fn subsets(values: &SchemaValues, path: &sdf::Path) -> Vec<(tf::Token, ContainerHandle)> {
     let mut subsets = Vec::new();
     if !values.has_texture.contains(&true) {
         return subsets;
@@ -988,7 +966,7 @@ fn subsets(values: &SchemaValues, path: &sdf::Path) -> Vec<(Token, ContainerHand
             (
                 geom_subset::GEOM_SUBSET,
                 container([
-                    (geom_subset::TYPE, value(Token::from(geom_subset::TYPE_FACE_SET))),
+                    (geom_subset::TYPE, value(tf::Token::from(geom_subset::TYPE_FACE_SET))),
                     (geom_subset::INDICES, value(vec![index])),
                 ]),
             ),
@@ -997,7 +975,7 @@ fn subsets(values: &SchemaValues, path: &sdf::Path) -> Vec<(Token, ContainerHand
                 material_bindings::MATERIAL_BINDINGS,
                 container([(
                     "",
-                    container([(material_bindings::PATH, value(Value::Path(material_path)))]),
+                    container([(material_bindings::PATH, value(vt::Value::Path(material_path)))]),
                 )]),
             ),
             (
@@ -1006,7 +984,7 @@ fn subsets(values: &SchemaValues, path: &sdf::Path) -> Vec<(Token, ContainerHand
             ),
         ])
         .into_handle();
-        subsets.push((Token::from(format!("subset{}", AXES[vi])), data));
+        subsets.push((tf::Token::from(format!("subset{}", AXES[vi])), data));
     }
     subsets
 }
@@ -1017,8 +995,8 @@ fn parameter(source: DataSource) -> DataSource {
 
 fn connection(node: &str, output: &str) -> DataSource {
     RetainedVector::new([container([
-        (material::UPSTREAM_NODE_PATH, value(Token::from(node))),
-        (material::UPSTREAM_NODE_OUTPUT_NAME, value(Token::from(output))),
+        (material::UPSTREAM_NODE_PATH, value(tf::Token::from(node))),
+        (material::UPSTREAM_NODE_OUTPUT_NAME, value(tf::Token::from(output))),
     ])])
     .into_data_source()
 }
@@ -1027,7 +1005,7 @@ fn connection(node: &str, output: &str) -> DataSource {
 /// (`_ComputeMaterials`): a `UsdPreviewSurface` reading a `UsdUVTexture` of
 /// the face's texture through the `cardsUv` primvar, in the universal render
 /// context, and `builtinMaterial`.
-fn materials(values: &SchemaValues, source: &Option<ContainerHandle>) -> Vec<(Token, ContainerHandle)> {
+fn materials(values: &SchemaValues, source: &Option<ContainerHandle>) -> Vec<(tf::Token, ContainerHandle)> {
     let mut materials = Vec::new();
     if !values.has_texture.contains(&true) {
         return materials;
@@ -1040,7 +1018,7 @@ fn materials(values: &SchemaValues, source: &Option<ContainerHandle>) -> Vec<(To
         // Only textured faces have a material, so the surface always reads
         // the texture.
         let surface = container([
-            (material::NODE_IDENTIFIER, value(Token::from("UsdPreviewSurface"))),
+            (material::NODE_IDENTIFIER, value(tf::Token::from("UsdPreviewSurface"))),
             (
                 material::PARAMETERS,
                 container([("opacityThreshold", parameter(value(0.1f32)))]),
@@ -1048,14 +1026,8 @@ fn materials(values: &SchemaValues, source: &Option<ContainerHandle>) -> Vec<(To
             (
                 material::INPUT_CONNECTIONS,
                 container([
-                    (
-                        "diffuseColor",
-                        connection(crate::usd_imaging::tokens::draw_mode::CARD_TEXTURE, "rgb"),
-                    ),
-                    (
-                        "opacity",
-                        connection(crate::usd_imaging::tokens::draw_mode::CARD_TEXTURE, "a"),
-                    ),
+                    ("diffuseColor", connection(draw_mode::CARD_TEXTURE, "rgb")),
+                    ("opacity", connection(draw_mode::CARD_TEXTURE, "a")),
                 ]),
             ),
         ]);
@@ -1064,48 +1036,42 @@ fn materials(values: &SchemaValues, source: &Option<ContainerHandle>) -> Vec<(To
             .clone()
             .map_or_else(|| RetainedContainer::default().into_data_source(), parameter);
         let texture = container([
-            (material::NODE_IDENTIFIER, value(Token::from("UsdUVTexture"))),
+            (material::NODE_IDENTIFIER, value(tf::Token::from("UsdUVTexture"))),
             (
                 material::PARAMETERS,
                 container([
-                    ("wrapS", parameter(value(Token::from("clamp")))),
-                    ("wrapT", parameter(value(Token::from("clamp")))),
+                    ("wrapS", parameter(value(tf::Token::from("clamp")))),
+                    ("wrapT", parameter(value(tf::Token::from("clamp")))),
                     (
                         "fallback",
                         parameter(DataSource::Sampled(Rc::new(DrawModeColorAlpha(color.clone())))),
                     ),
                     ("file", file),
-                    (
-                        "st",
-                        parameter(value(Token::from(crate::usd_imaging::tokens::draw_mode::CARDS_UV))),
-                    ),
+                    ("st", parameter(value(tf::Token::from(draw_mode::CARDS_UV)))),
                 ]),
             ),
             (
                 material::INPUT_CONNECTIONS,
-                container([(
-                    "st",
-                    connection(crate::usd_imaging::tokens::draw_mode::CARD_UV_COORDS, "result"),
-                )]),
+                container([("st", connection(draw_mode::CARD_UV_COORDS, "result"))]),
             ),
         ]);
         let uv_coords = container([
-            (material::NODE_IDENTIFIER, value(Token::from("UsdPrimvarReader_float2"))),
+            (
+                material::NODE_IDENTIFIER,
+                value(tf::Token::from("UsdPrimvarReader_float2")),
+            ),
             (
                 material::PARAMETERS,
-                container([(
-                    "varname",
-                    parameter(value(Token::from(crate::usd_imaging::tokens::draw_mode::CARDS_UV))),
-                )]),
+                container([("varname", parameter(value(tf::Token::from(draw_mode::CARDS_UV))))]),
             ),
         ]);
         let network = container([
             (
                 material::NODES,
                 container([
-                    (crate::usd_imaging::tokens::draw_mode::CARD_SURFACE, surface),
-                    (crate::usd_imaging::tokens::draw_mode::CARD_TEXTURE, texture),
-                    (crate::usd_imaging::tokens::draw_mode::CARD_UV_COORDS, uv_coords),
+                    (draw_mode::CARD_SURFACE, surface),
+                    (draw_mode::CARD_TEXTURE, texture),
+                    (draw_mode::CARD_UV_COORDS, uv_coords),
                 ]),
             ),
             (
@@ -1115,11 +1081,11 @@ fn materials(values: &SchemaValues, source: &Option<ContainerHandle>) -> Vec<(To
                     container([
                         (
                             material::UPSTREAM_NODE_PATH,
-                            value(Token::from(crate::usd_imaging::tokens::draw_mode::CARD_SURFACE)),
+                            value(tf::Token::from(draw_mode::CARD_SURFACE)),
                         ),
                         (
                             material::UPSTREAM_NODE_OUTPUT_NAME,
-                            value(Token::from(material::SURFACE)),
+                            value(tf::Token::from(material::SURFACE)),
                         ),
                     ]),
                 )]),
@@ -1133,7 +1099,7 @@ fn materials(values: &SchemaValues, source: &Option<ContainerHandle>) -> Vec<(To
             ),
         ])
         .into_handle();
-        materials.push((Token::from(format!("subsetMaterial{axis}")), data));
+        materials.push((tf::Token::from(format!("subsetMaterial{axis}")), data));
     }
     materials
 }
@@ -1146,10 +1112,10 @@ struct CardsPoints {
 }
 
 impl Sampled for CardsPoints {
-    fn value(&self, offset: f32) -> Option<Value> {
+    fn value(&self, offset: f32) -> Option<vt::Value> {
         let data = self.cache.data();
-        if data.card_geometry == crate::usd_imaging::tokens::draw_mode::FROM_TEXTURE {
-            return Some(Value::Vec3fVec(data.points.clone()));
+        if data.card_geometry == draw_mode::FROM_TEXTURE {
+            return Some(vt::Value::Vec3fVec(data.points.clone()));
         }
         let [min, max] = extent_corners(&self.source);
         let (min, max) = (corner(&min, offset), corner(&max, offset));
@@ -1165,7 +1131,7 @@ impl Sampled for CardsPoints {
                 )
             })
             .collect();
-        Some(Value::Vec3fVec(points))
+        Some(vt::Value::Vec3fVec(points))
     }
 
     fn sample_times(&self, start: f32, end: f32) -> Option<Vec<f32>> {
@@ -1180,18 +1146,14 @@ struct CardsPrimvars {
 }
 
 impl Container for CardsPrimvars {
-    fn names(&self) -> Vec<Token> {
+    fn names(&self) -> Vec<tf::Token> {
         with(
             base_primvar_names(),
-            &[
-                primvars::POINTS,
-                crate::usd_imaging::tokens::draw_mode::CARDS_UV,
-                crate::usd_imaging::tokens::draw_mode::DISPLAY_ROUGHNESS,
-            ],
+            &[primvars::POINTS, draw_mode::CARDS_UV, draw_mode::DISPLAY_ROUGHNESS],
         )
     }
 
-    fn get(&self, name: &Token) -> Option<DataSource> {
+    fn get(&self, name: &tf::Token) -> Option<DataSource> {
         match name.as_str() {
             primvars::POINTS => Some(primvar(
                 DataSource::Sampled(Rc::new(CardsPoints {
@@ -1201,12 +1163,12 @@ impl Container for CardsPrimvars {
                 primvars::VERTEX,
                 primvars::POINT,
             )),
-            crate::usd_imaging::tokens::draw_mode::CARDS_UV => Some(primvar(
-                value(Value::Vec2fVec(self.cache.data().uvs.clone())),
+            draw_mode::CARDS_UV => Some(primvar(
+                value(vt::Value::Vec2fVec(self.cache.data().uvs.clone())),
                 primvars::VERTEX,
                 "",
             )),
-            crate::usd_imaging::tokens::draw_mode::DISPLAY_ROUGHNESS => Some(constant_one()),
+            draw_mode::DISPLAY_ROUGHNESS => Some(constant_one()),
             _ => base_primvar(&self.source, name),
         }
     }
@@ -1219,11 +1181,11 @@ struct CardsPrim {
 }
 
 impl Container for CardsPrim {
-    fn names(&self) -> Vec<Token> {
+    fn names(&self) -> Vec<tf::Token> {
         with(base_names(), &[mesh::MESH, primvars::PRIMVARS, imageable::EXTENT])
     }
 
-    fn get(&self, name: &Token) -> Option<DataSource> {
+    fn get(&self, name: &tf::Token) -> Option<DataSource> {
         match name.as_str() {
             mesh::MESH => {
                 let n = self.cache.data().face_count;
@@ -1234,7 +1196,7 @@ impl Container for CardsPrim {
                         container([
                             (mesh::FACE_VERTEX_COUNTS, value(vec![4i32; n])),
                             (mesh::FACE_VERTEX_INDICES, value((0..total).collect::<Vec<i32>>())),
-                            (mesh::ORIENTATION, value(Token::from(mesh::RIGHT_HANDED))),
+                            (mesh::ORIENTATION, value(tf::Token::from(mesh::RIGHT_HANDED))),
                         ]),
                     ),
                     (mesh::DOUBLE_SIDED, value(false)),

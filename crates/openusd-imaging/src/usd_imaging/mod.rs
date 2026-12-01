@@ -54,7 +54,7 @@ use std::rc::{Rc, Weak};
 
 use openusd::{sdf, tf, usd};
 
-use crate::hd::data_source::{Container, DataSource, Overlay};
+use crate::hd::data_source::{Container, ContainerHandle, DataSource, Overlay};
 use crate::hd::locator::{Locator, LocatorSet};
 use crate::hd::scene_index::{Added, Dirtied, Observer, Observers, Prim, Removed, SceneIndex};
 
@@ -860,9 +860,6 @@ pub(crate) fn under_any(roots: &[sdf::Path]) -> impl Fn(&sdf::Path) -> bool + '_
 
 /// The container `container` holds at `name`, a name read at run time (the
 /// schema helpers take static names).
-pub(crate) fn child_container(
-    container: &crate::hd::data_source::ContainerHandle,
-    name: &str,
-) -> Option<crate::hd::data_source::ContainerHandle> {
+pub(crate) fn child_container(container: &ContainerHandle, name: &str) -> Option<ContainerHandle> {
     container.get(&tf::Token::from(name))?.as_container().cloned()
 }

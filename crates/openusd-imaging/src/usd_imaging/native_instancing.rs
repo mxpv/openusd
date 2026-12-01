@@ -30,34 +30,38 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::fmt::Write as _;
+use std::ptr;
 use std::rc::{Rc, Weak};
 
-use openusd::gf;
-use openusd::sdf;
-use openusd::tf::{HashState, Token};
-use openusd::vt::Value;
+use openusd::{gf, sdf, tf, vt};
 
-use crate::hd::data_source::retained::{RetainedContainer, RetainedSampled, RetainedVector, container, value};
-use crate::hd::data_source::{Container, ContainerHandle, DataSource, Overlay, Sampled, SampledHandle};
+use crate::hd::data_source::retained::{self, RetainedContainer, RetainedSampled, RetainedVector, container, value};
+use crate::hd::data_source::{
+    self, Container, ContainerHandle, DataSource, Overlay, Sampled, SampledHandle, Vector, locate,
+};
 use crate::hd::flattening::FlatteningSceneIndex;
 use crate::hd::locator::{Locator, LocatorSet};
 use crate::hd::merging::MergingSceneIndex;
 use crate::hd::scene_index::{
     Added, Dirtied, Observer, Observers, Prim, Removed, Renamed, RetainedSceneIndex, SceneIndex, SceneIndexHandle,
+    paths_under, prim_view, renamed_as_removed_and_added,
 };
+use crate::hd::schema::{PrimvarSchema, PrimvarsSchema, XformSchema};
 use crate::hd::tokens::{imageable, instancing as t, prim_type, primvars, xform};
 use crate::usd_imaging::child_container;
+use crate::usd_imaging::flattened_data_source_providers::flattened_data_source_providers;
 use crate::usd_imaging::rerooting::{RerootingSceneIndex, rerooted};
+use crate::usd_imaging::tokens::{geom_model, instancing, material_bindings, model, usd_prim_info, usd_up_axis};
 
 /// The data instances must share to share a prototype
 /// (`UsdImagingCreateSceneIndices`' `instanceDataSourceNames`).
 pub const INSTANCE_DATA_SOURCE_NAMES: &[&str] = &[
-    crate::usd_imaging::tokens::material_bindings::USD_MATERIAL_BINDINGS,
+    material_bindings::USD_MATERIAL_BINDINGS,
     imageable::PURPOSE,
-    crate::usd_imaging::tokens::geom_model::GEOM_MODEL,
-    crate::usd_imaging::tokens::model::MODEL,
-    crate::usd_imaging::tokens::usd_up_axis::USD_UP_AXIS,
+    geom_model::GEOM_MODEL,
+    model::MODEL,
+    usd_up_axis::USD_UP_AXIS,
 ];
 
 /// A filter appended to each propagated prototype's scene, after its
@@ -65,94 +69,212 @@ pub const INSTANCE_DATA_SOURCE_NAMES: &[&str] = &[
 /// draw mode scene index).
 pub type AppendCallback = Rc<dyn Fn(SceneIndexHandle) -> SceneIndexHandle>;
 
+/// A scene index turning native instances into instancers, as
+/// `UsdImagingNiPrototypePropagatingSceneIndex`.
+pub struct NativeInstancingSceneIndex {
+    config: Rc<Config>,
+    merging: Rc<MergingSceneIndex>,
+    aggregation: Rc<InstanceAggregationSceneIndex>,
+    /// The re-rooted propagation of each instancer's prototype, by instancer.
+    nested: RefCell<BTreeMap<sdf::Path, SceneIndexHandle>>,
+    observers: Observers,
+}
+
+impl NativeInstancingSceneIndex {
+    /// A native-instancing index over `input`, aggregating instances by
+    /// UsdImaging's instance data ([`INSTANCE_DATA_SOURCE_NAMES`]).
+    pub fn new(input: SceneIndexHandle) -> Rc<Self> {
+        Self::with_append_callback(input, None)
+    }
+
+    /// As [`new`](Self::new), with `append` applied to each prototype's
+    /// flattened scene (UsdImaging appends its draw mode scene index there).
+    pub fn with_append_callback(input: SceneIndexHandle, append: Option<AppendCallback>) -> Rc<Self> {
+        let config = Rc::new(Config {
+            input,
+            names: INSTANCE_DATA_SOURCE_NAMES.to_vec(),
+            append,
+            cache: Cache::default(),
+        });
+        Self::propagate(config, None, None)
+    }
+
+    fn propagate(config: Rc<Config>, prototype_name: Option<String>, overlay: Option<ContainerHandle>) -> Rc<Self> {
+        let overlay_hash = overlay
+            .as_ref()
+            .map_or(0, |o| data_source::hash(&DataSource::Container(o.clone())));
+        let (scene, aggregation) = config.scene_indices(prototype_name.as_deref(), overlay, overlay_hash);
+        let merging = MergingSceneIndex::new();
+        merging.add_input_scene(scene, sdf::Path::abs_root());
+        let as_handle: SceneIndexHandle = aggregation.clone();
+        merging.add_input_scene(as_handle, sdf::Path::abs_root());
+        let index = Rc::new(Self {
+            config,
+            merging,
+            aggregation,
+            nested: RefCell::new(BTreeMap::new()),
+            observers: Observers::default(),
+        });
+        // The index observes its aggregation and its merging, and tells
+        // their notices apart by sender.
+        let weak: Weak<dyn Observer> = Rc::downgrade(&(index.clone() as Rc<dyn Observer>));
+        index.aggregation.add_observer(weak);
+        let weak: Weak<dyn Observer> = Rc::downgrade(&(index.clone() as Rc<dyn Observer>));
+        index.merging.add_observer(weak);
+        let instancers: Vec<sdf::Path> = prim_view(index.aggregation.as_ref(), &sdf::Path::abs_root()).collect();
+        index.add_instancers(&instancers);
+        index
+    }
+
+    /// For each instancer among `paths`, (re)makes the propagation of its
+    /// prototype under it (`_AddPrim`).
+    fn add_instancers(&self, paths: &[sdf::Path]) {
+        let mut removed: Vec<SceneIndexHandle> = Vec::new();
+        let mut inserted: Vec<(SceneIndexHandle, sdf::Path)> = Vec::new();
+        for path in paths {
+            let Some(prototype_name) = prototype_name_of_instancer(path) else {
+                continue;
+            };
+            if let Some(previous) = self.nested.borrow_mut().remove(path) {
+                removed.push(previous);
+            }
+            // The group's instance data, overlaid on the prototype root.
+            let binding_scope = path.parent().and_then(|p| p.parent());
+            let overlay = binding_scope.and_then(|b| self.aggregation.prim(&b).data);
+            let propagated = Self::propagate(self.config.clone(), Some(prototype_name), overlay);
+            let as_handle: SceneIndexHandle = propagated;
+            let rerooted: SceneIndexHandle = RerootingSceneIndex::new(as_handle, instancer_path(), path.clone());
+            self.nested.borrow_mut().insert(path.clone(), rerooted.clone());
+            inserted.push((rerooted, path.clone()));
+        }
+        for previous in removed {
+            self.merging.remove_input_scene(&previous);
+        }
+        for (rerooted, path) in inserted {
+            self.merging.add_input_scene(rerooted, path);
+        }
+    }
+
+    /// Drops the propagations of the instancers at or under `paths`
+    /// (`_RemovePrim`).
+    fn remove_instancers(&self, paths: &[sdf::Path]) {
+        let mut removed: Vec<SceneIndexHandle> = Vec::new();
+        {
+            let mut nested = self.nested.borrow_mut();
+            for path in paths {
+                let under = paths_under(nested.range(path.clone()..).map(|(p, _)| p), path);
+                for p in under {
+                    removed.extend(nested.remove(&p));
+                }
+            }
+        }
+        for previous in removed {
+            self.merging.remove_input_scene(&previous);
+        }
+    }
+
+    fn is_aggregation(&self, sender: &dyn SceneIndex) -> bool {
+        ptr::addr_eq(sender as *const dyn SceneIndex, Rc::as_ptr(&self.aggregation))
+    }
+}
+
+impl SceneIndex for NativeInstancingSceneIndex {
+    fn prim(&self, path: &sdf::Path) -> Prim {
+        self.merging.prim(path)
+    }
+
+    fn children(&self, path: &sdf::Path) -> Vec<sdf::Path> {
+        self.merging.children(path)
+    }
+
+    fn add_observer(&self, observer: Weak<dyn Observer>) {
+        self.observers.add(observer);
+    }
+
+    fn remove_observer(&self, observer: &Weak<dyn Observer>) {
+        self.observers.remove(observer);
+    }
+}
+
+impl Observer for NativeInstancingSceneIndex {
+    fn added(&self, sender: &dyn SceneIndex, entries: &[Added]) {
+        if self.is_aggregation(sender) {
+            let paths: Vec<sdf::Path> = entries.iter().map(|e| e.path.clone()).collect();
+            self.add_instancers(&paths);
+            return;
+        }
+        self.observers.send_added(self, entries);
+    }
+
+    fn removed(&self, sender: &dyn SceneIndex, entries: &[Removed]) {
+        if self.is_aggregation(sender) {
+            let paths: Vec<sdf::Path> = entries.iter().map(|e| e.path.clone()).collect();
+            self.remove_instancers(&paths);
+            return;
+        }
+        self.observers.send_removed(self, entries);
+    }
+
+    fn dirtied(&self, sender: &dyn SceneIndex, entries: &[Dirtied]) {
+        if self.is_aggregation(sender) {
+            return;
+        }
+        self.observers.send_dirtied(self, entries);
+    }
+
+    fn renamed(&self, sender: &dyn SceneIndex, entries: &[Renamed]) {
+        if self.is_aggregation(sender) {
+            renamed_as_removed_and_added(self, sender, entries);
+            return;
+        }
+        self.observers.send_renamed(self, entries);
+    }
+}
+
 /// `/UsdNiInstancer`.
 fn instancer_path() -> sdf::Path {
     sdf::Path::abs_root()
-        .append_path(crate::usd_imaging::tokens::instancing::NI_INSTANCER)
+        .append_path(instancing::NI_INSTANCER)
         .unwrap_or_else(|_| sdf::Path::abs_root())
 }
 
 /// `/UsdNiInstancer/UsdNiPrototype`.
 fn prototype_path() -> sdf::Path {
     let instancer = instancer_path();
-    instancer
-        .append_path(crate::usd_imaging::tokens::instancing::NI_PROTOTYPE)
-        .unwrap_or(instancer)
+    instancer.append_path(instancing::NI_PROTOTYPE).unwrap_or(instancer)
 }
 
 /// `instancedBy` of a native prototype's prims before re-rooting.
 fn ni_instanced_by() -> DataSource {
     container([
-        (t::PATHS, value(Value::PathVec(vec![instancer_path()]))),
-        (t::PROTOTYPE_ROOTS, value(Value::PathVec(vec![prototype_path()]))),
+        (t::PATHS, value(vt::Value::PathVec(vec![instancer_path()]))),
+        (t::PROTOTYPE_ROOTS, value(vt::Value::PathVec(vec![prototype_path()]))),
     ])
 }
 
-fn path_vec(value: Option<Value>) -> Vec<sdf::Path> {
+fn path_vec(value: Option<vt::Value>) -> Vec<sdf::Path> {
     match value {
-        Some(Value::PathVec(v)) => v,
+        Some(vt::Value::PathVec(v)) => v,
         _ => Vec::new(),
     }
 }
 
-fn read(data: &ContainerHandle, locator: &[&str]) -> Option<Value> {
-    crate::hd::data_source::locate(data, &Locator::new(locator.iter().copied()))?.value()
+fn read(data: &ContainerHandle, locator: &[&str]) -> Option<vt::Value> {
+    locate(data, &Locator::new(locator.iter().copied()))?.value()
 }
 
 /// The USD prototype an instance's data names (`niPrototypePath`), if any.
 fn usd_prototype(data: &ContainerHandle) -> Option<sdf::Path> {
-    match read(
-        data,
-        &[
-            crate::usd_imaging::tokens::usd_prim_info::USD_PRIM_INFO,
-            crate::usd_imaging::tokens::usd_prim_info::NI_PROTOTYPE_PATH,
-        ],
-    ) {
-        Some(Value::Path(path)) => Some(path),
+    match read(data, &[usd_prim_info::USD_PRIM_INFO, usd_prim_info::NI_PROTOTYPE_PATH]) {
+        Some(vt::Value::Path(path)) => Some(path),
         _ => None,
     }
     .filter(|p| !p.is_empty())
 }
 
 /// A renderable type (UsdImaging's `IsRenderablePrimType`).
-fn is_renderable(ty: &Token) -> bool {
+fn is_renderable(ty: &tf::Token) -> bool {
     !ty.as_str().is_empty() && ty != prim_type::MATERIAL
-}
-
-/// A hash of a data source's values at offset 0, standing for
-/// `HdDataSourceHash` (whose digits are not reproduced here).
-fn data_source_hash(source: Option<&DataSource>) -> u64 {
-    fn feed(source: &DataSource, h: &mut DefaultHasher) {
-        match source {
-            DataSource::Container(c) => {
-                0u8.hash(h);
-                for name in c.names() {
-                    name.as_str().hash(h);
-                    if let Some(child) = c.get(&name) {
-                        feed(&child, h);
-                    }
-                }
-            }
-            DataSource::Vector(v) => {
-                1u8.hash(h);
-                for i in 0..v.len() {
-                    if let Some(child) = v.get(i) {
-                        feed(&child, h);
-                    }
-                }
-            }
-            DataSource::Sampled(s) => {
-                2u8.hash(h);
-                format!("{:?}", s.value(0.0)).hash(h);
-            }
-            DataSource::Block => 3u8.hash(h),
-        }
-    }
-    let mut h = DefaultHasher::new();
-    if let Some(source) = source {
-        feed(source, &mut h);
-    }
-    h.finish()
 }
 
 /// A copy of a data source's values at offset 0 (`HdMakeStaticCopy`).
@@ -174,35 +296,6 @@ fn static_copy(source: &DataSource) -> DataSource {
     }
 }
 
-/// Every path at or under `root` in `index`, parents first.
-fn subtree(index: &dyn SceneIndex, root: &sdf::Path) -> Vec<sdf::Path> {
-    let mut out = Vec::new();
-    let mut stack = vec![root.clone()];
-    while let Some(path) = stack.pop() {
-        let mut children = index.children(&path);
-        children.reverse();
-        stack.extend(children);
-        out.push(path);
-    }
-    out
-}
-
-/// A rename as UsdImaging's `ConvertPrimsRenamedToRemovedAndAdded`.
-fn renamed_as_removed_and_added(observer: &dyn Observer, sender: &dyn SceneIndex, entries: &[Renamed]) {
-    let removed: Vec<Removed> = entries.iter().map(|e| Removed { path: e.old.clone() }).collect();
-    observer.removed(sender, &removed);
-    let added: Vec<Added> = entries
-        .iter()
-        .flat_map(|e| subtree(sender, &e.new))
-        .map(|path| {
-            let ty = sender.prim(&path).ty;
-            Added { path, ty }
-        })
-        .collect();
-    observer.added(sender, &added);
-}
-
-// ---------------------------------------------------------------------------
 // UsdImaging_NiPrototypePruningSceneIndex
 
 /// The input without its USD prototypes, the root prims whose
@@ -215,15 +308,11 @@ struct PrototypePruningSceneIndex {
 }
 
 fn is_usd_prototype(input: &dyn SceneIndex, path: &sdf::Path) -> bool {
-    input.prim(path).data.and_then(|d| {
-        read(
-            &d,
-            &[
-                crate::usd_imaging::tokens::usd_prim_info::USD_PRIM_INFO,
-                crate::usd_imaging::tokens::usd_prim_info::IS_NI_PROTOTYPE,
-            ],
-        )
-    }) == Some(Value::Bool(true))
+    input
+        .prim(path)
+        .data
+        .and_then(|d| read(&d, &[usd_prim_info::USD_PRIM_INFO, usd_prim_info::IS_NI_PROTOTYPE]))
+        == Some(vt::Value::Bool(true))
 }
 
 impl PrototypePruningSceneIndex {
@@ -348,7 +437,6 @@ impl Observer for PrototypePruningSceneIndex {
     }
 }
 
-// ---------------------------------------------------------------------------
 // UsdImaging_NiPrototypeSceneIndex
 
 /// Prepares a USD prototype (moved to `/UsdNiInstancer/UsdNiPrototype`) to
@@ -371,7 +459,7 @@ impl NiPrototypeSceneIndex {
             (
                 xform::XFORM,
                 container([
-                    (xform::MATRIX, value(Value::Matrix4d(gf::Mat4d::IDENTITY))),
+                    (xform::MATRIX, value(vt::Value::Matrix4d(gf::Mat4d::IDENTITY))),
                     (xform::RESET_XFORM_STACK, value(true)),
                 ]),
             ),
@@ -400,7 +488,7 @@ impl SceneIndex for NiPrototypeSceneIndex {
         if usd_prototype(&data).is_some() {
             // An instance is drawn through its instancer, whatever its type.
             let ty = if is_renderable(&prim.ty) {
-                Token::default()
+                tf::Token::default()
             } else {
                 prim.ty
             };
@@ -455,7 +543,7 @@ impl Observer for NiPrototypeSceneIndex {
                         .is_some_and(|d| usd_prototype(&d).is_some());
                 Added {
                     path: e.path.clone(),
-                    ty: if blank { Token::default() } else { e.ty.clone() },
+                    ty: if blank { tf::Token::default() } else { e.ty.clone() },
                 }
             })
             .collect();
@@ -475,7 +563,6 @@ impl Observer for NiPrototypeSceneIndex {
     }
 }
 
-// ---------------------------------------------------------------------------
 // UsdImaging_NiInstanceAggregationSceneIndex
 
 /// Where an instance is aggregated (`_InstanceInfo`).
@@ -493,7 +580,7 @@ impl InstanceInfo {
     fn binding_prim_path(&self) -> sdf::Path {
         let scope = self
             .enclosing_root
-            .append_path(crate::usd_imaging::tokens::instancing::NI_PROPAGATED_PROTOTYPES)
+            .append_path(instancing::NI_PROPAGATED_PROTOTYPES)
             .unwrap_or_else(|_| self.enclosing_root.clone());
         scope.append_path(self.binding_hash.as_str()).unwrap_or(scope)
     }
@@ -505,15 +592,12 @@ impl InstanceInfo {
 
     fn instancer_path(&self) -> sdf::Path {
         let base = self.propagated_prototype_base();
-        base.append_path(crate::usd_imaging::tokens::instancing::NI_INSTANCER)
-            .unwrap_or(base)
+        base.append_path(instancing::NI_INSTANCER).unwrap_or(base)
     }
 
     fn prototype_path(&self) -> sdf::Path {
         let instancer = self.instancer_path();
-        instancer
-            .append_path(crate::usd_imaging::tokens::instancing::NI_PROTOTYPE)
-            .unwrap_or(instancer)
+        instancer.append_path(instancing::NI_PROTOTYPE).unwrap_or(instancer)
     }
 }
 
@@ -602,7 +686,7 @@ struct InstanceAggregationSceneIndex {
     input: SceneIndexHandle,
     retained: Rc<RetainedSceneIndex>,
     for_native_prototype: bool,
-    names: Vec<Token>,
+    names: Vec<tf::Token>,
     /// What a dirtied instance is re-aggregated for.
     resync_locators: LocatorSet,
     state: RefCell<AggregationState>,
@@ -619,11 +703,12 @@ fn constant_primvars_role_hash(primvars: Option<ContainerHandle>) -> String {
             let Some(primvar) = child_container(&primvars, name.as_str()) else {
                 continue;
             };
-            if read(&primvar, &[primvars::INTERPOLATION]) != Some(Value::Token(Token::from(primvars::CONSTANT))) {
+            if read(&primvar, &[primvars::INTERPOLATION]) != Some(vt::Value::Token(tf::Token::from(primvars::CONSTANT)))
+            {
                 continue;
             }
             let role = match read(&primvar, &[primvars::ROLE]) {
-                Some(Value::Token(t)) => t.as_str().to_owned(),
+                Some(vt::Value::Token(t)) => t.as_str().to_owned(),
                 _ => String::new(),
             };
             name_to_role.insert(name.as_str().to_owned(), role);
@@ -632,7 +717,7 @@ fn constant_primvars_role_hash(primvars: Option<ContainerHandle>) -> String {
     if name_to_role.is_empty() {
         return "NoPrimvars".to_owned();
     }
-    let code = HashState::combine(name_to_role.iter().flat_map(|(name, role)| [name, role]));
+    let code = tf::HashState::combine(name_to_role.iter().flat_map(|(name, role)| [name, role]));
     format!("Primvars{code:x}")
 }
 
@@ -646,7 +731,7 @@ impl InstanceAggregationSceneIndex {
             input: input.clone(),
             retained: RetainedSceneIndex::new(),
             for_native_prototype,
-            names: names.iter().map(|n| Token::from(*n)).collect(),
+            names: names.iter().map(|n| tf::Token::from(*n)).collect(),
             resync_locators,
             state: RefCell::new(AggregationState::default()),
             me: me.clone(),
@@ -665,7 +750,7 @@ impl InstanceAggregationSceneIndex {
         let mut ops = Operations::default();
         {
             let mut state = self.state.borrow_mut();
-            for path in subtree(self.input.as_ref(), &sdf::Path::abs_root()) {
+            for path in prim_view(self.input.as_ref(), &sdf::Path::abs_root()) {
                 self.add_prim(&mut state, &path, &mut ops);
             }
         }
@@ -693,7 +778,7 @@ impl InstanceAggregationSceneIndex {
         let mut binding_hash = constant_primvars_role_hash(child_container(&keyed, primvars::PRIMVARS));
         for name in &self.names {
             if let Some(source) = keyed.get(name) {
-                binding_hash.push_str(&format!("_{}{:x}", name.as_str(), data_source_hash(Some(&source))));
+                let _ = write!(binding_hash, "_{}{:x}", name.as_str(), data_source::hash(&source));
             }
         }
         Some(InstanceInfo {
@@ -748,6 +833,9 @@ impl InstanceAggregationSceneIndex {
                 instancer.clone(),
                 &[
                     Locator::new([t::INSTANCER_TOPOLOGY, t::INSTANCE_INDICES]),
+                    // Their lengths follow the group's.
+                    Locator::new([t::INSTANCER_TOPOLOGY, t::INSTANCE_LOCATIONS]),
+                    Locator::new([t::INSTANCER_TOPOLOGY, t::MASK]),
                     Locator::new([primvars::PRIMVARS]),
                 ]
                 .into_iter()
@@ -806,6 +894,9 @@ impl InstanceAggregationSceneIndex {
                 instancer.clone(),
                 &[
                     Locator::new([t::INSTANCER_TOPOLOGY, t::INSTANCE_INDICES]),
+                    // Their lengths follow the group's.
+                    Locator::new([t::INSTANCER_TOPOLOGY, t::INSTANCE_LOCATIONS]),
+                    Locator::new([t::INSTANCER_TOPOLOGY, t::MASK]),
                     Locator::new([primvars::PRIMVARS]),
                 ]
                 .into_iter()
@@ -847,7 +938,7 @@ impl InstanceAggregationSceneIndex {
         let index = self.instance_index(&info, path);
         Some(
             RetainedContainer::new([
-                (t::INSTANCER, value(Value::Path(info.instancer_path()))),
+                (t::INSTANCER, value(vt::Value::Path(info.instancer_path()))),
                 (t::PROTOTYPE_INDEX, value(0i32)),
                 (t::INSTANCE_INDEX, value(index)),
             ])
@@ -948,7 +1039,7 @@ impl SceneIndex for InstanceAggregationSceneIndex {
 
 impl InstanceAggregationSceneIndex {
     fn is_retained(&self, sender: &dyn SceneIndex) -> bool {
-        std::ptr::addr_eq(sender as *const dyn SceneIndex, Rc::as_ptr(&self.retained))
+        ptr::addr_eq(sender as *const dyn SceneIndex, Rc::as_ptr(&self.retained))
     }
 }
 
@@ -1085,11 +1176,11 @@ impl InstanceData {
 }
 
 impl Container for InstanceData {
-    fn names(&self) -> Vec<Token> {
+    fn names(&self) -> Vec<tf::Token> {
         self.schema().map(|s| s.names()).unwrap_or_default()
     }
 
-    fn get(&self, name: &Token) -> Option<DataSource> {
+    fn get(&self, name: &tf::Token) -> Option<DataSource> {
         self.schema()?.get(name)
     }
 }
@@ -1104,13 +1195,13 @@ struct InstancerData {
 }
 
 impl Container for InstancerData {
-    fn names(&self) -> Vec<Token> {
+    fn names(&self) -> Vec<tf::Token> {
         [t::INSTANCED_BY, t::INSTANCER_TOPOLOGY, primvars::PRIMVARS]
-            .map(Token::from)
+            .map(tf::Token::from)
             .to_vec()
     }
 
-    fn get(&self, name: &Token) -> Option<DataSource> {
+    fn get(&self, name: &tf::Token) -> Option<DataSource> {
         match name.as_str() {
             t::INSTANCED_BY => {
                 // Inside a point instancer's copy, the copy root's: the
@@ -1145,36 +1236,65 @@ struct InstancerTopology {
     instances: Instances,
 }
 
+/// The group's instances, read from the shared set on each query
+/// (`_InstanceLocationsDataSource`). A held source follows the group's
+/// membership.
+struct InstanceLocations(Instances);
+
+impl Sampled for InstanceLocations {
+    fn value(&self, _: f32) -> Option<vt::Value> {
+        Some(vt::Value::PathVec(self.0.borrow().iter().cloned().collect()))
+    }
+
+    fn sample_times(&self, _: f32, _: f32) -> Option<Vec<f32>> {
+        None
+    }
+}
+
+/// The one prototype's indices, one per instance of the group, counted
+/// from the shared set on each query (`_InstanceIndicesDataSource`).
+struct InstanceIndices(Instances);
+
+impl Vector for InstanceIndices {
+    fn len(&self) -> usize {
+        1
+    }
+
+    fn get(&self, index: usize) -> Option<DataSource> {
+        if index != 0 {
+            return None;
+        }
+        let n = i32::try_from(self.0.borrow().len()).unwrap_or(i32::MAX);
+        Some(value(vt::Value::IntVec((0..n).collect())))
+    }
+}
+
 impl Container for InstancerTopology {
-    fn names(&self) -> Vec<Token> {
+    fn names(&self) -> Vec<tf::Token> {
         [t::INSTANCE_INDICES, t::PROTOTYPES, t::INSTANCE_LOCATIONS, t::MASK]
-            .map(Token::from)
+            .map(tf::Token::from)
             .to_vec()
     }
 
-    fn get(&self, name: &Token) -> Option<DataSource> {
-        let instances = self.instances.borrow();
+    fn get(&self, name: &tf::Token) -> Option<DataSource> {
         match name.as_str() {
-            t::INSTANCE_INDICES => {
-                let indices: Vec<i32> = (0..instances.len())
-                    .map(|i| i32::try_from(i).unwrap_or(i32::MAX))
-                    .collect();
-                Some(RetainedVector::new([value(Value::IntVec(indices))]).into_data_source())
-            }
-            t::PROTOTYPES => Some(value(Value::PathVec(vec![self.prototype.clone()]))),
-            t::INSTANCE_LOCATIONS => Some(value(Value::PathVec(instances.iter().cloned().collect()))),
+            t::INSTANCE_INDICES => Some(DataSource::Vector(Rc::new(InstanceIndices(self.instances.clone())))),
+            t::PROTOTYPES => Some(value(vt::Value::PathVec(vec![self.prototype.clone()]))),
+            t::INSTANCE_LOCATIONS => Some(DataSource::Sampled(Rc::new(InstanceLocations(self.instances.clone())))),
             t::MASK => {
-                let mask: Vec<bool> = instances
+                let mask: Vec<bool> = self
+                    .instances
+                    .borrow()
                     .iter()
                     .map(|instance| {
                         self.input
                             .prim(instance)
                             .data
                             .and_then(|d| read(&d, &[imageable::VISIBILITY, imageable::VISIBILITY]))
-                            .is_none_or(|v| v != Value::Bool(false))
+                            .is_none_or(|v| v != vt::Value::Bool(false))
                     })
                     .collect();
-                Some(value(Value::BoolVec(mask)))
+                Some(value(vt::Value::BoolVec(mask)))
             }
             _ => None,
         }
@@ -1182,28 +1302,24 @@ impl Container for InstancerTopology {
 }
 
 /// The constant primvars of an instance, by name.
-fn constant_primvar_names(input: &dyn SceneIndex, instance: &sdf::Path) -> Vec<Token> {
-    let Some(primvars) = input
-        .prim(instance)
-        .data
-        .and_then(|d| child_container(&d, primvars::PRIMVARS))
-    else {
+fn constant_primvar_names(input: &dyn SceneIndex, instance: &sdf::Path) -> Vec<tf::Token> {
+    let Some(primvars) = input.prim(instance).data.and_then(|d| PrimvarsSchema::get(&d)) else {
         return Vec::new();
     };
     primvars
         .names()
         .into_iter()
         .filter(|name| {
-            child_container(&primvars, name.as_str()).and_then(|p| read(&p, &[primvars::INTERPOLATION]))
-                == Some(Value::Token(Token::from(primvars::CONSTANT)))
+            primvars
+                .primvar(name.as_str())
+                .and_then(|p| p.interpolation())
+                .is_some_and(|i| i == primvars::CONSTANT)
         })
         .collect()
 }
 
-fn primvar(input: &dyn SceneIndex, instance: &sdf::Path, name: &str) -> Option<ContainerHandle> {
-    let data = input.prim(instance).data?;
-    let primvars = child_container(&data, primvars::PRIMVARS)?;
-    child_container(&primvars, name)
+fn primvar(input: &dyn SceneIndex, instance: &sdf::Path, name: &str) -> Option<PrimvarSchema> {
+    PrimvarsSchema::get(&input.prim(instance).data?)?.primvar(name)
 }
 
 /// The instancer's primvars: each instance's flattened transform, and every
@@ -1215,16 +1331,16 @@ struct InstancerPrimvars {
 }
 
 impl Container for InstancerPrimvars {
-    fn names(&self) -> Vec<Token> {
+    fn names(&self) -> Vec<tf::Token> {
         let first = self.instances.borrow().iter().next().cloned();
         let mut names = first
             .map(|f| constant_primvar_names(self.input.as_ref(), &f))
             .unwrap_or_default();
-        names.push(Token::from(t::INSTANCE_TRANSFORMS));
+        names.push(tf::Token::from(t::INSTANCE_TRANSFORMS));
         names
     }
 
-    fn get(&self, name: &Token) -> Option<DataSource> {
+    fn get(&self, name: &tf::Token) -> Option<DataSource> {
         if name == t::INSTANCE_TRANSFORMS {
             let sources: Vec<Option<SampledHandle>> = self
                 .instances
@@ -1232,7 +1348,7 @@ impl Container for InstancerPrimvars {
                 .iter()
                 .map(|instance| {
                     let data = self.input.prim(instance).data?;
-                    crate::hd::schema::XformSchema::get(&data)?.matrix()
+                    XformSchema::get(&data)?.matrix()
                 })
                 .collect();
             return Some(DataSource::Container(Rc::new(InstancePrimvar {
@@ -1242,31 +1358,28 @@ impl Container for InstancerPrimvars {
         }
         let first = self.instances.borrow().iter().next().cloned()?;
         let first_primvar = primvar(self.input.as_ref(), &first, name.as_str())?;
-        if read(&first_primvar, &[primvars::INTERPOLATION]) != Some(Value::Token(Token::from(primvars::CONSTANT))) {
+        if first_primvar.interpolation()? != primvars::CONSTANT {
             return None;
         }
-        let first_value = first_primvar
-            .get(&Token::from(primvars::PRIMVAR_VALUE))
-            .and_then(|d| d.value());
+        let first_value = first_primvar.primvar_value().and_then(|d| d.value(0.0));
         // Typed by the first instance's value; none for a type UsdImaging
-        // does not dispatch on (or an indexed primvar, which has no
-        // `primvarValue`).
-        let value = first_value.as_ref().and_then(ElementKind::of).map(|kind| {
-            let values: Vec<Option<Value>> = self
-                .instances
-                .borrow()
-                .iter()
-                .map(|instance| {
-                    primvar(self.input.as_ref(), instance, name.as_str())?
-                        .get(&Token::from(primvars::PRIMVAR_VALUE))?
-                        .value()
-                })
-                .collect();
-            value(kind.collect(values))
-        });
+        // does not dispatch on, which includes the arrays of paths and asset
+        // paths (a single one is let through).
+        let value = first_value
+            .as_ref()
+            .filter(|v| !v.is_path_vec() && !v.is_asset_path_vec())
+            .and_then(ElementKind::of)
+            .map(|kind| {
+                DataSource::Sampled(Rc::new(InstancePrimvarValue {
+                    input: self.input.clone(),
+                    instances: self.instances.clone(),
+                    name: name.clone(),
+                    kind,
+                }))
+            });
         Some(DataSource::Container(Rc::new(InstancePrimvar {
             value,
-            role: first_primvar.get(&Token::from(primvars::ROLE)),
+            role: first_primvar.role().map(|role| retained::value(vt::Value::Token(role))),
         })))
     }
 }
@@ -1280,19 +1393,50 @@ struct InstancePrimvar {
 }
 
 impl Container for InstancePrimvar {
-    fn names(&self) -> Vec<Token> {
+    fn names(&self) -> Vec<tf::Token> {
         [primvars::PRIMVAR_VALUE, primvars::INTERPOLATION, primvars::ROLE]
-            .map(Token::from)
+            .map(tf::Token::from)
             .to_vec()
     }
 
-    fn get(&self, name: &Token) -> Option<DataSource> {
+    fn get(&self, name: &tf::Token) -> Option<DataSource> {
         match name.as_str() {
             primvars::PRIMVAR_VALUE => self.value.clone(),
-            primvars::INTERPOLATION => Some(value(Value::Token(Token::from(primvars::INSTANCE)))),
+            primvars::INTERPOLATION => Some(value(vt::Value::Token(tf::Token::from(primvars::INSTANCE)))),
             primvars::ROLE => self.role.clone(),
             _ => None,
         }
+    }
+}
+
+/// One constant primvar of each instance of the group, read from the
+/// input and the shared instance set on each query
+/// (`_PrimvarValueDataSource`). Like UsdImaging, it reads the instances at
+/// offset 0 and reports no sample times.
+struct InstancePrimvarValue {
+    input: SceneIndexHandle,
+    instances: Instances,
+    name: tf::Token,
+    kind: ElementKind,
+}
+
+impl Sampled for InstancePrimvarValue {
+    fn value(&self, _: f32) -> Option<vt::Value> {
+        let values: Vec<Option<vt::Value>> = self
+            .instances
+            .borrow()
+            .iter()
+            .map(|instance| {
+                primvar(self.input.as_ref(), instance, self.name.as_str())?
+                    .primvar_value()?
+                    .value(0.0)
+            })
+            .collect();
+        Some(self.kind.collect(values))
+    }
+
+    fn sample_times(&self, _: f32, _: f32) -> Option<Vec<f32>> {
+        None
     }
 }
 
@@ -1301,12 +1445,12 @@ impl Container for InstancePrimvar {
 struct InstanceTransforms(Vec<Option<SampledHandle>>);
 
 impl Sampled for InstanceTransforms {
-    fn value(&self, offset: f32) -> Option<Value> {
-        Some(Value::Matrix4dVec(
+    fn value(&self, offset: f32) -> Option<vt::Value> {
+        Some(vt::Value::Matrix4dVec(
             self.0
                 .iter()
                 .map(|source| match source.as_ref().and_then(|s| s.value(offset)) {
-                    Some(Value::Matrix4d(m)) => m,
+                    Some(vt::Value::Matrix4d(m)) => m,
                     _ => gf::Mat4d::IDENTITY,
                 })
                 .collect(),
@@ -1340,21 +1484,21 @@ macro_rules! element_kinds {
         enum ElementKind { $($scalar),* }
 
         impl ElementKind {
-            fn of(value: &Value) -> Option<Self> {
+            fn of(value: &vt::Value) -> Option<Self> {
                 match value {
-                    $(Value::$scalar(_) | Value::$array(_) => Some(Self::$scalar),)*
+                    $(vt::Value::$scalar(_) | vt::Value::$array(_) => Some(Self::$scalar),)*
                     _ => None,
                 }
             }
 
-            fn collect(self, values: Vec<Option<Value>>) -> Value {
+            fn collect(self, values: Vec<Option<vt::Value>>) -> vt::Value {
                 match self {
-                    $(Self::$scalar => Value::$array(
+                    $(Self::$scalar => vt::Value::$array(
                         values
                             .into_iter()
                             .map(|v| match v {
-                                Some(Value::$scalar(x)) => x,
-                                Some(Value::$array(a)) => a.into_iter().next().unwrap_or_default(),
+                                Some(vt::Value::$scalar(x)) => x,
+                                Some(vt::Value::$array(a)) => a.into_iter().next().unwrap_or_default(),
                                 _ => Default::default(),
                             })
                             .collect(),
@@ -1378,6 +1522,8 @@ element_kinds!(
     String / StringVec,
     Token / TokenVec,
     AssetPath / AssetPathVec,
+    // UsdImaging lets paths through for `skel:animationSource`.
+    Path / PathVec,
     Quath / QuathVec,
     Quatf / QuatfVec,
     Quatd / QuatdVec,
@@ -1398,7 +1544,6 @@ element_kinds!(
     Matrix4d / Matrix4dVec,
 );
 
-// ---------------------------------------------------------------------------
 // UsdImagingNiPrototypePropagatingSceneIndex
 
 /// The prototype scene and aggregation of one USD prototype and root
@@ -1475,10 +1620,7 @@ impl Config {
         let prototype: SceneIndexHandle = NiPrototypeSceneIndex::new(isolating, for_prototype, overlay);
         // Flattened at every level, so that opinions of nested instances
         // flatten into their prototypes.
-        let mut scene: SceneIndexHandle = FlatteningSceneIndex::new(
-            prototype,
-            crate::usd_imaging::flattened_data_source_providers::flattened_data_source_providers(),
-        );
+        let mut scene: SceneIndexHandle = FlatteningSceneIndex::new(prototype, flattened_data_source_providers());
         if let Some(append) = &self.append {
             scene = append(scene);
         }
@@ -1514,172 +1656,8 @@ impl Config {
 /// `.../<bindingHash>/__Prototype_1/UsdNiInstancer`
 /// (`GetPrototypeNameFromInstancerPath`).
 fn prototype_name_of_instancer(path: &sdf::Path) -> Option<String> {
-    if path.element_count() < 4 || path.name() != Some(crate::usd_imaging::tokens::instancing::NI_INSTANCER) {
+    if path.element_count() < 4 || path.name() != Some(instancing::NI_INSTANCER) {
         return None;
     }
     Some(path.parent()?.name()?.to_owned())
-}
-
-/// A scene index turning native instances into instancers, as
-/// `UsdImagingNiPrototypePropagatingSceneIndex`.
-pub struct NativeInstancingSceneIndex {
-    config: Rc<Config>,
-    merging: Rc<MergingSceneIndex>,
-    aggregation: Rc<InstanceAggregationSceneIndex>,
-    /// The re-rooted propagation of each instancer's prototype, by instancer.
-    nested: RefCell<BTreeMap<sdf::Path, SceneIndexHandle>>,
-    observers: Observers,
-}
-
-impl NativeInstancingSceneIndex {
-    /// A native-instancing index over `input`, aggregating instances by
-    /// UsdImaging's instance data ([`INSTANCE_DATA_SOURCE_NAMES`]).
-    pub fn new(input: SceneIndexHandle) -> Rc<Self> {
-        Self::with_append_callback(input, None)
-    }
-
-    /// As [`new`](Self::new), with `append` applied to each prototype's
-    /// flattened scene (UsdImaging appends its draw mode scene index there).
-    pub fn with_append_callback(input: SceneIndexHandle, append: Option<AppendCallback>) -> Rc<Self> {
-        let config = Rc::new(Config {
-            input,
-            names: INSTANCE_DATA_SOURCE_NAMES.to_vec(),
-            append,
-            cache: Cache::default(),
-        });
-        Self::propagate(config, None, None)
-    }
-
-    fn propagate(config: Rc<Config>, prototype_name: Option<String>, overlay: Option<ContainerHandle>) -> Rc<Self> {
-        let overlay_hash = data_source_hash(overlay.clone().map(DataSource::Container).as_ref());
-        let (scene, aggregation) = config.scene_indices(prototype_name.as_deref(), overlay, overlay_hash);
-        let merging = MergingSceneIndex::new();
-        merging.add_input_scene(scene, sdf::Path::abs_root());
-        let as_handle: SceneIndexHandle = aggregation.clone();
-        merging.add_input_scene(as_handle, sdf::Path::abs_root());
-        let index = Rc::new(Self {
-            config,
-            merging,
-            aggregation,
-            nested: RefCell::new(BTreeMap::new()),
-            observers: Observers::default(),
-        });
-        // The index observes its aggregation and its merging, and tells
-        // their notices apart by sender.
-        let weak: Weak<dyn Observer> = Rc::downgrade(&(index.clone() as Rc<dyn Observer>));
-        index.aggregation.add_observer(weak);
-        let weak: Weak<dyn Observer> = Rc::downgrade(&(index.clone() as Rc<dyn Observer>));
-        index.merging.add_observer(weak);
-        let instancers = subtree(index.aggregation.as_ref(), &sdf::Path::abs_root());
-        index.add_instancers(&instancers);
-        index
-    }
-
-    /// For each instancer among `paths`, (re)makes the propagation of its
-    /// prototype under it (`_AddPrim`).
-    fn add_instancers(&self, paths: &[sdf::Path]) {
-        let mut removed: Vec<SceneIndexHandle> = Vec::new();
-        let mut inserted: Vec<(SceneIndexHandle, sdf::Path)> = Vec::new();
-        for path in paths {
-            let Some(prototype_name) = prototype_name_of_instancer(path) else {
-                continue;
-            };
-            if let Some(previous) = self.nested.borrow_mut().remove(path) {
-                removed.push(previous);
-            }
-            // The group's instance data, overlaid on the prototype root.
-            let binding_scope = path.parent().and_then(|p| p.parent());
-            let overlay = binding_scope.and_then(|b| self.aggregation.prim(&b).data);
-            let propagated = Self::propagate(self.config.clone(), Some(prototype_name), overlay);
-            let as_handle: SceneIndexHandle = propagated;
-            let rerooted: SceneIndexHandle = RerootingSceneIndex::new(as_handle, instancer_path(), path.clone());
-            self.nested.borrow_mut().insert(path.clone(), rerooted.clone());
-            inserted.push((rerooted, path.clone()));
-        }
-        for previous in removed {
-            self.merging.remove_input_scene(&previous);
-        }
-        for (rerooted, path) in inserted {
-            self.merging.add_input_scene(rerooted, path);
-        }
-    }
-
-    /// Drops the propagations of the instancers at or under `paths`
-    /// (`_RemovePrim`).
-    fn remove_instancers(&self, paths: &[sdf::Path]) {
-        let mut removed: Vec<SceneIndexHandle> = Vec::new();
-        {
-            let mut nested = self.nested.borrow_mut();
-            for path in paths {
-                let under: Vec<sdf::Path> = nested
-                    .range(path.clone()..)
-                    .take_while(|(p, _)| p.has_prefix(path))
-                    .map(|(p, _)| p.clone())
-                    .collect();
-                for p in under {
-                    removed.extend(nested.remove(&p));
-                }
-            }
-        }
-        for previous in removed {
-            self.merging.remove_input_scene(&previous);
-        }
-    }
-
-    fn is_aggregation(&self, sender: &dyn SceneIndex) -> bool {
-        std::ptr::addr_eq(sender as *const dyn SceneIndex, Rc::as_ptr(&self.aggregation))
-    }
-}
-
-impl SceneIndex for NativeInstancingSceneIndex {
-    fn prim(&self, path: &sdf::Path) -> Prim {
-        self.merging.prim(path)
-    }
-
-    fn children(&self, path: &sdf::Path) -> Vec<sdf::Path> {
-        self.merging.children(path)
-    }
-
-    fn add_observer(&self, observer: Weak<dyn Observer>) {
-        self.observers.add(observer);
-    }
-
-    fn remove_observer(&self, observer: &Weak<dyn Observer>) {
-        self.observers.remove(observer);
-    }
-}
-
-impl Observer for NativeInstancingSceneIndex {
-    fn added(&self, sender: &dyn SceneIndex, entries: &[Added]) {
-        if self.is_aggregation(sender) {
-            let paths: Vec<sdf::Path> = entries.iter().map(|e| e.path.clone()).collect();
-            self.add_instancers(&paths);
-            return;
-        }
-        self.observers.send_added(self, entries);
-    }
-
-    fn removed(&self, sender: &dyn SceneIndex, entries: &[Removed]) {
-        if self.is_aggregation(sender) {
-            let paths: Vec<sdf::Path> = entries.iter().map(|e| e.path.clone()).collect();
-            self.remove_instancers(&paths);
-            return;
-        }
-        self.observers.send_removed(self, entries);
-    }
-
-    fn dirtied(&self, sender: &dyn SceneIndex, entries: &[Dirtied]) {
-        if self.is_aggregation(sender) {
-            return;
-        }
-        self.observers.send_dirtied(self, entries);
-    }
-
-    fn renamed(&self, sender: &dyn SceneIndex, entries: &[Renamed]) {
-        if self.is_aggregation(sender) {
-            renamed_as_removed_and_added(self, sender, entries);
-            return;
-        }
-        self.observers.send_renamed(self, entries);
-    }
 }

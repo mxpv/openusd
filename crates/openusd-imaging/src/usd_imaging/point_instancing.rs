@@ -34,12 +34,10 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem;
 use std::rc::{Rc, Weak};
 
-use openusd::sdf;
-
-use openusd::tf::{HashState, Token};
-use openusd::vt::Value;
+use openusd::{sdf, tf, vt};
 
 use crate::hd::data_source::retained::{RetainedContainer, block, container, value};
 use crate::hd::data_source::{Container, ContainerHandle, DataSource, Overlay, locate};
@@ -47,9 +45,91 @@ use crate::hd::locator::{Locator, LocatorSet};
 use crate::hd::merging::MergingSceneIndex;
 use crate::hd::scene_index::{
     Added, Dirtied, Observer, Observers, Prim, Removed, Renamed, RetainedSceneIndex, SceneIndex, SceneIndexHandle,
+    paths_under, renamed_as_removed_and_added,
 };
 use crate::hd::tokens::{imageable, instancing as t, prim_type, xform};
 use crate::usd_imaging::rerooting::RerootingSceneIndex;
+use crate::usd_imaging::tokens::{geom_model, usd_prim_info};
+use crate::usd_imaging::under_any;
+
+/// A scene index propagating point instancers' prototypes.
+pub struct PointInstancingSceneIndex {
+    context: Rc<Context>,
+    /// The whole stage's propagation, kept alive with the index.
+    _root: Rc<InstancerObserver>,
+    observers: Observers,
+}
+
+impl PointInstancingSceneIndex {
+    /// A point-instancing index over `input`.
+    pub fn new(input: SceneIndexHandle) -> Rc<Self> {
+        let merging = MergingSceneIndex::new();
+        let instancers = RetainedSceneIndex::new();
+        let prim_info = RetainedSceneIndex::new();
+        merging.add_input_scene(instancers.clone(), sdf::Path::abs_root());
+        merging.add_input_scene(prim_info.clone(), sdf::Path::abs_root());
+        let context = Rc::new(Context {
+            input,
+            instancers,
+            prim_info: PrimInfoIndex {
+                retained: prim_info,
+                sources: RefCell::new(BTreeMap::new()),
+            },
+            merging,
+        });
+        let root = InstancerObserver::new(
+            context.clone(),
+            None,
+            sdf::Path::abs_root(),
+            sdf::Path::abs_root(),
+            BTreeSet::new(),
+        );
+        let index = Rc::new(Self {
+            context,
+            _root: root,
+            observers: Observers::default(),
+        });
+        let weak: Weak<dyn Observer> = Rc::downgrade(&(index.clone() as Rc<dyn Observer>));
+        index.context.merging.add_observer(weak);
+        index
+    }
+}
+
+impl SceneIndex for PointInstancingSceneIndex {
+    fn prim(&self, path: &sdf::Path) -> Prim {
+        self.context.merging.prim(path)
+    }
+
+    fn children(&self, path: &sdf::Path) -> Vec<sdf::Path> {
+        self.context.merging.children(path)
+    }
+
+    fn add_observer(&self, observer: Weak<dyn Observer>) {
+        self.observers.add(observer);
+    }
+
+    fn remove_observer(&self, observer: &Weak<dyn Observer>) {
+        self.observers.remove(observer);
+    }
+}
+
+impl Observer for PointInstancingSceneIndex {
+    fn added(&self, _: &dyn SceneIndex, entries: &[Added]) {
+        self.observers.send_added(self, entries);
+    }
+
+    fn removed(&self, _: &dyn SceneIndex, entries: &[Removed]) {
+        self.observers.send_removed(self, entries);
+    }
+
+    fn dirtied(&self, _: &dyn SceneIndex, entries: &[Dirtied]) {
+        self.observers.send_dirtied(self, entries);
+    }
+
+    fn renamed(&self, _: &dyn SceneIndex, entries: &[Renamed]) {
+        self.observers.send_renamed(self, entries);
+    }
+}
 
 /// Whether a prim hides its descendants: an instancer, or a prim whose
 /// specifier is `over` (UsdImaging's `_IsOverOrInstance`).
@@ -63,19 +143,16 @@ fn is_over_or_instancer(prim: &Prim) -> bool {
         .and_then(|d| {
             locate(
                 d,
-                &Locator::new([
-                    crate::usd_imaging::tokens::usd_prim_info::USD_PRIM_INFO,
-                    crate::usd_imaging::tokens::usd_prim_info::SPECIFIER,
-                ]),
+                &Locator::new([usd_prim_info::USD_PRIM_INFO, usd_prim_info::SPECIFIER]),
             )
         })
         .and_then(|d| d.value());
-    matches!(specifier, Some(Value::Token(t)) if t == crate::usd_imaging::tokens::usd_prim_info::OVER)
+    matches!(specifier, Some(vt::Value::Token(t)) if t == usd_prim_info::OVER)
 }
 
 /// A renderable type (UsdImaging's `IsRenderablePrimType`): any but the
 /// empty type and `material`.
-fn is_renderable(ty: &Token) -> bool {
+fn is_renderable(ty: &tf::Token) -> bool {
     !ty.as_str().is_empty() && ty != prim_type::MATERIAL
 }
 
@@ -85,7 +162,7 @@ fn is_renderable(ty: &Token) -> bool {
 /// aggregate it, and `geomModel/applyDrawMode` false.
 fn make_unrenderable(prim: Prim) -> Prim {
     let ty = if is_renderable(&prim.ty) {
-        Token::default()
+        tf::Token::default()
     } else {
         prim.ty
     };
@@ -95,12 +172,12 @@ fn make_unrenderable(prim: Prim) -> Prim {
     thread_local! {
         static OVERLAY: ContainerHandle = RetainedContainer::new([
             (
-                crate::usd_imaging::tokens::usd_prim_info::USD_PRIM_INFO,
-                container([(crate::usd_imaging::tokens::usd_prim_info::NI_PROTOTYPE_PATH, block())]),
+                usd_prim_info::USD_PRIM_INFO,
+                container([(usd_prim_info::NI_PROTOTYPE_PATH, block())]),
             ),
             (
-                crate::usd_imaging::tokens::geom_model::GEOM_MODEL,
-                container([(crate::usd_imaging::tokens::geom_model::APPLY_DRAW_MODE, value(false))]),
+                geom_model::GEOM_MODEL,
+                container([(geom_model::APPLY_DRAW_MODE, value(false))]),
             ),
         ])
         .into_handle();
@@ -151,7 +228,7 @@ impl PiPrototypeSceneIndex {
             }
             stack.extend(self.input.children(&path));
         }
-        *self.instancers_and_overs.borrow_mut() = found;
+        self.instancers_and_overs.replace(found);
     }
 
     fn under_instancer_or_over(&self, path: &sdf::Path) -> bool {
@@ -202,10 +279,10 @@ impl SceneIndex for PiPrototypeSceneIndex {
             RetainedContainer::new([(
                 t::INSTANCED_BY,
                 container([
-                    (t::PATHS, value(Value::PathVec(vec![instancer.clone()]))),
+                    (t::PATHS, value(vt::Value::PathVec(vec![instancer.clone()]))),
                     (
                         t::PROTOTYPE_ROOTS,
-                        value(Value::PathVec(vec![self.prototype_root.clone()])),
+                        value(vt::Value::PathVec(vec![self.prototype_root.clone()])),
                     ),
                 ]),
             )])
@@ -250,7 +327,7 @@ impl Observer for PiPrototypeSceneIndex {
             .map(|e| Added {
                 path: e.path.clone(),
                 ty: if is_renderable(&e.ty) && self.under_instancer_or_over(&e.path) {
-                    Token::default()
+                    tf::Token::default()
                 } else {
                     e.ty.clone()
                 },
@@ -263,7 +340,9 @@ impl Observer for PiPrototypeSceneIndex {
         {
             let mut set = self.instancers_and_overs.borrow_mut();
             if !set.is_empty() {
-                set.retain(|p| !entries.iter().any(|e| p.has_prefix(&e.path)));
+                let roots: Vec<sdf::Path> = entries.iter().map(|e| e.path.clone()).collect();
+                let under = under_any(&roots);
+                set.retain(|p| !under(p));
             }
         }
         self.observers.send_removed(self, entries);
@@ -274,31 +353,8 @@ impl Observer for PiPrototypeSceneIndex {
     }
 
     fn renamed(&self, sender: &dyn SceneIndex, entries: &[Renamed]) {
-        let removed: Vec<Removed> = entries.iter().map(|e| Removed { path: e.old.clone() }).collect();
-        self.removed(sender, &removed);
-        let added: Vec<Added> = entries
-            .iter()
-            .flat_map(|e| subtree(sender, &e.new))
-            .map(|path| {
-                let ty = sender.prim(&path).ty;
-                Added { path, ty }
-            })
-            .collect();
-        self.added(sender, &added);
+        renamed_as_removed_and_added(self, sender, entries);
     }
-}
-
-/// Every path at or under `root` in `index`, parents first.
-fn subtree(index: &dyn SceneIndex, root: &sdf::Path) -> Vec<sdf::Path> {
-    let mut out = Vec::new();
-    let mut stack = vec![root.clone()];
-    while let Some(path) = stack.pop() {
-        let mut children = index.children(&path);
-        children.reverse();
-        stack.extend(children);
-        out.push(path);
-    }
-    out
 }
 
 /// `__usdPrimInfo/piPropagatedPrototypes` of one prototype: its copies, by
@@ -307,13 +363,13 @@ fn subtree(index: &dyn SceneIndex, root: &sdf::Path) -> Vec<sdf::Path> {
 struct PropagatedPrototypes(RefCell<BTreeMap<String, sdf::Path>>);
 
 impl Container for PropagatedPrototypes {
-    fn names(&self) -> Vec<Token> {
-        self.0.borrow().keys().map(|k| Token::from(k.as_str())).collect()
+    fn names(&self) -> Vec<tf::Token> {
+        self.0.borrow().keys().map(|k| tf::Token::from(k.as_str())).collect()
     }
 
-    fn get(&self, name: &Token) -> Option<DataSource> {
+    fn get(&self, name: &tf::Token) -> Option<DataSource> {
         let path = self.0.borrow().get(name.as_str())?.clone();
-        Some(value(Value::Path(path)))
+        Some(value(vt::Value::Path(path)))
     }
 }
 
@@ -325,6 +381,18 @@ struct PrimInfoIndex {
 }
 
 impl PrimInfoIndex {
+    /// The retained prim giving `prototype` its record `source`.
+    fn prim(prototype: &sdf::Path, source: &Rc<PropagatedPrototypes>) -> (sdf::Path, Prim) {
+        let data = RetainedContainer::new([(
+            usd_prim_info::USD_PRIM_INFO,
+            container([(
+                usd_prim_info::PI_PROPAGATED_PROTOTYPES,
+                DataSource::Container(source.clone()),
+            )]),
+        )]);
+        (prototype.clone(), Prim::new("", data.into_handle()))
+    }
+
     fn add(&self, prototype: &sdf::Path, hash: &str, propagated: &sdf::Path) {
         let existing = self.sources.borrow().get(prototype).cloned();
         let source = if let Some(source) = existing {
@@ -332,23 +400,20 @@ impl PrimInfoIndex {
         } else {
             let source = Rc::new(PropagatedPrototypes::default());
             self.sources.borrow_mut().insert(prototype.clone(), source.clone());
-            let data = RetainedContainer::new([(
-                crate::usd_imaging::tokens::usd_prim_info::USD_PRIM_INFO,
-                container([(
-                    crate::usd_imaging::tokens::usd_prim_info::PI_PROPAGATED_PROTOTYPES,
-                    DataSource::Container(source.clone()),
-                )]),
-            )]);
-            self.retained
-                .add_prims([(prototype.clone(), Prim::new("", data.into_handle()))]);
+            self.retained.add_prims([Self::prim(prototype, &source)]);
             source
         };
         source.0.borrow_mut().insert(hash.to_owned(), propagated.clone());
+        self.dirty(prototype);
+    }
+
+    /// Tells observers `prototype`'s record changed.
+    fn dirty(&self, prototype: &sdf::Path) {
         self.retained.dirty_prims([(
             prototype.clone(),
             LocatorSet::from(Locator::new([
-                crate::usd_imaging::tokens::usd_prim_info::USD_PRIM_INFO,
-                crate::usd_imaging::tokens::usd_prim_info::PI_PROPAGATED_PROTOTYPES,
+                usd_prim_info::USD_PRIM_INFO,
+                usd_prim_info::PI_PROPAGATED_PROTOTYPES,
             ])),
         )]);
     }
@@ -363,9 +428,22 @@ impl PrimInfoIndex {
             map.is_empty()
         };
         if empty {
-            // Removing the prim removes the retained prims under it too.
-            self.sources.borrow_mut().retain(|p, _| !p.has_prefix(prototype));
+            // Removing the prim removes the retained prims under it too. The
+            // records of the prototypes under it are added back.
+            self.sources.borrow_mut().remove(prototype);
             self.retained.remove_prims([prototype.clone()]);
+            let under: Vec<(sdf::Path, Prim)> = {
+                let sources = self.sources.borrow();
+                paths_under(sources.range(prototype.clone()..).map(|(p, _)| p), prototype)
+                    .iter()
+                    .map(|p| Self::prim(p, &sources[p]))
+                    .collect()
+            };
+            if !under.is_empty() {
+                self.retained.add_prims(under);
+            }
+        } else {
+            self.dirty(prototype);
         }
     }
 }
@@ -448,7 +526,7 @@ impl InstancerObserver {
 
     /// `ForInstancer<hash>` for an instancer inside this prototype.
     fn instancer_hash(&self, instancer: &sdf::Path) -> String {
-        let h = HashState::combine([instancer.as_str(), self.propagated.as_str()]);
+        let h = tf::HashState::combine([instancer.as_str(), self.propagated.as_str()]);
         format!("ForInstancer{h:x}")
     }
 
@@ -457,7 +535,7 @@ impl InstancerObserver {
             return Vec::new();
         };
         match locate(data, &Locator::new([t::INSTANCER_TOPOLOGY, t::PROTOTYPES])).and_then(|d| d.value()) {
-            Some(Value::PathVec(v)) => v,
+            Some(vt::Value::PathVec(v)) => v,
             _ => Vec::new(),
         }
     }
@@ -500,12 +578,30 @@ impl InstancerObserver {
         }
         let topology = RetainedContainer::new([(
             t::INSTANCER_TOPOLOGY,
-            container([(t::PROTOTYPES, value(Value::PathVec(propagated_prototypes)))]),
+            container([(t::PROTOTYPES, value(vt::Value::PathVec(propagated_prototypes)))]),
         )]);
         self.context.instancers.add_prims([(
             rerooted_instancer,
             Prim::new(prim_type::INSTANCER, topology.into_handle()),
         )]);
+    }
+
+    /// Drops `instancers`: their topology overrides, the copies each made
+    /// (which remove their inputs from the merging index as they go) and
+    /// the records naming those copies on their prototypes.
+    fn drop_instancers(&self, instancers: Vec<(sdf::Path, Copies)>) {
+        if instancers.is_empty() {
+            return;
+        }
+        self.context
+            .instancers
+            .remove_prims(instancers.iter().map(|(i, _)| self.rerooted(i)).collect::<Vec<_>>());
+        for (instancer, copies) in instancers {
+            let hash = self.instancer_hash(&instancer);
+            for prototype in copies.keys() {
+                self.context.prim_info.remove(prototype, &hash);
+            }
+        }
     }
 
     fn update_instancer(&self, instancer: &sdf::Path, prim: &Prim) {
@@ -541,9 +637,8 @@ impl Observer for InstancerObserver {
             } else {
                 // Resynced and no longer an instancer.
                 let gone = self.subs.borrow_mut().remove(&e.path);
-                if gone.is_some() {
-                    drop(gone);
-                    self.context.instancers.remove_prims([self.rerooted(&e.path)]);
+                if let Some(copies) = gone {
+                    self.drop_instancers(vec![(e.path.clone(), copies)]);
                 }
             }
         }
@@ -553,23 +648,16 @@ impl Observer for InstancerObserver {
         if self.subs.borrow().is_empty() {
             return;
         }
-        let mut removed_instancers = Vec::new();
         let mut gone = Vec::new();
         {
             let mut subs = self.subs.borrow_mut();
             for e in entries {
-                let under: Vec<sdf::Path> = subs.keys().filter(|p| p.has_prefix(&e.path)).cloned().collect();
-                for instancer in under {
-                    removed_instancers.push(self.rerooted(&instancer));
-                    gone.extend(subs.remove(&instancer));
+                for instancer in paths_under(subs.range(e.path.clone()..).map(|(p, _)| p), &e.path) {
+                    gone.extend(subs.remove_entry(&instancer));
                 }
             }
         }
-        // The copies remove their inputs from the merging index as they go.
-        drop(gone);
-        if !removed_instancers.is_empty() {
-            self.context.instancers.remove_prims(removed_instancers);
-        }
+        self.drop_instancers(gone);
     }
 
     fn dirtied(&self, _: &dyn SceneIndex, entries: &[Dirtied]) {
@@ -587,17 +675,7 @@ impl Observer for InstancerObserver {
     }
 
     fn renamed(&self, sender: &dyn SceneIndex, entries: &[Renamed]) {
-        let removed: Vec<Removed> = entries.iter().map(|e| Removed { path: e.old.clone() }).collect();
-        self.removed(sender, &removed);
-        let added: Vec<Added> = entries
-            .iter()
-            .flat_map(|e| subtree(sender, &e.new))
-            .map(|path| {
-                let ty = sender.prim(&path).ty;
-                Added { path, ty }
-            })
-            .collect();
-        self.added(sender, &added);
+        renamed_as_removed_and_added(self, sender, entries);
     }
 }
 
@@ -605,91 +683,8 @@ impl Drop for InstancerObserver {
     fn drop(&mut self) {
         // RAII, as UsdImaging's: the instancers it overrode and the copies it
         // made go, then its own input.
-        let subs = std::mem::take(self.subs.get_mut());
-        if !subs.is_empty() {
-            let instancers: Vec<sdf::Path> = subs.keys().map(|i| self.rerooted(i)).collect();
-            self.context.instancers.remove_prims(instancers);
-        }
-        drop(subs);
+        let subs = mem::take(self.subs.get_mut());
+        self.drop_instancers(subs.into_iter().collect());
         self.context.merging.remove_input_scene(&self.rerooting);
-    }
-}
-
-/// A scene index propagating point instancers' prototypes.
-pub struct PointInstancingSceneIndex {
-    context: Rc<Context>,
-    /// The whole stage's propagation, kept alive with the index.
-    _root: Rc<InstancerObserver>,
-    observers: Observers,
-}
-
-impl PointInstancingSceneIndex {
-    /// A point-instancing index over `input`.
-    pub fn new(input: SceneIndexHandle) -> Rc<Self> {
-        let merging = MergingSceneIndex::new();
-        let instancers = RetainedSceneIndex::new();
-        let prim_info = RetainedSceneIndex::new();
-        merging.add_input_scene(instancers.clone(), sdf::Path::abs_root());
-        merging.add_input_scene(prim_info.clone(), sdf::Path::abs_root());
-        let context = Rc::new(Context {
-            input,
-            instancers,
-            prim_info: PrimInfoIndex {
-                retained: prim_info,
-                sources: RefCell::new(BTreeMap::new()),
-            },
-            merging,
-        });
-        let root = InstancerObserver::new(
-            context.clone(),
-            None,
-            sdf::Path::abs_root(),
-            sdf::Path::abs_root(),
-            BTreeSet::new(),
-        );
-        let index = Rc::new(Self {
-            context,
-            _root: root,
-            observers: Observers::default(),
-        });
-        let weak: Weak<dyn Observer> = Rc::downgrade(&(index.clone() as Rc<dyn Observer>));
-        index.context.merging.add_observer(weak);
-        index
-    }
-}
-
-impl SceneIndex for PointInstancingSceneIndex {
-    fn prim(&self, path: &sdf::Path) -> Prim {
-        self.context.merging.prim(path)
-    }
-
-    fn children(&self, path: &sdf::Path) -> Vec<sdf::Path> {
-        self.context.merging.children(path)
-    }
-
-    fn add_observer(&self, observer: Weak<dyn Observer>) {
-        self.observers.add(observer);
-    }
-
-    fn remove_observer(&self, observer: &Weak<dyn Observer>) {
-        self.observers.remove(observer);
-    }
-}
-
-impl Observer for PointInstancingSceneIndex {
-    fn added(&self, _: &dyn SceneIndex, entries: &[Added]) {
-        self.observers.send_added(self, entries);
-    }
-
-    fn removed(&self, _: &dyn SceneIndex, entries: &[Removed]) {
-        self.observers.send_removed(self, entries);
-    }
-
-    fn dirtied(&self, _: &dyn SceneIndex, entries: &[Dirtied]) {
-        self.observers.send_dirtied(self, entries);
-    }
-
-    fn renamed(&self, _: &dyn SceneIndex, entries: &[Renamed]) {
-        self.observers.send_renamed(self, entries);
     }
 }

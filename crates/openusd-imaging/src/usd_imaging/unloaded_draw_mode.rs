@@ -15,16 +15,16 @@
 
 use std::rc::{Rc, Weak};
 
-use openusd::sdf;
-use openusd::tf::Token;
-use openusd::vt::Value;
+use openusd::{sdf, tf, vt};
 
 use crate::hd::data_source::retained::{RetainedContainer, container, value};
 use crate::hd::data_source::{ContainerHandle, Overlay, locate};
 use crate::hd::locator::Locator;
 use crate::hd::scene_index::{
     Added, Dirtied, Observer, Observers, Prim, Removed, Renamed, SceneIndex, SceneIndexHandle,
+    renamed_as_removed_and_added,
 };
+use crate::usd_imaging::tokens::{draw_mode, geom_model, usd_prim_info};
 
 /// A scene index drawing unloaded prims as their bounds.
 pub struct UnloadedDrawModeSceneIndex {
@@ -38,13 +38,10 @@ impl UnloadedDrawModeSceneIndex {
     /// An unloaded draw mode index over `input`.
     pub fn new(input: SceneIndexHandle) -> Rc<Self> {
         let forcing = RetainedContainer::new([(
-            crate::usd_imaging::tokens::geom_model::GEOM_MODEL,
+            geom_model::GEOM_MODEL,
             container([
-                (crate::usd_imaging::tokens::geom_model::APPLY_DRAW_MODE, value(true)),
-                (
-                    crate::usd_imaging::tokens::geom_model::DRAW_MODE,
-                    value(Token::from(crate::usd_imaging::tokens::draw_mode::BOUNDS)),
-                ),
+                (geom_model::APPLY_DRAW_MODE, value(true)),
+                (geom_model::DRAW_MODE, value(tf::Token::from(draw_mode::BOUNDS))),
             ]),
         )])
         .into_handle();
@@ -62,11 +59,8 @@ impl UnloadedDrawModeSceneIndex {
 /// Whether a prim's data says it is loaded (`_IsPrimLoaded`): true unless
 /// `__usdPrimInfo/isLoaded` is false.
 fn is_loaded(data: &ContainerHandle) -> bool {
-    let locator = Locator::new([
-        crate::usd_imaging::tokens::usd_prim_info::USD_PRIM_INFO,
-        crate::usd_imaging::tokens::usd_prim_info::IS_LOADED,
-    ]);
-    locate(data, &locator).and_then(|d| d.value()) != Some(Value::Bool(false))
+    let locator = Locator::new([usd_prim_info::USD_PRIM_INFO, usd_prim_info::IS_LOADED]);
+    locate(data, &locator).and_then(|d| d.value()) != Some(vt::Value::Bool(false))
 }
 
 impl SceneIndex for UnloadedDrawModeSceneIndex {
@@ -107,7 +101,8 @@ impl Observer for UnloadedDrawModeSceneIndex {
         self.observers.send_dirtied(self, entries);
     }
 
-    fn renamed(&self, _: &dyn SceneIndex, entries: &[Renamed]) {
-        self.observers.send_renamed(self, entries);
+    fn renamed(&self, sender: &dyn SceneIndex, entries: &[Renamed]) {
+        // `HdSingleInputFilteringSceneIndexBase`'s default.
+        renamed_as_removed_and_added(self, sender, entries);
     }
 }

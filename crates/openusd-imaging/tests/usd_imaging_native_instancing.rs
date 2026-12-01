@@ -631,6 +631,82 @@ def Scope "Looks"
     }
 
     #[test]
+    fn held_primvar_follows() {
+        let text = format!(
+            "{ASSETS}{}",
+            r#"def Xform "world"
+{
+    def Xform "a" (
+        instanceable = true
+        references = </asset>
+    )
+    {
+        float primvars:weight = 1
+    }
+    def Xform "b" (
+        instanceable = true
+        references = </asset>
+    )
+    {
+        float primvars:weight = 2
+    }
+}
+"#
+        );
+        let (_dir, usd) = stage(&text);
+        let stage_index = StageSceneIndex::new();
+        stage_index.set_stage(usd);
+        let chain = openusd_imaging::usd_imaging::chain::standard(stage_index.clone());
+        let instancer = instancer_of(chain.as_ref(), "/world/a");
+        let data = chain.prim(&instancer).data.unwrap();
+        let held = locate(&data, &Locator::parse("primvars/weight/primvarValue")).unwrap();
+        assert_eq!(held.value(), Some(Value::FloatVec(vec![1.0, 2.0])));
+        stage_index
+            .stage()
+            .unwrap()
+            .attribute("/world/b.primvars:weight")
+            .unwrap()
+            .set(3.0f32)
+            .unwrap();
+        stage_index.apply_pending_updates();
+        assert_eq!(held.value(), Some(Value::FloatVec(vec![1.0, 3.0])), "read per query");
+    }
+
+    #[test]
+    fn indexed_instance_primvars() {
+        let text = format!(
+            "{ASSETS}{}",
+            r#"def Xform "world"
+{
+    def Xform "a" (
+        instanceable = true
+        references = </asset>
+    )
+    {
+        color3f[] primvars:displayColor = [(1, 0, 0), (0, 1, 0)]
+        int[] primvars:displayColor:indices = [1]
+    }
+    def Xform "b" (
+        instanceable = true
+        references = </asset>
+    )
+    {
+        color3f[] primvars:displayColor = [(1, 0, 0), (0, 0, 1)]
+        int[] primvars:displayColor:indices = [0]
+    }
+}
+"#
+        );
+        let (_dir, chain) = chain(&text);
+        let instancer = instancer_of(chain.as_ref(), "/world/a");
+        let colours = read(chain.as_ref(), &instancer, "primvars/displayColor/primvarValue")
+            .expect("read through the indices")
+            .try_as_vec_3f_vec()
+            .expect("one color per instance");
+        assert_eq!(colours, [gf::vec3f(0.0, 1.0, 0.0), gf::vec3f(1.0, 0.0, 0.0)]);
+    }
+
+    #[test]
     fn component_instances_group() {
         let text = format!(
             "{ASSETS}{}",
@@ -790,6 +866,66 @@ def Xform "world"
         "{:?}",
         chain.children(&sdf::Path::abs_root())
     );
+}
+
+#[test]
+fn held_locations_follow() {
+    let (_dir, usd) = common::stage(
+        r#"#usda 1.0
+def Xform "asset"
+{
+    def Mesh "geo"
+    {
+    }
+}
+def Xform "world"
+{
+    def Xform "a" (
+        instanceable = true
+        references = </asset>
+    )
+    {
+    }
+    def Xform "b" (
+        instanceable = true
+        references = </asset>
+    )
+    {
+    }
+    def Xform "c" (
+        instanceable = true
+        references = </asset>
+    )
+    {
+    }
+}
+"#,
+    );
+    let stage_index = StageSceneIndex::new();
+    stage_index.set_stage(usd);
+    let chain = openusd_imaging::usd_imaging::chain::standard(stage_index.clone());
+    let instancer = instancer_of(chain.as_ref(), "/world/a");
+    let data = chain.prim(&instancer).data.unwrap();
+    let held = locate(&data, &Locator::new(["instancerTopology", "instanceLocations"])).unwrap();
+    assert_eq!(
+        held.value(),
+        Some(Value::PathVec(vec![p("/world/a"), p("/world/b"), p("/world/c")]))
+    );
+    stage_index.stage().unwrap().remove_prim("/world/c").unwrap();
+    stage_index.apply_pending_updates();
+    assert_eq!(
+        instancer_of(chain.as_ref(), "/world/a"),
+        instancer,
+        "the group survives"
+    );
+    assert_eq!(
+        held.value(),
+        Some(Value::PathVec(vec![p("/world/a"), p("/world/b")])),
+        "a held source follows the group, as C++ `_InstanceLocationsDataSource` does"
+    );
+    let indices = locate(&data, &Locator::new(["instancerTopology", "instanceIndices"])).unwrap();
+    let indices = indices.as_vector().unwrap().get(0).unwrap().value();
+    assert_eq!(indices, Some(Value::IntVec(vec![0, 1])), "and so do its indices");
 }
 
 /// A payload holding two instances of `rock`, a prototype of its own.

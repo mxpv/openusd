@@ -31,10 +31,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
-use openusd::sdf;
-
-use openusd::tf::Token;
-use openusd::vt::Value;
+use openusd::{sdf, tf, vt};
 
 use crate::hd::collection::CollectionExpressionEvaluator;
 use crate::hd::data_source::retained::{container, value};
@@ -42,10 +39,12 @@ use crate::hd::data_source::{Container, ContainerHandle, DataSource, Overlay, lo
 use crate::hd::locator::Locator;
 use crate::hd::scene_index::{
     Added, Dirtied, Observer, Observers, Prim, Removed, Renamed, SceneIndex, SceneIndexHandle,
+    renamed_as_removed_and_added,
 };
 use crate::hd::schema::member_value;
 use crate::hd::tokens::{collections, material_bindings as t};
 use crate::usd_imaging::child_container;
+use crate::usd_imaging::tokens::material_bindings;
 use crate::usd_imaging::under_any;
 
 /// A collection's evaluator, `None` when the collection prim gives no
@@ -58,10 +57,9 @@ type Evaluator = Option<Rc<CollectionExpressionEvaluator>>;
 pub struct MaterialBindingResolvingSceneIndex {
     input: SceneIndexHandle,
     me: Weak<MaterialBindingResolvingSceneIndex>,
-    cache: RefCell<sdf::PathMap<Prim>>,
     /// The evaluators of the collections bindings named, by collection prim
     /// and name; dropped when that prim's `collections` change.
-    evaluators: RefCell<HashMap<(sdf::Path, Token), Evaluator>>,
+    evaluators: RefCell<HashMap<(sdf::Path, tf::Token), Evaluator>>,
     observers: Observers,
 }
 
@@ -71,7 +69,6 @@ impl MaterialBindingResolvingSceneIndex {
         let index = Rc::new_cyclic(|me| Self {
             input: input.clone(),
             me: me.clone(),
-            cache: RefCell::default(),
             evaluators: RefCell::new(HashMap::new()),
             observers: Observers::default(),
         });
@@ -80,15 +77,14 @@ impl MaterialBindingResolvingSceneIndex {
         index
     }
 
-    fn forget_under(&self, roots: &[sdf::Path]) {
+    fn forget_evaluators_under(&self, roots: &[sdf::Path]) {
         let under = under_any(roots);
-        self.cache.borrow_mut().retain(|p, _| !under(p));
         self.evaluators.borrow_mut().retain(|(p, _), _| !under(p));
     }
 
     /// The evaluator of the collection `name` on `prim`, as
     /// `_GetCollectionPathExpression` reads it.
-    fn evaluator(&self, prim: &sdf::Path, name: &Token) -> Evaluator {
+    fn evaluator(&self, prim: &sdf::Path, name: &tf::Token) -> Evaluator {
         let key = (prim.clone(), name.clone());
         if let Some(evaluator) = self.evaluators.borrow().get(&key) {
             return evaluator.clone();
@@ -104,7 +100,9 @@ impl MaterialBindingResolvingSceneIndex {
             )
         });
         let evaluator = match expression.and_then(|d| d.value()) {
-            Some(Value::PathExpression(expression)) => Some(Rc::new(CollectionExpressionEvaluator::new(&expression))),
+            Some(vt::Value::PathExpression(expression)) => {
+                Some(Rc::new(CollectionExpressionEvaluator::new(&expression)))
+            }
             _ => None,
         };
         self.evaluators.borrow_mut().insert(key, evaluator.clone());
@@ -112,9 +110,9 @@ impl MaterialBindingResolvingSceneIndex {
     }
 }
 
-fn single_path(value: Value) -> Option<sdf::Path> {
+fn single_path(value: vt::Value) -> Option<sdf::Path> {
     match value {
-        Value::Path(path) => Some(path),
+        vt::Value::Path(path) => Some(path),
         _ => None,
     }
 }
@@ -129,10 +127,8 @@ struct ResolveInfo {
 impl ResolveInfo {
     /// The material and strength of `binding`, when it has both.
     fn of(binding: &ContainerHandle) -> Option<Self> {
-        let material = member_value(binding, crate::usd_imaging::tokens::material_bindings::MATERIAL_PATH)
-            .and_then(single_path)?;
-        let strength = member_value(binding, crate::usd_imaging::tokens::material_bindings::BINDING_STRENGTH)
-            .and_then(Value::try_as_token)?;
+        let material = member_value(binding, material_bindings::MATERIAL_PATH).and_then(single_path)?;
+        let strength = member_value(binding, material_bindings::BINDING_STRENGTH).and_then(vt::Value::try_as_token)?;
         Some(Self {
             material,
             stronger: BindingStrength::from_token(strength.as_str()) == Some(BindingStrength::StrongerThanDescendants),
@@ -154,20 +150,14 @@ impl Resolved {
     fn collection(&self, level: &ContainerHandle) -> Option<ResolveInfo> {
         let index = self.index.upgrade()?;
         let bindings = level
-            .get(&Token::from(
-                crate::usd_imaging::tokens::material_bindings::COLLECTION_MATERIAL_BINDINGS,
-            ))
+            .get(&tf::Token::from(material_bindings::COLLECTION_MATERIAL_BINDINGS))
             .and_then(|d| d.as_vector().cloned())?;
         (0..bindings.len())
             .filter_map(|j| bindings.get(j).and_then(|d| d.as_container().cloned()))
             .find_map(|binding| {
-                let prim = member_value(
-                    &binding,
-                    crate::usd_imaging::tokens::material_bindings::COLLECTION_PRIM_PATH,
-                )
-                .and_then(single_path)?;
-                let name = member_value(&binding, crate::usd_imaging::tokens::material_bindings::COLLECTION_NAME)
-                    .and_then(Value::try_as_token)?;
+                let prim = member_value(&binding, material_bindings::COLLECTION_PRIM_PATH).and_then(single_path)?;
+                let name =
+                    member_value(&binding, material_bindings::COLLECTION_NAME).and_then(vt::Value::try_as_token)?;
                 let info = ResolveInfo::of(&binding)?;
                 let evaluator = index.evaluator(&prim, &name)?;
                 evaluator.matches(index.input.as_ref(), &self.path).then_some(info)
@@ -188,12 +178,9 @@ impl Resolved {
                 winner = Some(info.material.clone());
                 break;
             }
-            let direct = child_container(
-                &level,
-                crate::usd_imaging::tokens::material_bindings::DIRECT_MATERIAL_BINDING,
-            )
-            .as_ref()
-            .and_then(ResolveInfo::of);
+            let direct = child_container(&level, material_bindings::DIRECT_MATERIAL_BINDING)
+                .as_ref()
+                .and_then(ResolveInfo::of);
             if let Some(info) = direct.as_ref().filter(|info| info.stronger) {
                 winner = Some(info.material.clone());
                 break;
@@ -208,13 +195,13 @@ impl Resolved {
 
 impl Container for Resolved {
     /// The purposes the opinions name, whether or not one resolves.
-    fn names(&self) -> Vec<Token> {
+    fn names(&self) -> Vec<tf::Token> {
         self.opinions.names()
     }
 
-    fn get(&self, purpose: &Token) -> Option<DataSource> {
+    fn get(&self, purpose: &tf::Token) -> Option<DataSource> {
         let material = self.resolve(&self.opinions.get(purpose)?)?;
-        Some(container([(t::PATH, value(Value::Path(material)))]))
+        Some(container([(t::PATH, value(vt::Value::Path(material)))]))
     }
 }
 
@@ -228,25 +215,22 @@ struct ResolvedPrim {
 impl Container for ResolvedPrim {
     /// The prim's names and `materialBindings`, which UsdImaging lists on
     /// every prim, whether or not it gives it.
-    fn names(&self) -> Vec<Token> {
+    fn names(&self) -> Vec<tf::Token> {
         let mut names = self.local.names();
         if !names.iter().any(|n| n == t::MATERIAL_BINDINGS) {
-            names.push(Token::from(t::MATERIAL_BINDINGS));
+            names.push(tf::Token::from(t::MATERIAL_BINDINGS));
         }
         names
     }
 
-    fn get(&self, name: &Token) -> Option<DataSource> {
+    fn get(&self, name: &tf::Token) -> Option<DataSource> {
         let local = self.local.get(name);
         if name != t::MATERIAL_BINDINGS {
             return local;
         }
         // Only a prim with binding opinions has resolved bindings; one the
         // input already gives stays stronger.
-        let Some(opinions) = child_container(
-            &self.local,
-            crate::usd_imaging::tokens::material_bindings::USD_MATERIAL_BINDINGS,
-        ) else {
+        let Some(opinions) = child_container(&self.local, material_bindings::USD_MATERIAL_BINDINGS) else {
             return local;
         };
         let resolved: ContainerHandle = Rc::new(Resolved {
@@ -265,23 +249,18 @@ impl Container for ResolvedPrim {
 
 impl SceneIndex for MaterialBindingResolvingSceneIndex {
     fn prim(&self, path: &sdf::Path) -> Prim {
-        if let Some(prim) = self.cache.borrow().get(path) {
-            return prim.clone();
-        }
         let input = self.input.prim(path);
         let Some(local) = input.data else {
             return input;
         };
-        let prim = Prim {
+        Prim {
             ty: input.ty,
             data: Some(Rc::new(ResolvedPrim {
                 index: self.me.clone(),
                 path: path.clone(),
                 local,
             })),
-        };
-        self.cache.borrow_mut().insert(path.clone(), prim.clone());
-        prim
+        }
     }
 
     fn children(&self, path: &sdf::Path) -> Vec<sdf::Path> {
@@ -299,24 +278,26 @@ impl SceneIndex for MaterialBindingResolvingSceneIndex {
 
 impl Observer for MaterialBindingResolvingSceneIndex {
     fn added(&self, _: &dyn SceneIndex, entries: &[Added]) {
-        self.forget_under(&entries.iter().map(|e| e.path.clone()).collect::<Vec<_>>());
+        self.forget_evaluators_under(&entries.iter().map(|e| e.path.clone()).collect::<Vec<_>>());
         self.observers.send_added(self, entries);
     }
 
     fn removed(&self, _: &dyn SceneIndex, entries: &[Removed]) {
-        self.forget_under(&entries.iter().map(|e| e.path.clone()).collect::<Vec<_>>());
+        self.forget_evaluators_under(&entries.iter().map(|e| e.path.clone()).collect::<Vec<_>>());
         self.observers.send_removed(self, entries);
     }
 
     fn dirtied(&self, _: &dyn SceneIndex, entries: &[Dirtied]) {
         let collections = Locator::new([collections::COLLECTIONS]);
-        {
-            let mut evaluators = self.evaluators.borrow_mut();
-            for e in entries.iter().filter(|e| e.locators.intersects(&collections)) {
-                evaluators.retain(|(p, _), _| p != &e.path);
-            }
+        let dirty: sdf::PathSet = entries
+            .iter()
+            .filter(|e| e.locators.intersects(&collections))
+            .map(|e| e.path.clone())
+            .collect();
+        if !dirty.is_empty() {
+            self.evaluators.borrow_mut().retain(|(p, _), _| !dirty.contains(p));
         }
-        let opinions = Locator::new([crate::usd_imaging::tokens::material_bindings::USD_MATERIAL_BINDINGS]);
+        let opinions = Locator::new([material_bindings::USD_MATERIAL_BINDINGS]);
         if !entries.iter().any(|e| e.locators.intersects(&opinions)) {
             self.observers.send_dirtied(self, entries);
             return;
@@ -338,8 +319,8 @@ impl Observer for MaterialBindingResolvingSceneIndex {
         self.observers.send_dirtied(self, &out);
     }
 
-    fn renamed(&self, _: &dyn SceneIndex, entries: &[Renamed]) {
-        self.forget_under(&entries.iter().map(|e| e.old.clone()).collect::<Vec<_>>());
-        self.observers.send_renamed(self, entries);
+    fn renamed(&self, sender: &dyn SceneIndex, entries: &[Renamed]) {
+        // `HdSingleInputFilteringSceneIndexBase`'s default.
+        renamed_as_removed_and_added(self, sender, entries);
     }
 }

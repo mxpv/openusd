@@ -15,16 +15,16 @@ use crate::usd_imaging::render_settings_flattening::RenderSettingsFlatteningScen
 use crate::usd_imaging::tokens::material_bindings;
 use crate::usd_imaging::unloaded_draw_mode::UnloadedDrawModeSceneIndex;
 
-/// The standard chain over `stage`: exactly the filters
-/// `UsdImagingCreateSceneIndices` builds with `addDrawModeSceneIndex =
-/// false`, `displayUnloadedPrimsWithBounds = false`, no overrides callback
-/// and no UsdImaging scene index plugins, in its order:
+/// The standard chain over `stage`: the filters
+/// `UsdImagingCreateSceneIndices` builds with its default options
+/// ([`StandardOptions::default`]), no overrides callback and no UsdImaging
+/// scene index plugins, in its order:
 ///
 /// 1. extent resolving (`extentsHint` for the `geometry`, `render` and
 ///    `proxy` purposes);
 /// 2. point instancer prototype propagation;
 /// 3. native instancer prototype propagation (which flattens the stage and
-///    each prototype);
+///    each prototype, and appends the draw mode scene index to each);
 /// 4. instance proxy path translation (of `usdMaterialBindings`);
 /// 5. material binding resolving;
 /// 6. render settings flattening.
@@ -44,10 +44,9 @@ pub fn standard(stage: Rc<StageSceneIndex>) -> SceneIndexHandle {
 }
 
 /// The options of [`standard_with`], those of
-/// `UsdImagingCreateSceneIndicesInfo` that change the chain. Both are off
-/// by default, as in [`standard`] (UsdImaging's own default adds the draw
-/// mode scene index, as Storm and usdview use it).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// `UsdImagingCreateSceneIndicesInfo` that change the chain, with its
+/// defaults: the draw mode scene index added, unloaded prims left out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StandardOptions {
     /// `addDrawModeSceneIndex`: a [`DrawModeSceneIndex`] appended to the
     /// flattened scene of the stage and of each propagated prototype, so
@@ -64,9 +63,18 @@ pub struct StandardOptions {
     pub display_unloaded_prims_with_bounds: bool,
 }
 
+impl Default for StandardOptions {
+    fn default() -> Self {
+        Self {
+            add_draw_mode_scene_index: true,
+            display_unloaded_prims_with_bounds: false,
+        }
+    }
+}
+
 /// The standard chain over `stage` with `options`: the filters
 /// `UsdImagingCreateSceneIndices` builds with those options, in its order.
-/// With both options off it is [`standard`]. Otherwise:
+/// The options change [`standard`]'s chain so:
 ///
 /// - `display_unloaded_prims_with_bounds` sets the stage index to include
 ///   unloaded prims and inserts the unloaded draw mode scene index before
