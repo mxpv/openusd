@@ -1632,7 +1632,7 @@ fn capture_rows(stage: &usd::Stage) -> (Rc<RefCell<Vec<Vec<Row>>>>, usd::Subscri
                 };
                 assert_eq!(
                     change.resynced,
-                    covered(|c| c > Some(usd::ObjectCoverage::Info)).as_slice()
+                    covered(|c| c.is_some_and(usd::ObjectCoverage::is_resync)).as_slice()
                 );
                 assert_eq!(
                     change.changed_info_only,

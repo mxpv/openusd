@@ -48,16 +48,24 @@ struct RecordingSink {
 }
 
 /// The structural rows of an [`ObjectsChanged`]: each subtree, and each
-/// prim whose load rule alone changed.
+/// prim whose load rule alone changed, and the notice's flat path sets.
 #[derive(Debug, Default)]
 struct Resynced {
     subtrees: Vec<sdf::Path>,
     ruled: Vec<sdf::Path>,
+    /// The notice's `resynced` paths.
+    flat_resynced: Vec<sdf::Path>,
+    /// The notice's `changed_info_only` paths.
+    flat_info: Vec<sdf::Path>,
 }
 
 impl Resynced {
     fn of(change: &ObjectsChanged<'_>) -> Self {
-        let mut resynced = Self::default();
+        let mut resynced = Self {
+            flat_resynced: change.resynced.to_vec(),
+            flat_info: change.changed_info_only.to_vec(),
+            ..Self::default()
+        };
         for row in change.objects.iter() {
             match row.coverage() {
                 Some(usd::ObjectCoverage::SubtreeResync) => resynced.subtrees.push(row.path().clone()),
@@ -235,6 +243,10 @@ struct Notices {
     load_rules: Vec<sdf::Path>,
     /// The prims whose load rule alone a load-rules edit changed.
     load_rules_ruled: Vec<sdf::Path>,
+    /// The `resynced` paths of a load-rules edit's notices.
+    load_rules_resynced: Vec<sdf::Path>,
+    /// The `changed_info_only` paths of a load-rules edit's notices.
+    load_rules_info: Vec<sdf::Path>,
     /// What settling or a delivery's walks found, as subtrees.
     recomposed: Vec<sdf::Path>,
     /// The prototypes reads discovered.
@@ -294,6 +306,10 @@ fn capture(stage: &Stage, complete: bool) -> (Rc<RefCell<Notices>>, usd::Subscri
                 let mut notices = load_rules.borrow_mut();
                 notices.load_rules.extend(resynced.subtrees.iter().cloned());
                 notices.load_rules_ruled.extend(resynced.ruled.iter().cloned());
+                notices
+                    .load_rules_resynced
+                    .extend(resynced.flat_resynced.iter().cloned());
+                notices.load_rules_info.extend(resynced.flat_info.iter().cloned());
             })),
             complete,
             ..Default::default()
@@ -18097,6 +18113,10 @@ fn load_reports_element_alone() -> Result<()> {
         let notices = notices.borrow();
         assert_eq!(notices.load_rules, slice::from_ref(&element));
         assert_eq!(notices.load_rules_ruled, [sdf::path("/world")?]);
+        // C++ `UsdStage::LoadAndUnload` names only the paths it recomposes
+        // (stage.cpp:2671-2680), so `/world` is in neither flat set.
+        assert_eq!(notices.load_rules_resynced, slice::from_ref(&element));
+        assert!(notices.load_rules_info.is_empty());
     }
     notices.take();
     assert!(stage.prim("/world")?.is_loaded()?);
@@ -18105,8 +18125,10 @@ fn load_reports_element_alone() -> Result<()> {
     stage.unload(element.clone())?;
     assert!(stage.prim("/world")?.is_loaded()?);
     let notices = notices.borrow();
-    assert_eq!(notices.load_rules, [element]);
+    assert_eq!(notices.load_rules, slice::from_ref(&element));
     assert_eq!(notices.load_rules_ruled, [sdf::path("/world")?]);
+    assert_eq!(notices.load_rules_resynced, [element]);
+    assert!(notices.load_rules_info.is_empty());
     Ok(())
 }
 

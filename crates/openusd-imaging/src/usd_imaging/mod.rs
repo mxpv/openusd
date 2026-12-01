@@ -217,38 +217,6 @@ impl StageSceneIndex {
             );
             added.extend(now);
         }
-        // An ancestor whose load rule alone changed, with nothing beneath it
-        // implied (`usd::ObjectCoverage::LoadRule`): what is held for it is
-        // read again, without a notice, since USD names no such prim and
-        // UsdImaging sends nothing for it; added with its subtree when the
-        // stage newly exposes it, and removed with it when the stage no
-        // longer does.
-        if !pending.recomposed.is_empty()
-            && let Some(stage) = self.stage()
-        {
-            for path in &pending.recomposed {
-                self.cache.borrow_mut().remove(path);
-                let held = self.populated.borrow().contains_key(path);
-                match self.exposes(&stage, path) {
-                    Some(true) if held => {
-                        self.children.borrow_mut().remove(path);
-                    }
-                    Some(true) if self.representing(&stage, path).is_none() => {
-                        self.forget_under(path);
-                        added.extend(self.populate(path));
-                    }
-                    Some(false) if held => {
-                        self.forget_under(path);
-                        self.globals.forget_under(path);
-                        removed.extend(self.unpopulate(path).into_iter().map(|path| Removed { path }));
-                    }
-                    // Not held and not exposed, unreadable, or one an ancestor
-                    // represents (a material's shader), which stays no prim
-                    // of the index: nothing to tell.
-                    Some(_) | None => {}
-                }
-            }
-        }
         // As `UsdImagingStageSceneIndex::ApplyPendingUpdates`: the
         // properties whose spec came or went (the `Resync` pass), then those
         // whose value changed (the `Update` pass), each pass one entry per

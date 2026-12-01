@@ -13,11 +13,6 @@ use openusd::{sdf, tf, usd};
 pub struct Pending {
     /// Prims whose subtree must be repopulated.
     pub resynced: BTreeSet<sdf::Path>,
-    /// The ancestors a load rules change named alone
-    /// (`usd::ObjectCoverage::LoadRule`), none of them at or under a
-    /// resynced prim once [`settle`](Self::settle)d: what is held for each
-    /// is read again, without a notice.
-    pub recomposed: BTreeSet<sdf::Path>,
     /// Per prim, the properties whose spec appeared or vanished.
     pub resynced_properties: BTreeMap<sdf::Path, BTreeSet<String>>,
     /// Per prim, the properties whose value or metadata changed.
@@ -49,23 +44,20 @@ impl Pending {
     /// `UsdImagingStageSceneIndex::_OnUsdObjectsChanged` queues it: a
     /// resynced prim's subtree is repopulated, and so is a prim recomposed
     /// alone, as UsdImaging repopulates the subtree of every prim path C++
-    /// `UsdStage` resyncs; an ancestor whose load rule alone changed, which
-    /// C++ never names, is [`recomposed`](Self::recomposed); a property
-    /// whose spec came or went is resynced, and one whose info changed
-    /// updated; a prim whose info changed is resynced when one of its
-    /// changed fields is a plugin field (`plugin`), and otherwise notifies
-    /// nothing. A change to a prim's built-in fields alone notifies nothing:
-    /// openusd reports those C++ `UsdStage` resyncs for (`typeName`,
-    /// `apiSchemas`, `kind`, ...) as resyncs. An asset subtree is queued for
-    /// its asset-valued attributes beside whatever else its row reports. A
-    /// prototype a read discovered waits for [`admit_read`](Self::admit_read).
+    /// `UsdStage` resyncs; a [`LoadRule`](usd::ObjectCoverage::LoadRule)
+    /// row is skipped, as C++ names no such prim; a property whose spec
+    /// came or went is resynced, and one whose info changed updated; a prim
+    /// whose info changed is resynced when one of its changed fields is a
+    /// plugin field (`plugin`), and otherwise notifies nothing. A change to
+    /// a prim's built-in fields alone notifies nothing: openusd reports
+    /// those C++ `UsdStage` resyncs for (`typeName`, `apiSchemas`, `kind`,
+    /// ...) as resyncs. An asset subtree is queued for its asset-valued
+    /// attributes beside whatever else its row reports. A prototype a read
+    /// discovered waits for [`admit_read`](Self::admit_read).
     fn record(&mut self, change: &usd::ObjectsChanged<'_>, plugin: impl Fn(&tf::Token) -> bool) {
         for object in change.objects.iter() {
             let path = object.path();
             match object.coverage() {
-                Some(usd::ObjectCoverage::LoadRule) => {
-                    self.recomposed.insert(path.clone());
-                }
                 Some(usd::ObjectCoverage::SubtreeResync | usd::ObjectCoverage::ExactPrimRefresh) => {
                     self.resynced.insert(path.clone());
                 }
@@ -79,7 +71,7 @@ impl Pending {
                 Some(usd::ObjectCoverage::Info) => {
                     self.info_changed.insert(path.clone());
                 }
-                None => {}
+                Some(usd::ObjectCoverage::LoadRule) | None => {}
             }
             if object.asset_subtree() {
                 self.asset_paths.insert(path.clone());
@@ -101,10 +93,9 @@ impl Pending {
     }
 
     /// The resynced prims, minimal in ancestors, as
-    /// `_ApplyPendingResyncs` coalesces them; the recomposed prims one
-    /// covers are dropped, since repopulating it adds them again: notices
-    /// from separate commits may overlap.
-    pub fn settle(&mut self) -> Vec<sdf::Path> {
+    /// `_ApplyPendingResyncs` coalesces them: notices from separate commits
+    /// may overlap.
+    pub fn settle(&self) -> Vec<sdf::Path> {
         let mut covered = sdf::PathTable::new();
         let mut roots = Vec::new();
         // A prefix sorts before the paths it prefixes, so each root comes
@@ -115,7 +106,6 @@ impl Pending {
                 roots.push(path.clone());
             }
         }
-        self.recomposed.retain(|p| !covered.contains_ancestor(p));
         roots
     }
 }

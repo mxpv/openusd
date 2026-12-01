@@ -396,25 +396,23 @@ pub struct ObjectsChanged<'a> {
     /// the object there and which of the edit's entries reached it.
     pub objects: ObjectChanges<'a>,
     /// The paths a consumer must re-resolve outright (C++ `ResyncedPaths`):
-    /// the [`objects`](Self::objects) covered by a
-    /// [`SubtreeResync`](ObjectCoverage::SubtreeResync), an
-    /// [`ExactPrimRefresh`](ObjectCoverage::ExactPrimRefresh), a
-    /// [`LoadRule`](ObjectCoverage::LoadRule) or a
-    /// [`PropertyResync`](ObjectCoverage::PropertyResync), sorted.
+    /// the [`objects`](Self::objects) whose coverage
+    /// [is a resync](ObjectCoverage::is_resync), sorted. A
+    /// [`LoadRule`](ObjectCoverage::LoadRule) row is in neither this nor
+    /// [`changed_info_only`](Self::changed_info_only), as C++ names such a
+    /// prim in neither.
     ///
     /// A prim path is one to rebuild: from that prim down when its index and
     /// namespace descendants were dropped, or C++ `UsdStage` would recompose
     /// it for notification, keeping its index: its children reordered, or its
     /// `typeName`, `apiSchemas`, `kind`, `specifier`, `active` or clip metadata
-    /// edited; the prim alone when a spec of it appeared or vanished, or the
-    /// load rules now include or exclude it with no payload of its own to
-    /// read them, which C++ names in neither set. The absolute root is
-    /// here for the same edits at `/`, its root prims reordered, or the
-    /// stage's root or session layer editing `fallbackPrimTypes`. A
-    /// *property* path is one whose spec appeared or vanished: the owning
-    /// prim composes exactly as it did, but the property itself is a
-    /// different object than it was, so a handle to it must be re-resolved
-    /// rather than re-read.
+    /// edited; the prim alone when a spec of it appeared or vanished. The
+    /// absolute root is here for the same edits at `/`, its root prims
+    /// reordered, or the stage's root or session layer editing
+    /// `fallbackPrimTypes`. A *property* path is one whose spec appeared or
+    /// vanished: the owning prim composes exactly as it did, but the property
+    /// itself is a different object than it was, so a handle to it must be
+    /// re-resolved rather than re-read.
     ///
     /// A commit names the prims the transaction's own layer loads dropped
     /// too, and the `/__Prototype_N` roots its settling composed, as C++
@@ -540,7 +538,8 @@ pub enum Cause {
 }
 
 /// How an [`ObjectsChanged`] covers the composed object at one stage path,
-/// weakest first.
+/// weakest first. The order picks the strongest row at one path;
+/// [`is_resync`](Self::is_resync) tells which coverages are resyncs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ObjectCoverage {
     /// The object changed in field or target info only (C++
@@ -561,6 +560,20 @@ pub enum ObjectCoverage {
     /// The prim and everything beneath it must be re-read; no other row lies
     /// beneath it in its namespace.
     SubtreeResync,
+}
+
+impl ObjectCoverage {
+    /// Whether the coverage is a resync (C++ `ResyncedPaths`):
+    /// [`PropertyResync`](Self::PropertyResync),
+    /// [`ExactPrimRefresh`](Self::ExactPrimRefresh) or
+    /// [`SubtreeResync`](Self::SubtreeResync). [`LoadRule`](Self::LoadRule)
+    /// sorts among them and is not one.
+    pub fn is_resync(self) -> bool {
+        matches!(
+            self,
+            Self::PropertyResync | Self::ExactPrimRefresh | Self::SubtreeResync
+        )
+    }
 }
 
 /// One entry of a [`CommittedChange`]'s
@@ -1204,7 +1217,7 @@ impl Payload {
                     .collect()
             };
             Derived {
-                resynced: paths(|row| row.object > Some(ObjectCoverage::Info)),
+                resynced: paths(|row| row.object.is_some_and(ObjectCoverage::is_resync)),
                 changed_info_only: paths(|row| row.object == Some(ObjectCoverage::Info)),
                 asset_paths_resynced: paths(|row| row.asset_subtree),
             }
@@ -1535,17 +1548,22 @@ mod tests {
     }
 
     /// A load rules report keeps a ruled prim alone and folds one a subtree
-    /// covers into it.
+    /// covers into it. A ruled prim is in neither flat path set, as C++
+    /// `UsdStage::LoadAndUnload` names only the paths it recomposes
+    /// (stage.cpp:2671-2680). A resync at the same path wins over the rule.
     #[test]
     fn load_rules_ruled_prims() {
-        let payload = Payload::load_rules(paths(&["/A"]), paths(&["/A/B", "/C", "/C"]));
+        let payload = Payload::load_rules(paths(&["/A", "/D"]), paths(&["/A/B", "/C", "/C", "/D"]));
         assert_eq!(
             rows(&payload),
             [
                 ("/A".into(), Some(ObjectCoverage::SubtreeResync), false),
                 ("/C".into(), Some(ObjectCoverage::LoadRule), false),
+                ("/D".into(), Some(ObjectCoverage::SubtreeResync), false),
             ]
         );
+        assert_eq!(payload.derived().resynced, paths(&["/A", "/D"]));
+        assert!(payload.derived().changed_info_only.is_empty());
     }
 
     /// A prototype root the change composed is a subtree resync with no
