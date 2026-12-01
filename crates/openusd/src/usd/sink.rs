@@ -532,8 +532,12 @@ pub enum Cause {
     /// [`Settlement`](Self::Settlement), behind them.
     Found,
     /// [`Stage::set_interpolation`] changed the interpolation mode, which
-    /// resyncs the absolute root, as C++ `UsdStage::SetInterpolationType`
-    /// does.
+    /// resyncs the absolute root and each public `/__Prototype_N` root. C++
+    /// `UsdStage::SetInterpolationType` resyncs the absolute root alone,
+    /// whose path prefixes every prototype's there; a resynced `/` here
+    /// stands for the stage namespace alone
+    /// ([`resynced`](ObjectsChanged::resynced)), so the prototypes are named
+    /// beside it.
     Interpolation,
 }
 
