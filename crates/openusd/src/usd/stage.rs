@@ -4362,7 +4362,29 @@ impl Stage {
         if raw.is_none() && field == sdf::FieldKey::Specifier.as_str() && self.cache().is_prototype(&path) {
             raw = Some(vt::Value::Specifier(sdf::Specifier::Def));
         }
+        // A block the answering opinion holds, which only `variability`
+        // composes to, is no value to a typed read.
+        if matches!(raw, Some(vt::Value::ValueBlock)) {
+            return Ok(T::try_from(vt::Value::ValueBlock).ok());
+        }
         super::decode_value(raw)
+    }
+
+    /// The `variability` of the property at `path` that `rule` reads
+    /// ([`pcp::VariabilityRule`]), or `None` where no spec of the property
+    /// exists. The property's own accessors choose the rule by its kind.
+    pub(crate) fn variability(
+        &self,
+        path: &sdf::Path,
+        rule: pcp::VariabilityRule,
+    ) -> Result<Option<vt::Value>, pcp::QueryError> {
+        self.settle()?;
+        let prim = path.prim_path();
+        let suffix = path.property_suffix();
+        self.masked_opinions(path, |g, c| {
+            let indexed = c.composing_prim(g, &prim)?;
+            c.variability_in(g, &indexed, suffix, rule)
+        })
     }
 
     /// Runs a composed query at `path` under the stage's population: when the

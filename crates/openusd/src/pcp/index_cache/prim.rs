@@ -15,7 +15,7 @@ use crate::pcp::layer_graph::{LayerGraph, LayerRead, LayerView};
 use crate::pcp::layer_stack::LayerStackId;
 use crate::pcp::prim_graph::{ArcType, Node, NodeId, SpecSite};
 use crate::pcp::prim_index::PrimIndex;
-use crate::pcp::prim_resolve::Composing;
+use crate::pcp::prim_resolve::{Composing, VariabilityRule};
 use crate::pcp::relocates::apply_child_relocates;
 use crate::pcp::value_resolve::SelectedSite;
 use crate::pcp::{LayerId, MapFunction, QueryError};
@@ -375,6 +375,19 @@ impl IndexCache {
             .resolve_field(field, graph, prop_suffix, assets, &mut errors)?;
         self.query_diagnostics.extend(errors);
         Ok(value)
+    }
+
+    /// The `variability` of `prim`'s property `suffix` that `rule` reads
+    /// ([`PrimIndex::variability`]), or `None` where no spec of the property
+    /// exists.
+    pub(crate) fn variability_in(
+        &self,
+        graph: &LayerView<'_>,
+        prim: &IndexedPrim,
+        suffix: &str,
+        rule: VariabilityRule,
+    ) -> Result<Option<Value>, QueryError> {
+        self.cached(prim.path()).variability(graph.shared(), Some(suffix), rule)
     }
 
     /// Pseudo-root stage metadata, composing the session layers' opinions over

@@ -529,20 +529,14 @@ impl<'a> DefProperty<'a> {
         self.field(sdf::FieldKey::TypeName)?.clone().try_as_token()
     }
 
-    /// Whether the property may vary over time. Attributes are varying unless
-    /// the schema declares otherwise; relationships are uniform, which is what
-    /// `SdfRelationshipSpec` declares and what schematics therefore omit.
+    /// Whether the property may vary over time: the variability its spec
+    /// stores, or `varying` where it stores none ([`sdf::property_fallback`]).
+    /// A plain `rel` in schematics stores `uniform`, the text format's
+    /// default for a relationship.
     pub fn variability(&self) -> sdf::Variability {
-        if let Some(declared) = self
-            .field(sdf::FieldKey::Variability)
+        self.field(sdf::FieldKey::Variability)
             .and_then(|value| value.clone().try_as_variability())
-        {
-            return declared;
-        }
-        match self.spec_type() {
-            sdf::SpecType::Relationship => sdf::Variability::Uniform,
-            _ => sdf::Variability::default(),
-        }
+            .unwrap_or(sdf::Variability::Varying)
     }
 
     /// This property's fallback value when it is an attribute
@@ -635,7 +629,10 @@ pub(super) fn child_names(data: &sdf::Data, path: &sdf::Path, key: sdf::Children
 /// `propertyOrder` and dictionary-valued fields, which merge: order entries
 /// append after the stronger ones without duplicating, dictionaries compose
 /// recursively. Documentation never comes from a weaker schema, and neither
-/// does a property's `custom` flag.
+/// does a property's `custom` flag. A stronger property spec declares
+/// `variability` whether or not it stores it, as every property spec does
+/// ([`sdf::property_fallback`], C++ `UsdPrimDefinition` reads it through
+/// `HasField`).
 fn compose_fields(strong: Option<&sdf::SpecData>, weak: &sdf::SpecData) -> Option<Vec<(String, vt::Value)>> {
     if strong.is_some_and(|strong| !types_match(strong, weak)) {
         return None;
@@ -645,7 +642,10 @@ fn compose_fields(strong: Option<&sdf::SpecData>, weak: &sdf::SpecData) -> Optio
     let mut merged = Vec::new();
     for (field, weak_value) in &weak.fields {
         let mergeable = field == sdf::FieldKey::PropertyOrder.as_str() || weak_value.is_dictionary();
-        if !mergeable && strong.is_some_and(|strong| strong.contains(field)) {
+        let declared = |strong: &sdf::SpecData| {
+            strong.contains(field) || (!composing_prim && sdf::property_fallback(field).is_some())
+        };
+        if !mergeable && strong.is_some_and(declared) {
             continue;
         }
         if field == sdf::FieldKey::Documentation.as_str()
@@ -768,6 +768,8 @@ class "WeakAPI" (
     )
     token mismatched = "weak"
     float only_weak = 3
+    uniform float pinned = 4
+    rel loose
 }
 
 class Thing "Thing" (
@@ -789,6 +791,8 @@ class Thing "Thing" (
         }
     )
     float mismatched = 2
+    float pinned = 5
+    varying rel loose
 }
 "#;
 
@@ -1043,6 +1047,21 @@ class Thing "Thing" (
         );
     }
 
+    /// A stronger property spec declares `variability` even where it stores
+    /// none, as every property spec does, so a weaker schema's `uniform`
+    /// does not fill in its `varying`.
+    #[test]
+    fn elided_varying_kept() {
+        let registry = merge_registry();
+        let thing = registry
+            .concrete_prim_definition(&tf::Token::new("Thing"))
+            .expect("Thing");
+        for name in ["pinned", "loose"] {
+            let property = thing.property(&tf::Token::new(name)).expect(name);
+            assert_eq!(property.variability(), sdf::Variability::Varying, "{name}");
+        }
+    }
+
     #[test]
     fn documentation_never_from_weaker() {
         let registry = merge_registry();
@@ -1115,13 +1134,16 @@ class Thing "Thing" (
             .expect("Thing");
 
         // Thing orders `mismatched` first and WeakAPI orders `shared` before
-        // `only_weak`; the weaker order appends after the stronger one.
+        // `only_weak`; the weaker order appends after the stronger one, and
+        // the names neither orders follow, sorted.
         assert_eq!(
             thing.property_names(),
             [
                 tf::Token::new("mismatched"),
                 tf::Token::new("shared"),
                 tf::Token::new("only_weak"),
+                tf::Token::new("loose"),
+                tf::Token::new("pinned"),
             ]
         );
     }

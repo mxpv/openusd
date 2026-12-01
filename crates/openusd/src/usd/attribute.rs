@@ -713,7 +713,10 @@ impl Attribute {
     }
 
     /// Composed `variability` for this attribute (spec 12.2.3: the weakest
-    /// authored opinion wins). Mirrors C++ `UsdAttribute::GetVariability`.
+    /// spec's). Mirrors C++ `UsdAttribute::GetVariability`. A spec that
+    /// stores no variability is `varying`, and one that stores a block is
+    /// passed over. `None` where no spec of the attribute exists and no
+    /// schema declares it.
     ///
     /// A schema that declares this attribute wins outright: variability is part
     /// of the declaration, so an authored opinion cannot make a `uniform`
@@ -722,9 +725,8 @@ impl Attribute {
         if let Some(declared) = self.declared_variability()? {
             return Ok(Some(declared));
         }
-        Ok(self
-            .stage
-            .field::<sdf::Variability>(&self.path, sdf::FieldKey::Variability)?)
+        let typed = self.stage.variability(&self.path, pcp::VariabilityRule::WeakestTyped)?;
+        Ok(super::decode_value::<_, pcp::QueryError>(typed)?)
     }
 
     /// The variability this attribute's schema declares, if a schema declares
@@ -1250,7 +1252,12 @@ impl Attribute {
             return Ok(self.declared_type_token()?.map(vt::Value::Token));
         }
         if key == sdf::FieldKey::Variability.as_str() {
-            return Ok(self.variability()?.map(vt::Value::Variability));
+            // The weakest spec's value as it stores it, a block included (C++
+            // `_GetAttrVariabilityImpl`), unless a schema declares it.
+            return match self.declared_variability()? {
+                Some(declared) => Ok(Some(vt::Value::Variability(declared))),
+                None => Ok(self.stage.variability(&self.path, pcp::VariabilityRule::Weakest)?),
+            };
         }
         if key == sdf::FieldKey::Custom.as_str() {
             return Ok(Some(vt::Value::Bool(self.is_custom()?)));

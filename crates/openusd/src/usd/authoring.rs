@@ -1287,7 +1287,10 @@ pub(super) fn schema_field(stage: &Stage, path: &sdf::Path, key: &str) -> Result
 }
 
 /// [`schema_field`] read from `schema`, the schema of the prim `path` names
-/// or hangs off.
+/// or hangs off. A declared property states the fields every property spec
+/// requires, `variability` and `custom`, where it stores neither
+/// ([`sdf::property_fallback`]), as C++ reads a declaration through
+/// `SdfLayer::HasField`.
 pub(super) fn schema_field_in(schema: &PrimTypeInfo, path: &sdf::Path, key: &str) -> Option<vt::Value> {
     let name = path.split_property().map_or("", |(_, name)| name);
     let definition = schema.prim_definition();
@@ -1295,7 +1298,7 @@ pub(super) fn schema_field_in(schema: &PrimTypeInfo, path: &sdf::Path, key: &str
         "" => definition.metadata(key).cloned(),
         name => definition
             .property(&tf::Token::from(name))
-            .and_then(|property| property.field(key).cloned()),
+            .and_then(|property| property.field(key).cloned().or_else(|| sdf::property_fallback(key))),
     }
 }
 
@@ -1317,6 +1320,10 @@ where
             }
             vt::Value::Dictionary(dict)
         }
+        // A typed read of a block the answering opinion holds, which only
+        // `variability` composes to, has no value (C++ `GetMetadata` into a
+        // typed value fails there).
+        Some(vt::Value::ValueBlock) => return Ok(T::try_from(vt::Value::ValueBlock).ok()),
         Some(authored) => authored,
         // A declaration may hold another type than the caller asks for; that
         // is "not declared", not an error.

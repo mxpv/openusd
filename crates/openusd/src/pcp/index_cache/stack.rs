@@ -14,7 +14,7 @@ use crate::pcp::index_store::PrimRevision;
 use crate::pcp::layer_graph::{LayerGraph, LayerView};
 use crate::pcp::layer_stack::LayerStackId;
 use crate::pcp::prim_index::{CompositionContext, PrimEntry, PrimIndex, Seeds, SiteScope};
-use crate::pcp::prim_resolve::{AnyCustom, FieldFold, WeakestVariability};
+use crate::pcp::prim_resolve::{AnyCustom, FieldFold, VariabilityRule};
 use crate::pcp::value_resolve::{ClipProbe, OpinionResolver, OpinionSite, ResolveMode, Step, Withheld};
 use crate::pcp::{CompositionDiagnostic, LayerId, QueryError};
 
@@ -98,6 +98,8 @@ impl IndexCache {
     /// `folds` names it.
     ///
     /// The walk is the property stack's, and reports the same conflicts.
+    /// `variability` composes by the rule of the strongest spec's kind
+    /// ([`VariabilityRule::of`]).
     pub(crate) fn property_outline(
         &mut self,
         graph: &LayerView<'_>,
@@ -114,7 +116,7 @@ impl IndexCache {
             fields: BTreeSet::new(),
             authored: OutlinedFields::default(),
             type_name: OutlineFold::new(folds),
-            variability: OutlineFold::new(folds),
+            variability: OutlineVariability::new(folds),
             custom: OutlineFold::new(folds),
             conflicts: Diagnostics::default(),
             defining: DefiningKind::default(),
@@ -434,9 +436,9 @@ pub(crate) struct PropertyOutline {
     /// failure to read one. `None` where the outline was not asked to fold
     /// it.
     pub(crate) type_name: Result<Option<Value>, QueryError>,
-    /// The composed `variability`, as a field read composes it
-    /// ([`WeakestVariability`]), or the failure to read an opinion. `None`
-    /// where the outline was not asked to fold it.
+    /// The composed `variability` ([`VariabilityRule`]), or the failure to
+    /// read the spec that answers it. `None` where the outline was not asked
+    /// to fold it, or no spec of the property exists.
     pub(crate) variability: Result<Option<Value>, QueryError>,
     /// The composed `custom`, as a field read composes it ([`AnyCustom`]),
     /// or the failure to read an opinion. `None` where the outline was not
@@ -515,7 +517,7 @@ struct OutlineResolver<'a> {
     fields: BTreeSet<String>,
     authored: OutlinedFields,
     type_name: OutlineFold<StrongestTypeName>,
-    variability: OutlineFold<WeakestVariability>,
+    variability: OutlineVariability,
     custom: OutlineFold<AnyCustom>,
     conflicts: Diagnostics,
     defining: DefiningKind,
@@ -550,7 +552,7 @@ impl OpinionResolver for OutlineResolver<'_> {
         };
         self.authored.0 |= outlined.0;
         self.type_name.offer(data, &site.query_path, outlined);
-        self.variability.offer(data, &site.query_path, outlined);
+        self.variability.offer(data, &site.query_path, spec_type, outlined);
         self.custom.offer(data, &site.query_path, outlined);
         Step::Continue
     }
@@ -614,6 +616,52 @@ impl<F: FieldFold> OutlineFold<F> {
             Some(error) => Err(error),
             None => Ok(self.fold.finish()),
         }
+    }
+}
+
+/// The `variability` an outline composes over the specs it walks, strongest
+/// first, by the rule of the strongest spec's kind.
+struct OutlineVariability {
+    /// The rule, once the strongest spec is met.
+    rule: Option<VariabilityRule>,
+    /// Whether the fold takes no more specs: it was not asked for, or the
+    /// strongest spec answered.
+    closed: bool,
+    /// The read of the spec that answers so far. Under
+    /// [`VariabilityRule::Weakest`] each weaker spec replaces it, its failed
+    /// read included, so only the answering spec's failure is reported.
+    answer: Option<Result<Option<Value>, QueryError>>,
+}
+
+impl OutlineVariability {
+    /// A fold of `variability`, which stays closed unless `folds` names the
+    /// field.
+    fn new(folds: OutlinedFields) -> Self {
+        Self {
+            rule: None,
+            closed: !folds.has(sdf::FieldKey::Variability),
+            answer: None,
+        }
+    }
+
+    /// Takes the spec of `spec_type` at `path` in `data`, where `outlined`
+    /// says which fields it stores.
+    fn offer(&mut self, data: &dyn sdf::AbstractData, path: &Path, spec_type: SpecType, outlined: OutlinedFields) {
+        if self.closed {
+            return;
+        }
+        let rule = *self.rule.get_or_insert_with(|| VariabilityRule::of(spec_type));
+        let stored = match outlined.has(sdf::FieldKey::Variability) {
+            true => data.try_field(path, sdf::FieldKey::Variability.as_str()),
+            false => Ok(None),
+        };
+        self.answer = Some(stored.map(|stored| rule.answer(stored)).map_err(Into::into));
+        self.closed = rule == VariabilityRule::Strongest;
+    }
+
+    /// The composed value, or the failure to read the spec that answers it.
+    fn finish(self) -> Result<Option<Value>, QueryError> {
+        self.answer.unwrap_or(Ok(None))
     }
 }
 

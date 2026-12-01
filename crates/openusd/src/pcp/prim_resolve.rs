@@ -19,7 +19,7 @@ use super::asset_resolve::{self, AssetMode, AssetSite};
 use super::clip;
 use super::diagnostics::Diagnostics;
 use super::mapping::MapFunction;
-use super::prim_graph::{ArcType, Node};
+use super::prim_graph::{ArcType, Node, SpecSite};
 use super::prim_index::PrimIndex;
 use super::value_resolve::{self, OpinionSite, Step};
 use super::{LayerGraph, LayerId, LayerRead, LayerView, QueryError};
@@ -242,24 +242,55 @@ pub(crate) trait FieldFold: Default {
     fn finish(self) -> Option<Value>;
 }
 
-/// `variability` composed per spec 12.2.3: the weakest authored opinion
-/// wins (C++ `UsdStage::_GetVariability`). The fold reads past an opinion
-/// that holds no variability, a [`Value::ValueBlock`] included.
-#[derive(Debug, Default)]
-pub(crate) struct WeakestVariability(Option<Value>);
+/// Which of a property's specs answers its `variability`, and how a spec's
+/// value is read.
+///
+/// Every property spec states a variability: the one it stores, or
+/// `varying` where it stores none ([`sdf::property_fallback`]). A spec of
+/// either kind at the property's path answers, as C++ walks every spec
+/// there. The kind of the property chooses the rule: an attribute's is the
+/// weakest spec's (spec 12.2.3, C++ `_GetAttrVariabilityImpl`), and a
+/// relationship's the strongest spec's, as for any other metadata field
+/// (C++ `_GetGeneralMetadataImpl`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VariabilityRule {
+    /// The strongest spec's value, as stored: generic metadata composition,
+    /// and so a relationship's.
+    Strongest,
+    /// The weakest spec's value, as stored, a [`Value::ValueBlock`]
+    /// included: an attribute's metadata (C++ `GetMetadata`).
+    Weakest,
+    /// The weakest spec's value read as a variability (C++
+    /// `UsdAttribute::GetVariability`, which reads through
+    /// `HasField<SdfVariability>`): a spec that stores a block does not
+    /// answer, one that stores another type answers `varying`, and a
+    /// property whose every spec stores a block is `varying`. The other
+    /// rules answer any stored value as stored.
+    WeakestTyped,
+}
 
-impl FieldFold for WeakestVariability {
-    const KEY: FieldKey = FieldKey::Variability;
-
-    fn fold(&mut self, value: Cow<'_, Value>) -> bool {
-        if matches!(value.as_ref(), Value::Variability(_)) {
-            self.0 = Some(value.into_owned());
+impl VariabilityRule {
+    /// The rule a property of kind `spec_type` composes its metadata by.
+    pub(crate) fn of(spec_type: sdf::SpecType) -> Self {
+        match spec_type {
+            sdf::SpecType::Relationship => Self::Strongest,
+            _ => Self::Weakest,
         }
-        true
     }
 
-    fn finish(self) -> Option<Value> {
-        self.0
+    /// The answer a spec that stores `stored` gives, or `None` where it does
+    /// not answer.
+    pub(crate) fn answer(self, stored: Option<Cow<'_, Value>>) -> Option<Value> {
+        let Some(stored) = stored else {
+            return sdf::property_fallback(FieldKey::Variability.as_str());
+        };
+        match (self, stored.as_ref()) {
+            (Self::WeakestTyped, Value::ValueBlock) => None,
+            (Self::WeakestTyped, value) if !matches!(value, Value::Variability(_)) => {
+                sdf::property_fallback(FieldKey::Variability.as_str())
+            }
+            _ => Some(stored.into_owned()),
+        }
     }
 }
 
@@ -637,7 +668,9 @@ impl PrimIndex {
     ///
     /// - `specifier`: precedence by `def`/`class`/`over` with direct-inherit
     ///   handling
-    /// - `variability`: weakest authored opinion wins ([`WeakestVariability`])
+    /// - `variability`: by the rule of the strongest spec's kind, the weakest
+    ///   spec's for an attribute and the strongest spec's for a relationship
+    ///   ([`VariabilityRule::of`])
     /// - `custom`: any-true (logical OR across all authored opinions,
     ///   [`AnyCustom`])
     /// - dictionaries: recursive merge of stronger and weaker dictionary
@@ -652,7 +685,8 @@ impl PrimIndex {
     /// When `prop_suffix` is `None`, queries use the node's path directly
     /// (zero-copy). When `Some`, appends the suffix to form a property path for
     /// each node. A [`Value::ValueBlock`] blocks opinions from weaker layers,
-    /// except in `variability` and `custom`, where it is no opinion.
+    /// except in `custom`, where it is no opinion, and in `variability`,
+    /// where it is the value when the spec that answers stores it.
     ///
     /// A composition the layer stack could not finish comes back open, for
     /// [`Composing::close`] to settle against whatever the tier below offers.
@@ -702,7 +736,20 @@ impl PrimIndex {
             return self.resolve_specifier(layers, prop_suffix);
         }
         if field == FieldKey::Variability.as_str() {
-            return self.fold_field::<WeakestVariability>(layers, prop_suffix);
+            // A field read names no handle, so the strongest spec's kind
+            // chooses the rule; a relationship's strongest spec is its answer.
+            let strongest = self.live_spec_sites().find_map(|(site, node)| {
+                let path = Self::query_path(node, prop_suffix);
+                let data = layers.layer(site.layer).data();
+                property_kind(data, &path).map(|kind| (kind, data, path))
+            });
+            return match strongest {
+                None => Ok(None),
+                Some((sdf::SpecType::Relationship, data, path)) => {
+                    Ok(VariabilityRule::Strongest.answer(data.try_field(&path, field)?))
+                }
+                Some(_) => self.variability(layers, prop_suffix, VariabilityRule::Weakest),
+            };
         }
         if field == FieldKey::Custom.as_str() {
             return self.fold_field::<AnyCustom>(layers, prop_suffix);
@@ -1475,6 +1522,44 @@ impl PrimIndex {
         Ok(fold.finish())
     }
 
+    /// The `variability` of the property at `prop_suffix` that `rule` reads
+    /// ([`VariabilityRule`]), or `None` where no spec of the property exists.
+    ///
+    /// The walk runs in the rule's order and ends at the spec that answers,
+    /// so a field no answering spec stores is never read.
+    pub(crate) fn variability(
+        &self,
+        layers: LayerRead<'_>,
+        prop_suffix: Option<&str>,
+        rule: VariabilityRule,
+    ) -> Result<Option<Value>, QueryError> {
+        let walk = |sites: &mut dyn Iterator<Item = (&SpecSite, Node<'_>)>| {
+            let field = FieldKey::Variability.as_str();
+            let mut found = false;
+            for (site, node) in sites {
+                let path = Self::query_path(node, prop_suffix);
+                let data = layers.layer(site.layer).data();
+                // A stored value shows a spec is there; only an empty site
+                // needs asking.
+                let stored = data.try_field(&path, field)?;
+                if stored.is_none() && property_kind(data, &path).is_none() {
+                    continue;
+                }
+                found = true;
+                if let Some(answer) = rule.answer(stored) {
+                    return Ok(Some(answer));
+                }
+            }
+            // Only a typed read passes over a spec, so a property it found
+            // answered nothing for has every spec blocked.
+            Ok(found.then(|| sdf::property_fallback(field)).flatten())
+        };
+        match rule {
+            VariabilityRule::Strongest => walk(&mut self.live_spec_sites()),
+            VariabilityRule::Weakest | VariabilityRule::WeakestTyped => walk(&mut self.live_spec_sites().rev()),
+        }
+    }
+
     /// Specifier resolution per spec 12.2.1, over the opinions in strength
     /// order up to the first block ([`compose_specifier`]).
     fn resolve_specifier(&self, layers: LayerRead<'_>, prop_suffix: Option<&str>) -> Result<Option<Value>, QueryError> {
@@ -1491,6 +1576,13 @@ impl PrimIndex {
         }
         Ok(compose_specifier(&specs).map(Value::Specifier))
     }
+}
+
+/// The kind of the property spec at `path` in `data`, or `None` where `data`
+/// has no property spec there.
+fn property_kind(data: &dyn sdf::AbstractData, path: &Path) -> Option<sdf::SpecType> {
+    data.spec_type(path)
+        .filter(|kind| matches!(kind, sdf::SpecType::Attribute | sdf::SpecType::Relationship))
 }
 
 /// The asset step of a field read through `stack`: each opinion's `asset`

@@ -1155,16 +1155,32 @@ class "Derived" (
         assert_eq!(ours.type_name, Some(tf::Token::new("double")));
     }
 
-    /// Spelling `uniform` on a property the base left varying changes what
-    /// composes, and so is refused.
+    /// Spelling `uniform` on a property the base left varying composes to
+    /// varying, since an attribute's variability is its weakest spec's, as
+    /// C++ `usdGenSchema` reads it from the flattened layer, and is accepted.
     #[test]
     fn redeclared_adds_uniform() {
-        let (_, theirs, ours) = incompatible(r#"token plain = "a""#, r#"uniform token plain = "b""#);
-        assert_eq!(theirs.variability, sdf::Variability::Varying);
-        assert_eq!(ours.variability, sdf::Variability::Uniform);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let library = read_source(
+            dir.path(),
+            &redeclaring(r#"token plain = "a""#, r#"uniform token plain = "b""#),
+        )
+        .expect("the base's varying composes");
+
+        let derived = library
+            .classes
+            .iter()
+            .find(|class| class.identifier.as_str() == "Derived")
+            .expect("the derived class");
+        let plain = derived
+            .local_properties()
+            .find(|property| property.name.as_str() == "plain")
+            .expect("the redeclared property");
+        assert_eq!(plain.shape.variability, sdf::Variability::Varying);
     }
 
-    /// So does making an inherited property `custom`.
+    /// Making an inherited property `custom` changes what composes, and so is
+    /// refused.
     #[test]
     fn redeclared_adds_custom() {
         let (_, theirs, ours) = incompatible("int plain = 1", "custom int plain = 2");

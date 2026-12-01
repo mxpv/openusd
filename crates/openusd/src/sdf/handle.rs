@@ -336,7 +336,6 @@ view_reads! { RelationshipHandle:
 
 #[cfg(test)]
 mod tests {
-    use std::borrow::Cow;
     use std::collections::HashSet;
     use std::fs;
 
@@ -565,58 +564,6 @@ def \"P\"
         Ok(())
     }
 
-    /// A backend whose field `broken` fails to decode.
-    struct Broken(Data);
-
-    impl AbstractData for Broken {
-        fn has_spec(&self, path: &Path) -> bool {
-            self.0.has_spec(path)
-        }
-
-        fn has_field(&self, path: &Path, field: &str) -> bool {
-            field == "broken" || self.0.has_field(path, field)
-        }
-
-        fn spec_type(&self, path: &Path) -> Option<SpecType> {
-            self.0.spec_type(path)
-        }
-
-        fn try_field(&self, path: &Path, field: &str) -> Result<Option<Cow<'_, vt::Value>>, DataError> {
-            if field == "broken" {
-                return Err(DataError::Decode {
-                    path: path.clone(),
-                    field: field.to_owned(),
-                    source: "undecodable".into(),
-                });
-            }
-            self.0.try_field(path, field)
-        }
-
-        fn list_fields(&self, path: &Path) -> Option<Vec<String>> {
-            self.0.list_fields(path)
-        }
-
-        fn spec_paths(&self) -> Vec<Path> {
-            self.0.spec_paths()
-        }
-
-        fn create_spec(&mut self, path: Path, ty: SpecType) {
-            self.0.create_spec(path, ty);
-        }
-
-        fn erase_spec(&mut self, path: &Path) {
-            self.0.erase_spec(path);
-        }
-
-        fn set_field(&mut self, path: &Path, field: &str, value: vt::Value) {
-            self.0.set_field(path, field, value);
-        }
-
-        fn erase_field(&mut self, path: &Path, field: &str) {
-            self.0.erase_field(path, field);
-        }
-    }
-
     /// `field` reports a decode failure and `Busy` as one flat
     /// `LayerError`.
     #[test]
@@ -626,7 +573,10 @@ def \"P\"
         data.set_field(&sdf::path("/P")?, "kind", vt::Value::Token(tf::Token::from("group")));
         let registry = sdf::LayerRegistry::default();
         let handle = registry
-            .adopt(Layer::new("broken.usda", Box::new(Broken(data))))
+            .adopt(Layer::new(
+                "broken.usda",
+                Box::new(crate::sdf::layer::tests::Broken { data, field: "broken" }),
+            ))
             .unwrap();
         let prim = handle.prim("/P")?.expect("present");
 

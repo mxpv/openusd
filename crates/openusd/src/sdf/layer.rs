@@ -2034,6 +2034,7 @@ pub(crate) mod tests {
     use crate::Result;
     use crate::vt;
 
+    use std::borrow::Cow;
     use std::cell::{Cell, RefCell};
     use std::fs;
     use std::io;
@@ -2044,6 +2045,72 @@ pub(crate) mod tests {
     use std::sync::{Arc, Mutex};
     use std::thread;
     use std::time::Duration;
+
+    /// A backend whose field `field` fails to decode on every spec.
+    pub(crate) struct Broken {
+        pub(crate) data: Data,
+        pub(crate) field: &'static str,
+    }
+
+    impl Broken {
+        /// Whether `field` at `path` fails to decode.
+        fn fails(&self, path: &Path, field: &str) -> bool {
+            field == self.field && self.data.has_spec(path)
+        }
+    }
+
+    impl AbstractData for Broken {
+        fn has_spec(&self, path: &Path) -> bool {
+            self.data.has_spec(path)
+        }
+
+        fn has_field(&self, path: &Path, field: &str) -> bool {
+            self.fails(path, field) || self.data.has_field(path, field)
+        }
+
+        fn spec_type(&self, path: &Path) -> Option<SpecType> {
+            self.data.spec_type(path)
+        }
+
+        fn try_field(&self, path: &Path, field: &str) -> Result<Option<Cow<'_, vt::Value>>, DataError> {
+            if self.fails(path, field) {
+                return Err(DataError::Decode {
+                    path: path.clone(),
+                    field: field.to_owned(),
+                    source: "undecodable".into(),
+                });
+            }
+            self.data.try_field(path, field)
+        }
+
+        fn list_fields(&self, path: &Path) -> Option<Vec<String>> {
+            let mut fields = self.data.list_fields(path)?;
+            if self.fails(path, self.field) && !fields.iter().any(|field| field == self.field) {
+                fields.push(self.field.to_owned());
+            }
+            Some(fields)
+        }
+
+        fn spec_paths(&self) -> Vec<Path> {
+            self.data.spec_paths()
+        }
+
+        fn create_spec(&mut self, path: Path, ty: SpecType) {
+            self.data.create_spec(path, ty);
+        }
+
+        fn erase_spec(&mut self, path: &Path) {
+            self.data.erase_spec(path);
+        }
+
+        fn set_field(&mut self, path: &Path, field: &str, value: vt::Value) {
+            self.data.set_field(path, field, value);
+        }
+
+        fn erase_field(&mut self, path: &Path, field: &str) {
+            self.data.erase_field(path, field);
+        }
+    }
 
     use crate::sdf::{self, usda, usdc, usdz};
 

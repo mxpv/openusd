@@ -551,7 +551,7 @@ impl PrimIndex {
     /// neither inert nor culled, the same structural filter
     /// [`nodes`](Self::nodes) applies — each paired with its resolved node. The
     /// single home for that filter, shared by every spec-stack consumer.
-    pub(crate) fn live_spec_sites(&self) -> impl Iterator<Item = (&SpecSite, Node<'_>)> {
+    pub(crate) fn live_spec_sites(&self) -> impl DoubleEndedIterator<Item = (&SpecSite, Node<'_>)> {
         self.spec_stack.iter().filter_map(|site| {
             let node = self.node(site.node);
             (!node.is_inert() && !node.is_culled()).then_some((site, node))

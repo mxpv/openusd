@@ -500,9 +500,12 @@ fn read_property(
         (false, true) => c.field_in(g, prim, Some(suffix), key.as_str(), pcp::AssetMode::Resolve),
         (false, false) => Ok(None),
     };
+    // A composed `variability` that is no variability, a block the spec that
+    // answers stores, is refused as C++ `SdfSpec::SetInfo` refuses it, which
+    // leaves the flattened spec `varying`.
     if spec_type == Some(sdf::SpecType::Relationship) {
         reads.variability =
-            super::decode_value::<_, pcp::QueryError>(declaration(sdf::FieldKey::Variability, outline.variability)?)?;
+            declaration(sdf::FieldKey::Variability, outline.variability)?.and_then(vt::Value::try_as_variability);
         if declared_type != spec_type {
             reads.custom =
                 super::decode_value::<_, pcp::QueryError>(declaration(sdf::FieldKey::Custom, outline.custom)?)?;
@@ -519,7 +522,7 @@ fn read_property(
         reads.type_name = outline.type_name?.and_then(vt::Value::try_as_token);
     }
     if undeclared {
-        reads.variability = super::decode_value::<_, pcp::QueryError>(outline.variability?)?;
+        reads.variability = outline.variability?.and_then(vt::Value::try_as_variability);
         reads.custom = super::decode_value::<_, pcp::QueryError>(outline.custom?)?;
     }
     if reads.values.default && !clips {
@@ -1071,6 +1074,181 @@ mod tests {
             sdf::Variability::Varying
         );
         assert_eq!(spec.get::<bool>(sdf::FieldKey::Custom.as_str()), Some(true));
+        Ok(())
+    }
+
+    /// A stage whose `/Prim.x` is a property of `kind` with one spec per
+    /// entry of `opinions`, strongest first, each storing its `variability`
+    /// or, where `None`, none. The layer `broken` names fails to decode
+    /// `variability`.
+    fn variability_stage(kind: sdf::SpecType, opinions: &[Option<vt::Value>], broken: Option<usize>) -> Stage {
+        let names: Vec<String> = (0..opinions.len()).map(|i| format!("layer{i}.usda")).collect();
+        let author = |i: usize, data: &mut dyn sdf::AbstractData| {
+            if i == 0 && names.len() > 1 {
+                data.set_field(
+                    &sdf::Path::abs_root(),
+                    sdf::FieldKey::SubLayers.as_str(),
+                    vt::Value::StringVec(names[1..].to_vec()),
+                );
+            }
+            sdf::PrimSpec::new(data, "/Prim", sdf::Specifier::Def, "").expect("prim");
+            match kind {
+                sdf::SpecType::Relationship => {
+                    sdf::RelationshipSpec::new(data, "/Prim.x", sdf::Variability::Varying, false)
+                        .expect("relationship");
+                }
+                _ => {
+                    sdf::AttributeSpec::new(
+                        data,
+                        "/Prim.x",
+                        sdf::ValueTypeName::DOUBLE,
+                        sdf::Variability::Varying,
+                        false,
+                    )
+                    .expect("attribute");
+                }
+            }
+            let path = sdf::Path::new("/Prim.x").expect("path");
+            match &opinions[i] {
+                Some(value) => data.set_field(&path, sdf::FieldKey::Variability.as_str(), value.clone()),
+                None => data.erase_field(&path, sdf::FieldKey::Variability.as_str()),
+            }
+        };
+        let layers = (0..opinions.len())
+            .map(|i| {
+                if broken != Some(i) {
+                    return layer(&names[i], |data| author(i, data));
+                }
+                let mut data = sdf::Data::rooted();
+                author(i, &mut data);
+                let broken = crate::sdf::layer::tests::Broken {
+                    data,
+                    field: "variability",
+                };
+                sdf::Layer::new(names[i].clone(), Box::new(broken))
+            })
+            .collect();
+        Stage::builder().make_stage(layers, 0, pcp::Diagnostics::default())
+    }
+
+    /// The variability the flattened `/Prim.x` stores, `varying` where it
+    /// stores none.
+    fn flattened_variability(stage: &Stage) -> Result<sdf::Variability> {
+        let flattened = stage.flatten()?;
+        let path = sdf::Path::new("/Prim.x")?;
+        let data = flattened.data();
+        assert!(data.spec_type(&path).is_some(), "the flattened property");
+        Ok(match data.try_field(&path, sdf::FieldKey::Variability.as_str())? {
+            Some(value) => value.into_owned().try_as_variability().expect("a variability"),
+            None => sdf::Variability::Varying,
+        })
+    }
+
+    const UNIFORM: Option<vt::Value> = Some(vt::Value::Variability(sdf::Variability::Uniform));
+    const BLOCK: Option<vt::Value> = Some(vt::Value::ValueBlock);
+
+    /// An attribute's variability is its weakest spec's, and a spec that
+    /// stores none is `varying` (C++ `_GetAttrVariabilityImpl` over
+    /// `SdfLayer::HasField`, which answers a required field's fallback).
+    #[test]
+    fn attr_weakest_spec() -> Result<()> {
+        let stage = variability_stage(sdf::SpecType::Attribute, &[UNIFORM, None], None);
+        let attribute = stage.attribute("/Prim.x")?;
+        assert_eq!(attribute.variability()?, Some(sdf::Variability::Varying));
+        assert_eq!(
+            attribute.metadata::<sdf::Variability>(sdf::FieldKey::Variability.as_str())?,
+            Some(sdf::Variability::Varying)
+        );
+        assert_eq!(flattened_variability(&stage)?, sdf::Variability::Varying);
+
+        let stage = variability_stage(sdf::SpecType::Attribute, &[None, UNIFORM], None);
+        assert_eq!(
+            stage.attribute("/Prim.x")?.variability()?,
+            Some(sdf::Variability::Uniform)
+        );
+        assert_eq!(flattened_variability(&stage)?, sdf::Variability::Uniform);
+        Ok(())
+    }
+
+    /// A relationship's variability is its strongest spec's, as any other
+    /// metadata field's is, and a spec that stores none is `varying`.
+    #[test]
+    fn rel_strongest_spec() -> Result<()> {
+        let field = sdf::FieldKey::Variability.as_str();
+        let stage = variability_stage(sdf::SpecType::Relationship, &[None, UNIFORM], None);
+        let relationship = stage.relationship("/Prim.x")?;
+        assert_eq!(
+            relationship.metadata::<sdf::Variability>(field)?,
+            Some(sdf::Variability::Varying)
+        );
+        assert_eq!(flattened_variability(&stage)?, sdf::Variability::Varying);
+
+        let stage = variability_stage(sdf::SpecType::Relationship, &[UNIFORM, None], None);
+        let relationship = stage.relationship("/Prim.x")?;
+        assert_eq!(
+            relationship.metadata::<sdf::Variability>(field)?,
+            Some(sdf::Variability::Uniform)
+        );
+        assert_eq!(flattened_variability(&stage)?, sdf::Variability::Uniform);
+        Ok(())
+    }
+
+    /// A block the answering spec stores is the metadata value as stored.
+    /// The typed attribute read passes over it, to `varying` where every spec
+    /// stores one, and flattening refuses it as C++ `SetInfo` does, which
+    /// leaves the flattened spec `varying`.
+    #[test]
+    fn winning_block() -> Result<()> {
+        let field = sdf::FieldKey::Variability.as_str();
+        let stage = variability_stage(sdf::SpecType::Attribute, &[UNIFORM, BLOCK], None);
+        let attribute = stage.attribute("/Prim.x")?;
+        assert_eq!(attribute.variability()?, Some(sdf::Variability::Uniform));
+        assert_eq!(attribute.metadata::<vt::Value>(field)?, BLOCK);
+        assert_eq!(attribute.metadata::<sdf::Variability>(field)?, None);
+        assert_eq!(flattened_variability(&stage)?, sdf::Variability::Varying);
+
+        let stage = variability_stage(sdf::SpecType::Attribute, &[BLOCK, BLOCK], None);
+        let attribute = stage.attribute("/Prim.x")?;
+        assert_eq!(attribute.variability()?, Some(sdf::Variability::Varying));
+        assert_eq!(attribute.metadata::<vt::Value>(field)?, BLOCK);
+
+        let stage = variability_stage(sdf::SpecType::Relationship, &[BLOCK, UNIFORM], None);
+        assert_eq!(stage.relationship("/Prim.x")?.metadata::<vt::Value>(field)?, BLOCK);
+        assert_eq!(stage.field::<sdf::Variability>("/Prim.x", field)?, None);
+        assert_eq!(flattened_variability(&stage)?, sdf::Variability::Varying);
+        Ok(())
+    }
+
+    /// A read fails only where the spec that answers it fails to decode: the
+    /// specs past it are never read.
+    #[test]
+    fn unread_spec_failure() -> Result<()> {
+        let field = sdf::FieldKey::Variability.as_str();
+        let stage = variability_stage(sdf::SpecType::Relationship, &[UNIFORM, None], Some(1));
+        let relationship = stage.relationship("/Prim.x")?;
+        assert_eq!(
+            relationship.metadata::<sdf::Variability>(field)?,
+            Some(sdf::Variability::Uniform)
+        );
+        assert_eq!(flattened_variability(&stage)?, sdf::Variability::Uniform);
+        let stage = variability_stage(sdf::SpecType::Relationship, &[UNIFORM, None], Some(0));
+        assert!(
+            stage
+                .relationship("/Prim.x")?
+                .metadata::<sdf::Variability>(field)
+                .is_err()
+        );
+        assert!(stage.flatten().is_err());
+
+        let stage = variability_stage(sdf::SpecType::Attribute, &[UNIFORM, None], Some(0));
+        assert_eq!(
+            stage.attribute("/Prim.x")?.variability()?,
+            Some(sdf::Variability::Varying)
+        );
+        assert_eq!(flattened_variability(&stage)?, sdf::Variability::Varying);
+        let stage = variability_stage(sdf::SpecType::Attribute, &[UNIFORM, None], Some(1));
+        assert!(stage.attribute("/Prim.x")?.variability().is_err());
+        assert!(stage.flatten().is_err());
         Ok(())
     }
 

@@ -1380,7 +1380,7 @@ static DECLARED: &SchemaFamily<'_> = &SchemaFamily::new(
                     Field::string("displayGroup", "Shape"),
                 ]),
                 PropertyDecl::relationship("proxyPrim").uniform(),
-                PropertyDecl::relationship("targets"),
+                PropertyDecl::relationship("targets").varying(),
             ]),
         SchemaDecl::new("SlotAPI", SchemaKind::MultipleApplyApi)
             .bases(&["APISchemaBase"])
@@ -1526,6 +1526,41 @@ fn declared_family_answers_is_a() {
             .fallback(),
         Some(vt::Value::Double(2.0))
     );
+}
+
+/// A relationship a schema declares `varying` reads as varying where no
+/// layer authors it, and as its strongest spec's variability once one does.
+#[test]
+fn declared_varying_relationship() {
+    let registry = SchemaRegistry::builder()
+        .register(DECLARED)
+        .build()
+        .expect("the declaration registers");
+    let stage = usd::Stage::builder()
+        .schema_registry(registry)
+        .in_memory("anon.usda")
+        .expect("a stage");
+    stage
+        .define_prim("/G")
+        .expect("a prim")
+        .set_type_name("Gadget")
+        .expect("typed");
+    let variability = |name: &str| {
+        stage
+            .relationship(format!("/G.{name}"))
+            .expect("a path")
+            .metadata::<sdf::Variability>(sdf::FieldKey::Variability.as_str())
+            .expect("reads")
+    };
+    assert_eq!(variability("targets"), Some(sdf::Variability::Varying));
+    assert_eq!(variability("proxyPrim"), Some(sdf::Variability::Uniform));
+
+    stage
+        .create_relationship("/G.targets")
+        .expect("authors")
+        .set_variability(sdf::Variability::Uniform)
+        .expect("authors");
+    assert_eq!(variability("targets"), Some(sdf::Variability::Uniform));
 }
 
 /// Registering a family twice is refused rather than replacing or merging what
