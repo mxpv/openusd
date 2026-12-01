@@ -61,6 +61,9 @@ translates the document and evaluates nothing.
   `swizzle` nodes and `channels` as the nodes 1.39 has for them, and
   `atan2`, `normalmap`, `subsurface_bsdf`, `switch` and a thin-film
   `layer` with their 1.39 inputs.
+- Documents in UTF-8, UTF-16, UTF-32 or Latin-1, the encoding found as
+  MaterialX's XML reader finds it: by a byte order mark, by the zeros
+  around the opening `<`, or by the XML declaration's `encoding`.
 - `fileprefix`, folded into each `filename` value.
 - `colorspace`, as `colorSpace` metadata on an input where it is not the
   document's, and the document's `colorspace`, `cms` and `cmsconfig` as
@@ -85,12 +88,13 @@ Whatever the translation leaves out is listed in the layer's
   `<shaderref>`s is not translated.
 - A reload that is not forced does not notice a change in an included
   document; only the document that was opened is checked.
-- A document in an encoding other than UTF-8.
 
 ## Differences from `usdMtlx`
 
 - A node no nodedef matches by its inputs is given the nodedef of its
   category and type, with a warning. `usdMtlx` writes it with no `info:id`.
+- Bytes a document read as UTF-8 does not hold in UTF-8 are read as
+  U+FFFD, with a warning. `usdMtlx` keeps them as they are.
 - An input of a node at the document's own level that reads a
   `<nodegraph>`'s output connects to it. `usdMtlx` leaves the input
   unconnected.

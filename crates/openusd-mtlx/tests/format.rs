@@ -295,10 +295,13 @@ fn cpp_baselines() -> Result {
         "collection:c_setgeom:includes: /X/Y/b//* is not a USD path, and is left out",
     ];
     // Each document, with its warnings.
-    let cases: [(&str, &[&str]); 21] = [
+    let cases: [(&str, &[&str]); 24] = [
         ("GraphlessNodes", &[]),
         ("LocalCustomNodes", &[]),
         ("upgrade/Rules", &[]),
+        ("encoding/Latin1", &[]),
+        ("encoding/Utf16", &[]),
+        ("encoding/Utf32", &[]),
         ("upgrade/Included", &[]),
         (
             "upgrade/ChannelsInGraph",

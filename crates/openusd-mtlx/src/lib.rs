@@ -88,6 +88,7 @@
 //! renderer's work, as it is in C++.
 
 mod document;
+mod encoding;
 mod node_defs;
 mod reader;
 
@@ -171,19 +172,20 @@ fn layer(doc: Result<document::Document, ReadError>) -> Result<sdf::LayerData, s
     Ok(Box::new(data))
 }
 
-/// The document `bytes` hold, read from `source_name`.
+/// The document `bytes` hold, read from `source_name` in the encoding
+/// MaterialX's reader finds for them.
 fn decode(
     bytes: &[u8],
     source_name: &str,
     include: &mut document::Include<'_>,
 ) -> Result<document::Document, ReadError> {
-    // TODO: decode the encoding the XML declaration names (MaterialX's
-    // reader converts Latin-1 and UTF-16 documents); only UTF-8 reads.
-    let text = str::from_utf8(bytes).map_err(|error| ReadError::Encoding {
-        source_name: source_name.to_owned(),
-        error,
-    })?;
-    document::parse(text, source_name, include)
+    let (text, replaced) = encoding::decode(bytes);
+    let mut doc = document::parse(&text, source_name, include)?;
+    if replaced {
+        doc.skipped
+            .push(format!("{source_name}: bytes that are not UTF-8 are read as U+FFFD"));
+    }
+    Ok(doc)
 }
 
 /// How deep includes nest (MaterialX `MAX_XINCLUDE_DEPTH`).

@@ -4,7 +4,6 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::io;
-use std::str::Utf8Error;
 
 use openusd::sdf;
 
@@ -51,9 +50,10 @@ pub(crate) struct Document {
     pub collections: Vec<Collection>,
     /// The `<look>`s.
     pub looks: Vec<Look>,
-    /// What the read left out: one entry per kind of element the
-    /// translation has no counterpart for (`<propertyset>`, …), and one per
-    /// element skipped, for the layer's warnings.
+    /// What the read left out or changed, for the layer's warnings: one entry
+    /// per kind of element the translation has no counterpart for
+    /// (`<propertyset>`, …), one per element skipped, and one for bytes of
+    /// a UTF-8 document that are not UTF-8.
     pub skipped: Vec<String>,
 }
 
@@ -449,14 +449,6 @@ pub enum ReadError {
         source_name: String,
         /// The root element's tag.
         root: String,
-    },
-    /// A document is not UTF-8 text.
-    #[error("{source_name}: {error}")]
-    Encoding {
-        /// Where the bytes came from.
-        source_name: String,
-        /// Where the text stops being UTF-8.
-        error: Utf8Error,
     },
     /// A document could not be opened.
     #[error("{source_name}: {error}")]
