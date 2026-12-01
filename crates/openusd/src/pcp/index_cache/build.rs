@@ -18,9 +18,9 @@ use crate::pcp::layer_graph::{LayerRead, LayerView};
 use crate::pcp::prim_index::{CompositionContext, Demand, PrimEntry, PrimIndex, Seeds};
 use crate::pcp::{CompositionDiagnostic, QueryError, VariantFallbackMap};
 
-use super::IndexCache;
 use super::prim::OwnStatus;
 use super::stack::DefiningKind;
+use super::{IndexCache, IndexedPrim};
 
 impl IndexCache {
     /// Caches a fully composed `prim` at `path` with the `context` its children
@@ -64,6 +64,15 @@ impl IndexCache {
             return Ok(());
         }
         self.build_index(graph, path)
+    }
+
+    /// The prim at `prim`, at the path whose index composes it
+    /// ([`effective_prim`](Self::effective_prim)), with that index made
+    /// ready ([`ensure_index`](Self::ensure_index)).
+    pub(crate) fn composing_prim(&mut self, graph: &LayerView<'_>, prim: &Path) -> Result<IndexedPrim, QueryError> {
+        let path = self.effective_prim(graph, prim)?;
+        self.ensure_index(graph, &path)?;
+        Ok(IndexedPrim(path))
     }
 
     /// Whether a build would compose `path`: no index is cached there, and

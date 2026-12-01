@@ -21,7 +21,7 @@ use crate::pcp::value_resolve::SelectedSite;
 use crate::pcp::{LayerId, MapFunction, QueryError};
 
 use super::prefetch::Descent;
-use super::{EditTargetNodeInfo, IndexCache};
+use super::{EditTargetNodeInfo, IndexCache, IndexedPrim};
 
 impl IndexCache {
     /// Returns `true` if any layer has a spec at the given composed path.
@@ -355,9 +355,23 @@ impl IndexCache {
             false => (path.clone(), None),
         };
         self.ensure_index(graph, &prim_path)?;
+        self.field_in(graph, &IndexedPrim(prim_path), prop_suffix, field, assets)
+    }
+
+    /// [`resolve_field_with`](Self::resolve_field_with) of `field` on `prim`,
+    /// or on its property `prop_suffix` names, for a prim other than the
+    /// pseudo-root.
+    pub(crate) fn field_in(
+        &mut self,
+        graph: &LayerView<'_>,
+        prim: &IndexedPrim,
+        prop_suffix: Option<&str>,
+        field: &str,
+        assets: AssetMode,
+    ) -> Result<Option<Value>, QueryError> {
         let mut errors = Diagnostics::default();
         let value = self
-            .cached(&prim_path)
+            .cached(prim.path())
             .resolve_field(field, graph, prop_suffix, assets, &mut errors)?;
         self.query_diagnostics.extend(errors);
         Ok(value)
@@ -440,9 +454,8 @@ impl IndexCache {
     /// Returns the composed `apiSchemas` list for a prim: the items of the
     /// generic list-op fold over the field.
     pub fn api_schemas(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<Vec<Token>, QueryError> {
-        let path = self.effective_path(graph, &path.prim_path())?;
-        self.ensure_index(graph, &path)?;
-        match self.cached(&path).resolve_field(
+        let prim = self.composing_prim(graph, &path.prim_path())?;
+        match self.cached(prim.path()).resolve_field(
             FieldKey::ApiSchemas.as_str(),
             graph,
             None,
@@ -463,9 +476,8 @@ impl IndexCache {
         graph: &LayerView<'_>,
         path: &Path,
     ) -> Result<Option<sdf::StringListOp>, QueryError> {
-        let path = self.effective_path(graph, &path.prim_path())?;
-        self.ensure_index(graph, &path)?;
-        self.cached(&path).clip_sets_list_op(graph)
+        let prim = self.composing_prim(graph, &path.prim_path())?;
+        self.cached(prim.path()).clip_sets_list_op(graph)
     }
 
     /// Returns the composed list of child names for a prim path (C++

@@ -228,6 +228,69 @@ impl Composing {
     }
 }
 
+/// A field composed by folding in its opinions one at a time, strongest
+/// first, by a rule of its own.
+pub(crate) trait FieldFold: Default {
+    /// The field the fold composes.
+    const KEY: FieldKey;
+
+    /// Folds in the next weaker opinion. Returns whether a weaker one can
+    /// still change the value.
+    fn fold(&mut self, value: Cow<'_, Value>) -> bool;
+
+    /// The composed value, `None` where no opinion answered.
+    fn finish(self) -> Option<Value>;
+}
+
+/// `variability` composed per spec 12.2.3: the weakest authored opinion
+/// wins (C++ `UsdStage::_GetVariability`). The fold reads past an opinion
+/// that holds no variability, a [`Value::ValueBlock`] included.
+#[derive(Debug, Default)]
+pub(crate) struct WeakestVariability(Option<Value>);
+
+impl FieldFold for WeakestVariability {
+    const KEY: FieldKey = FieldKey::Variability;
+
+    fn fold(&mut self, value: Cow<'_, Value>) -> bool {
+        if matches!(value.as_ref(), Value::Variability(_)) {
+            self.0 = Some(value.into_owned());
+        }
+        true
+    }
+
+    fn finish(self) -> Option<Value> {
+        self.0
+    }
+}
+
+/// `custom` composed per spec 12.2.4: `true` where any opinion is true, and
+/// `false` where opinions are authored but none is (C++
+/// `UsdStage::_IsCustom`). The fold reads past an opinion that holds no
+/// bool, a [`Value::ValueBlock`] included.
+#[derive(Debug, Default)]
+pub(crate) struct AnyCustom {
+    /// Whether a bool opinion was read.
+    authored: bool,
+    /// Whether a bool opinion was true.
+    custom: bool,
+}
+
+impl FieldFold for AnyCustom {
+    const KEY: FieldKey = FieldKey::Custom;
+
+    fn fold(&mut self, value: Cow<'_, Value>) -> bool {
+        if let Value::Bool(custom) = *value {
+            self.authored = true;
+            self.custom = custom;
+        }
+        !self.custom
+    }
+
+    fn finish(self) -> Option<Value> {
+        self.authored.then_some(Value::Bool(self.custom))
+    }
+}
+
 /// What a source supplies at one time, as far as composing it with a weaker
 /// source goes.
 ///
@@ -574,8 +637,9 @@ impl PrimIndex {
     ///
     /// - `specifier`: precedence by `def`/`class`/`over` with direct-inherit
     ///   handling
-    /// - `variability`: weakest authored opinion wins
-    /// - `custom`: any-true (logical OR across all authored opinions)
+    /// - `variability`: weakest authored opinion wins ([`WeakestVariability`])
+    /// - `custom`: any-true (logical OR across all authored opinions,
+    ///   [`AnyCustom`])
     /// - dictionaries: recursive merge of stronger and weaker dictionary
     ///   opinions
     /// - list ops: list edits folded across all contributing opinions (12.2.6),
@@ -587,7 +651,8 @@ impl PrimIndex {
     ///
     /// When `prop_suffix` is `None`, queries use the node's path directly
     /// (zero-copy). When `Some`, appends the suffix to form a property path for
-    /// each node. A [`Value::ValueBlock`] blocks opinions from weaker layers.
+    /// each node. A [`Value::ValueBlock`] blocks opinions from weaker layers,
+    /// except in `variability` and `custom`, where it is no opinion.
     ///
     /// A composition the layer stack could not finish comes back open, for
     /// [`Composing::close`] to settle against whatever the tier below offers.
@@ -637,10 +702,10 @@ impl PrimIndex {
             return self.resolve_specifier(layers, prop_suffix);
         }
         if field == FieldKey::Variability.as_str() {
-            return self.resolve_variability(layers, prop_suffix);
+            return self.fold_field::<WeakestVariability>(layers, prop_suffix);
         }
         if field == FieldKey::Custom.as_str() {
-            return self.resolve_custom(layers, prop_suffix);
+            return self.fold_field::<AnyCustom>(layers, prop_suffix);
         }
         if field == FieldKey::TimeSamples.as_str() {
             return Ok(self.resolve_time_samples(layers, prop_suffix)?.map(Value::TimeSamples));
@@ -1395,46 +1460,19 @@ impl PrimIndex {
             .collect())
     }
 
-    /// Variability resolution per spec 12.2.3: weakest authored opinion wins.
-    /// Iterates strongest-to-weakest tracking the latest match, so a
-    /// [`Value::ValueBlock`] still blocks weaker opinions.
-    fn resolve_variability(
+    /// Composes the field `F` folds, over its opinions in strength order.
+    fn fold_field<F: FieldFold>(
         &self,
         layers: LayerRead<'_>,
         prop_suffix: Option<&str>,
     ) -> Result<Option<Value>, QueryError> {
-        let field = FieldKey::Variability.as_str();
-        let mut weakest = None;
-        for opinion in self.opinions(field, layers, prop_suffix) {
-            let value = opinion?.value;
-            if matches!(value.as_ref(), Value::ValueBlock) {
+        let mut fold = F::default();
+        for opinion in self.opinions(F::KEY.as_str(), layers, prop_suffix) {
+            if !fold.fold(opinion?.value) {
                 break;
             }
-            if matches!(value.as_ref(), Value::Variability(_)) {
-                weakest = Some(value.into_owned());
-            }
         }
-        Ok(weakest)
-    }
-
-    /// `custom` resolution per spec 12.2.4: any-true across authored opinions.
-    /// Returns `Bool(true)` as soon as any opinion is true, `Bool(false)` if
-    /// at least one opinion was authored but none were true, and `None`
-    /// otherwise.
-    fn resolve_custom(&self, layers: LayerRead<'_>, prop_suffix: Option<&str>) -> Result<Option<Value>, QueryError> {
-        let field = FieldKey::Custom.as_str();
-        let mut saw_opinion = false;
-        for opinion in self.opinions(field, layers, prop_suffix) {
-            let value = opinion?.value;
-            if matches!(value.as_ref(), Value::ValueBlock) {
-                break;
-            }
-            saw_opinion = true;
-            if matches!(value.as_ref(), Value::Bool(true)) {
-                return Ok(Some(Value::Bool(true)));
-            }
-        }
-        Ok(saw_opinion.then_some(Value::Bool(false)))
+        Ok(fold.finish())
     }
 
     /// Specifier resolution per spec 12.2.1, over the opinions in strength

@@ -14,10 +14,11 @@ use crate::pcp::index_store::PrimRevision;
 use crate::pcp::layer_graph::{LayerGraph, LayerView};
 use crate::pcp::layer_stack::LayerStackId;
 use crate::pcp::prim_index::{CompositionContext, PrimEntry, PrimIndex, Seeds, SiteScope};
+use crate::pcp::prim_resolve::{AnyCustom, FieldFold, WeakestVariability};
 use crate::pcp::value_resolve::{ClipProbe, OpinionResolver, OpinionSite, ResolveMode, Step, Withheld};
 use crate::pcp::{CompositionDiagnostic, LayerId, QueryError};
 
-use super::IndexCache;
+use super::{IndexCache, IndexedPrim};
 
 impl IndexCache {
     /// Returns the composed [`PrimIndex`] for a prim, building it if needed
@@ -25,9 +26,8 @@ impl IndexCache {
     /// is tied to the cache, so callers reach it through the borrowing
     /// [`PrimIndexRef`](crate::usd::PrimIndexRef) view.
     pub fn index(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<&PrimIndex, QueryError> {
-        let path = self.effective_path(graph, &path.prim_path())?;
-        self.ensure_index(graph, &path)?;
-        Ok(self.cached(&path))
+        let prim = self.composing_prim(graph, &path.prim_path())?;
+        Ok(self.cached(prim.path()))
     }
 
     /// Returns the prim stack: each `(layer, spec path)` site that contributes
@@ -37,9 +37,8 @@ impl IndexCache {
     /// still author a spec, so the structural introspection lists them, unlike
     /// value resolution.
     pub fn prim_stack(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<Vec<SpecSiteRecord>, QueryError> {
-        let path = self.effective_path(graph, &path.prim_path())?;
-        self.ensure_index(graph, &path)?;
-        let index = self.cached(&path);
+        let prim = self.composing_prim(graph, &path.prim_path())?;
+        let index = self.cached(prim.path());
         let stack = index
             .live_spec_sites()
             .map(|(site, node)| SpecSiteRecord::in_graph(graph, site.layer, node.path().clone(), site.offset))
@@ -91,37 +90,57 @@ impl IndexCache {
         Ok(sites)
     }
 
-    /// Returns what the specs of the property at `path` declare and author,
-    /// read without decoding a value: the spec type
-    /// [`spec_type`](Self::spec_type) gives, and the fields of each spec the
-    /// default-time [`property_stack`](Self::property_stack) lists. A
-    /// non-property path yields an empty outline.
+    /// Returns what the specs of the property `suffix` names on `prim`
+    /// declare and author, decoding no value but those of its declaration:
+    /// the spec type [`spec_type`](Self::spec_type) gives, the fields of each
+    /// spec the default-time [`property_stack`](Self::property_stack) lists,
+    /// and the composed `typeName`, `variability` and `custom`, each where
+    /// `folds` names it.
     ///
     /// The walk is the property stack's, and reports the same conflicts.
     pub(crate) fn property_outline(
         &mut self,
         graph: &LayerView<'_>,
-        path: &Path,
+        prim: &IndexedPrim,
+        suffix: &str,
+        folds: OutlinedFields,
     ) -> Result<PropertyOutline, QueryError> {
-        let path = self.effective_path(graph, path)?;
-        if !path.is_property() {
-            return Ok(PropertyOutline::default());
-        }
-        let prim_path = path.prim_path();
-        let suffix = path.property_suffix().to_owned();
-        self.ensure_index(graph, &prim_path)?;
         let mut resolver = OutlineResolver {
             graph,
-            prop_path: &path,
-            prim_path: &prim_path,
-            outline: PropertyOutline::default(),
+            prim,
+            suffix,
+            spec_type: None,
+            specs: Vec::new(),
+            fields: BTreeSet::new(),
+            authored: OutlinedFields::default(),
+            type_name: OutlineFold::new(folds),
+            variability: OutlineFold::new(folds),
+            custom: OutlineFold::new(folds),
             conflicts: Diagnostics::default(),
             defining: DefiningKind::default(),
         };
-        self.resolve_property(graph, &prim_path, &suffix, ResolveMode::Default, &mut resolver)?;
-        let OutlineResolver { outline, conflicts, .. } = resolver;
+        self.resolve_property(graph, prim.path(), suffix, ResolveMode::Default, &mut resolver)?;
+        let OutlineResolver {
+            spec_type,
+            specs,
+            fields,
+            authored,
+            type_name,
+            variability,
+            custom,
+            conflicts,
+            ..
+        } = resolver;
         self.query_diagnostics.extend(conflicts);
-        Ok(outline)
+        Ok(PropertyOutline {
+            spec_type,
+            specs,
+            fields,
+            authored,
+            type_name: type_name.finish(),
+            variability: variability.finish(),
+            custom: custom.finish(),
+        })
     }
 
     /// Reports where a value opinion for the property at `path` would stand
@@ -300,25 +319,22 @@ impl IndexCache {
         graph: &LayerView<'_>,
         path: &Path,
     ) -> Result<Vec<(String, String)>, QueryError> {
-        let path = self.effective_path(graph, &path.prim_path())?;
-        self.ensure_index(graph, &path)?;
-        Ok(self.cached(&path).variant_selections())
+        let prim = self.composing_prim(graph, &path.prim_path())?;
+        Ok(self.cached(prim.path()).variant_selections())
     }
 
     /// The variant sets the prim at `path` declares, in composed order (C++
     /// `UsdVariantSets::GetNames`).
     pub fn variant_set_names(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<Vec<String>, QueryError> {
-        let path = self.effective_path(graph, &path.prim_path())?;
-        self.ensure_index(graph, &path)?;
-        self.cached(&path).variant_set_names(graph.shared())
+        let prim = self.composing_prim(graph, &path.prim_path())?;
+        self.cached(prim.path()).variant_set_names(graph.shared())
     }
 
     /// The variants variant set `set` of the prim at `path` holds, sorted
     /// (C++ `UsdVariantSet::GetVariantNames`).
     pub fn variant_names(&mut self, graph: &LayerView<'_>, path: &Path, set: &str) -> Result<Vec<String>, QueryError> {
-        let path = self.effective_path(graph, &path.prim_path())?;
-        self.ensure_index(graph, &path)?;
-        self.cached(&path).variant_names(graph.shared(), set)
+        let prim = self.composing_prim(graph, &path.prim_path())?;
+        self.cached(prim.path()).variant_names(graph.shared(), set)
     }
 
     /// The variant of `set` composition selects for the prim at `path` (C++
@@ -329,9 +345,8 @@ impl IndexCache {
         path: &Path,
         set: &str,
     ) -> Result<Option<String>, QueryError> {
-        let path = self.effective_path(graph, &path.prim_path())?;
-        self.ensure_index(graph, &path)?;
-        Ok(self.cached(&path).variant_selection(set))
+        let prim = self.composing_prim(graph, &path.prim_path())?;
+        Ok(self.cached(prim.path()).variant_selection(set))
     }
 }
 
@@ -400,9 +415,9 @@ struct StackResolver<'a> {
     defining: DefiningKind,
 }
 
-/// What the specs of one property declare and author, read without a value
-/// decoded ([`IndexCache::property_outline`]).
-#[derive(Debug, Default)]
+/// What the specs of one property declare and author
+/// ([`IndexCache::property_outline`]).
+#[derive(Debug)]
 pub(crate) struct PropertyOutline {
     /// The type of the strongest spec, whatever kind the weaker ones are.
     pub(crate) spec_type: Option<SpecType>,
@@ -415,6 +430,18 @@ pub(crate) struct PropertyOutline {
     /// Which [`OutlinedFields`] any spec of the property authors, the specs
     /// the stack leaves out included.
     pub(crate) authored: OutlinedFields,
+    /// The strongest `typeName` opinion, as its layer holds it, or the
+    /// failure to read one. `None` where the outline was not asked to fold
+    /// it.
+    pub(crate) type_name: Result<Option<Value>, QueryError>,
+    /// The composed `variability`, as a field read composes it
+    /// ([`WeakestVariability`]), or the failure to read an opinion. `None`
+    /// where the outline was not asked to fold it.
+    pub(crate) variability: Result<Option<Value>, QueryError>,
+    /// The composed `custom`, as a field read composes it ([`AnyCustom`]),
+    /// or the failure to read an opinion. `None` where the outline was not
+    /// asked to fold it.
+    pub(crate) custom: Result<Option<Value>, QueryError>,
 }
 
 /// Which of the fields [`OutlinedFields::KEYS`] names a spec authors, the
@@ -453,20 +480,43 @@ impl OutlinedFields {
 
     /// Whether `key`, one of [`KEYS`](Self::KEYS), is authored.
     pub(crate) fn has(self, key: sdf::FieldKey) -> bool {
+        Self::bit(key).is_some_and(|bit| self.0 & (1 << bit) != 0)
+    }
+
+    /// These fields, with `key`, one of [`KEYS`](Self::KEYS), where `with`
+    /// says so.
+    pub(crate) fn with(self, key: sdf::FieldKey, with: bool) -> Self {
+        match (with, Self::bit(key)) {
+            (true, Some(bit)) => Self(self.0 | (1 << bit)),
+            _ => self,
+        }
+    }
+
+    /// The bit `key`, one of [`KEYS`](Self::KEYS), takes.
+    fn bit(key: sdf::FieldKey) -> Option<usize> {
         let bit = Self::KEYS.iter().position(|outlined| outlined.as_str() == key.as_str());
         debug_assert!(bit.is_some(), "{key:?} is not outlined");
-        bit.is_some_and(|bit| self.0 & (1 << bit) != 0)
+        bit
     }
 }
 
 /// Outlines the specs of a property (the resolver behind
 /// [`IndexCache::property_outline`]), visiting the sites
 /// [`StackResolver`] visits at the default time and admitting the same.
+///
+/// The declaration fields fold at every spec, the ones the stack leaves out
+/// included, as a field read reads every site that authors a spec.
 struct OutlineResolver<'a> {
     graph: &'a LayerView<'a>,
-    prop_path: &'a Path,
-    prim_path: &'a Path,
-    outline: PropertyOutline,
+    prim: &'a IndexedPrim,
+    suffix: &'a str,
+    spec_type: Option<SpecType>,
+    specs: Vec<OutlinedFields>,
+    fields: BTreeSet<String>,
+    authored: OutlinedFields,
+    type_name: OutlineFold<StrongestTypeName>,
+    variability: OutlineFold<WeakestVariability>,
+    custom: OutlineFold<AnyCustom>,
     conflicts: Diagnostics,
     defining: DefiningKind,
 }
@@ -477,20 +527,20 @@ impl OpinionResolver for OutlineResolver<'_> {
         let Some(spec_type) = data.spec_type(&site.query_path) else {
             return Step::Continue;
         };
-        self.outline.spec_type.get_or_insert(spec_type);
+        self.spec_type.get_or_insert(spec_type);
         let layer = self.graph.identifier(site.layer);
         let outlined = match self.defining.admit(
             spec_type,
             layer,
             &site.query_path,
-            || self.prop_path.clone(),
-            self.prim_path,
+            || self.prim.property(self.suffix),
+            self.prim.path(),
         ) {
             None => {
                 let fields = data.list_fields(&site.query_path).unwrap_or_default();
                 let outlined = OutlinedFields::among(&fields);
-                self.outline.specs.push(outlined);
-                self.outline.fields.extend(fields);
+                self.specs.push(outlined);
+                self.fields.extend(fields);
                 outlined
             }
             Some(conflict) => {
@@ -498,7 +548,10 @@ impl OpinionResolver for OutlineResolver<'_> {
                 OutlinedFields::of(data, &site.query_path)
             }
         };
-        self.outline.authored.0 |= outlined.0;
+        self.authored.0 |= outlined.0;
+        self.type_name.offer(data, &site.query_path, outlined);
+        self.variability.offer(data, &site.query_path, outlined);
+        self.custom.offer(data, &site.query_path, outlined);
         Step::Continue
     }
 
@@ -514,6 +567,70 @@ impl OpinionResolver for OutlineResolver<'_> {
 
     fn reads_defaults(&self) -> bool {
         false
+    }
+}
+
+/// A [`FieldFold`] an outline runs over the specs it walks, strongest
+/// first, until the fold closes or a read of the field fails.
+struct OutlineFold<F> {
+    /// The opinions folded so far.
+    fold: F,
+    /// Whether the fold takes no more opinions: it was not asked for, no
+    /// weaker opinion can change it, or a read failed.
+    closed: bool,
+    /// The failed read that closed the fold.
+    error: Option<QueryError>,
+}
+
+impl<F: FieldFold> OutlineFold<F> {
+    /// A fold of the field, which stays closed unless `folds` names it.
+    fn new(folds: OutlinedFields) -> Self {
+        Self {
+            fold: F::default(),
+            closed: !folds.has(F::KEY),
+            error: None,
+        }
+    }
+
+    /// Folds in the opinion the spec at `path` in `data` holds, where
+    /// `outlined` says it authors the field.
+    fn offer(&mut self, data: &dyn sdf::AbstractData, path: &Path, outlined: OutlinedFields) {
+        if self.closed || !outlined.has(F::KEY) {
+            return;
+        }
+        match data.try_field(path, F::KEY.as_str()) {
+            Ok(Some(value)) => self.closed = !self.fold.fold(value),
+            Ok(None) => {}
+            Err(error) => {
+                self.error = Some(error.into());
+                self.closed = true;
+            }
+        }
+    }
+
+    /// The composed value, or the failure that ended the fold.
+    fn finish(self) -> Result<Option<Value>, QueryError> {
+        match self.error {
+            Some(error) => Err(error),
+            None => Ok(self.fold.finish()),
+        }
+    }
+}
+
+/// The strongest `typeName` opinion, as its layer holds it.
+#[derive(Default)]
+struct StrongestTypeName(Option<Value>);
+
+impl FieldFold for StrongestTypeName {
+    const KEY: sdf::FieldKey = sdf::FieldKey::TypeName;
+
+    fn fold(&mut self, value: Cow<'_, Value>) -> bool {
+        self.0 = Some(value.into_owned());
+        false
+    }
+
+    fn finish(self) -> Option<Value> {
+        self.0
     }
 }
 
@@ -732,5 +849,43 @@ fn unculled_entry(index: PrimIndex, context: CompositionContext) -> PrimEntry {
         instanceable: None,
         revision: PrimRevision::placeholder(),
         built: PrimRevision::placeholder(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Result;
+
+    use super::*;
+    use crate::pcp::index_cache::tests::{CONFLICT_ROOT, conflict_count, two_layer_stack};
+
+    /// An outline composes the declaration fields over every spec, the one
+    /// whose kind conflicts with the strongest included, as a field read
+    /// composes them.
+    #[test]
+    fn outline_declaration_composed() -> Result<()> {
+        let (graph, mut cache) = two_layer_stack(CONFLICT_ROOT, "#usda 1.0\ndef \"R\" {\n    custom rel x\n}\n");
+        let view = graph.read_view();
+        let prim = cache.composing_prim(&view, &sdf::path("/P")?)?;
+        let folds = [
+            sdf::FieldKey::TypeName,
+            sdf::FieldKey::Variability,
+            sdf::FieldKey::Custom,
+        ]
+        .into_iter()
+        .fold(OutlinedFields::default(), |folds, key| folds.with(key, true));
+        let outline = cache.property_outline(&view, &prim, ".x", folds)?;
+        assert_eq!(conflict_count(&cache), 1);
+
+        let path = sdf::path("/P.x")?;
+        let field = |cache: &mut IndexCache, key: sdf::FieldKey| cache.resolve_field(&view, &path, key.as_str());
+        assert_eq!(outline.type_name?, field(&mut cache, sdf::FieldKey::TypeName)?);
+        let variability = outline.variability?;
+        assert_eq!(variability, Some(Value::Variability(sdf::Variability::Uniform)));
+        assert_eq!(variability, field(&mut cache, sdf::FieldKey::Variability)?);
+        let custom = outline.custom?;
+        assert_eq!(custom, Some(Value::Bool(true)));
+        assert_eq!(custom, field(&mut cache, sdf::FieldKey::Custom)?);
+        Ok(())
     }
 }

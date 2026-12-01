@@ -396,7 +396,7 @@ pub(crate) use asset_resolve::AssetMode;
 pub(crate) use change::{ApplyOutcome, Changes, LayerChanges, Report, ReportedPaths};
 pub(crate) use diagnostics::Diagnostics;
 pub(crate) use index_cache::{AttributeValueSource, Gated, IndexCache, StampedValueSource, ValueRead};
-pub(crate) use index_cache::{Descent, OutlinedFields, Standing};
+pub(crate) use index_cache::{Descent, IndexedPrim, OutlinedFields, Standing};
 pub use index_cache::{GraphStats, SpecSiteRecord, Tally};
 pub(crate) use index_store::{Owner, PrimRevision};
 pub(crate) use instancing::{Minted, is_prototype_namespace};

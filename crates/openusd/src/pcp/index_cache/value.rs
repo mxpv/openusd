@@ -26,8 +26,8 @@ use crate::pcp::value_resolve::{
 };
 use crate::pcp::{IncompleteClipManifest, LayerId, QueryError, clip_manifest};
 
-use super::IndexCache;
 use super::stack::SpecSiteRecord;
+use super::{IndexCache, IndexedPrim};
 
 impl IndexCache {
     /// Runs the shared value-resolution walk for the property at `prim +
@@ -320,17 +320,15 @@ impl IndexCache {
         declared: bool,
     ) -> Result<Gated<TimedValue>, QueryError> {
         let (owner, suffix) = attr_path.split_prim();
-        let prim = self.effective_prim(graph, &owner)?;
-        self.ensure_index(graph, &prim)?;
+        let prim = self.composing_prim(graph, &owner)?;
         // The spec-stack walk finds no opinion for an attribute no layer
         // authors, which resolves to the fallback. A value clip answers at
         // sites beyond the spec stack, and only for an attribute the stage
         // holds ([`Self::ensure_attr_index`]).
-        let mode = ResolveMode::at(time);
-        if self.consults_clips(mode, &prim) && !declared {
-            let redirected = match prim == owner {
+        if self.consults_clips(ResolveMode::at(time), prim.path()) && !declared {
+            let redirected = match *prim.path() == owner {
                 true => Cow::Borrowed(attr_path),
-                false => Cow::Owned(Path::from_string_unchecked([prim.as_str(), suffix].concat())),
+                false => Cow::Owned(prim.property(suffix)),
             };
             if !self.has_spec_at(graph, &redirected)? {
                 return Ok(Gated::NeedsDeclaration {
@@ -338,6 +336,22 @@ impl IndexCache {
                 });
             }
         }
+        Ok(Gated::Answer(self.value_in(graph, &prim, suffix, time, interp, read)?))
+    }
+
+    /// [`value_at`](Self::value_at) of the attribute `suffix` names on
+    /// `prim`, for an attribute a layer authors or a schema declares, which
+    /// the read answers without a declaration.
+    pub(crate) fn value_in(
+        &mut self,
+        graph: &LayerView<'_>,
+        prim: &IndexedPrim,
+        suffix: &str,
+        time: Option<f64>,
+        interp: &dyn Interp,
+        read: ValueRead,
+    ) -> Result<TimedValue, QueryError> {
+        let mode = ResolveMode::at(time);
         let mut resolver = ValueAtResolver {
             graph,
             time,
@@ -347,7 +361,7 @@ impl IndexCache {
             withheld: false,
             read,
         };
-        self.resolve_property(graph, &prim, suffix, mode, &mut resolver)?;
+        self.resolve_property(graph, prim.path(), suffix, mode, &mut resolver)?;
         let ValueAtResolver {
             composing,
             errors,
@@ -355,11 +369,11 @@ impl IndexCache {
             ..
         } = resolver;
         self.query_diagnostics.extend(errors);
-        Ok(Gated::Answer(match composing.into_open() {
+        Ok(match composing.into_open() {
             Some(value) => TimedValue::Value(value),
             None if withheld => TimedValue::NoValue,
             None => TimedValue::Fallback,
-        }))
+        })
     }
 
     /// Resolves the cacheable value source for an attribute (the source half of

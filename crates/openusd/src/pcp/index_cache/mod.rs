@@ -556,6 +556,28 @@ pub struct Tally {
     pub demands: u64,
 }
 
+/// A prim at the path whose index composes it, that index made ready
+/// ([`IndexCache::composing_prim`]): the prim itself, or the prototype prim
+/// that serves an instance proxy. A run of reads of the prim's properties
+/// takes it, so the redirect and the build check run once for the run.
+///
+/// It holds for the query pass that made it: settling is what drops an
+/// index or a redirect, and no read of a pass settles.
+#[derive(Debug, Clone)]
+pub(crate) struct IndexedPrim(Path);
+
+impl IndexedPrim {
+    /// The path of the prim whose index composes the prim.
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+
+    /// The property `suffix` names on the prim, at the composing path.
+    fn property(&self, suffix: &str) -> Path {
+        Path::from_string_unchecked([self.0.as_str(), suffix].concat())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::borrow::Cow;

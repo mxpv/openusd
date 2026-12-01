@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::usd::{
-    Attribute, Prim, PrimDefinition, PrimPredicate, PrimStatus, PrimTypeInfo, SpecSite, Stage, authoring,
+    Attribute, DefProperty, Prim, PrimDefinition, PrimPredicate, PrimStatus, PrimTypeInfo, SpecSite, Stage,
 };
 use crate::{Result, pcp, sdf, tf, ts, vt};
 
@@ -427,10 +427,11 @@ fn read_properties(
         .collect::<Result<Vec<_>, _>>()?;
     let interp = stage.interpolation();
     let reads = stage.masked_opinions(prim.path(), |g, c| {
+        let indexed = c.composing_prim(g, prim.path())?;
         let reads = names
             .iter()
             .zip(&sources)
-            .map(|(name, source)| read_property(g, c, schema, name, source, clips, assets, &interp));
+            .map(|(name, source)| read_property(g, c, &indexed, schema, name, source, clips, assets, &interp));
         reads.collect::<Result<Vec<_>, _>>().map(Some)
     })?;
     // A prim the population does not reach reads as nothing, and its
@@ -439,13 +440,14 @@ fn read_properties(
 }
 
 /// The composed reads [`write_property`] writes the property at `source`
-/// from, `name` on a prim whose schema is `schema`. A read is skipped where
-/// no spec authors the field it would compose, which then composes to
-/// nothing.
+/// from, `name` on a prim whose schema is `schema` and which `prim`
+/// composes. A read is skipped where no spec authors the field it would
+/// compose, which then composes to nothing.
 #[allow(clippy::too_many_arguments)] // The prim's shared reads, passed down whole.
 fn read_property(
     g: &pcp::LayerView<'_>,
     c: &mut pcp::IndexCache,
+    prim: &pcp::IndexedPrim,
     schema: &PrimTypeInfo,
     name: &tf::Token,
     source: &sdf::Path,
@@ -453,9 +455,24 @@ fn read_property(
     assets: pcp::AssetMode,
     interp: &dyn pcp::Interp,
 ) -> Result<Reads, pcp::QueryError> {
-    let outline = c.property_outline(g, source)?;
-    let definition = schema.prim_definition();
-    let declared_type = definition.property(name).map(|property| property.spec_type());
+    let suffix = source.property_suffix();
+    let declared = schema.prim_definition().property(name);
+    let declared_type = declared.as_ref().map(|property| property.spec_type());
+    let composed_type = declared_type_name(declared.as_ref()).is_none();
+    // A schema that declares the property declares its variability, and
+    // makes it no custom property.
+    let undeclared = declared.is_none();
+    // The declaration fields composition answers for, judged by the kind
+    // the schema declares. Where the specs author the other kind, a field
+    // that kind needs beyond these is read on its own.
+    let folds = pcp::OutlinedFields::default()
+        .with(sdf::FieldKey::TypeName, composed_type)
+        .with(
+            sdf::FieldKey::Variability,
+            undeclared || declared_type == Some(sdf::SpecType::Relationship),
+        )
+        .with(sdf::FieldKey::Custom, undeclared);
+    let outline = c.property_outline(g, prim, suffix, folds)?;
     // A declared attribute no layer authors, which a value clip set owns,
     // takes the spec type its schema declares.
     let spec_type = outline.spec_type.or(declared_type);
@@ -470,48 +487,51 @@ fn read_property(
     let mut reads = Reads {
         spec_type: outline.spec_type,
         values,
-        fields: spec_fields(outline.fields, &[], |key| c.resolve_field_with(g, source, key, assets))?,
+        fields: spec_fields(outline.fields, &[], |key| {
+            c.field_in(g, prim, Some(suffix), key, assets)
+        })?,
         ..Reads::default()
     };
+    let mut declaration = |key: sdf::FieldKey, folded: Result<Option<vt::Value>, pcp::QueryError>| match (
+        folds.has(key),
+        authored.has(key),
+    ) {
+        (true, _) => folded,
+        (false, true) => c.field_in(g, prim, Some(suffix), key.as_str(), pcp::AssetMode::Resolve),
+        (false, false) => Ok(None),
+    };
     if spec_type == Some(sdf::SpecType::Relationship) {
-        reads.variability = composed_field(g, c, source, authored, sdf::FieldKey::Variability, true)?;
-        reads.custom = composed_field(
-            g,
-            c,
-            source,
-            authored,
-            sdf::FieldKey::Custom,
-            declared_type != spec_type,
-        )?;
+        reads.variability =
+            super::decode_value::<_, pcp::QueryError>(declaration(sdf::FieldKey::Variability, outline.variability)?)?;
+        if declared_type != spec_type {
+            reads.custom =
+                super::decode_value::<_, pcp::QueryError>(declaration(sdf::FieldKey::Custom, outline.custom)?)?;
+        }
         if authored.has(sdf::FieldKey::TargetPaths) {
             reads.paths = c.relationship_targets(g, source)?;
         }
         return Ok(reads);
     }
 
-    let composed_type = authoring::schema_field_in(schema, source, sdf::FieldKey::TypeName.as_str()).is_none();
-    reads.type_name = composed_field::<vt::Value>(g, c, source, authored, sdf::FieldKey::TypeName, composed_type)?
-        .and_then(vt::Value::try_as_token);
-    let composed_variability = declared_variability(definition, name).is_none();
-    reads.variability = composed_field(g, c, source, authored, sdf::FieldKey::Variability, composed_variability)?;
-    reads.custom = composed_field(
-        g,
-        c,
-        source,
-        authored,
-        sdf::FieldKey::Custom,
-        !definition.has_property(name),
-    )?;
+    if composed_type {
+        // A strongest opinion that holds no token composes to no token
+        // either, as a field read composes it.
+        reads.type_name = outline.type_name?.and_then(vt::Value::try_as_token);
+    }
+    if undeclared {
+        reads.variability = super::decode_value::<_, pcp::QueryError>(outline.variability?)?;
+        reads.custom = super::decode_value::<_, pcp::QueryError>(outline.custom?)?;
+    }
     if reads.values.default && !clips {
         let read = pcp::ValueRead {
             assets,
             ..pcp::ValueRead::default()
         };
-        reads.default = match c.value_at(g, source, None, interp, read, false)? {
-            pcp::Gated::Answer(value) => Some(value),
-            pcp::Gated::NeedsDeclaration { .. } => unreachable!("a spec that holds a default authors the attribute"),
-        };
+        reads.default = Some(c.value_in(g, prim, suffix, None, interp, read)?);
     }
+    // TODO(perf): `time_samples`, `connection_paths` and
+    // `relationship_targets` take the property's path, and each looks up the
+    // prim's index again. Forms that take `prim` would skip the lookup.
     if reads.values.samples_win && !clips {
         reads.samples = c.time_samples(g, source, assets, true)?;
     }
@@ -521,25 +541,10 @@ fn read_property(
     Ok(reads)
 }
 
-/// The composed field `key` of the property at `source`, decoded to `T`,
-/// where `composed` says composition answers for it and a spec of the
-/// property authors it, as `authored` records.
-fn composed_field<T>(
-    g: &pcp::LayerView<'_>,
-    c: &mut pcp::IndexCache,
-    source: &sdf::Path,
-    authored: pcp::OutlinedFields,
-    key: sdf::FieldKey,
-    composed: bool,
-) -> Result<Option<T>, pcp::QueryError>
-where
-    T: TryFrom<vt::Value>,
-    T::Error: Into<pcp::QueryError>,
-{
-    match composed && authored.has(key) {
-        true => super::decode_value(c.resolve_field_with(g, source, key.as_str(), pcp::AssetMode::Resolve)?),
-        false => Ok(None),
-    }
+/// The type the schema declares for a property, where it declares the
+/// property, as `declared`, and a type for it.
+fn declared_type_name<'a>(declared: Option<&DefProperty<'a>>) -> Option<&'a vt::Value> {
+    declared.and_then(|property| property.field(sdf::FieldKey::TypeName.as_str()))
 }
 
 /// The variability the prim definition declares for the property `name`,
@@ -570,7 +575,8 @@ fn write_property(
 ) -> Result<bool> {
     let path = dest.append_property(name.as_str())?;
     let definition = schema.prim_definition();
-    let declared_type = definition.property(name).map(|property| property.spec_type());
+    let declared = definition.property(name);
+    let declared_type = declared.as_ref().map(|property| property.spec_type());
     let custom = reads.custom.unwrap_or(false);
     // A property a schema declares is never custom — that is what `custom`
     // means — so an authored opinion on one is ignored.
@@ -582,9 +588,8 @@ fn write_property(
             let attribute = prim.attribute(name.clone());
             // A schema that declares the attribute declares its type and
             // variability outright.
-            let type_name = match authoring::schema_field_in(schema, attribute.path(), sdf::FieldKey::TypeName.as_str())
-            {
-                Some(declared) => declared.try_as_token(),
+            let type_name = match declared_type_name(declared.as_ref()) {
+                Some(declared) => declared.clone().try_as_token(),
                 None => reads.type_name,
             };
             let type_name = type_name
@@ -1003,6 +1008,70 @@ mod tests {
             None,
             "varying is what an absent field means"
         );
+    }
+
+    /// A block in `variability` or `custom` is no opinion: the weakest
+    /// variability under it still wins, and a `true` under it still makes
+    /// the attribute custom, read on the stage and flattened alike.
+    #[test]
+    fn declaration_block_skipped() -> Result<()> {
+        let opinion = |name: &str, sublayers: &[&str], variability: vt::Value, custom: vt::Value| {
+            layer(name, |data| {
+                if !sublayers.is_empty() {
+                    let sublayers = sublayers.iter().map(|&sublayer| sublayer.to_owned()).collect();
+                    data.set_field(
+                        &sdf::Path::abs_root(),
+                        sdf::FieldKey::SubLayers.as_str(),
+                        vt::Value::StringVec(sublayers),
+                    );
+                }
+                sdf::PrimSpec::new(data, "/Prim", sdf::Specifier::Def, "").expect("prim");
+                sdf::AttributeSpec::new(
+                    data,
+                    "/Prim.x",
+                    sdf::ValueTypeName::DOUBLE,
+                    sdf::Variability::Varying,
+                    false,
+                )
+                .expect("attribute");
+                let path = sdf::Path::new("/Prim.x").expect("path");
+                data.set_field(&path, sdf::FieldKey::Variability.as_str(), variability);
+                data.set_field(&path, sdf::FieldKey::Custom.as_str(), custom);
+            })
+        };
+        let stage = Stage::builder().make_stage(
+            vec![
+                opinion(
+                    "strong.usda",
+                    &["block.usda", "weak.usda"],
+                    vt::Value::Variability(sdf::Variability::Uniform),
+                    vt::Value::Bool(false),
+                ),
+                opinion("block.usda", &[], vt::Value::ValueBlock, vt::Value::ValueBlock),
+                opinion(
+                    "weak.usda",
+                    &[],
+                    vt::Value::Variability(sdf::Variability::Varying),
+                    vt::Value::Bool(true),
+                ),
+            ],
+            0,
+            pcp::Diagnostics::default(),
+        );
+
+        let attribute = stage.attribute("/Prim.x")?;
+        assert_eq!(attribute.variability()?, Some(sdf::Variability::Varying));
+        assert!(attribute.is_custom()?);
+
+        let flattened = stage.flatten()?;
+        let spec = flattened.attribute("/Prim.x")?.expect("the attribute");
+        assert_eq!(
+            spec.get::<sdf::Variability>(sdf::FieldKey::Variability.as_str())
+                .unwrap_or_default(),
+            sdf::Variability::Varying
+        );
+        assert_eq!(spec.get::<bool>(sdf::FieldKey::Custom.as_str()), Some(true));
+        Ok(())
     }
 
     /// A class prim is abstract, and a schema library is nothing else. The
