@@ -1176,7 +1176,7 @@ impl StageComposition {
     /// fails as busy before it composes anything.
     fn open_scope(&self, target: Target) -> Scope<'_> {
         let owner = (self.listening.get() && !self.cache.is_borrowed()).then(|| {
-            let owner = self.new_owner(target, pcp::Owner::new);
+            let owner = self.new_owner(target);
             self.scopes.borrow_mut().push(owner);
             self.cache.borrow_mut().set_owner(Some(owner));
             owner
@@ -1239,13 +1239,17 @@ impl StageComposition {
         }
     }
 
-    /// Hands out an owner whose registrations are reported in `target`,
-    /// made by `make` from its id: [`pcp::Owner::least`] for one every other
-    /// owner outranks in a claim, [`pcp::Owner::new`] otherwise.
-    fn new_owner(&self, target: Target, make: fn(u64) -> pcp::Owner) -> pcp::Owner {
+    /// Hands out an owner whose registrations are reported in `target`. A
+    /// read's ([`Target::Found`]) ranks as [`READ`] does, below every other
+    /// owner in a claim ([`pcp::Owner::least`]): an instance that work of a
+    /// read and of an edit both cover is the edit's.
+    fn new_owner(&self, target: Target) -> pcp::Owner {
         let id = self.owners.get() + 1;
         self.owners.set(id);
-        let owner = make(id);
+        let owner = match target {
+            Target::Found => pcp::Owner::least(id),
+            _ => pcp::Owner::new(id),
+        };
         self.targets.borrow_mut().insert(owner, target);
         owner
     }
@@ -1370,7 +1374,7 @@ impl StageComposition {
             self.cache.borrow_mut().reown(owner, CARRY);
             return;
         }
-        let follow = self.new_owner(Target::FollowUp(anchor, cause), pcp::Owner::new);
+        let follow = self.new_owner(Target::FollowUp(anchor, cause));
         self.cache.borrow_mut().reown(owner, follow);
         self.follow_ups.borrow_mut().push(follow);
     }
@@ -1595,7 +1599,7 @@ impl StageComposition {
         // work keeps the rank of [`READ`]'s, below every other owner's.
         let scope = self.open_scope(Target::Mutation);
         let reader = scope.owner.map(|owner| {
-            let reader = self.new_owner(Target::Found, pcp::Owner::least);
+            let reader = self.new_owner(Target::Found);
             let mut cache = self.cache.borrow_mut();
             cache.reown(CARRY, owner);
             cache.reown(READ, reader);
@@ -3198,7 +3202,7 @@ impl StageComposition {
                     let held = joints.iter().find(|(held, _)| *held == owners).map(|(_, joint)| *joint);
                     if held.is_none() {
                         let cause = Cause::Settlement(Vec::new());
-                        let joint = self.new_owner(Target::FollowUp(Anchor::Back, cause), pcp::Owner::new);
+                        let joint = self.new_owner(Target::FollowUp(Anchor::Back, cause));
                         self.follow_ups.borrow_mut().push(joint);
                         joints.push((owners, joint));
                     }
@@ -3856,6 +3860,21 @@ mod tests {
             prior_default_prim: None,
             footprint: None,
         }
+    }
+
+    /// A read's scope ranks below every other owner in a claim, whatever
+    /// the ids.
+    #[test]
+    fn read_scope_ranks_least() {
+        let composition = composition();
+        composition.listening.set(true);
+        let read = composition.open_scope(Target::Found);
+        let edit = composition.open_scope(Target::Mutation);
+        let (read_owner, edit_owner) = (read.owner.expect("a sink listens"), edit.owner.expect("a sink listens"));
+        for ranked in [edit_owner, CARRY, SILENT] {
+            assert!(read_owner < ranked, "{read_owner:?} outranks {ranked:?}");
+        }
+        assert!(read_owner > READ, "the newer of two least owners wins");
     }
 
     /// An empty queue is settled, so the settled reads run.
