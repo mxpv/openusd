@@ -12,14 +12,12 @@
 
 use std::rc::{Rc, Weak};
 
-use openusd::sdf;
-
-use openusd::tf::Token;
-use openusd::vt::Value;
+use openusd::{sdf, tf, vt};
 
 use crate::hd::data_source::{Container, ContainerHandle, DataSource, Sampled, SampledHandle, Vector, VectorHandle};
 use crate::hd::scene_index::{
     Added, Dirtied, Observer, Observers, Prim, Removed, Renamed, SceneIndex, SceneIndexHandle,
+    renamed_as_removed_and_added,
 };
 use crate::hd::tokens::prim_origin;
 
@@ -37,11 +35,11 @@ pub fn rerooted(data: ContainerHandle, from: &sdf::Path, to: &sdf::Path) -> Cont
 struct RerootedPrim(RerootedContainer);
 
 impl Container for RerootedPrim {
-    fn names(&self) -> Vec<Token> {
+    fn names(&self) -> Vec<tf::Token> {
         self.0.names()
     }
 
-    fn get(&self, name: &Token) -> Option<DataSource> {
+    fn get(&self, name: &tf::Token) -> Option<DataSource> {
         if name == prim_origin::PRIM_ORIGIN {
             return self.0.inner.get(name);
         }
@@ -78,10 +76,10 @@ fn reroot_path(path: sdf::Path, map: &Map) -> sdf::Path {
     }
 }
 
-fn reroot_value(value: Value, map: &Map) -> Value {
+fn reroot_value(value: vt::Value, map: &Map) -> vt::Value {
     match value {
-        Value::Path(path) => Value::Path(reroot_path(path, map)),
-        Value::PathVec(paths) => Value::PathVec(paths.into_iter().map(|p| reroot_path(p, map)).collect()),
+        vt::Value::Path(path) => vt::Value::Path(reroot_path(path, map)),
+        vt::Value::PathVec(paths) => vt::Value::PathVec(paths.into_iter().map(|p| reroot_path(p, map)).collect()),
         other => other,
     }
 }
@@ -92,11 +90,11 @@ struct RerootedContainer {
 }
 
 impl Container for RerootedContainer {
-    fn names(&self) -> Vec<Token> {
+    fn names(&self) -> Vec<tf::Token> {
         self.inner.names()
     }
 
-    fn get(&self, name: &Token) -> Option<DataSource> {
+    fn get(&self, name: &tf::Token) -> Option<DataSource> {
         Some(reroot_source(self.inner.get(name)?, &self.map))
     }
 }
@@ -122,7 +120,7 @@ struct RerootedSampled {
 }
 
 impl Sampled for RerootedSampled {
-    fn value(&self, offset: f32) -> Option<Value> {
+    fn value(&self, offset: f32) -> Option<vt::Value> {
         Some(reroot_value(self.inner.value(offset)?, &self.map))
     }
 
@@ -247,6 +245,12 @@ impl Observer for RerootingSceneIndex {
     }
 
     fn removed(&self, _: &dyn SceneIndex, entries: &[Removed]) {
+        // A removal at or above the source root takes the whole
+        // destination with it.
+        if entries.iter().any(|e| self.src.has_prefix(&e.path)) {
+            self.observers.send_removed(self, &[Removed { path: self.dst.clone() }]);
+            return;
+        }
         let moved: Vec<Removed> = entries
             .iter()
             .filter_map(|e| {
@@ -272,22 +276,7 @@ impl Observer for RerootingSceneIndex {
     }
 
     fn renamed(&self, sender: &dyn SceneIndex, entries: &[Renamed]) {
-        // As `ConvertPrimsRenamedToRemovedAndAdded`: the old path removed,
-        // the new subtree added.
-        let removed: Vec<Removed> = entries.iter().map(|e| Removed { path: e.old.clone() }).collect();
-        self.removed(sender, &removed);
-        let mut added = Vec::new();
-        for e in entries {
-            let mut stack = vec![e.new.clone()];
-            while let Some(path) = stack.pop() {
-                let ty = sender.prim(&path).ty;
-                let mut children = sender.children(&path);
-                children.reverse();
-                stack.extend(children);
-                added.push(Added { path, ty });
-            }
-        }
-        self.added(sender, &added);
+        renamed_as_removed_and_added(self, sender, entries);
     }
 }
 
@@ -310,11 +299,11 @@ mod tests {
             RetainedContainer::new([
                 (
                     "binding",
-                    value(Value::PathVec(vec![p("/P/Looks/red"), p("/elsewhere")])),
+                    value(vt::Value::PathVec(vec![p("/P/Looks/red"), p("/elsewhere")])),
                 ),
                 (
                     prim_origin::PRIM_ORIGIN,
-                    container([(prim_origin::SCENE_PATH, value(Value::Path(p("/P/geo"))))]),
+                    container([(prim_origin::SCENE_PATH, value(vt::Value::Path(p("/P/geo"))))]),
                 ),
             ])
             .into_handle(),
@@ -332,19 +321,19 @@ mod tests {
     }
 
     #[test]
-    fn prims_are_moved_with_their_path_values() {
+    fn paths_rerooted() {
         let index = RerootingSceneIndex::new(input(), p("/P"), p("/Q/R"));
         let geo = index.prim(&p("/Q/R/geo"));
         assert_eq!(geo.ty, "mesh");
         let data = geo.data.unwrap();
         assert_eq!(
             locate(&data, &Locator::parse("binding")).and_then(|d| d.value()),
-            Some(Value::PathVec(vec![p("/Q/R/Looks/red"), p("/elsewhere")])),
+            Some(vt::Value::PathVec(vec![p("/Q/R/Looks/red"), p("/elsewhere")])),
             "paths under the source move; others are left alone"
         );
         assert_eq!(
             locate(&data, &Locator::parse("primOrigin/scenePath")).and_then(|d| d.value()),
-            Some(Value::Path(p("/P/geo"))),
+            Some(vt::Value::Path(p("/P/geo"))),
             "the prim origin names the USD prim"
         );
         assert!(!index.prim(&p("/P/geo")).is_defined(), "the source path is not served");
@@ -353,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn children_lead_to_the_destination() {
+    fn children_to_dst() {
         let index = RerootingSceneIndex::new(input(), p("/P"), p("/Q/R"));
         assert_eq!(index.children(&sdf::Path::abs_root()), [p("/Q")]);
         assert_eq!(index.children(&p("/Q")), [p("/Q/R")]);
@@ -362,7 +351,7 @@ mod tests {
     }
 
     #[test]
-    fn a_root_moved_under_itself() {
+    fn root_under_itself() {
         let index = RerootingSceneIndex::new(input(), p("/P"), p("/P/ForInstancer1"));
         assert_eq!(index.children(&p("/P")), [p("/P/ForInstancer1")]);
         assert_eq!(index.prim(&p("/P/ForInstancer1/geo")).ty, "mesh");
@@ -370,7 +359,7 @@ mod tests {
     }
 
     #[test]
-    fn notices_are_moved_and_filtered() {
+    fn notices_moved() {
         let input = input();
         let index = RerootingSceneIndex::new(input.clone(), p("/P"), p("/Q/R"));
         let recorder = RecordingObserver::on(index.as_ref());
@@ -385,7 +374,7 @@ mod tests {
             [
                 Notice::Added(Added {
                     path: p("/Q/R/new"),
-                    ty: Token::from("mesh"),
+                    ty: tf::Token::from("mesh"),
                 }),
                 Notice::Dirtied(Dirtied {
                     path: p("/Q/R/geo"),
@@ -394,5 +383,14 @@ mod tests {
                 Notice::Removed(Removed { path: p("/Q/R/new") }),
             ]
         );
+    }
+
+    #[test]
+    fn ancestor_removed() {
+        let input = input();
+        let index = RerootingSceneIndex::new(input.clone(), p("/P/geo"), p("/Copy"));
+        let recorder = RecordingObserver::on(index.as_ref());
+        input.remove_prims([p("/P")]);
+        assert_eq!(recorder.take(), [Notice::Removed(Removed { path: p("/Copy") })]);
     }
 }

@@ -154,6 +154,84 @@ pub fn locate(container: &ContainerHandle, locator: &Locator) -> Option<DataSour
     Some(current)
 }
 
+/// A hash of `source`'s structure and its values at offset 0
+/// (`HdDataSourceHash(ds, 0, 0)`). Data equal in value hashes equal,
+/// whatever order a container lists its names in: names are taken sorted
+/// and once each, a child that is absent is skipped, and every container
+/// and vector is bracketed, each child marked, as C++ marks them. A value
+/// is hashed by its text, a dictionary's entries in key order. The code is
+/// stable across runs but is not the one C++ computes.
+pub fn hash(source: &DataSource) -> u64 {
+    fn feed(source: &DataSource, h: &mut tf::HashState) {
+        match source {
+            DataSource::Container(c) => {
+                let mut names = c.names();
+                names.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
+                names.dedup();
+                h.append("CB");
+                for name in names {
+                    if let Some(child) = c.get(&name) {
+                        h.append("Key");
+                        h.append(name.as_str());
+                        h.append("Value");
+                        feed(&child, h);
+                    }
+                }
+                h.append("CE");
+            }
+            DataSource::Vector(v) => {
+                h.append("VB");
+                for i in 0..v.len() {
+                    h.append("Element");
+                    if let Some(child) = v.get(i) {
+                        feed(&child, h);
+                    }
+                }
+                h.append("VE");
+            }
+            DataSource::Sampled(s) => match s.value(0.0) {
+                Some(v) => feed_value(&v, h),
+                None => h.append("None"),
+            },
+            DataSource::Block => h.append("Block"),
+        }
+    }
+    // A map's entries are taken in key order, whatever order it lists
+    // them in.
+    fn feed_dictionary(tag: &str, d: &vt::Dictionary, h: &mut tf::HashState) {
+        let mut entries: Vec<_> = d.iter().collect();
+        entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        h.append(tag);
+        for (key, value) in entries {
+            h.append(key);
+            feed_value(value, h);
+        }
+        h.append("DE");
+    }
+    fn feed_value(v: &vt::Value, h: &mut tf::HashState) {
+        match v {
+            vt::Value::Dictionary(d) => feed_dictionary("DB", d, h),
+            vt::Value::UnregisteredDictionary(d) => feed_dictionary("UDB", d, h),
+            vt::Value::VariantSelectionMap(m) => {
+                let mut entries: Vec<_> = m.iter().collect();
+                entries.sort_unstable();
+                h.append(format!("VSM{entries:?}"));
+            }
+            vt::Value::ValueVec(values) => {
+                h.append("VVB");
+                for value in values {
+                    feed_value(value, h);
+                }
+                h.append("VVE");
+            }
+            other => h.append(format!("{other:?}")),
+        }
+    }
+    let mut h = tf::HashState::default();
+    feed(source, &mut h);
+    h.code()
+}
+
 /// Containers overlaid, stronger first, as `HdOverlayContainerDataSource`.
 ///
 /// Its names are the union of its containers' (a blocked name included, as
@@ -435,6 +513,37 @@ mod tests {
 
     use super::retained::*;
     use super::*;
+
+    #[test]
+    fn hash_ignores_name_order() {
+        let ab = container([("a", value(1)), ("b", value(2))]);
+        let ba = container([("b", value(2)), ("a", value(1))]);
+        assert_eq!(hash(&ab), hash(&ba));
+        assert_ne!(hash(&ab), hash(&container([("a", value(1)), ("b", value(3))])));
+    }
+
+    #[test]
+    fn hash_brackets_vectors() {
+        let vector = |items: Vec<DataSource>| RetainedVector::new(items).into_data_source();
+        let split = vector(vec![vector(vec![value(1)]), value(2)]);
+        let joined = vector(vec![vector(vec![value(1), value(2)])]);
+        assert_ne!(hash(&split), hash(&joined));
+    }
+
+    #[test]
+    fn hash_dictionary_order() {
+        let dict = |keys: &[&str]| {
+            let d: vt::Dictionary = keys
+                .iter()
+                .map(|k| (k.to_string(), vt::Value::Int(k.len() as i32)))
+                .collect();
+            value(vt::Value::Dictionary(d))
+        };
+        let keys: Vec<String> = (0..32).map(|i| "k".repeat(i + 1)).collect();
+        let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+        let reversed: Vec<&str> = keys.iter().rev().copied().collect();
+        assert_eq!(hash(&dict(&keys)), hash(&dict(&reversed)));
+    }
 
     #[test]
     fn container_names_only() {

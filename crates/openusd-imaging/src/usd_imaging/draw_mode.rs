@@ -27,10 +27,14 @@
 //! and `displayColor` (`geomModel/drawModeColor` read when asked, else 0.18
 //! grey).
 //!
-//! Notices follow UsdImaging's:
+//! Notices follow UsdImaging's, but for a prim re-added without a draw
+//! mode:
 //!
 //! - an added prim under a standin is dropped; an added prim given a
-//!   standin is notified removed, then its standin's prims added;
+//!   standin is notified removed, then its standin's prims added; an added
+//!   prim that holds a standin and has the default draw mode (a payload
+//!   loaded under the unloaded draw mode) is notified removed, then its
+//!   input subtree added, where UsdImaging 26.08 keeps the standin;
 //! - a dirtied `geomModel/drawMode` or `geomModel/applyDrawMode` that
 //!   changes the mode notifies the prim removed, then what it now is
 //!   added (its standin's prims, or its input subtree with the standins of
@@ -44,8 +48,8 @@
 //!
 //! UsdImaging appends it to each prototype's flattened scene in native
 //! instancer propagation ([`NativeInstancingSceneIndex::with_append_callback`]),
-//! when `UsdImagingCreateSceneIndices` is asked to
-//! (`addDrawModeSceneIndex`; [`chain::standard_with`](crate::usd_imaging::chain::standard_with)).
+//! as `UsdImagingCreateSceneIndices` does by default
+//! (`addDrawModeSceneIndex`; [`chain::standard`](crate::usd_imaging::chain::standard)).
 //!
 //! [`NativeInstancingSceneIndex::with_append_callback`]:
 //! crate::usd_imaging::native_instancing::NativeInstancingSceneIndex::with_append_callback
@@ -56,15 +60,15 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
 
-use openusd::sdf;
-
-use openusd::tf::Token;
+use openusd::{sdf, tf};
 
 use crate::hd::locator::Locator;
 use crate::hd::scene_index::{
-    Added, Dirtied, Observer, Observers, Prim, Removed, Renamed, SceneIndex, SceneIndexHandle,
+    Added, Dirtied, Observer, Observers, Prim, Removed, Renamed, SceneIndex, SceneIndexHandle, paths_under,
     renamed_as_removed_and_added,
 };
+use crate::usd_imaging::native_instancing::AppendCallback;
+use crate::usd_imaging::tokens::geom_model;
 
 use standin::{Standin, draw_mode, standin};
 
@@ -96,7 +100,7 @@ impl DrawModeSceneIndex {
     /// An append callback for native instancer propagation that adds a draw
     /// mode index to each prototype's scene, as `UsdImagingCreateSceneIndices`
     /// with `addDrawModeSceneIndex`.
-    pub fn append_callback() -> crate::usd_imaging::native_instancing::AppendCallback {
+    pub fn append_callback() -> AppendCallback {
         Rc::new(|input| DrawModeSceneIndex::new(input) as SceneIndexHandle)
     }
 
@@ -113,7 +117,10 @@ impl DrawModeSceneIndex {
 
     /// Forgets the standins at and under `path` (`_DeleteSubtree`).
     fn delete_subtree(&self, path: &sdf::Path) {
-        self.standins.borrow_mut().retain(|p, _| !p.has_prefix(path));
+        let mut standins = self.standins.borrow_mut();
+        for under in paths_under(standins.range(path.clone()..).map(|(p, _)| p), path) {
+            standins.remove(&under);
+        }
     }
 
     /// Finds the standins at and under `path`, collecting the added entries
@@ -175,14 +182,22 @@ impl Observer for DrawModeSceneIndex {
     fn added(&self, _: &dyn SceneIndex, entries: &[Added]) {
         let mut added = Vec::new();
         let mut removed = Vec::new();
+        // The subtrees shown again whole: later entries under them are
+        // already in `added`.
+        let mut redone = sdf::PathSet::default();
         for entry in entries {
-            // A prim under a standin is dropped.
-            if matches!(self.standin_for(&entry.path), Some((_, true))) {
+            if !redone.is_empty() && entry.path.ancestors().any(|a| redone.contains(&a)) {
                 continue;
             }
+            // A prim under a standin is dropped.
+            let had_standin = match self.standin_for(&entry.path) {
+                Some((_, true)) => continue,
+                Some((_, false)) => true,
+                None => false,
+            };
             let prim = self.input.prim(&entry.path);
             let mode = draw_mode(prim.data.as_ref());
-            match standin(&mode, &entry.path, prim.data) {
+            match standin(&mode, &entry.path, prim.data.clone()) {
                 Some(standin) => {
                     // The prim may have been answered from the input before
                     // this notice reached the index (a merging index walking
@@ -193,6 +208,18 @@ impl Observer for DrawModeSceneIndex {
                     });
                     standin.added_entries(&mut added);
                     self.standins.borrow_mut().insert(entry.path.clone(), Rc::new(standin));
+                }
+                // A prim re-added without its draw mode (a payload loaded
+                // under the unloaded draw mode, an applied draw mode
+                // removed) drops its standin: the standin's prims are
+                // removed and the input's subtree is shown again.
+                None if had_standin => {
+                    self.delete_subtree(&entry.path);
+                    removed.push(Removed {
+                        path: entry.path.clone(),
+                    });
+                    self.recurse(&entry.path, prim, Some(&mut added));
+                    redone.insert(entry.path.clone());
                 }
                 None => added.push(entry.clone()),
             }
@@ -212,14 +239,8 @@ impl Observer for DrawModeSceneIndex {
 
     fn dirtied(&self, _: &dyn SceneIndex, entries: &[Dirtied]) {
         let mode_locators = [
-            Locator::new([
-                crate::usd_imaging::tokens::geom_model::GEOM_MODEL,
-                crate::usd_imaging::tokens::geom_model::DRAW_MODE,
-            ]),
-            Locator::new([
-                crate::usd_imaging::tokens::geom_model::GEOM_MODEL,
-                crate::usd_imaging::tokens::geom_model::APPLY_DRAW_MODE,
-            ]),
+            Locator::new([geom_model::GEOM_MODEL, geom_model::DRAW_MODE]),
+            Locator::new([geom_model::GEOM_MODEL, geom_model::APPLY_DRAW_MODE]),
         ];
         // The prims whose draw mode may have changed, in path order.
         let mut paths: Vec<sdf::Path> = entries
@@ -288,7 +309,7 @@ impl Observer for DrawModeSceneIndex {
             }
             if standin.dirty(&entry.locators, &mut dirtied) {
                 let prim = self.input.prim(&entry.path);
-                let mode = Token::from(standin.draw_mode());
+                let mode = tf::Token::from(standin.draw_mode());
                 let Some(fresh) = standin::standin(&mode, &entry.path, prim.data) else {
                     continue;
                 };

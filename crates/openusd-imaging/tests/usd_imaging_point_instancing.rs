@@ -572,6 +572,110 @@ fn copy_under_invisible_scope() {
 }
 
 #[test]
+fn removed_instancer_records() {
+    use common::{Notice, RecordingObserver};
+
+    let (_dir, usd) = stage(
+        r#"#usda 1.0
+def Xform "protos"
+{
+    def Mesh "rock"
+    {
+    }
+}
+def PointInstancer "a"
+{
+    rel prototypes = [</protos/rock>]
+    int[] protoIndices = [0]
+    point3f[] positions = [(0, 0, 0)]
+}
+def PointInstancer "b"
+{
+    rel prototypes = [</protos/rock>]
+    int[] protoIndices = [0]
+    point3f[] positions = [(1, 0, 0)]
+}
+"#,
+    );
+    let stage_index = StageSceneIndex::new();
+    stage_index.set_stage(usd);
+    let index = PointInstancingSceneIndex::new(stage_index.clone());
+    let rock = p("/protos/rock");
+    let records = |index: &PointInstancingSceneIndex| {
+        index
+            .prim(&rock)
+            .data
+            .and_then(|d| locate(&d, &Locator::parse("__usdPrimInfo/piPropagatedPrototypes")))
+            .and_then(|d| d.as_container().map(|c| c.names().len()))
+            .unwrap_or(0)
+    };
+    assert_eq!(records(&index), 2, "one copy per instancer");
+
+    // The other instancer's record stays, and the prototype is told.
+    let recorder = RecordingObserver::on(index.as_ref());
+    stage_index.stage().unwrap().remove_prim("/b").unwrap();
+    stage_index.apply_pending_updates();
+    assert_eq!(records(&index), 1);
+    assert!(
+        recorder
+            .take()
+            .iter()
+            .any(|n| matches!(n, Notice::Dirtied(d) if d.path == rock)),
+        "the surviving record is dirtied"
+    );
+
+    stage_index.stage().unwrap().remove_prim("/a").unwrap();
+    stage_index.apply_pending_updates();
+    assert_eq!(records(&index), 0, "no record names a copy that is gone");
+}
+
+#[test]
+fn nested_record_kept() {
+    let (_dir, usd) = stage(
+        r#"#usda 1.0
+def Xform "protos"
+{
+    def Mesh "rock"
+    {
+    }
+}
+def PointInstancer "outer"
+{
+    rel prototypes = [</protos>]
+    int[] protoIndices = [0]
+    point3f[] positions = [(0, 0, 0)]
+}
+def PointInstancer "inner"
+{
+    rel prototypes = [</protos/rock>]
+    int[] protoIndices = [0]
+    point3f[] positions = [(1, 0, 0)]
+}
+"#,
+    );
+    let stage_index = StageSceneIndex::new();
+    stage_index.set_stage(usd);
+    let index = PointInstancingSceneIndex::new(stage_index.clone());
+    let records = |path: &str| {
+        index
+            .prim(&p(path))
+            .data
+            .and_then(|d| locate(&d, &Locator::parse("__usdPrimInfo/piPropagatedPrototypes")))
+            .and_then(|d| d.as_container().map(|c| c.names().len()))
+            .unwrap_or(0)
+    };
+    assert_eq!(records("/protos"), 1);
+    stage_index.stage().unwrap().remove_prim("/outer").unwrap();
+    stage_index.apply_pending_updates();
+    assert_eq!(records("/protos"), 0);
+    assert_eq!(
+        records("/protos/rock"),
+        1,
+        "the inner instancer's copy is still recorded"
+    );
+}
+
+#[test]
 fn prototype_records_copies() {
     let (_dir, usd) = stage(PEBBLES);
     let stage_index = StageSceneIndex::new();

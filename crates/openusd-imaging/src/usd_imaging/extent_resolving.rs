@@ -10,19 +10,18 @@
 
 use std::rc::{Rc, Weak};
 
-use openusd::gf;
-use openusd::sdf;
-use openusd::tf::Token;
-use openusd::vt::Value;
+use openusd::{gf, sdf, tf, vt};
 
 use crate::hd::data_source::retained::{container, value};
 use crate::hd::data_source::{Container, ContainerHandle, DataSource};
 use crate::hd::locator::Locator;
 use crate::hd::scene_index::{
     Added, Dirtied, Observer, Observers, Prim, Removed, Renamed, SceneIndex, SceneIndexHandle,
+    renamed_as_removed_and_added,
 };
 use crate::hd::schema::member_container;
 use crate::hd::tokens::imageable;
+use crate::usd_imaging::tokens::extents_hint;
 
 /// The purposes `UsdImagingCreateSceneIndices` bounds.
 pub const STANDARD_PURPOSES: &[&str] = &[imageable::GEOMETRY, "render", "proxy"];
@@ -30,7 +29,7 @@ pub const STANDARD_PURPOSES: &[&str] = &[imageable::GEOMETRY, "render", "proxy"]
 /// A scene index resolving `extent` from `extentsHint`.
 pub struct ExtentResolvingSceneIndex {
     input: SceneIndexHandle,
-    purposes: Rc<Vec<Token>>,
+    purposes: Rc<Vec<tf::Token>>,
     me: Weak<ExtentResolvingSceneIndex>,
     observers: Observers,
 }
@@ -38,8 +37,8 @@ pub struct ExtentResolvingSceneIndex {
 impl ExtentResolvingSceneIndex {
     /// An extent resolving index over `input`, bounding `purposes` (Hydra's
     /// render tags: `geometry`, `render`, `proxy`, `guide`).
-    pub fn new(input: SceneIndexHandle, purposes: impl IntoIterator<Item = impl Into<Token>>) -> Rc<Self> {
-        let mut unique: Vec<Token> = Vec::new();
+    pub fn new(input: SceneIndexHandle, purposes: impl IntoIterator<Item = impl Into<tf::Token>>) -> Rc<Self> {
+        let mut unique: Vec<tf::Token> = Vec::new();
         for purpose in purposes {
             let purpose = purpose.into();
             if !unique.contains(&purpose) {
@@ -61,19 +60,19 @@ impl ExtentResolvingSceneIndex {
 /// A prim's data with `extent` resolved from `extentsHint`.
 struct Resolved {
     local: ContainerHandle,
-    purposes: Rc<Vec<Token>>,
+    purposes: Rc<Vec<tf::Token>>,
 }
 
 fn vec3d(source: Option<DataSource>) -> Option<gf::Vec3d> {
     match source?.value()? {
-        Value::Vec3d(v) => Some(v),
+        vt::Value::Vec3d(v) => Some(v),
         _ => None,
     }
 }
 
 impl Resolved {
     fn hint(&self) -> Option<ContainerHandle> {
-        member_container(&self.local, crate::usd_imaging::tokens::extents_hint::EXTENTS_HINT)
+        member_container(&self.local, extents_hint::EXTENTS_HINT)
     }
 
     fn extent_from_hint(&self) -> Option<DataSource> {
@@ -96,8 +95,8 @@ impl Resolved {
                         continue;
                     };
                     let (Some(min), Some(max)) = (
-                        vec3d(range.get(&Token::from(imageable::MIN))),
-                        vec3d(range.get(&Token::from(imageable::MAX))),
+                        vec3d(range.get(&tf::Token::from(imageable::MIN))),
+                        vec3d(range.get(&tf::Token::from(imageable::MAX))),
                     ) else {
                         continue;
                     };
@@ -113,8 +112,8 @@ impl Resolved {
                     };
                 }
                 Some(container([
-                    (imageable::MIN, value(Value::Vec3d(lo))),
-                    (imageable::MAX, value(Value::Vec3d(hi))),
+                    (imageable::MIN, value(vt::Value::Vec3d(lo))),
+                    (imageable::MAX, value(vt::Value::Vec3d(hi))),
                 ]))
             }
         }
@@ -122,15 +121,15 @@ impl Resolved {
 }
 
 impl Container for Resolved {
-    fn names(&self) -> Vec<Token> {
+    fn names(&self) -> Vec<tf::Token> {
         let mut names = self.local.names();
         if self.hint().is_some() && !names.iter().any(|n| n == imageable::EXTENT) {
-            names.push(Token::from(imageable::EXTENT));
+            names.push(tf::Token::from(imageable::EXTENT));
         }
         names
     }
 
-    fn get(&self, name: &Token) -> Option<DataSource> {
+    fn get(&self, name: &tf::Token) -> Option<DataSource> {
         if let Some(source) = self.local.get(name) {
             return Some(source);
         }
@@ -179,8 +178,12 @@ impl Observer for ExtentResolvingSceneIndex {
     }
 
     fn dirtied(&self, _: &dyn SceneIndex, entries: &[Dirtied]) {
-        let hint = Locator::new([crate::usd_imaging::tokens::extents_hint::EXTENTS_HINT]);
+        let hint = Locator::new([extents_hint::EXTENTS_HINT]);
         let extent = Locator::new([imageable::EXTENT]);
+        if !entries.iter().any(|e| e.locators.intersects(&hint)) {
+            self.observers.send_dirtied(self, entries);
+            return;
+        }
         let entries: Vec<Dirtied> = entries
             .iter()
             .map(|e| {
@@ -194,7 +197,8 @@ impl Observer for ExtentResolvingSceneIndex {
         self.observers.send_dirtied(self, &entries);
     }
 
-    fn renamed(&self, _: &dyn SceneIndex, entries: &[Renamed]) {
-        self.observers.send_renamed(self, entries);
+    fn renamed(&self, sender: &dyn SceneIndex, entries: &[Renamed]) {
+        // `HdSingleInputFilteringSceneIndexBase`'s default.
+        renamed_as_removed_and_added(self, sender, entries);
     }
 }

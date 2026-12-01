@@ -58,11 +58,11 @@ filters and chain (`usd_imaging`) are here. See
 | `UsdImagingPiPrototypePropagatingSceneIndex` | `usd_imaging::point_instancing::PointInstancingSceneIndex` | Prototypes copied under `ForInstancer<hash>` |
 | `UsdImagingRerootingContainerDataSource` | `usd_imaging::rerooting` | |
 | `UsdImaging_InstanceProxyPathTranslationSceneIndex` | `usd_imaging::instance_proxy_path_translation::InstanceProxyPathTranslationSceneIndex` | |
-| `UsdImagingDrawModeSceneIndex`, `UsdImagingUnloadedDrawModeSceneIndex` | `usd_imaging::{draw_mode, unloaded_draw_mode}` | Origin, bounds and cards stand-ins |
+| `UsdImagingDrawModeSceneIndex`, `UsdImagingUnloadedDrawModeSceneIndex` | `usd_imaging::{draw_mode, unloaded_draw_mode}` | Origin, bounds and cards stand-ins. Remaining — `fromTexture` cards, which need image metadata |
 | `UsdImagingExtentResolvingSceneIndex` | `usd_imaging::extent_resolving::ExtentResolvingSceneIndex` | |
 | `UsdImagingMaterialBindingsResolvingSceneIndex` | `usd_imaging::material_bindings_resolving::MaterialBindingResolvingSceneIndex` | |
 | `UsdImagingRenderSettingsFlatteningSceneIndex` | `usd_imaging::render_settings_flattening::RenderSettingsFlatteningSceneIndex` | |
-| `UsdImagingCreateSceneIndices` | `usd_imaging::chain::{standard, standard_with}` | The scene indices UsdImaging stacks over a stage scene index, in its order |
+| `UsdImagingCreateSceneIndices` | `usd_imaging::chain::{standard, standard_with}` | The scene indices UsdImaging stacks over a stage scene index, in its order. Remaining — UsdImaging scene index plugins |
 
 A scene index and its data sources stay on the thread that owns the index.
 The values they hand out are openusd values, which can cross threads.

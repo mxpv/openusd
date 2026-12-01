@@ -5,12 +5,12 @@
 
 use std::rc::Rc;
 
-use openusd::tf;
+use openusd::{tf, vt};
 
 use crate::hd::data_source::retained::RetainedVector;
-use crate::hd::data_source::{Container, ContainerHandle, DataSource};
+use crate::hd::data_source::{Container, ContainerHandle, DataSource, VectorHandle};
 use crate::hd::flattening::{
-    FlattenedDataSourceContext, FlattenedDataSourceProvider, FlattenedDataSourceProviderHandle,
+    self, FlattenedDataSourceContext, FlattenedDataSourceProvider, FlattenedDataSourceProviderHandle,
     FlattenedOverlayDataSourceProvider,
 };
 use crate::hd::locator::{Locator, LocatorSet};
@@ -37,7 +37,7 @@ pub fn flattened_data_source_providers() -> Vec<(tf::Token, FlattenedDataSourceP
             Rc::new(FlattenedOverlayDataSourceProvider),
         ),
     ];
-    providers.extend(crate::hd::flattening::flattened_data_source_providers());
+    providers.extend(flattening::flattened_data_source_providers());
     providers
 }
 
@@ -87,7 +87,7 @@ impl Container for FlattenedBindings {
     fn get(&self, purpose: &tf::Token) -> Option<DataSource> {
         let vector = |c: &ContainerHandle| c.get(purpose).and_then(|d| d.as_vector().cloned());
         let (prim, parent) = (vector(&self.prim), vector(&self.parent));
-        let empty = |v: &Option<crate::hd::data_source::VectorHandle>| v.as_ref().is_none_or(|v| v.is_empty());
+        let empty = |v: &Option<VectorHandle>| v.as_ref().is_none_or(|v| v.is_empty());
         if empty(&parent) {
             return prim.map(DataSource::Vector);
         }
@@ -135,10 +135,7 @@ impl FlattenedGeomModel {
     /// parent's.
     fn inherited(&self, name: &tf::Token) -> Option<DataSource> {
         if let Some(own) = self.prim.get(name) {
-            let token = own
-                .value()
-                .and_then(openusd::vt::Value::try_as_token)
-                .unwrap_or_default();
+            let token = own.value().and_then(vt::Value::try_as_token).unwrap_or_default();
             if !token.as_str().is_empty() && token != usd_geom::INHERITED {
                 return Some(own);
             }

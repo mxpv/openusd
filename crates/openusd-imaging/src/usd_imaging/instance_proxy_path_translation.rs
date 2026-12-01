@@ -16,15 +16,15 @@
 
 use std::rc::{Rc, Weak};
 
-use openusd::sdf;
+use openusd::{sdf, tf, vt};
 
-use openusd::tf::Token;
-use openusd::vt::Value;
-
-use crate::hd::data_source::{Container, ContainerHandle, DataSource, Sampled, SampledHandle, Vector, VectorHandle};
+use crate::hd::data_source::{
+    Container, ContainerHandle, DataSource, Sampled, SampledHandle, Vector, VectorHandle, locate,
+};
 use crate::hd::locator::Locator;
 use crate::hd::scene_index::{
     Added, Dirtied, Observer, Observers, Prim, Removed, Renamed, SceneIndex, SceneIndexHandle,
+    renamed_as_removed_and_added,
 };
 use crate::hd::tokens::instancing as t;
 
@@ -34,7 +34,7 @@ const MAX_ITERATIONS: usize = 1000;
 /// data.
 pub struct InstanceProxyPathTranslationSceneIndex {
     input: SceneIndexHandle,
-    names: Rc<Vec<Token>>,
+    names: Rc<Vec<tf::Token>>,
     me: Weak<InstanceProxyPathTranslationSceneIndex>,
     observers: Observers,
 }
@@ -45,7 +45,7 @@ impl InstanceProxyPathTranslationSceneIndex {
     pub fn new<'a>(input: SceneIndexHandle, names: impl IntoIterator<Item = &'a str>) -> Rc<Self> {
         let index = Rc::new_cyclic(|me| Self {
             input: input.clone(),
-            names: Rc::new(names.into_iter().map(Token::from).collect()),
+            names: Rc::new(names.into_iter().map(tf::Token::from).collect()),
             me: me.clone(),
             observers: Observers::default(),
         });
@@ -58,21 +58,21 @@ impl InstanceProxyPathTranslationSceneIndex {
 /// The prototype root an instance prim's `instance` data names
 /// (`_GetPrototypePath`).
 fn prototype_path(index: &dyn SceneIndex, instance: &ContainerHandle) -> Option<sdf::Path> {
-    let instance = match instance.get(&Token::from(t::INSTANCE))? {
+    let instance = match instance.get(&tf::Token::from(t::INSTANCE))? {
         DataSource::Container(c) => c,
         _ => return None,
     };
-    let instancer = match instance.get(&Token::from(t::INSTANCER))?.value()? {
-        Value::Path(path) => path,
+    let instancer = match instance.get(&tf::Token::from(t::INSTANCER))?.value()? {
+        vt::Value::Path(path) => path,
         _ => return None,
     };
-    let prototype_index = match instance.get(&Token::from(t::PROTOTYPE_INDEX))?.value()? {
-        Value::Int(i) => usize::try_from(i).ok()?,
+    let prototype_index = match instance.get(&tf::Token::from(t::PROTOTYPE_INDEX))?.value()? {
+        vt::Value::Int(i) => usize::try_from(i).ok()?,
         _ => return None,
     };
     let topology = index.prim(&instancer).data?;
-    match crate::hd::data_source::locate(&topology, &Locator::new([t::INSTANCER_TOPOLOGY, t::PROTOTYPES]))?.value()? {
-        Value::PathVec(prototypes) => prototypes.into_iter().nth(prototype_index),
+    match locate(&topology, &Locator::new([t::INSTANCER_TOPOLOGY, t::PROTOTYPES]))?.value()? {
+        vt::Value::PathVec(prototypes) => prototypes.into_iter().nth(prototype_index),
         _ => None,
     }
 }
@@ -136,11 +136,11 @@ struct Translated {
 }
 
 impl Container for Translated {
-    fn names(&self) -> Vec<Token> {
+    fn names(&self) -> Vec<tf::Token> {
         self.inner.names()
     }
 
-    fn get(&self, name: &Token) -> Option<DataSource> {
+    fn get(&self, name: &tf::Token) -> Option<DataSource> {
         Some(translate_source(self.inner.get(name)?, &self.input))
     }
 }
@@ -166,19 +166,19 @@ struct TranslatedSampled {
 }
 
 impl Sampled for TranslatedSampled {
-    fn value(&self, offset: f32) -> Option<Value> {
+    fn value(&self, offset: f32) -> Option<vt::Value> {
         match self.inner.value(offset)? {
-            Value::Path(path) => {
+            vt::Value::Path(path) => {
                 let Some(input) = self.input.upgrade() else {
-                    return Some(Value::Path(path));
+                    return Some(vt::Value::Path(path));
                 };
-                Some(Value::Path(translate(&path, input.as_ref())))
+                Some(vt::Value::Path(translate(&path, input.as_ref())))
             }
-            Value::PathVec(paths) => {
+            vt::Value::PathVec(paths) => {
                 let Some(input) = self.input.upgrade() else {
-                    return Some(Value::PathVec(paths));
+                    return Some(vt::Value::PathVec(paths));
                 };
-                Some(Value::PathVec(
+                Some(vt::Value::PathVec(
                     paths.iter().map(|p| translate(p, input.as_ref())).collect(),
                 ))
             }
@@ -195,15 +195,15 @@ impl Sampled for TranslatedSampled {
 struct PrimData {
     inner: ContainerHandle,
     input: Input,
-    names: Rc<Vec<Token>>,
+    names: Rc<Vec<tf::Token>>,
 }
 
 impl Container for PrimData {
-    fn names(&self) -> Vec<Token> {
+    fn names(&self) -> Vec<tf::Token> {
         self.inner.names()
     }
 
-    fn get(&self, name: &Token) -> Option<DataSource> {
+    fn get(&self, name: &tf::Token) -> Option<DataSource> {
         let source = self.inner.get(name)?;
         if self.names.contains(name) {
             Some(translate_source(source, &self.input))
@@ -255,7 +255,8 @@ impl Observer for InstanceProxyPathTranslationSceneIndex {
         self.observers.send_dirtied(self, entries);
     }
 
-    fn renamed(&self, _: &dyn SceneIndex, entries: &[Renamed]) {
-        self.observers.send_renamed(self, entries);
+    fn renamed(&self, sender: &dyn SceneIndex, entries: &[Renamed]) {
+        // `HdSingleInputFilteringSceneIndexBase`'s default.
+        renamed_as_removed_and_added(self, sender, entries);
     }
 }
