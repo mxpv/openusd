@@ -2049,11 +2049,11 @@ pub(crate) mod tests {
         fs::write(&path, "#usda 1.0\n\ndef Xform \"P\"\n{\n}\n")?;
         let (registry, opens) = counting_registry();
 
-        let first = registry.find_or_open(&path.to_string_lossy(), None)?.expect("resolves");
-        let second = registry.find_or_open(&path.to_string_lossy(), None)?.expect("resolves");
+        let first = registry.find_or_open(path.to_string_lossy(), None)?.expect("resolves");
+        let second = registry.find_or_open(path.to_string_lossy(), None)?.expect("resolves");
         assert_eq!(opens.load(Ordering::Relaxed), 1, "the second open finds the first");
         assert_eq!(first, second);
-        assert_eq!(registry.find(&path.to_string_lossy(), None)?, Some(first.clone()));
+        assert_eq!(registry.find(path.to_string_lossy(), None)?, Some(first.clone()));
 
         document(&first, "shared")?;
         assert_eq!(documentation(&second).as_deref(), Some("shared"));
@@ -2067,7 +2067,7 @@ pub(crate) mod tests {
         let path = dir.path().join("shared.usda");
         fs::write(&path, "#usda 1.0\n")?;
         let (registry, opens) = counting_registry();
-        let handle = registry.find_or_open(&path.to_string_lossy(), None)?.expect("resolves");
+        let handle = registry.find_or_open(path.to_string_lossy(), None)?.expect("resolves");
         sdf::layer::tests::append(&path, "def \"P\" {}\n")?;
         assert!(LayerHandle::reload_all(&[handle.clone(), handle.clone()], false)?);
         assert_eq!(opens.load(Ordering::Relaxed), 2, "one open, one reload");
@@ -2083,7 +2083,7 @@ pub(crate) mod tests {
         let path = dir.path().join("changed.usda");
         fs::write(&path, "#usda 1.0\n")?;
         let registry = sdf::LayerRegistry::default();
-        let changed = registry.find_or_open(&path.to_string_lossy(), None)?.expect("resolves");
+        let changed = registry.find_or_open(path.to_string_lossy(), None)?.expect("resolves");
         let elsewhere = sdf::LayerRegistry::default()
             .adopt(layer_with_prim("b.usda"))
             .expect("adopts");
@@ -2107,7 +2107,7 @@ pub(crate) mod tests {
         let (registry, opens) = counting_registry();
         let held = registry.adopt(layer_with_prim("held.usda")).unwrap();
 
-        let inner = inside_edit(&held, || registry.find_or_open(&path.to_string_lossy(), None));
+        let inner = inside_edit(&held, || registry.find_or_open(path.to_string_lossy(), None));
         assert!(matches!(inner, Err(crate::Error::Layer(LayerError::Busy))));
         assert_eq!(opens.load(Ordering::Relaxed), 0, "nothing was read");
         Ok(())
@@ -2141,7 +2141,7 @@ pub(crate) mod tests {
             .expect("found on the search path");
         assert_eq!(searched.identifier(), "lib.usda");
         let direct = registry
-            .find_or_open(&lib.join("lib.usda").to_string_lossy(), None)?
+            .find_or_open(lib.join("lib.usda").to_string_lossy(), None)?
             .expect("resolves");
         assert_eq!(direct, searched, "one layer, found by the file it was read from");
         Ok(())
@@ -2552,7 +2552,7 @@ pub(crate) mod tests {
         for name in ["a.usda", "b.usda"] {
             let path = dir.join(name);
             fs::write(&path, initial)?;
-            handles.push(registry.find_or_open(&path.to_string_lossy(), None)?.expect("resolves"));
+            handles.push(registry.find_or_open(path.to_string_lossy(), None)?.expect("resolves"));
             sdf::layer::tests::append(&path, appended)?;
         }
         Ok(handles)
@@ -2671,7 +2671,7 @@ pub(crate) mod tests {
         let path = dir.path().join("saved.usda");
         fs::write(&path, "#usda 1.0\n\ndef \"P\"\n{\n}\n")?;
         let registry = sdf::LayerRegistry::default();
-        let handle = registry.find_or_open(&path.to_string_lossy(), None)?.expect("resolves");
+        let handle = registry.find_or_open(path.to_string_lossy(), None)?.expect("resolves");
         document(&handle, "unsaved")?;
 
         let guard = handle.borrow();
@@ -2735,7 +2735,7 @@ pub(crate) mod tests {
         let unchanged = dir.path().join("c.usda");
         fs::write(&unchanged, "#usda 1.0\n")?;
         let c = registry
-            .find_or_open(&unchanged.to_string_lossy(), None)?
+            .find_or_open(unchanged.to_string_lossy(), None)?
             .expect("resolves");
 
         let guard = c.borrow();

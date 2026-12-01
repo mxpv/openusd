@@ -477,7 +477,7 @@ fn shared(listeners: Listeners) -> openusd::Result<()> {
         write(dir.path(), &name, &mounting("ref.usda", MOUNTS))?;
         let stage = Stage::builder()
             .registry(registry.clone())
-            .open(&dir.path().join(name).to_string_lossy())?;
+            .open(dir.path().join(name).to_string_lossy())?;
         read_v(&stage, MOUNTS)?;
         listening.push(Listening::install(&stage, listeners, &heard)?);
         stages.push(stage);
@@ -909,7 +909,7 @@ fn write(dir: &Path, name: &str, body: &str) -> std::io::Result<()> {
 /// Opens a stage on a root layer holding `body`, loading every payload.
 fn open(dir: &Path, body: &str) -> openusd::Result<Stage> {
     write(dir, "root.usda", body)?;
-    Stage::open(&dir.join("root.usda").to_string_lossy())
+    Stage::open(dir.join("root.usda").to_string_lossy())
 }
 
 /// Opens a stage on a root layer holding `body`, loading no payload.
@@ -917,7 +917,7 @@ fn open_none(dir: &Path, body: &str) -> openusd::Result<Stage> {
     write(dir, "root.usda", body)?;
     Stage::builder()
         .load(InitialLoadSet::LoadNone)
-        .open(&dir.join("root.usda").to_string_lossy())
+        .open(dir.join("root.usda").to_string_lossy())
 }
 
 /// Runs `work`, returning how long it took and what composing it cost.

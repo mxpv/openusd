@@ -212,7 +212,7 @@ mod tests {
         let stage = usd::Stage::builder()
             .schema_registry(crate::schema_registry())
             .session_layer(dir.path().join("session.usda").to_string_lossy())
-            .open(dir.path().join("root.usda").to_string_lossy().as_ref())?;
+            .open(dir.path().join("root.usda").to_string_lossy())?;
         let root = stage.root_layer().identifier().to_string();
         let sub = sdf::Layer::new_anonymous("sub.usda");
         let sub_id = sub.identifier().to_string();

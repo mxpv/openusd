@@ -104,7 +104,7 @@ pub fn open_stage(builder: &Builder, path: &Path) -> Result<usd::Stage, Error> {
     let stage = usd::Stage::builder()
         .resolver(resolver)
         .schema_registry(registry)
-        .open(&path.to_string_lossy())?;
+        .open(path.to_string_lossy())?;
 
     match Error::composition(path, &stage) {
         Some(error) => Err(error),

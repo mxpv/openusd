@@ -1282,13 +1282,13 @@ pub(crate) mod tests {
     /// embedded connection paths translated into the arc source.
     #[test]
     fn apply_diff_into_reference_arc() -> Result<()> {
-        let a = Stage::open(&fixture_path("ref_external.usda"))?;
+        let a = Stage::open(fixture_path("ref_external.usda"))?;
         let (diffs, _sink) = capture_diffs(&a);
         a.define_prim("/World/MyPrim/added")?;
         a.create_attribute("/World/MyPrim/added.out", "double")?
             .set_connections(["/World/MyPrim/Child.in"])?;
 
-        let b = Stage::open(&fixture_path("ref_external.usda"))?;
+        let b = Stage::open(fixture_path("ref_external.usda"))?;
         let target = b.edit_target_for_node(&sdf::path("/World/MyPrim")?, EditTargetArc::Reference)?;
         let _ctx = b.edit_context(target)?;
         for diff in diffs.borrow().iter() {
@@ -1387,7 +1387,7 @@ pub(crate) mod tests {
             ],
             mapping: None,
         };
-        let b = Stage::open(&fixture_path("ref_external.usda"))?;
+        let b = Stage::open(fixture_path("ref_external.usda"))?;
         let target = b.edit_target_for_node(&sdf::path("/World/MyPrim")?, EditTargetArc::Reference)?;
         let _ctx = b.edit_context(target)?;
         b.apply_diff(&diff, ApplyMode::CurrentEditTarget)?;
@@ -1543,11 +1543,11 @@ pub(crate) mod tests {
     /// any spec is authored.
     #[test]
     fn apply_diff_outside_arc() -> Result<()> {
-        let a = Stage::open(&fixture_path("ref_external.usda"))?;
+        let a = Stage::open(fixture_path("ref_external.usda"))?;
         let (diffs, _sink) = capture_diffs(&a);
         a.define_prim("/Elsewhere")?;
 
-        let b = Stage::open(&fixture_path("ref_external.usda"))?;
+        let b = Stage::open(fixture_path("ref_external.usda"))?;
         let target = b.edit_target_for_node(&sdf::path("/World/MyPrim")?, EditTargetArc::Reference)?;
         let _ctx = b.edit_context(target)?;
         assert!(matches!(
@@ -1563,11 +1563,11 @@ pub(crate) mod tests {
     /// enters the edit list at all.
     #[test]
     fn apply_diff_keeps_bare_over() -> Result<()> {
-        let a = Stage::open(&fixture_path("ref_external.usda"))?;
+        let a = Stage::open(fixture_path("ref_external.usda"))?;
         let (diffs, _sink) = capture_diffs(&a);
         a.override_prim("/World/MyPrim/bare")?;
 
-        let b = Stage::open(&fixture_path("ref_external.usda"))?;
+        let b = Stage::open(fixture_path("ref_external.usda"))?;
         let target = b.edit_target_for_node(&sdf::path("/World/MyPrim")?, EditTargetArc::Reference)?;
         let _ctx = b.edit_context(target)?;
         for diff in diffs.borrow().iter() {
@@ -1805,12 +1805,12 @@ pub(crate) mod tests {
     /// layer, where composition could map it onto an unrelated prim.
     #[test]
     fn apply_diff_value_outside_arc() -> Result<()> {
-        let a = Stage::open(&fixture_path("ref_external.usda"))?;
+        let a = Stage::open(fixture_path("ref_external.usda"))?;
         let (diffs, _sink) = capture_diffs(&a);
         a.create_attribute("/World/MyPrim/added.out", "double")?
             .set_connections(["/Elsewhere.in"])?;
 
-        let b = Stage::open(&fixture_path("ref_external.usda"))?;
+        let b = Stage::open(fixture_path("ref_external.usda"))?;
         let target = b.edit_target_for_node(&sdf::path("/World/MyPrim")?, EditTargetArc::Reference)?;
         let _ctx = b.edit_context(target)?;
         let replay = diffs

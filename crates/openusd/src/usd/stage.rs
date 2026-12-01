@@ -1639,13 +1639,13 @@ impl Stage {
     /// An error opening the root layer fails. Recoverable composition errors in
     /// transitive dependencies are available through
     /// [`Stage::composition_errors`].
-    pub fn open(root_path: &str) -> Result<Self> {
+    pub fn open(root_path: impl AsRef<str>) -> Result<Self> {
         Self::builder().open(root_path)
     }
 
     /// Opens a stage on a new, empty root layer written to `root_path` (C++
     /// `UsdStage::CreateNew`); see [`StageBuilder::create`].
-    pub fn create(root_path: &str) -> Result<Self> {
+    pub fn create(root_path: impl AsRef<str>) -> Result<Self> {
         Self::builder().create(root_path)
     }
 
@@ -5412,19 +5412,21 @@ impl StageBuilder {
     ///
     /// Session layers (if any) are prepended at the front of the layer stack
     /// so they hold the strongest opinions.
-    pub fn open(self, root_path: &str) -> Result<Stage> {
+    pub fn open(self, root_path: impl AsRef<str>) -> Result<Stage> {
         // One cache scope spans the open. A packaged root is opened once for
         // its default-layer lookup, its probes and its entry reads.
         let _scope = ar::CacheScope::begin();
         let builder = self.settle()?;
-        let root = builder.registry.prepare_root(root_path, ar::ResolverContext::empty())?;
+        let root = builder
+            .registry
+            .prepare_root(root_path.as_ref(), ar::ResolverContext::empty())?;
         builder.open_root(root)
     }
 
     /// Opens a stage on a new, empty root layer written to `root_path` (C++
     /// `UsdStage::CreateNew`), as [`sdf::LayerRegistry::create`] creates it.
     /// [`Stage::root_layer`]'s `save` writes the authored scene back there.
-    pub fn create(self, root_path: &str) -> Result<Stage> {
+    pub fn create(self, root_path: impl AsRef<str>) -> Result<Stage> {
         let _scope = ar::CacheScope::begin();
         let builder = self.settle()?;
         let root = builder.registry.create(root_path)?;
@@ -6098,7 +6100,7 @@ pub(crate) mod tests {
     #[test]
     fn pinned_stack_survives() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let stage = Stage::open(&write_cross_stage_fixture(dir.path())?)?;
+        let stage = Stage::open(write_cross_stage_fixture(dir.path())?)?;
         let target = stage.edit_target_for_node(&sdf::Path::new("/M1")?, EditTargetArc::Reference)?;
         let t_layer = stage
             .layers()
@@ -6919,7 +6921,7 @@ pub(crate) mod tests {
         root.export(root_path.to_string_lossy())?;
         opinion_layer("sub.usda", 5.0)?.export(sub_path.to_string_lossy())?;
 
-        let stage = Stage::open(&root_path.to_string_lossy())?;
+        let stage = Stage::open(root_path.to_string_lossy())?;
         assert_eq!(
             stage
                 .attribute("/A.x")?
@@ -7010,7 +7012,7 @@ over "T" {
             write(name, body)?;
         }
 
-        let stage = Stage::open(&tmp.path().join("root.usda").to_string_lossy())?;
+        let stage = Stage::open(tmp.path().join("root.usda").to_string_lossy())?;
         // Compose `/P` first, loading the shared target under the empty (no
         // variable) context.
         let _ = stage
@@ -7139,7 +7141,7 @@ over "T" {
 "#,
         )?;
 
-        let stage = Stage::open(&tmp.path().join("root.usda").to_string_lossy())?;
+        let stage = Stage::open(tmp.path().join("root.usda").to_string_lossy())?;
         // Compose `/Q` first: it reaches the target carrying `V=chosen`, so the
         // target's `${V}` sublayer resolves to `chosen.usda`.
         assert_eq!(
@@ -8081,7 +8083,7 @@ def \"Sub\" {}
         let (registry, opens) = sdf::layer_registry::tests::counting_registry();
         let stage = Stage::builder()
             .registry(registry)
-            .open(&dir.path().join("root.usda").to_string_lossy())?;
+            .open(dir.path().join("root.usda").to_string_lossy())?;
         assert!(stage.prim("/P")?.is_valid()?);
         let tried = opens.load(Ordering::Relaxed);
 
@@ -8430,7 +8432,7 @@ def "P" (payload = @./clip.usda@</M>) {}
     #[test]
     fn clip_edit_reaches_value() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let stage = Stage::open(&clip_fixture(dir.path(), "clip.usda")?)?;
+        let stage = Stage::open(clip_fixture(dir.path(), "clip.usda")?)?;
         assert_eq!(clip_x(&stage)?, Some(5.0));
         set_clip_x(&stage, 7.0)?;
         assert_eq!(clip_x(&stage)?, Some(7.0));
@@ -8442,7 +8444,7 @@ def "P" (payload = @./clip.usda@</M>) {}
     #[test]
     fn clip_asset_edit_rereads() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let stage = Stage::open(&clip_fixture(dir.path(), "clip.usda")?)?;
+        let stage = Stage::open(clip_fixture(dir.path(), "clip.usda")?)?;
         fs::write(
             dir.path().join("other.usda"),
             "#usda 1.0\ndef \"M\" {\n    double x.timeSamples = {\n        0: 9,\n    }\n}\n",
@@ -8497,7 +8499,7 @@ def "P" (payload = @./clip.usda@</M>) {}
     #[test]
     fn clip_layer_mute() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let stage = Stage::open(&clip_fixture(dir.path(), "clip.usda")?)?;
+        let stage = Stage::open(clip_fixture(dir.path(), "clip.usda")?)?;
         assert_eq!(clip_x(&stage)?, Some(5.0));
         let clip = layer_named(&stage, "clip.usda");
         stage.mute_layer(clip.as_str());
@@ -8688,7 +8690,7 @@ def "P" (payload = @./clip.usda@</M>) {}
             _ => false,
         };
         let dir = tempfile::tempdir()?;
-        let stage = Stage::open(&clip_fixture(dir.path(), "clip.usda")?)?;
+        let stage = Stage::open(clip_fixture(dir.path(), "clip.usda")?)?;
         let root = stage.root_layer();
         let unloaded = sdf::layer_store::tests::inside_edit(&root, || clip_x(&stage));
         assert!(busy(&unloaded), "{unloaded:?}");
@@ -8802,7 +8804,7 @@ def "P" (payload = @./clip.usda@</M>) {}
     /// missing, with a [`Recomposed`] sink installed, after the clip's file
     /// appears; returns the stage, what the sink heard and its subscription.
     fn clip_missing(dir: &FsPath) -> Result<(Stage, Heard, Subscription)> {
-        let stage = Stage::open(&clip_fixture(dir, "late.usda")?)?;
+        let stage = Stage::open(clip_fixture(dir, "late.usda")?)?;
         let heard = Rc::new(RefCell::new(Vec::new()));
         let sink = stage.add_sink(Recomposed(Rc::clone(&heard)))?;
         assert_eq!(clip_x(&stage)?, None);
@@ -9055,7 +9057,7 @@ def "P" (payload = @./clip.usda@</M>) {}
     #[test]
     fn missing_clip_no_value() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let stage = Stage::open(&clip_fixture(dir.path(), "absent.usda")?)?;
+        let stage = Stage::open(clip_fixture(dir.path(), "absent.usda")?)?;
         assert_eq!(clip_x(&stage)?, None);
         assert_eq!(clip_x(&stage)?, None, "the failure is remembered");
         assert_eq!(stage.layer_count(), 1);
@@ -9222,7 +9224,7 @@ def "P" (payload = @./clip.usda@</M>) {}
     #[test]
     fn reload_departs_overlap() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let stage = usd::UndoStage::from(Stage::open(&shared_fixture(dir.path())?)?);
+        let stage = usd::UndoStage::from(Stage::open(shared_fixture(dir.path())?)?);
         let root = stage.root_layer().identifier().to_string();
         let sub = layer_named(&stage, "sub.usda");
         stage.edit_layer(&root, |e| {
@@ -9255,7 +9257,7 @@ def "P" (payload = @./clip.usda@</M>) {}
     #[test]
     fn reload_same_keeps_undo() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let stage = usd::UndoStage::from(Stage::open(&shared_fixture(dir.path())?)?);
+        let stage = usd::UndoStage::from(Stage::open(shared_fixture(dir.path())?)?);
         let sub = layer_named(&stage, "sub.usda");
         stage.edit_layer(&sub, |e| {
             sdf::PrimSpec::new(e.data_mut(), "/OnSub", sdf::Specifier::Def, "")?;
@@ -9272,7 +9274,7 @@ def "P" (payload = @./clip.usda@</M>) {}
     #[test]
     fn reload_drops_whole_step() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let stage = usd::UndoStage::from(Stage::open(&shared_fixture(dir.path())?)?);
+        let stage = usd::UndoStage::from(Stage::open(shared_fixture(dir.path())?)?);
         let root_id = stage.root_layer().identifier().to_string();
         let sub = layer_named(&stage, "sub.usda");
         stage.batch_edit(&[&root_id, &sub], |edits| {
@@ -9293,7 +9295,7 @@ def "P" (payload = @./clip.usda@</M>) {}
     #[test]
     fn reload_drops_overlapped() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let stage = usd::UndoStage::from(Stage::open(&shared_fixture(dir.path())?)?);
+        let stage = usd::UndoStage::from(Stage::open(shared_fixture(dir.path())?)?);
         let root_id = stage.root_layer().identifier().to_string();
         let sub = layer_named(&stage, "sub.usda");
         stage.edit_layer(&root_id, |e| {
@@ -9582,7 +9584,7 @@ def "P" (payload = @./clip.usda@</M>) {}
         let root = dir.path().join("root.usda");
         let stage = Stage::builder()
             .registry(registry.clone())
-            .open(&root.to_string_lossy())?;
+            .open(root.to_string_lossy())?;
         let read = Rc::new(Cell::new(None));
         let mut extra = sdf::Layer::new_anonymous("extra.usda");
         extra.add_sink(ReadOnDrop {
@@ -9632,7 +9634,7 @@ def "P" (payload = @./clip.usda@</M>) {}
     #[test]
     fn stage_reload_busy() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let stage = Stage::open(&shared_fixture(dir.path())?)?;
+        let stage = Stage::open(shared_fixture(dir.path())?)?;
         stage.edit_layer(&layer_named(&stage, "sub.usda"), |e| {
             sdf::PrimSpec::new(e.data_mut(), "/Unsaved", sdf::Specifier::Def, "")?;
             Ok(())
@@ -11434,7 +11436,7 @@ def \"I\" (references = </Lib/Q>) {{}}
         Stage::builder()
             .resolver(resolver)
             .load(InitialLoadSet::LoadNone)
-            .open(&dir.join("root.usda").to_string_lossy())
+            .open(dir.join("root.usda").to_string_lossy())
     }
 
     /// Makes `path` an instance in `layer` through its handle, as user code a
@@ -11658,10 +11660,7 @@ def \"I\" (references = </Lib/Q>) {{}}
         let events = Rc::new(RefCell::new(Vec::new()));
         let _sink = stage.add_sink(Events(Rc::clone(&events), true))?;
         set_hook(move || instance_raw(&layer, "/W/B"));
-        stage.prim("/W")?.references().add(sdf::Reference {
-            asset_path: "w.usda".into(),
-            ..Default::default()
-        })?;
+        stage.prim("/W")?.references().add("w.usda")?;
         stage.flush()?;
         let prototype = stage.prim("/W/B")?.prototype()?.expect("/W/B is an instance");
         let heard = events.borrow();
@@ -11788,7 +11787,7 @@ def \"I\" (
         }
         let stage = Stage::builder()
             .load(InitialLoadSet::LoadNone)
-            .open(&dir.path().join("root.usda").to_string_lossy())?;
+            .open(dir.path().join("root.usda").to_string_lossy())?;
         let events = Rc::new(RefCell::new(Vec::new()));
         let _sink = stage.add_sink(Events(Rc::clone(&events), true))?;
         // The read leaves the walk of `/A`'s prototype, which demands
@@ -12831,7 +12830,7 @@ def \"B\" (references = @lib.usda@</P>) {}
     fn malformed_payloads(root: &FsPath, payloads: &[(&str, &str)]) -> Result<Stage> {
         let stage = Stage::builder()
             .load(InitialLoadSet::LoadNone)
-            .open(&root.to_string_lossy())?;
+            .open(root.to_string_lossy())?;
         stage
             .root_layer()
             .edit(|e| {
@@ -13100,7 +13099,7 @@ def \"B\" (references = @lib.usda@</P>) {}
                 dir.path().join("root.usda"),
                 "#usda 1.0\ndef \"P\" (references = @missing.usda@</X>) {\n    def \"C\" {}\n}\n",
             )?;
-            let stage = Stage::open(&dir.path().join("root.usda").to_string_lossy())?;
+            let stage = Stage::open(dir.path().join("root.usda").to_string_lossy())?;
             assert_eq!(traversed(&stage, PrimPredicate::DEFAULT)?, ["/P", "/P/C"]);
             Ok(())
         })
@@ -13112,7 +13111,7 @@ def \"B\" (references = @lib.usda@</P>) {}
     fn pruned_instance_proxies() -> Result<()> {
         on_threads(2, || {
             let dir = tempfile::tempdir()?;
-            let stage = Stage::open(&prefetch_scene(dir.path())?)?;
+            let stage = Stage::open(prefetch_scene(dir.path())?)?;
             assert!(
                 !traversed(&stage, PrimPredicate::DEFAULT)?
                     .iter()
@@ -13152,7 +13151,7 @@ def \"B\" (references = @lib.usda@</P>) {}
         for threads in [1, 2] {
             on_threads(threads, || {
                 let dir = tempfile::tempdir()?;
-                let stage = Stage::open(&proxy_scene(dir.path())?)?;
+                let stage = Stage::open(proxy_scene(dir.path())?)?;
                 let walk = || traversed(&stage, PrimPredicate::DEFAULT_PROXIES);
                 assert_eq!(
                     walk()?,
@@ -13221,7 +13220,7 @@ def \"B\" (references = @lib.usda@</P>) {}
         for threads in [1, 2] {
             on_threads(threads, || {
                 let dir = tempfile::tempdir()?;
-                let stage = Stage::open(&proxy_scene(dir.path())?)?;
+                let stage = Stage::open(proxy_scene(dir.path())?)?;
                 let walk = || traversed(&stage, PrimPredicate::DEFAULT_PROXIES);
                 let loaded = [
                     "/I1",
@@ -13258,7 +13257,7 @@ def \"B\" (references = @lib.usda@</P>) {}
                     dir.path().join("root.usda"),
                     "#usda 1.0\ndef \"A\" {\n    def \"B\" {}\n    def \"C\" {}\n}\n",
                 )?;
-                let stage = Stage::open(&dir.path().join("root.usda").to_string_lossy())?;
+                let stage = Stage::open(dir.path().join("root.usda").to_string_lossy())?;
                 let walk = || traversed(&stage, PrimPredicate::DEFAULT);
                 assert_eq!(walk()?, ["/A", "/A/B", "/A/C"]);
                 let root = stage.layer(&layer_named(&stage, "root.usda"))?.expect("loaded");
@@ -13352,7 +13351,7 @@ def \"P\" (references = @lib.usda@</L>) {
 }
 ",
                 )?;
-                let stage = Stage::open(&dir.path().join("root.usda").to_string_lossy())?;
+                let stage = Stage::open(dir.path().join("root.usda").to_string_lossy())?;
                 assert_eq!(stage.prim("/P")?.child_names()?, ["K", "Own"]);
                 let root = stage.layer(&layer_named(&stage, "root.usda"))?.expect("loaded");
                 root.edit(|e| {
@@ -13381,7 +13380,7 @@ def \"P\" (references = @lib.usda@</L>) {
                 dir.path().join("root.usda"),
                 "#usda 1.0\ndef \"Parent\" {\n    def \"X\" {}\n    def \"Y\" {}\n}\n",
             )?;
-            let stage = Stage::open(&dir.path().join("root.usda").to_string_lossy())?;
+            let stage = Stage::open(dir.path().join("root.usda").to_string_lossy())?;
             assert_eq!(
                 traversed(&stage, PrimPredicate::DEFAULT)?,
                 ["/Parent", "/Parent/X", "/Parent/Y"]
@@ -13416,7 +13415,7 @@ def \"P\" (references = @lib.usda@</L>) {
             on_threads(threads, || {
                 let stage = Stage::builder()
                     .load(InitialLoadSet::LoadNone)
-                    .open(&root.to_string_lossy())?;
+                    .open(root.to_string_lossy())?;
                 stage
                     .root_layer()
                     .edit(|e| {
@@ -13458,7 +13457,7 @@ def \"P\" (references = @lib.usda@</L>) {
                 dir.path().join("root.usda"),
                 "#usda 1.0\ndef \"A\" (references = @big.usda@</Big>) {}\ndef \"B\" (references = @small.usda@</Small>) {}\n",
             )?;
-            let stage = Stage::open(&dir.path().join("root.usda").to_string_lossy())?;
+            let stage = Stage::open(dir.path().join("root.usda").to_string_lossy())?;
             assert_eq!(
                 traversed(&stage, PrimPredicate::DEFAULT)?,
                 ["/A", "/A/Child", "/B", "/B/Child"]
@@ -13478,7 +13477,7 @@ def \"P\" (references = @lib.usda@</L>) {
                 dir.path().join("root.usda"),
                 "#usda 1.0\ndef \"A\" (references = @big.usda@</Big>) {}\ndef \"C\" (references = @big.usda@</Big>) {}\n",
             )?;
-            let stage = Stage::open(&dir.path().join("root.usda").to_string_lossy())?;
+            let stage = Stage::open(dir.path().join("root.usda").to_string_lossy())?;
             assert_eq!(
                 traversed(&stage, PrimPredicate::DEFAULT)?,
                 ["/A", "/A/Child", "/C", "/C/Child"]
@@ -13548,7 +13547,7 @@ def \"P\" (references = @lib.usda@</L>) {
         )?;
         let stage = Stage::builder()
             .format(&POOL_PANIC)
-            .open(&dir.path().join("root.usda").to_string_lossy())?;
+            .open(dir.path().join("root.usda").to_string_lossy())?;
         assert_eq!(traversed(&stage, PrimPredicate::DEFAULT)?, ["/A", "/A/Child"]);
         Ok(())
     }
@@ -13612,7 +13611,7 @@ def \"P\" (references = @lib.usda@</L>) {
         fs::write(dir.join("root.usda"), root)?;
         Stage::builder()
             .format(&COUNTED)
-            .open(&dir.join("root.usda").to_string_lossy())
+            .open(dir.join("root.usda").to_string_lossy())
     }
 
     /// A large layer a query references, and names as the sublayer of another
@@ -13757,7 +13756,7 @@ def \"P\" (references = @lib.usda@</L>) {
         });
         let stage = Stage::builder()
             .resolver(resolver)
-            .open(&dir.path().join("root.usda").to_string_lossy())?;
+            .open(dir.path().join("root.usda").to_string_lossy())?;
         ROOT.set(Some(stage.root_layer()));
 
         assert!(stage.prim("/P")?.is_valid()?);
@@ -13786,7 +13785,7 @@ def \"P\" (references = @lib.usda@</L>) {
         .on_identify(identify);
         Stage::builder()
             .resolver(resolver)
-            .open(&dir.join("root.usda").to_string_lossy())
+            .open(dir.join("root.usda").to_string_lossy())
     }
 
     /// A drain that runs while an unrelated panic unwinds, and finishes,
@@ -14465,7 +14464,7 @@ def \"P\" (references = @lib.usda@</L>) {
         let (registry, opens) = sdf::layer_registry::tests::counting_registry();
         let stage = Stage::builder()
             .registry(registry)
-            .open(&dir.join("root.usda").to_string_lossy())?;
+            .open(dir.join("root.usda").to_string_lossy())?;
         assert!(stage.prim("/P/C")?.is_valid()?);
         assert!(stage.prim("/Q")?.is_valid()?);
         Ok((stage, opens))
@@ -14562,7 +14561,7 @@ def \"P\" (references = @lib.usda@</L>) {
             "#usda 1.0\n(\n    subLayers = [@./sub.usda@]\n)\n",
         )?;
         fs::write(dir.path().join("sub.usda"), "#usda 1.0\ndef \"S\" {}\n")?;
-        let stage = Stage::open(&dir.path().join("root.usda").to_string_lossy())?;
+        let stage = Stage::open(dir.path().join("root.usda").to_string_lossy())?;
         assert_eq!(stage.layer_count(), 2);
         let root = stage.root_layer().identifier().to_owned();
         assert!(stage.remove_layer(&root, "./sub.usda")?);

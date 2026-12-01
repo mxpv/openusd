@@ -114,7 +114,7 @@ fn main() -> openusd::Result<()> {
 fn run_once(root: &Path, run: usize, samples: &mut [Vec<Measured>]) -> openusd::Result<Vec<String>> {
     let stage = usd::Stage::builder()
         .schema_registry(openusd_schemas::schema_registry())
-        .open(&root.to_string_lossy())?;
+        .open(root.to_string_lossy())?;
     // Reading the asset loads its layer, which every run reads from disk.
     assert_eq!(
         stage.attribute("/I0/Geo.primvars:displayColor")?.get::<vt::Value>()?,

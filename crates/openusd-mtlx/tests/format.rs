@@ -700,7 +700,7 @@ fn searched_include_anchors() -> Result {
     let registry = sdf::LayerRegistry::with_uri_resolvers(Box::new(Primary), schemes)?.with_format(&openusd_mtlx::MTLX);
     let context = ar::ResolverContext::new().with(ar::DefaultResolverContext::new([dir.path().join("library")]));
 
-    let layer = registry.find_or_open(&uri(&look), &context)?.expect("resolves");
+    let layer = registry.find_or_open(uri(&look), &context)?.expect("resolves");
     let text = layer.borrow().export_to_string()?;
     assert!(text.contains("library/a.png"), "{text}");
     Ok(())

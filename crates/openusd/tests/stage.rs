@@ -451,7 +451,7 @@ fn borrowed<T>(result: &Result<T, StageAuthoringError>) -> bool {
 #[test]
 fn layer_held_blocks_edit() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let stage = Stage::open(&borrow_fixture(dir.path())?)?;
+    let stage = Stage::open(borrow_fixture(dir.path())?)?;
     let root = stage.root_layer();
     let sub = identifier_by_leaf(&stage, "sub.usda");
 
@@ -481,7 +481,7 @@ fn layer_held_blocks_edit() -> Result<()> {
 #[test]
 fn layer_held_batch_edit() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let stage = Stage::open(&borrow_fixture(dir.path())?)?;
+    let stage = Stage::open(borrow_fixture(dir.path())?)?;
     let root = stage.root_layer();
     let sub = identifier_by_leaf(&stage, "sub.usda");
 
@@ -630,7 +630,7 @@ fn layer_lookup_spellings() -> Result<()> {
 #[test]
 fn site_keeps_layer() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let stage = Stage::open(&borrow_fixture(dir.path())?)?;
+    let stage = Stage::open(borrow_fixture(dir.path())?)?;
     let site = stage
         .prim("/Ref/Child")?
         .prim_stack()?
@@ -1341,10 +1341,7 @@ fn new_reference_escapes_failure() -> Result<()> {
     let q = stage.define_prim("/Q")?;
     heard.borrow_mut().clear();
 
-    q.references().add(sdf::Reference {
-        asset_path: "target.usda".into(),
-        ..Default::default()
-    })?;
+    q.references().add("target.usda")?;
     assert!(stage.prim("/Q/Child")?.is_valid()?);
     assert!(stage.prim("/P/Child")?.is_valid()?, "the prim that failed recovers");
     assert_eq!(
@@ -1369,10 +1366,7 @@ fn expression_reference_escapes() -> Result<()> {
     assert!(stage.prim("/P")?.is_valid()? && stage.prim("/Q")?.is_valid()?);
     repair(dir.path(), "target.usda", "Child")?;
 
-    stage.prim("/Q")?.references().add(sdf::Reference {
-        asset_path: "`\"./${T}.usda\"`".into(),
-        ..Default::default()
-    })?;
+    stage.prim("/Q")?.references().add("`\"./${T}.usda\"`")?;
     assert!(stage.prim("/Q/Child")?.is_valid()?);
     assert!(stage.prim("/P/Child")?.is_valid()?);
     Ok(())
@@ -2988,7 +2982,7 @@ fn lazy_ref_inherited_expr_var() -> Result<()> {
 /// [`lazy_ref_inherited_expr_var`]; this covers the root-stack build).
 #[test]
 fn expr_sublayer_composes() -> Result<()> {
-    let stage = Stage::open(&fixture_path("expr_sublayer.usda"))?;
+    let stage = Stage::open(fixture_path("expr_sublayer.usda"))?;
     assert_eq!(stage.layer_count(), 2, "root + the expression-resolved sublayer");
     assert_eq!(
         stage.root_prims()?.iter().map(|t| t.as_str()).collect::<Vec<_>>(),
@@ -5223,7 +5217,7 @@ fn package_entry_removed() -> Result<()> {
 /// A stage opened without a session layer should report no session layer.
 #[test]
 fn no_session_layer_by_default() -> Result<()> {
-    let stage = Stage::open(&fixture_path("session_root.usda"))?;
+    let stage = Stage::open(fixture_path("session_root.usda"))?;
 
     assert!(!stage.has_session_layer());
     assert!(stage.session_layer().is_none());
@@ -6470,7 +6464,7 @@ fn instance_flag() -> Result<()> {
 /// local-only child is discarded (spec 11.3.3).
 #[test]
 fn instance_children_from_arcs_only() -> Result<()> {
-    let stage = Stage::open(&fixture_path("instancing.usda"))?;
+    let stage = Stage::open(fixture_path("instancing.usda"))?;
 
     let mut children = child_names(&stage, "/Instance")?;
     children.sort();
@@ -6488,7 +6482,7 @@ fn instance_children_from_arcs_only() -> Result<()> {
 /// expose the prototype's children (spec 11.3.3).
 #[test]
 fn shared_instances_resolve_identically() -> Result<()> {
-    let stage = Stage::open(&fixture_path("instancing_shared.usda"))?;
+    let stage = Stage::open(fixture_path("instancing_shared.usda"))?;
 
     assert_eq!(
         stage
@@ -6521,7 +6515,7 @@ fn shared_instances_resolve_identically() -> Result<()> {
 /// one prototype and resolve `Geo.radius` to the referenced asset's value.
 #[test]
 fn class_arcs_share_prototype() -> Result<()> {
-    let stage = Stage::open(&fixture_path("instancing_class_arcs.usda"))?;
+    let stage = Stage::open(fixture_path("instancing_class_arcs.usda"))?;
 
     let prototype = first_prototype(&stage)?;
     for instance in ["/Set/A", "/Set/B", "/C", "/D"] {
@@ -6555,7 +6549,7 @@ fn geo_radius(stage: &Stage, instance: &str) -> Result<Option<vt::Value>> {
 /// prototype. Removing the class again brings `/C` back.
 #[test]
 fn class_spec_rekeys_instance() -> Result<()> {
-    let stage = Stage::open(&fixture_path("instancing_class_arcs.usda"))?;
+    let stage = Stage::open(fixture_path("instancing_class_arcs.usda"))?;
     // `/C` registers first, so the shared prototype is seeded from its index.
     let shared = stage.prim("/C")?.prototype()?.expect("an instance");
     assert_eq!(stage.prim("/D")?.prototype()?.as_ref(), Some(&shared));
@@ -6592,7 +6586,7 @@ fn class_spec_rekeys_instance() -> Result<()> {
 /// the prim's own, so its children stay.
 #[test]
 fn ancestral_arc_not_instance() -> Result<()> {
-    let stage = Stage::open(&fixture_path("instancing_ancestral_arc.usda"))?;
+    let stage = Stage::open(fixture_path("instancing_ancestral_arc.usda"))?;
 
     let prim = stage.prim("/Set/A")?;
     assert!(!prim.is_instance()?);
@@ -6630,7 +6624,7 @@ fn instance_follows_class_spec() -> Result<()> {
 /// and the prototype namespace is addressable (spec 11.3.3).
 #[test]
 fn prototype_queries() -> Result<()> {
-    let stage = Stage::open(&fixture_path("instancing_shared.usda"))?;
+    let stage = Stage::open(fixture_path("instancing_shared.usda"))?;
 
     let proto = stage.prim("/A")?.prototype()?;
     assert!(proto.is_some());
@@ -6668,7 +6662,7 @@ fn prototype_queries() -> Result<()> {
 fn prototype_queries_masked() -> Result<()> {
     let stage = Stage::builder()
         .mask(StagePopulationMask::new(["/A"])?)
-        .open(&fixture_path("instancing_shared.usda"))?;
+        .open(fixture_path("instancing_shared.usda"))?;
 
     // /A is in the mask; /B (which shares /A's prototype) is not.
     assert!(stage.prim("/A")?.is_instance()?);
@@ -6727,7 +6721,7 @@ fn mask_keys_prototype() -> Result<()> {
 fn mask_relative_sharing() -> Result<()> {
     let stage = Stage::builder()
         .mask(StagePopulationMask::new(["/Instance_1", "/Instance_2"])?)
-        .open(&fixture_path("instancing_mask_split.usda"))?;
+        .open(fixture_path("instancing_mask_split.usda"))?;
     let one = stage.prim("/Instance_1")?.prototype()?.expect("an instance");
     assert_eq!(stage.prim("/Instance_2")?.prototype()?, Some(one.clone()));
     assert_eq!(stage.prototypes()?, vec![one.clone()]);
@@ -6739,7 +6733,7 @@ fn mask_relative_sharing() -> Result<()> {
 
     let stage = Stage::builder()
         .mask(StagePopulationMask::new(["/Instance_1"])?)
-        .open(&fixture_path("instancing_mask_split.usda"))?;
+        .open(fixture_path("instancing_mask_split.usda"))?;
     let one = stage.prim("/Instance_1")?.prototype()?.expect("an instance");
     assert!(!stage.prim("/Instance_2")?.is_instance()?, "excluded, so not populated");
     assert_eq!(stage.prim("/Instance_2")?.prototype()?, None);
@@ -6754,7 +6748,7 @@ fn mask_relative_sharing() -> Result<()> {
 fn masked_cold_prototype_query() -> Result<()> {
     let stage = Stage::builder()
         .mask(StagePopulationMask::new(["/Instance_1/geom"])?)
-        .open(&fixture_path("instancing_mask_split.usda"))?;
+        .open(fixture_path("instancing_mask_split.usda"))?;
 
     // Nothing has touched an instance yet.
     let proto = first_prototype(&stage)?;
@@ -6782,7 +6776,7 @@ fn masked_cold_prototype_query() -> Result<()> {
 fn nested_prototype_cold_query() -> Result<()> {
     let stage = Stage::builder()
         .mask(StagePopulationMask::new(["/A"])?)
-        .open(&fixture_path("instancing_nested_in_prototype.usda"))?;
+        .open(fixture_path("instancing_nested_in_prototype.usda"))?;
 
     let roots = stage.prototypes()?;
     assert_eq!(roots.len(), 2, "an outer and a nested prototype: {roots:?}");
@@ -6804,7 +6798,7 @@ fn nested_prototype_cold_query() -> Result<()> {
 /// prototype, and reactivating restores both (C++ `_NameChildrenPred`).
 #[test]
 fn inactive_instance_not_populated() -> Result<()> {
-    let stage = Stage::open(&fixture_path("instancing_shared.usda"))?;
+    let stage = Stage::open(fixture_path("instancing_shared.usda"))?;
     assert!(stage.prim("/A")?.is_instance()?);
 
     stage.prim("/A")?.set_active(false)?;
@@ -6828,7 +6822,7 @@ fn inactive_instance_not_populated() -> Result<()> {
 /// is significant, so the registry drops the root its instance chain named.
 #[test]
 fn deactivating_retires_prototype() -> Result<()> {
-    let stage = Stage::open(&fixture_path("instancing_shared.usda"))?;
+    let stage = Stage::open(fixture_path("instancing_shared.usda"))?;
     let solo = stage.prim("/C")?.prototype()?.expect("/C is an instance");
     assert!(stage.prototypes()?.contains(&solo));
 
@@ -6883,7 +6877,7 @@ fn rediscovery_on_known_root() -> Result<()> {
 /// instance's namespace — is outside it (spec 11.3.3).
 #[test]
 fn in_prototype_is_inclusive() -> Result<()> {
-    let stage = Stage::open(&fixture_path("instancing_shared.usda"))?;
+    let stage = Stage::open(fixture_path("instancing_shared.usda"))?;
     let proto = stage.prim("/A")?.prototype()?.expect("/A is an instance");
 
     assert!(stage.prim(proto.clone())?.is_in_prototype()?, "the root itself");
@@ -6900,7 +6894,7 @@ fn in_prototype_is_inclusive() -> Result<()> {
 /// test is syntactic, so it holds before any prototype is registered there.
 #[test]
 fn synthetic_load_target_ignored() -> Result<()> {
-    let stage = Stage::open(&fixture_path("instancing_shared.usda"))?;
+    let stage = Stage::open(fixture_path("instancing_shared.usda"))?;
     let before = stage.load_rules();
 
     stage.unload("/__Prototype_99")?;
@@ -6915,7 +6909,7 @@ fn synthetic_load_target_ignored() -> Result<()> {
 /// afterwards.
 #[test]
 fn prototype_type_resolves_cold() -> Result<()> {
-    let stage = Stage::open(&fixture_path("instancing_shared.usda"))?;
+    let stage = Stage::open(fixture_path("instancing_shared.usda"))?;
     let proto = first_prototype(&stage)?;
 
     let child = stage.prim(proto.append_path("Child")?)?;
@@ -7981,7 +7975,7 @@ def \"Late\" {
 /// prototype, not the prototype itself.
 #[test]
 fn prototype_root_not_instance() -> Result<()> {
-    let stage = Stage::open(&fixture_path("instancing_prototype_root_instanceable.usda"))?;
+    let stage = Stage::open(fixture_path("instancing_prototype_root_instanceable.usda"))?;
     let proto = stage
         .prim("/World/Place")?
         .prototype()?
@@ -8000,7 +7994,7 @@ fn prototype_root_not_instance() -> Result<()> {
 fn nested_prototype_masked() -> Result<()> {
     let stage = Stage::builder()
         .mask(StagePopulationMask::new(["/A"])?)
-        .open(&fixture_path("instancing_nested_in_prototype.usda"))?;
+        .open(fixture_path("instancing_nested_in_prototype.usda"))?;
 
     let outer = stage.prim("/A")?.prototype()?.expect("/A is an instance");
     let nested_instance = outer.append_path("Nested")?;
@@ -8028,7 +8022,7 @@ fn nested_prototype_masked() -> Result<()> {
 /// own prototype across the outer instances (spec 11.3.3).
 #[test]
 fn nested_instances() -> Result<()> {
-    let stage = Stage::open(&fixture_path("instancing_nested.usda"))?;
+    let stage = Stage::open(fixture_path("instancing_nested.usda"))?;
 
     assert_eq!(
         stage
@@ -8070,7 +8064,7 @@ fn nested_instances() -> Result<()> {
 /// instance, not the shared canonical instance (spec 11.3.3 + 11.3.4).
 #[test]
 fn instance_connection_remaps_to_instance() -> Result<()> {
-    let stage = Stage::open(&fixture_path("instancing_connections.usda"))?;
+    let stage = Stage::open(fixture_path("instancing_connections.usda"))?;
 
     // Query /I1 first so it becomes canonical.
     assert_eq!(
@@ -8090,7 +8084,7 @@ fn instance_connection_remaps_to_instance() -> Result<()> {
 /// queried instance when reached through a proxy (spec 11.3.3 + 12.4).
 #[test]
 fn prototype_descendant_target_remap() -> Result<()> {
-    let stage = Stage::open(&fixture_path("instancing_connections.usda"))?;
+    let stage = Stage::open(fixture_path("instancing_connections.usda"))?;
 
     // Query an instance proxy first to register the prototype; the target
     // remaps into that instance's namespace.
@@ -8172,7 +8166,7 @@ def "I2" (
 /// stops at instances, but these readers need the full composed namespace.
 #[test]
 fn readers_index_instanced_content() -> Result<()> {
-    let stage = Stage::open(&fixture_path("instancing_connections.usda"))?;
+    let stage = Stage::open(fixture_path("instancing_connections.usda"))?;
 
     let graph = usd::ConnectionGraph::from_stage(&stage)?;
     // The connection lives inside the instance /I1; the reader must descend
@@ -8188,7 +8182,7 @@ fn readers_index_instanced_content() -> Result<()> {
 /// descends into their subtrees (spec 11.3.3).
 #[test]
 fn traversal_instance_proxies() -> Result<()> {
-    let stage = Stage::open(&fixture_path("instancing_shared.usda"))?;
+    let stage = Stage::open(fixture_path("instancing_shared.usda"))?;
 
     let mut default = Vec::new();
     stage.traverse(PrimPredicate::DEFAULT, |p| default.push(p.to_string()))?;
@@ -8210,7 +8204,7 @@ fn traversal_instance_proxies() -> Result<()> {
 /// (`root_inerts_instance_overrides`).
 #[test]
 fn prototype_root_drops_instance_overrides() -> Result<()> {
-    let stage = Stage::open(&fixture_path("instancing_root_override.usda"))?;
+    let stage = Stage::open(fixture_path("instancing_root_override.usda"))?;
 
     // The instance root keeps its local overrides.
     assert_eq!(
@@ -8244,7 +8238,7 @@ fn prototype_root_drops_instance_overrides() -> Result<()> {
 /// `/__Prototype_N` path is queried (spec 11.3.3).
 #[test]
 fn prototype_survives_early_query() -> Result<()> {
-    let stage = Stage::open(&fixture_path("instancing_root_override.usda"))?;
+    let stage = Stage::open(fixture_path("instancing_root_override.usda"))?;
 
     // Discovery, not an instance query, is what makes this resolve — the
     // prototype path comes from the stage, since its number depends on nothing
@@ -8264,7 +8258,7 @@ fn prototype_survives_early_query() -> Result<()> {
 /// right (spec 11.3.3).
 #[test]
 fn descendant_survives_early_query() -> Result<()> {
-    let stage = Stage::open(&fixture_path("instancing_shared.usda"))?;
+    let stage = Stage::open(fixture_path("instancing_shared.usda"))?;
 
     let proto = first_prototype(&stage)?;
     let child = proto.append_path("Child")?;
@@ -8283,7 +8277,7 @@ fn descendant_survives_early_query() -> Result<()> {
 /// says so without claiming to be prototype content.
 #[test]
 fn unknown_prototype_is_empty() -> Result<()> {
-    let stage = Stage::open(&fixture_path("instancing_shared.usda"))?;
+    let stage = Stage::open(fixture_path("instancing_shared.usda"))?;
     let unknown = sdf::path("/__Prototype_99")?;
 
     assert!(!stage.prim(unknown.clone())?.is_valid()?);
@@ -8303,7 +8297,7 @@ fn unknown_prototype_is_empty() -> Result<()> {
 /// answered, so there is no empty source to heal from (spec 11.3.3).
 #[test]
 fn query_heals_materialization() -> Result<()> {
-    let stage = Stage::open(&fixture_path("instancing_shared.usda"))?;
+    let stage = Stage::open(fixture_path("instancing_shared.usda"))?;
 
     let proto = first_prototype(&stage)?;
     let q = stage.attribute_query(proto.append_path("Child")?.append_property("size")?)?;
@@ -8323,7 +8317,7 @@ fn query_heals_materialization() -> Result<()> {
 /// (`root_keeps_variant_opinions`).
 #[test]
 fn prototype_root_keeps_variant_opinions() -> Result<()> {
-    let stage = Stage::open(&fixture_path("instancing_variant_root.usda"))?;
+    let stage = Stage::open(fixture_path("instancing_variant_root.usda"))?;
 
     assert_eq!(
         stage
@@ -8349,7 +8343,7 @@ fn prototype_root_keeps_variant_opinions() -> Result<()> {
 /// checked at the cache (`root_target_remap`).
 #[test]
 fn prototype_root_target_remap() -> Result<()> {
-    let stage = Stage::open(&fixture_path("instancing_root_target.usda"))?;
+    let stage = Stage::open(fixture_path("instancing_root_target.usda"))?;
 
     // On the instances the targets stay in each instance's own namespace.
     assert_eq!(
@@ -8378,7 +8372,7 @@ fn prototype_root_target_remap() -> Result<()> {
 /// is shared content the source index composes and the root still drops.
 #[test]
 fn prototype_root_empty() -> Result<()> {
-    let stage = Stage::open(&fixture_path("instancing_root_empty.usda"))?;
+    let stage = Stage::open(fixture_path("instancing_root_empty.usda"))?;
     let proto = stage.prim("/A")?.prototype()?.expect("A is an instance");
     let root = stage.prim(proto.clone())?;
 
@@ -8442,7 +8436,7 @@ fn prototype_root_empty() -> Result<()> {
 /// source index reads `false`; the prototype and its child are still there.
 #[test]
 fn prototype_root_active() -> Result<()> {
-    let stage = Stage::open(&fixture_path("instancing_inactive_source.usda"))?;
+    let stage = Stage::open(fixture_path("instancing_inactive_source.usda"))?;
     assert!(stage.prim("/A")?.is_active()?);
     let proto = stage.prim("/A")?.prototype()?.expect("A is an instance");
     let root = stage.prim(proto.clone())?;
@@ -8891,7 +8885,7 @@ def Scope "Kept"
 /// 11.3.3). /A and /C select `x` and share; /B selects `y` and is distinct.
 #[test]
 fn variant_selection_keys_prototype() -> Result<()> {
-    let stage = Stage::open(&fixture_path("instancing_variant_distinct.usda"))?;
+    let stage = Stage::open(fixture_path("instancing_variant_distinct.usda"))?;
 
     let proto = |p: &str| -> Result<sdf::Path> {
         Ok(stage
@@ -8933,7 +8927,7 @@ fn variant_selection_keys_prototype() -> Result<()> {
 /// selection and re-anchors onto `/__Prototype_N`.
 #[test]
 fn variant_rel_in_prototype() -> Result<()> {
-    let stage = Stage::open(&fixture_path("instancing_variant_rel.usda"))?;
+    let stage = Stage::open(fixture_path("instancing_variant_rel.usda"))?;
     let proto = stage.prim("/A")?.prototype()?.expect("A is an instance");
 
     let rig = proto.append_path("Rig")?;
@@ -9070,7 +9064,7 @@ def Xform "Root"
 fn prototype_visible_under_mask() -> Result<()> {
     let stage = Stage::builder()
         .mask(StagePopulationMask::new(["/A"])?)
-        .open(&fixture_path("instancing_shared.usda"))?;
+        .open(fixture_path("instancing_shared.usda"))?;
 
     // /A is in the mask and is an instance; its prototype is reachable.
     assert!(stage.prim("/A")?.is_instance()?);
@@ -9099,7 +9093,7 @@ fn prototype_visible_under_mask() -> Result<()> {
 /// content (spec 11.3.3).
 #[test]
 fn nested_instance_in_prototype() -> Result<()> {
-    let stage = Stage::open(&fixture_path("instancing_nested_in_prototype.usda"))?;
+    let stage = Stage::open(fixture_path("instancing_nested_in_prototype.usda"))?;
 
     let proto = stage.prim("/A")?.prototype()?.expect("A is an instance");
 
@@ -9135,7 +9129,7 @@ fn nested_instance_in_prototype() -> Result<()> {
 /// proxies (spec 11.3.3).
 #[test]
 fn instance_proxy_api() -> Result<()> {
-    let stage = Stage::open(&fixture_path("instancing_shared.usda"))?;
+    let stage = Stage::open(fixture_path("instancing_shared.usda"))?;
 
     assert!(!stage.prim("/A")?.is_instance_proxy()?);
     assert!(stage.prim("/A/Child")?.is_instance_proxy()?);
@@ -9162,7 +9156,7 @@ fn instance_proxy_api() -> Result<()> {
 /// from the arc (spec 11.3.3).
 #[test]
 fn instance_descendant_ignores_local_override() -> Result<()> {
-    let stage = Stage::open(&fixture_path("instancing.usda"))?;
+    let stage = Stage::open(fixture_path("instancing.usda"))?;
 
     // Instance: the local `over Child { size = 999 }` is ignored.
     assert_eq!(
@@ -9184,7 +9178,7 @@ fn instance_descendant_ignores_local_override() -> Result<()> {
 
 #[test]
 fn instance_descendant_ignores_local_arc() -> Result<()> {
-    let stage = Stage::open(&fixture_path("instancing_local_arc.usda"))?;
+    let stage = Stage::open(fixture_path("instancing_local_arc.usda"))?;
 
     // The local `over Child (references = </Other/Child>)` carries its own
     // arc; both the local opinion and the node that arc spawns are
@@ -9531,7 +9525,7 @@ fn default_prim_accepts_nested() -> Result<()> {
 /// field-level write API — so authoring into its root layer succeeds.
 #[test]
 fn file_loaded_stage_is_editable() -> Result<()> {
-    let stage = Stage::open(&composition_path("subLayer/sublayer_same_folder.usda"))?;
+    let stage = Stage::open(composition_path("subLayer/sublayer_same_folder.usda"))?;
     stage.define_prim("/X")?;
     stage.set_default_prim("World")?;
     assert_eq!(stage.default_prim().as_deref(), Some("World"));
@@ -9627,7 +9621,7 @@ fn inherit_stage() -> Result<Stage> {
 /// paths down into its namespace.
 #[test]
 fn edit_target_for_reference_node() -> Result<()> {
-    let stage = Stage::open(&fixture_path("ref_external.usda"))?;
+    let stage = Stage::open(fixture_path("ref_external.usda"))?;
     let target = stage.edit_target_for_node(&sdf::path("/World/MyPrim")?, EditTargetArc::Reference)?;
     assert!(target.layer_identifier().ends_with("ref_target.usda"));
     assert_eq!(
@@ -9840,7 +9834,7 @@ fn edit_target_authors_into_class() -> Result<()> {
 /// arc mapping (C++ `MapToSpecPath` step 2).
 #[test]
 fn map_spec_path_remaps_embedded_target() -> Result<()> {
-    let stage = Stage::open(&fixture_path("ref_external.usda"))?;
+    let stage = Stage::open(fixture_path("ref_external.usda"))?;
     let target = stage.edit_target_for_node(&sdf::path("/World/MyPrim")?, EditTargetArc::Reference)?;
     assert_eq!(
         target.map_to_spec_path(&sdf::path("/World/MyPrim.rel[/World/MyPrim/Child]")?),
@@ -9852,7 +9846,7 @@ fn map_spec_path_remaps_embedded_target() -> Result<()> {
 /// An embedded target outside the arc's co-domain rejects the whole path.
 #[test]
 fn map_spec_path_rejects_outside_target() -> Result<()> {
-    let stage = Stage::open(&fixture_path("ref_external.usda"))?;
+    let stage = Stage::open(fixture_path("ref_external.usda"))?;
     let target = stage.edit_target_for_node(&sdf::path("/World/MyPrim")?, EditTargetArc::Reference)?;
     assert_eq!(
         target.map_to_spec_path(&sdf::path("/World/MyPrim.rel[/Elsewhere]")?),
@@ -9964,7 +9958,7 @@ fn edit_target_null_and_valid() -> Result<()> {
 /// composes to the other.
 #[test]
 fn edit_target_compose_over() -> Result<()> {
-    let stage = Stage::open(&fixture_path("ref_external.usda"))?;
+    let stage = Stage::open(fixture_path("ref_external.usda"))?;
     let weaker = stage.edit_target_for_node(&sdf::path("/World/MyPrim")?, EditTargetArc::Reference)?;
     let stronger = EditTarget::for_local_direct_variant(weaker.layer_identifier(), sdf::path("/Source{set=sel}")?)?;
 
@@ -10055,7 +10049,7 @@ fn retimed_cube_interpolation() -> Result<()> {
     );
     let time = usd::TimeCode::new(2.0);
     for (rate, x) in [(1, 48.00000000000001), (101, 0.4752475247524752)] {
-        let stage = Stage::open(&format!("{dir}/timeCodesPerSecond_{rate}.usda"))?;
+        let stage = Stage::open(format!("{dir}/timeCodesPerSecond_{rate}.usda"))?;
         let attr = stage.attribute("/World/animatedCube.xformOp:translate")?;
         let expected = Some(gf::vec3d(x, 0.0, 0.0));
         assert_eq!(attr.get_at::<gf::Vec3d>(time)?, expected);
@@ -10700,7 +10694,7 @@ fn sublayer_contributors_differ() -> Result<()> {
 /// active clip holding the samples is the clip itself.
 #[test]
 fn clip_names_its_layer() -> Result<()> {
-    let stage = Stage::open(&clip_asset("clip_basic"))?;
+    let stage = Stage::open(clip_asset("clip_basic"))?;
     let attr = stage.attribute("/Model.size")?;
     let at = usd::TimeCode::new(10.0);
 
@@ -10726,7 +10720,7 @@ fn clip_names_its_layer() -> Result<()> {
 /// the gap. The accessor promises the stack's site, and this pins that.
 #[test]
 fn clip_interpolated_gap_site() -> Result<()> {
-    let stage = Stage::open(&fixture_path("clip_missing_interp/root.usda"))?;
+    let stage = Stage::open(fixture_path("clip_missing_interp/root.usda"))?;
     let attr = stage.attribute("/Model.size")?;
     let at = usd::TimeCode::new(15.0);
 
@@ -12456,7 +12450,7 @@ fn time_sample_times_masked() -> Result<()> {
 /// path does not reach it.
 #[test]
 fn edit_target_for_instance_proxy() -> Result<()> {
-    let stage = Stage::open(&fixture_path("instancing_nested_reference.usda"))?;
+    let stage = Stage::open(fixture_path("instancing_nested_reference.usda"))?;
     let proxy = sdf::path("/World/Inst/OtherChild")?;
     let target = stage.edit_target_for_node(&proxy, EditTargetArc::Reference)?;
     assert!(target.layer_identifier().ends_with("instancing_nested_reference.usda"));
@@ -12700,7 +12694,7 @@ def "Model" (
 /// so `/Model.size` — which authors no local `timeSamples` — reports those.
 #[test]
 fn clip_time_samples_gathered() -> Result<()> {
-    let stage = Stage::open(&fixture_path("clip_template/root.usda"))?;
+    let stage = Stage::open(fixture_path("clip_template/root.usda"))?;
     let size = stage.attribute("/Model.size")?;
     assert_eq!(size.time_sample_times()?, vec![1.0, 2.0]);
     assert_eq!(size.num_time_samples()?, 2);
@@ -12776,7 +12770,7 @@ def "Model" (
 /// interpolate across it (spec 12.3.4.7).
 #[test]
 fn clip_interpolate_missing_boundary_is_a_sample() -> Result<()> {
-    let stage = Stage::open(&fixture_path("clip_missing_interp/root.usda"))?;
+    let stage = Stage::open(fixture_path("clip_missing_interp/root.usda"))?;
     let size = stage.attribute("/Model.size")?;
     // clipA@0, the empty-clip boundary at 10, and clipC@20.
     assert_eq!(size.time_sample_times()?, vec![0.0, 10.0, 20.0]);
@@ -12791,7 +12785,7 @@ fn clip_interpolate_missing_boundary_is_a_sample() -> Result<()> {
 /// clip's samples win over the reference's (spec 12.3.4.5).
 #[test]
 fn clip_basic_overrides_reference() -> Result<()> {
-    let stage = Stage::open(&clip_asset("clip_basic"))?;
+    let stage = Stage::open(clip_asset("clip_basic"))?;
     // clip.usd authors size = stage time; the reference authors negatives.
     assert_eq!(value_f64(&stage, "/Model.size", 10.0), Some(10.0));
     assert_eq!(value_f64(&stage, "/Model.size", 7.0), Some(7.0)); // interpolated
@@ -12803,7 +12797,7 @@ fn clip_basic_overrides_reference() -> Result<()> {
 /// at every time code.
 #[test]
 fn query_clip_fallback() -> Result<()> {
-    let stage = Stage::open(&clip_asset("clip_basic"))?;
+    let stage = Stage::open(clip_asset("clip_basic"))?;
     let attr = stage.attribute("/Model.size")?;
     let q = attr.query();
     for t in [0.0, 7.0, 10.0, 15.0] {
@@ -12833,7 +12827,7 @@ fn query_clip_opens_active() -> Result<()> {
 /// has no local opinion (spec 12.3.4.5).
 #[test]
 fn clip_strength_local_vs_reference() -> Result<()> {
-    let stage = Stage::open(&clip_asset("clip_advanced"))?;
+    let stage = Stage::open(clip_asset("clip_advanced"))?;
     // `local` has a local opinion → local wins (10, not the clip's -10).
     assert_eq!(value_f64(&stage, "/Model.local", 10.0), Some(10.0));
     // `ref` has no local opinion → the clip wins (-10, not the reference's 10).
@@ -12998,7 +12992,7 @@ def "Model" (
 "#,
     )?;
 
-    let stage = Stage::open(&dir.path().join("root.usda").to_string_lossy())?;
+    let stage = Stage::open(dir.path().join("root.usda").to_string_lossy())?;
     // The clip authors `size`, so its sample times surface.
     assert_eq!(stage.attribute("/Model.size")?.time_sample_times()?, vec![0.0, 4.0]);
     // The clip never authors `other`: no spurious clip-boundary sample times.
@@ -13046,7 +13040,7 @@ def "Model" (
 "#,
     )?;
 
-    let stage = Stage::open(&dir.path().join("root.usda").to_string_lossy())?;
+    let stage = Stage::open(dir.path().join("root.usda").to_string_lossy())?;
     let size = stage.attribute("/Model.size")?;
     // The scheduled clip (index 1) is empty, so the set does not source `size`;
     // introspection reports the reference arc's times, agreeing with value_at.
@@ -13066,7 +13060,7 @@ def "Model" (
 /// value, rather than deferring to the reference's `999`.
 #[test]
 fn clip_manifestless_held_boundary() -> Result<()> {
-    let stage = Stage::open(&fixture_path("clip_manifestless_held/root.usda"))?;
+    let stage = Stage::open(fixture_path("clip_manifestless_held/root.usda"))?;
     let size = stage.attribute("/Model.size")?;
     assert_eq!(size.time_sample_times()?, vec![0.0, 10.0]);
     assert_eq!(size.num_time_samples()?, 2);
@@ -13112,7 +13106,7 @@ def "Model" (
 }
 "#,
     )?;
-    let stage = Stage::open(&dir.path().join("root.usda").to_string_lossy())?;
+    let stage = Stage::open(dir.path().join("root.usda").to_string_lossy())?;
     let size = stage.attribute("/Model.size")?;
     // clip0's samples, the empty middle window's boundary at 10, clip2's samples.
     assert_eq!(size.time_sample_times()?, vec![0.0, 2.0, 10.0, 20.0, 22.0]);
@@ -13230,7 +13224,7 @@ def "Model"
 "#,
     )?;
 
-    let stage = Stage::open(dir.path().join("root.usda").to_string_lossy().as_ref())?;
+    let stage = Stage::open(dir.path().join("root.usda").to_string_lossy())?;
     assert_eq!(value_f64(&stage, "/Model.size", 0.0), Some(7.0));
     Ok(())
 }
@@ -13288,7 +13282,7 @@ def "Model"
 "#,
     )?;
 
-    let stage = Stage::open(dir.path().join("root.usda").to_string_lossy().as_ref())?;
+    let stage = Stage::open(dir.path().join("root.usda").to_string_lossy())?;
     assert_eq!(value_f64(&stage, "/ShotModel.size", 0.0), Some(7.0));
     Ok(())
 }
@@ -14233,7 +14227,7 @@ def "Model" (
         "#usda 1.0\ndef \"Model\"\n{\n    def \"Child\"\n    {\n        float size.timeSamples = {\n            0: 7\n        }\n    }\n}\n",
     )?;
 
-    let stage = Stage::open(dir.path().join("root.usda").to_string_lossy().as_ref())?;
+    let stage = Stage::open(dir.path().join("root.usda").to_string_lossy())?;
     assert_eq!(value_f64(&stage, "/Model/Child.size", 0.0), Some(7.0));
     Ok(())
 }
@@ -14252,7 +14246,7 @@ fn clip_added_after_read() -> Result<()> {
         "#usda 1.0\ndef \"Model\"\n{\n    def \"Child\"\n    {\n        float size\n    }\n}\n",
     )?;
 
-    let stage = Stage::open(dir.path().join("root.usda").to_string_lossy().as_ref())?;
+    let stage = Stage::open(dir.path().join("root.usda").to_string_lossy())?;
     // Caches the prim index with no clips in sight.
     assert_eq!(value_f64(&stage, "/Model/Child.size", 0.0), None);
 
@@ -14282,7 +14276,7 @@ fn clip_added_across_reference() -> Result<()> {
         ),
     )?;
 
-    let stage = Stage::open(dir.path().join("root.usda").to_string_lossy().as_ref())?;
+    let stage = Stage::open(dir.path().join("root.usda").to_string_lossy())?;
     assert_eq!(value_f64(&stage, "/Model/Child.size", 0.0), None);
 
     // Authored on `/Src`, read at `/Model/Child`.
@@ -14385,7 +14379,7 @@ def "Model"
 "#,
     )?;
 
-    let stage = Stage::open(dir.path().join("root.usda").to_string_lossy().as_ref())?;
+    let stage = Stage::open(dir.path().join("root.usda").to_string_lossy())?;
     assert_eq!(value_f64(&stage, "/Model.size", 10.0), Some(0.0));
     assert_eq!(value_f64(&stage, "/Model.size", 15.0), Some(5.0));
     Ok(())
@@ -14440,7 +14434,7 @@ def "Model"
 /// to clip time through the timing curve (spec 12.3.4.3, 12.3.4.4).
 #[test]
 fn clip_multi_active_switch() -> Result<()> {
-    let stage = Stage::open(&clip_asset("clip_multi"))?;
+    let stage = Stage::open(clip_asset("clip_multi"))?;
     // Stage 10 → clip1 at clip time 10 → -10.
     assert_eq!(value_f64(&stage, "/Model_1.size", 10.0), Some(-10.0));
     // Stage 22 → clip2 active, clip time 6 → -26.
@@ -14452,7 +14446,7 @@ fn clip_multi_active_switch() -> Result<()> {
 /// (spec 12.3.4.1): `clip_a` outranks `clip_b` regardless of text order.
 #[test]
 fn clip_sets_default_order() -> Result<()> {
-    let stage = Stage::open(&clip_asset("clip_sets"))?;
+    let stage = Stage::open(clip_asset("clip_sets"))?;
     // clip_a (primPath /ClipA) wins: attr at stage 0 → 10, not 100.
     assert_eq!(value_f64(&stage, "/DefaultOrderTest.attr", 0.0), Some(10.0));
     assert_eq!(value_f64(&stage, "/DefaultOrderTest.attr", 1.0), Some(20.0));
@@ -14463,7 +14457,7 @@ fn clip_sets_default_order() -> Result<()> {
 /// discontinuity at stage 20 (spec 12.3.4.4, 12.3.4.8).
 #[test]
 fn clip_timings_curve() -> Result<()> {
-    let stage = Stage::open(&clip_asset("clip_timings"))?;
+    let stage = Stage::open(clip_asset("clip_timings"))?;
     assert_eq!(value_f64(&stage, "/Model.size", 0.0), Some(10.0));
     assert_eq!(value_f64(&stage, "/Model.size", 10.0), Some(15.0));
     assert_eq!(value_f64(&stage, "/Model.size", 20.0), Some(10.0)); // jump → "at and after"
@@ -18092,7 +18086,7 @@ fn load_reports_element_alone() -> Result<()> {
     )?;
     let stage = Stage::builder()
         .load(InitialLoadSet::LoadNone)
-        .open(&dir.path().join("root.usda").to_string_lossy())?;
+        .open(dir.path().join("root.usda").to_string_lossy())?;
     let (notices, _sink) = capture_notices(&stage);
     let element = sdf::path("/world/element_0")?;
     assert!(stage.prim("/world")?.is_loaded()?);
@@ -18139,7 +18133,7 @@ fn load_reports_parent_payload() -> Result<()> {
     fs::write(dir.path().join("e.usda"), "#usda 1.0\ndef \"E\" {}\n")?;
     let stage = Stage::builder()
         .load(InitialLoadSet::LoadNone)
-        .open(&dir.path().join("root.usda").to_string_lossy())?;
+        .open(dir.path().join("root.usda").to_string_lossy())?;
     let (notices, _sink) = capture_notices(&stage);
 
     stage.load("/world/element_0", LoadPolicy::WithDescendants)?;
@@ -18166,7 +18160,7 @@ fn load_keeps_instanced_sibling() -> Result<()> {
     )?;
     let stage = Stage::builder()
         .load(InitialLoadSet::LoadNone)
-        .open(&dir.path().join("root.usda").to_string_lossy())?;
+        .open(dir.path().join("root.usda").to_string_lossy())?;
     let sibling = sdf::path("/world/element_1")?;
     let before = stage.prim(sibling.clone())?.prototype()?.expect("an instance");
     let (notices, _sink) = capture_notices(&stage);
@@ -18200,7 +18194,7 @@ fn load_reports_ancestral_payload() -> Result<()> {
     )?;
     let stage = Stage::builder()
         .load(InitialLoadSet::LoadNone)
-        .open(&dir.path().join("root.usda").to_string_lossy())?;
+        .open(dir.path().join("root.usda").to_string_lossy())?;
     assert!(!stage.prim("/world/Extra")?.is_valid()?);
     let (notices, _sink) = capture_notices(&stage);
 
@@ -18230,7 +18224,7 @@ fn load_skips_siblings() -> Result<()> {
     )?;
     let stage = Stage::builder()
         .load(InitialLoadSet::LoadNone)
-        .open(&dir.path().join("root.usda").to_string_lossy())?;
+        .open(dir.path().join("root.usda").to_string_lossy())?;
     for i in 0..20 {
         assert!(stage.prim(format!("/world/element_{i}").as_str())?.is_valid()?);
     }

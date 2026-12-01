@@ -334,7 +334,7 @@ pub(crate) mod tests {
             package(&[("root.usda", b"#usda 1.0\n"), ("look.planted", b"Look\n")]),
         )?;
         let look = registry
-            .find_or_open(&format!("{}[look.planted]", named.display()), None)?
+            .find_or_open(format!("{}[look.planted]", named.display()), None)?
             .expect("the entry resolves");
         assert!(look.borrow().prim("/Look")?.is_some());
 
@@ -344,7 +344,7 @@ pub(crate) mod tests {
             package(&[("look.planted", b"Look\n"), ("root.usda", b"#usda 1.0\n")]),
         )?;
         assert!(
-            registry.find_or_open(&first.to_string_lossy(), None).is_err(),
+            registry.find_or_open(first.to_string_lossy(), None).is_err(),
             "a first entry that is no native layer is no default layer"
         );
         Ok(())
@@ -763,7 +763,7 @@ def \"Root\" {}
         let registry = sdf::LayerRegistry::new(Box::new(ar::DefaultResolver::new()));
         let root = registry.find_or_open(&outer, None)?.expect("the package opens");
         let other = registry
-            .find_or_open(&ar::join_package_relative_path(&outer, "other.usda"), None)?
+            .find_or_open(ar::join_package_relative_path(&outer, "other.usda"), None)?
             .expect("the sibling opens");
 
         drop(root);
@@ -1112,7 +1112,7 @@ def \"Root\" {}
         let (dir, outer) = nested_with_siblings()?;
         let registry = Rc::new(sdf::LayerRegistry::new(Box::new(ar::DefaultResolver::new())));
         let other = registry
-            .find_or_open(&ar::join_package_relative_path(&outer, "other.usda"), None)?
+            .find_or_open(ar::join_package_relative_path(&outer, "other.usda"), None)?
             .expect("the sibling opens");
         let seen = Rc::new(RefCell::new(Vec::new()));
         other.add_sink(SeenEntries {
@@ -1199,7 +1199,7 @@ def \"Root\" {}
         let inner = ar::join_package_relative_path(&outer, "inner.usdz");
         let registry = sdf::LayerRegistry::new(Box::new(ar::DefaultResolver::new()));
         let other = registry
-            .find_or_open(&ar::join_package_relative_path(&outer, "other.usda"), None)?
+            .find_or_open(ar::join_package_relative_path(&outer, "other.usda"), None)?
             .expect("the sibling opens");
         assert_eq!(registry.package_files(&inner)?, None);
 
@@ -1229,7 +1229,7 @@ def \"Root\" {}
         let registry = sdf::LayerRegistry::new(Box::new(ar::DefaultResolver::new()));
         let open = |entry: &str| -> Result<sdf::LayerHandle> {
             Ok(registry
-                .find_or_open(&ar::join_package_relative_path(&outer, entry), None)?
+                .find_or_open(ar::join_package_relative_path(&outer, entry), None)?
                 .expect("the entry opens"))
         };
         let (a, b) = (open("a.usda")?, open("b.usda")?);
@@ -1274,7 +1274,7 @@ def \"Root\" {}
         let deep = ar::join_package_relative_path(&inner, "deep.usdz");
         let registry = sdf::LayerRegistry::new(Box::new(ar::DefaultResolver::new()));
         let a = registry
-            .find_or_open(&ar::join_package_relative_path(&outer, "a.usda"), None)?
+            .find_or_open(ar::join_package_relative_path(&outer, "a.usda"), None)?
             .expect("the layer opens");
         assert!(registry.package_files(&deep)?.is_some());
 
@@ -1304,7 +1304,7 @@ def \"Root\" {}
             .expect("the layer opens");
         drop(registry.find_or_open(&outer, None)?.expect("the package opens"));
         let _other = registry
-            .find_or_open(&ar::join_package_relative_path(&outer, "other.usda"), None)?
+            .find_or_open(ar::join_package_relative_path(&outer, "other.usda"), None)?
             .expect("the sibling opens");
         registry.sweep();
         assert!(registry.package_files(&outer)?.is_some());

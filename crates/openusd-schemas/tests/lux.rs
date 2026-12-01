@@ -697,7 +697,7 @@ fn light_list_stage(root: &str) -> Result<Stage> {
     Stage::builder()
         .schema_registry(openusd_schemas::schema_registry())
         .load(usd::InitialLoadSet::LoadNone)
-        .open(&format!("fixtures/usdLux_lightList/{root}"))
+        .open(format!("fixtures/usdLux_lightList/{root}"))
 }
 
 /// The paths `list` computes in `mode`, as text.

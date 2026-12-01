@@ -434,11 +434,11 @@ impl LayerRegistry {
     /// edit on this registry.
     pub fn find<'a>(
         &self,
-        asset_path: &str,
+        asset_path: impl AsRef<str>,
         context: impl Into<Option<&'a ar::ResolverContext>>,
     ) -> Result<Option<sdf::LayerHandle>, sdf::LayerError> {
         let context = context.into().unwrap_or(ar::ResolverContext::empty());
-        let identifier = sdf::absolute_path_at(self.view(context), None, asset_path);
+        let identifier = sdf::absolute_path_at(self.view(context), None, asset_path.as_ref());
         Ok(match self.locate(identifier, context)? {
             Located::Open(handle) | Located::Reached(handle) => Some(handle),
             Located::Closed { .. } | Located::Unresolved => None,
@@ -457,12 +457,12 @@ impl LayerRegistry {
     /// or from a resolver a stage calls while it reads the registry's layers.
     pub fn find_or_open<'a>(
         &self,
-        asset_path: &str,
+        asset_path: impl AsRef<str>,
         context: impl Into<Option<&'a ar::ResolverContext>>,
     ) -> crate::Result<Option<sdf::LayerHandle>> {
         let context = context.into().unwrap_or(ar::ResolverContext::empty());
         let _scope = ar::CacheScope::begin();
-        let identifier = sdf::absolute_path_at(self.view(context), None, asset_path);
+        let identifier = sdf::absolute_path_at(self.view(context), None, asset_path.as_ref());
         Ok(self.find_or_read(&identifier, context)?.map(|layer| layer.handle))
     }
 
@@ -480,9 +480,9 @@ impl LayerRegistry {
     /// here already has the identifier or location, with
     /// [`LayerError::Busy`](sdf::LayerError::Busy) from inside an edit on this
     /// registry, and with the [`sdf::ExportError`] of the write.
-    pub fn create(&self, asset_path: &str) -> crate::Result<sdf::LayerHandle> {
+    pub fn create(&self, asset_path: impl AsRef<str>) -> crate::Result<sdf::LayerHandle> {
         let resolver = self.resolver();
-        let identifier = resolver.create_identifier_for_new_asset(asset_path, None);
+        let identifier = resolver.create_identifier_for_new_asset(asset_path.as_ref(), None);
         let resolved = resolver
             .resolve_for_new_asset(&identifier)
             .ok_or_else(|| crate::Error::UnresolvedAsset(identifier.clone()))?;
@@ -2705,7 +2705,7 @@ pub(crate) mod tests {
         fs::write(&path, &bytes)?;
         let registry = LayerRegistry::new(Box::new(Masked(ar::DefaultResolver::new()))).with_format(&BUNDLE);
         let root = registry
-            .find_or_open(&path.to_string_lossy(), None)?
+            .find_or_open(path.to_string_lossy(), None)?
             .expect("the archive opens at its root layer");
         assert!(root.borrow().prim("/Root")?.is_some());
         assert!(root.save().is_err());
@@ -3263,7 +3263,7 @@ pub(crate) mod tests {
         let registry = LayerRegistry::new(Box::new(resolver));
 
         let path = low.join("lib/a.usda");
-        let absolute = registry.find_or_open(&path.to_string_lossy(), None)?.expect("resolves");
+        let absolute = registry.find_or_open(path.to_string_lossy(), None)?.expect("resolves");
         let searched = registry.find_or_open("lib/a.usda", None)?.expect("found in low");
         assert_eq!(searched, absolute, "found by the file it was read from");
 

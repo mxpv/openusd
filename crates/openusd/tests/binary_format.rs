@@ -582,12 +582,7 @@ fn listops_values() {
         .expect("payload is not a payload list op");
     assert!(!payloads.is_explicit());
     assert_eq!(payloads.appended_items().len(), 1);
-    let expected = Payload {
-        asset_path: "eggs.usda".into(),
-        prim_path: sdf::Path::default(),
-        layer_offset: LayerOffset::IDENTITY,
-    };
-    assert_eq!(payloads.appended_items()[0], expected);
+    assert_eq!(payloads.appended_items()[0], Payload::from("eggs.usda"));
 
     let targets = value(&data, "/root.foo", "targetPaths")
         .try_as_path_list_op()

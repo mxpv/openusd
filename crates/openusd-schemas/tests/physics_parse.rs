@@ -1691,7 +1691,7 @@ fn articulation_joint_no_bodies() -> Result {
 fn example(name: &str) -> Result<Parsed> {
     let stage = Stage::builder()
         .schema_registry(openusd_schemas::schema_registry())
-        .open(&format!("fixtures/usdPhysics_examples/{name}.usda"))?;
+        .open(format!("fixtures/usdPhysics_examples/{name}.usda"))?;
     let parsed = physics::parse(&stage, &from_root(ParseOptions::default()))?;
     assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
     Ok(parsed)

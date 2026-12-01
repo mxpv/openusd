@@ -2947,17 +2947,15 @@ fn file_uri_composes() -> openusd::Result<()> {
     let dir = tempfile::tempdir()?;
     let (child, root) = file_uri_scene(dir.path())?;
     let registry = sdf::LayerRegistry::default();
-    let stage = Stage::builder().registry(registry.clone()).open(&file_uri(&root))?;
+    let stage = Stage::builder().registry(registry.clone()).open(file_uri(&root))?;
     assert!(stage.prim("/S/Disk")?.is_valid()?, "the URI reference composes");
     assert!(
         stage.prim("/T/Disk")?.is_valid()?,
         "a relative path anchors beside the root"
     );
-    let by_uri = registry
-        .find(&file_uri(&child), None)?
-        .expect("the URI names the layer");
+    let by_uri = registry.find(file_uri(&child), None)?.expect("the URI names the layer");
     let by_path = registry
-        .find(&child.to_string_lossy(), None)?
+        .find(child.to_string_lossy(), None)?
         .expect("the path names the layer");
     assert_eq!(by_uri.borrow().identifier(), by_path.borrow().identifier());
     Ok(())
@@ -2982,7 +2980,7 @@ def \"M\" {}
         )]),
     )?;
     for location in [file_uri(&package), package.to_string_lossy().into_owned()] {
-        let stage = Stage::builder().open(&format!("{location}[root.usda]"))?;
+        let stage = Stage::builder().open(format!("{location}[root.usda]"))?;
         assert!(stage.prim("/M")?.is_valid()?, "{location}");
     }
     Ok(())
@@ -3048,7 +3046,7 @@ fn file_uri_keeps_owner() -> openusd::Result<()> {
     let stage = Stage::builder()
         .resolver(Catalog)
         .uri_resolver(ar::DefaultResolver::new())
-        .open(&file_uri(&root))?;
+        .open(file_uri(&root))?;
     for prim in ["/S/Disk", "/T/Disk"] {
         assert!(stage.prim(prim)?.is_valid()?, "{prim} composes from disk");
     }

@@ -38,7 +38,7 @@ const ASSETS: &str = concat!(
 );
 
 fn open(name: &str) -> Result<usd::Stage> {
-    usd::Stage::open(&format!("{ASSETS}/{name}/entry.usd"))
+    usd::Stage::open(format!("{ASSETS}/{name}/entry.usd"))
 }
 
 /// Pulls a scalar `f64` out of a `float`/`double` value for comparison.

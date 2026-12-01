@@ -1331,7 +1331,7 @@ mod tests {
              over \"Prim\" (\n    customData = { asset strong = @./strong.png@ }\n)\n{\n}\n",
         )
         .expect("write");
-        let stage = Stage::open(root_path.to_string_lossy().as_ref()).expect("opens");
+        let stage = Stage::open(root_path.to_string_lossy()).expect("opens");
 
         let flattened = stage.flatten().expect("flattens");
         let custom = flattened
@@ -1363,7 +1363,7 @@ mod tests {
              customLayerData = { asset file = @`\"./${NAME}.png\"`@ }\n)\n",
         )
         .expect("write");
-        let stage = Stage::open(root_path.to_string_lossy().as_ref()).expect("opens");
+        let stage = Stage::open(root_path.to_string_lossy()).expect("opens");
 
         let flattened = stage.flatten_with(usd::FlattenAssets::Authored).expect("flattens");
         let data = flattened
@@ -1867,7 +1867,7 @@ def Widget "W" (
         let root = directory.path().join("root.usda");
         let stage = Stage::builder()
             .schema_registry(usd::SchemaRegistry::builder().register(family).build()?)
-            .open(&root.to_string_lossy())?;
+            .open(root.to_string_lossy())?;
         Ok((directory, stage))
     }
 

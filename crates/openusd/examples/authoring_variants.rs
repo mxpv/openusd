@@ -16,7 +16,7 @@
 //! cargo run -p openusd --example authoring_variants
 //! ```
 
-use openusd::{Result, gf, sdf, usd};
+use openusd::{Result, gf, usd};
 
 fn main() -> Result<()> {
     create_hello_world()?;
@@ -78,10 +78,7 @@ fn create_ref_example() -> Result<usd::Stage> {
     let sphere = stage.override_prim("/refSphere")?;
     // A reference with no prim path targets the layer's default prim,
     // `/hello`.
-    sphere.references().add(sdf::Reference {
-        asset_path: "./HelloWorld.usda".to_owned(),
-        ..Default::default()
-    })?;
+    sphere.references().add("./HelloWorld.usda")?;
     sphere.variant_sets().set_selection("shadingVariant", "red")?;
 
     stage.root_layer().save()?;

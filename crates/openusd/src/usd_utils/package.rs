@@ -926,7 +926,7 @@ def "T"
         assert_eq!(&*usdz::Archive::open(&stored)?.entry(entry)?, bytes.as_slice());
 
         let layer = registry
-            .find(&dir.path().join("x.bundle").to_string_lossy(), None)?
+            .find(dir.path().join("x.bundle").to_string_lossy(), None)?
             .expect("the stage holds the bundle's root layer");
         layer.edit(|edit| {
             sdf::PrimSpec::new(edit.data_mut(), "/Edited", sdf::Specifier::Def, "")?;
@@ -1065,7 +1065,7 @@ def "T"
             .format(&PLANTED)
             .open(&root)?;
         let look = registry
-            .find(&dir.path().join("look.planted").to_string_lossy(), None)?
+            .find(dir.path().join("look.planted").to_string_lossy(), None)?
             .expect("the stage holds the look");
         look.edit(|edit| {
             sdf::PrimSpec::new(edit.data_mut(), "/Edited", sdf::Specifier::Def, "")?;

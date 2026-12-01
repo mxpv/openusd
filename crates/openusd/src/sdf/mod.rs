@@ -395,6 +395,25 @@ impl Hash for Payload {
     }
 }
 
+/// A payload to the default prim of the layer at `asset_path`, with no layer
+/// offset, as C++ `SdfPayload`'s constructor defaults one.
+impl From<String> for Payload {
+    fn from(asset_path: String) -> Self {
+        Self {
+            asset_path,
+            ..Default::default()
+        }
+    }
+}
+
+/// A payload to the default prim of the layer at `asset_path`; see the
+/// `From<String>` conversion.
+impl From<&str> for Payload {
+    fn from(asset_path: &str) -> Self {
+        asset_path.to_owned().into()
+    }
+}
+
 /// Represents a reference and all its meta data.
 ///
 /// A reference is expressed on a prim in a given layer and it identifies a
@@ -433,6 +452,26 @@ impl Hash for Reference {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.asset_path.hash(state);
         self.prim_path.hash(state);
+    }
+}
+
+/// A reference to the default prim of the layer at `asset_path`, with no
+/// layer offset or custom data, as C++ `SdfReference`'s constructor defaults
+/// one.
+impl From<String> for Reference {
+    fn from(asset_path: String) -> Self {
+        Self {
+            asset_path,
+            ..Default::default()
+        }
+    }
+}
+
+/// A reference to the default prim of the layer at `asset_path`; see the
+/// `From<String>` conversion.
+impl From<&str> for Reference {
+    fn from(asset_path: &str) -> Self {
+        asset_path.to_owned().into()
     }
 }
 

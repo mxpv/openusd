@@ -26,7 +26,8 @@ pub trait ListItem: Clone + PartialEq + Hash + Sized {
 }
 
 /// An argument naming an item of a list field: whatever a path converts from
-/// for a path-valued field, and a reference or payload for its own.
+/// for a path-valued field, and a reference or payload, or the asset path of
+/// one to its layer's default prim, for its own.
 pub trait IntoItem<T>: TryInto<T, Error: Into<sdf::PathParseError>> {}
 
 impl<T, I: TryInto<T, Error: Into<sdf::PathParseError>>> IntoItem<T> for I {}

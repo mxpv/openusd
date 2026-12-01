@@ -1458,7 +1458,7 @@ mod bbox_cache {
         Ok(usd::Stage::builder()
             .schema_registry(openusd_schemas::schema_registry())
             .load(load)
-            .open(&format!("fixtures/bbox_cache/{name}"))?)
+            .open(format!("fixtures/bbox_cache/{name}"))?)
     }
 
     fn range(min: [f64; 3], max: [f64; 3]) -> gf::Range3d {
@@ -1882,7 +1882,7 @@ mod bbox_cache {
         ] {
             let stage = usd::Stage::builder()
                 .schema_registry(openusd_schemas::schema_registry())
-                .open(&format!("{assets}/{file}"))?;
+                .open(format!("{assets}/{file}"))?;
             let prim = stage.prim(sdf::path(path)?)?;
             assert!(prim.is_model()?, "{path}");
             let hint = ModelAPI::from_prim_unchecked(prim.clone())
