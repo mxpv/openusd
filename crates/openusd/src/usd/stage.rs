@@ -12063,6 +12063,148 @@ def \"I\" (
         Ok(())
     }
 
+    /// An instance outside the payload [`PAYLOAD_FILES`]' `w.usda`, whose
+    /// prototype `w.usda`'s own instance shares.
+    const SHARED_ROOT: &str = "#usda 1.0\ndef \"A\" (\n    instanceable = true\n    references = @lib.usda@</P>\n) {}\ndef \"W\" (payload = @w.usda@) {}\n";
+
+    /// Runs `find_loadable` from inside an edit of the root layer, which
+    /// holds the store: the walk fails, and the work restoring the
+    /// population its temporary rules left settles later.
+    fn find_loadable_held(stage: &Stage) -> Result<()> {
+        let inner = stage.clone();
+        stage.root_layer().edit(move |_| {
+            assert!(inner.find_loadable("/").is_err(), "the walk cannot load");
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    /// A private prototype the work restoring the population takes back,
+    /// once `find_loadable` left that work unsettled, turns public and is
+    /// named as found.
+    #[test]
+    fn restore_publishes_private() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let stage = payload_stage(dir.path(), SHARED_ROOT)?;
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let _sink = stage.add_sink(Events(Rc::clone(&events), true))?;
+        stage.find_loadable("/")?;
+        stage.flush()?;
+        let prototypes = stage.cache().prototypes();
+        let [prototype] = prototypes.as_slice() else {
+            panic!("one prototype: {prototypes:?}");
+        };
+        assert!(stage.cache().is_private(prototype));
+        assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+
+        find_loadable_held(&stage)?;
+        stage.flush()?;
+        assert_eq!(stage.cache().prototypes(), prototypes, "the same root");
+        assert!(!stage.cache().is_private(prototype));
+        assert_eq!(*events.borrow(), [("recomposed", vec![prototype.clone()])]);
+        Ok(())
+    }
+
+    /// The work restoring the population that an interrupted
+    /// `find_loadable` left settles under the temporary rules of the next
+    /// one, and what it registers there stays private.
+    #[test]
+    fn restore_in_next_walk() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let stage = payload_stage(dir.path(), SHARED_ROOT)?;
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let _sink = stage.add_sink(Events(Rc::clone(&events), true))?;
+        stage.find_loadable("/")?;
+        stage.flush()?;
+        let before = stage.cache().prototypes();
+        find_loadable_held(&stage)?;
+        stage.find_loadable("/")?;
+        stage.flush()?;
+        let prototypes = stage.cache().prototypes();
+        assert_eq!(prototypes.len(), before.len(), "{before:?} became {prototypes:?}");
+        assert!(
+            prototypes.iter().all(|root| stage.cache().is_private(root)),
+            "{prototypes:?}"
+        );
+        assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+        Ok(())
+    }
+
+    /// A public prototype the work restoring the population takes back
+    /// under its own identity, once `find_loadable` left that work
+    /// unsettled, is named by no notice.
+    #[test]
+    fn restore_public_quiet() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let stage = payload_stage(dir.path(), SHARED_ROOT)?;
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let _sink = stage.add_sink(Events(Rc::clone(&events), true))?;
+        let prototype = stage.prim("/A")?.prototype()?.expect("/A is an instance");
+        stage.find_loadable("/")?;
+        stage.flush()?;
+        assert_eq!(*events.borrow(), [("discovered", vec![prototype.clone()])]);
+        events.borrow_mut().clear();
+
+        find_loadable_held(&stage)?;
+        stage.flush()?;
+        assert_eq!(stage.cache().prototypes(), vec![prototype.clone()], "the same root");
+        assert!(!stage.cache().is_private(&prototype));
+        assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+        Ok(())
+    }
+
+    /// A sink delivered to while `Stage::prototypes` walks, between its
+    /// prims, reads a prototype the walk registered and changes the
+    /// interpolation mode: the prototype is named discovered ahead of the
+    /// interpolation change, and not again when the walk returns.
+    #[test]
+    fn interpolation_mid_walk() -> Result<()> {
+        /// Records as [`Events`] does, and on hearing a commit reads `/I`'s
+        /// prototype and changes the interpolation mode.
+        struct Interpolating(Events);
+        impl usd::StageSink for Interpolating {
+            fn interests(&self) -> usd::Interests {
+                self.0.interests()
+            }
+            fn objects_changed(&self, stage: &Stage, change: &usd::ObjectsChanged<'_>) {
+                self.0.objects_changed(stage, change);
+                if let usd::Cause::Commit(_) = change.cause {
+                    let prim = stage.prim("/I").expect("a prim path");
+                    let prototype = prim.prototype().expect("/I reads");
+                    assert!(prototype.is_some(), "/I is an instance");
+                    stage.set_interpolation(usd::InterpolationType::Held);
+                }
+            }
+        }
+        let dir = tempfile::tempdir()?;
+        let root = "#usda 1.0\ndef \"I\" (\n    instanceable = true\n    references = </A>\n) {}\ndef \"A\"\n{\n    def \"C\" {}\n}\ndef \"Z\" (references = @c.usda@) {}\ndef \"Y\" {}\n";
+        let stage = hooked_stage(
+            dir.path(),
+            root,
+            &[("c.usda", "#usda 1.0\n(\n    defaultPrim = \"C\"\n)\ndef \"C\" {}\n")],
+            "c.usda",
+        )?;
+        let layer = stage.root_layer();
+        set_hook(move || define_raw(&layer, "/Later"));
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let _sink = stage.add_sink(Interpolating(Events(Rc::clone(&events), true)))?;
+
+        let prototypes = stage.prototypes()?;
+        stage.flush()?;
+        let [prototype] = prototypes.as_slice() else {
+            panic!("one prototype: {prototypes:?}");
+        };
+        assert_eq!(
+            *events.borrow(),
+            [
+                ("commit", vec![sdf::path("/Later")?]),
+                ("discovered", vec![prototype.clone()]),
+                ("recomposed", vec![sdf::Path::abs_root(), prototype.clone()]),
+            ]
+        );
+        Ok(())
+    }
+
     /// A private prototype an edit retires and takes back is named once,
     /// by that edit, and not again by an instance joining it.
     #[test]

@@ -1444,6 +1444,19 @@ impl IndexStore {
 
     /// Hands every unit of work `from` owns to `to`.
     pub(super) fn reown(&mut self, from: Owner, to: Owner) {
+        self.reown_structural(from, to);
+        for (_, item) in self.walks.iter_mut() {
+            for walk in iter::once(&mut item.here).chain(item.below.as_mut()) {
+                if walk.owner == from {
+                    walk.owner = to;
+                }
+            }
+        }
+    }
+
+    /// Hands the structural work `from` owns to `to`: its evicted prims and
+    /// retired prototypes. Its walks stay its own.
+    pub(super) fn reown_structural(&mut self, from: Owner, to: Owner) {
         for (_, unsettled) in self.evicted.iter_mut() {
             if unsettled.owner == Some(from) {
                 unsettled.owner = Some(to);
@@ -1452,13 +1465,6 @@ impl IndexStore {
         for record in &mut self.retired {
             if record.owner == Some(from) {
                 record.owner = Some(to);
-            }
-        }
-        for (_, item) in self.walks.iter_mut() {
-            for walk in iter::once(&mut item.here).chain(item.below.as_mut()) {
-                if walk.owner == from {
-                    walk.owner = to;
-                }
             }
         }
     }

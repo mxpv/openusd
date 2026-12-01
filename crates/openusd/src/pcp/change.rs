@@ -1199,7 +1199,7 @@ impl Changes {
         if !changed.is_empty() {
             // The tiers that named `changed` were snapshotted before this pass
             // ran, so the roots it retires reach the notice only here.
-            resynced.extend(cache.invalidate_prototypes(&changed));
+            resynced.extend(cache.invalidate_prototypes(&changed, false));
         }
 
         cache.drop_index_subtrees(self.cache.all_significant());

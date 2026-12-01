@@ -30,7 +30,7 @@ use crate::tf;
 use super::clip::ClipCache;
 use super::diagnostics::Diagnostics;
 use super::index_store::{IndexStore, Owner, PrimRevision};
-use super::instancing::{PrimRecord, PrototypeRegistry};
+use super::instancing::{Minted, PrimRecord, PrototypeRegistry};
 use super::layer_graph::{LayerGraph, LayerView, sublayer_introducer};
 use super::layer_stack::StackMarks;
 use super::load_rules::LoadRules;
@@ -196,7 +196,7 @@ pub struct IndexCache {
     /// owner it is credited to, since they were last taken
     /// ([`take_minted`](Self::take_minted)): a fresh mint, a retired root an
     /// instance took back, or a private root real work reached.
-    pub(super) minted: Vec<(Path, Owner)>,
+    pub(super) minted: Vec<Minted>,
 }
 
 impl IndexCache {

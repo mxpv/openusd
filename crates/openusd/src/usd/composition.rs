@@ -331,8 +331,8 @@ enum Target {
     /// the work that survived the operation that queued it
     /// ([`CARRY`]), reported at the next boundary.
     Found,
-    /// Nothing: registrations under temporary load rules, and work that
-    /// only restores the population they left ([`SILENT`]).
+    /// Nothing: registrations under temporary load rules. The work that
+    /// only restores the population they left goes to [`SILENT`].
     Discard,
     /// A notice of this cause behind its anchor, once its work settles or
     /// the operation it ran inside returns: what a snapshot or a mutation
@@ -362,7 +362,9 @@ const READ: pcp::Owner = pcp::Owner::LEAST;
 const CARRY: pcp::Owner = pcp::Owner::new(1);
 
 /// The owner of work that only restores the population temporary load
-/// rules left: what settling it registers is not reported.
+/// rules left: what settling it registers is not reported, save a root no
+/// sink was told of, which is reported with what operations found
+/// ([`CARRY`]).
 const SILENT: pcp::Owner = pcp::Owner::new(2);
 
 /// What a panic interrupted when it poisoned the stage.
@@ -1079,9 +1081,17 @@ impl StageComposition {
                         // root found is kept, as at the snapshot's end.
                         if let StageNotice::Objects(Cause::Interpolation, _) = notice {
                             found.extend(self.discovered.take());
+                            found.extend(self.take_credits(CARRY));
                             found.retain(|path| is_prototype_root(path) || !covered.covers(path));
                             roots.extend(self.read_roots.take());
                             roots.extend(self.take_credits(READ));
+                            // A read still open registered its roots before
+                            // the notice too: a sink is delivered to between
+                            // the read's prims. Its scope stays open for what
+                            // it registers next.
+                            for reader in self.open_readers() {
+                                roots.extend(self.take_credits(reader));
+                            }
                             roots.retain(|root| !covered.names(root));
                             let found = mem::take(&mut found);
                             self.report(None, Cause::Found, found, mem::take(&mut roots), hooks);
@@ -1219,7 +1229,7 @@ impl StageComposition {
         cache.set_owner(Some(current));
         cache.reown(owner, heir);
         if let Ok(mut credited) = self.credited.try_borrow_mut() {
-            credited.extend(cache.take_minted());
+            credited.extend(credits(cache.take_minted()));
             credited.retain(|(_, credit)| !(temporary && *credit == owner));
             for (_, credit) in credited.iter_mut() {
                 if *credit == owner {
@@ -1330,11 +1340,23 @@ impl StageComposition {
         }
     }
 
+    /// The owners of the scopes reads opened that are still open
+    /// ([`scoped_read`](Self::scoped_read)), outermost first.
+    fn open_readers(&self) -> Vec<pcp::Owner> {
+        let targets = self.targets.borrow();
+        (self.scopes.borrow().iter())
+            .filter(|owner| matches!(targets.get(owner), Some(Target::Found)))
+            .copied()
+            .collect()
+    }
+
     /// Takes the roots the cache credited to `owner` since they were last
     /// taken.
     fn take_credits(&self, owner: pcp::Owner) -> Vec<sdf::Path> {
         let mut credited = self.credited.take();
-        credited.extend(self.cache.borrow_mut().take_minted());
+        let minted = self.cache.borrow_mut().take_minted();
+        credited.reserve(minted.len());
+        credited.extend(credits(minted));
         let (taken, kept): (Vec<_>, Vec<_>) = credited.into_iter().partition(|(_, credit)| *credit == owner);
         self.credited.replace(kept);
         taken.into_iter().map(|(root, _)| root).collect()
@@ -1355,9 +1377,9 @@ impl StageComposition {
 
     /// Queues the notice of each follow-up whose work settled, and, once no
     /// scope is open, of every follow-up, what is left of its work going to
-    /// [`CARRY`]. What [`CARRY`] registered joins what operations found, what
-    /// [`READ`] registered the roots reads discovered, each while a sink asks
-    /// for composed reports, and what [`SILENT`] registered is dropped.
+    /// [`CARRY`]. What [`CARRY`] registered joins what operations found, and
+    /// what [`READ`] registered the roots reads discovered, each while a sink
+    /// asks for composed reports.
     fn settle_follow_ups(&self, hooks: &dyn CompositionHooks) {
         if !self.listening.get() {
             return;
@@ -1387,7 +1409,6 @@ impl StageComposition {
         let carried = self.take_credits(CARRY);
         self.discover(carried, hooks);
         self.keep_read(self.take_credits(READ), hooks);
-        self.take_credits(SILENT);
     }
 
     /// Queues `notice` behind `anchor` in the outbox.
@@ -1422,11 +1443,17 @@ impl StageComposition {
     /// (`Stage::find_loadable`): every registration it makes is credited to
     /// it and kept private ([`pcp::IndexCache::set_private`]), and walks
     /// other owners queued wait until it ends
-    /// ([`end_temporary`](Self::end_temporary)).
+    /// ([`end_temporary`](Self::end_temporary)). The structural work an
+    /// earlier such scope left to restore the population ([`SILENT`]) is the
+    /// new scope's until it ends: settled under its rules, it registers
+    /// privately too. The walks [`SILENT`] queued for the roots it made
+    /// public stay its own.
     pub(super) fn begin_temporary(&self) -> Scope<'_> {
         let scope = self.open_scope(Target::Discard);
         if let Some(owner) = scope.owner {
-            self.cache.borrow_mut().set_private(Some(owner));
+            let mut cache = self.cache.borrow_mut();
+            cache.set_private(Some(owner));
+            cache.reown_structural(SILENT, owner);
         }
         scope
     }
@@ -1435,7 +1462,7 @@ impl StageComposition {
     /// once the original rules are restored and what the swaps dropped has
     /// settled: its notification work is dropped, and the structural work
     /// it left goes to [`SILENT`], which restores the population and
-    /// reports nothing.
+    /// reports only the roots it makes public.
     pub(super) fn end_temporary(&self, scope: Scope<'_>, hooks: &dyn CompositionHooks) {
         let Some(owner) = scope.close() else {
             return;
@@ -3730,9 +3757,22 @@ fn next_group(queue: &mut VecDeque<Pending>) -> Option<Group> {
 }
 
 /// Whether `path` is a `/__Prototype_N` root, which a notice names beside
-/// the stage paths it resyncs.
+/// the stage paths it resyncs. A property of the root is not one.
 pub(super) fn is_prototype_root(path: &sdf::Path) -> bool {
-    pcp::is_prototype_namespace(path) && path.is_root_prim()
+    pcp::is_prototype_namespace(path) && path.is_root_prim() && path.is_prim()
+}
+
+/// The roots `minted` credits, each with the owner it is reported for. A
+/// root [`SILENT`] restored under its own identity is reported to no one:
+/// the temporary rules that retired it told no one either. A root it minted
+/// or made public was told to no sink, and is reported with what operations
+/// found ([`CARRY`]).
+fn credits(minted: Vec<pcp::Minted>) -> impl Iterator<Item = (sdf::Path, pcp::Owner)> {
+    minted.into_iter().filter_map(|minted| match minted.owner {
+        SILENT if minted.restored => None,
+        SILENT => Some((minted.root, CARRY)),
+        owner => Some((minted.root, owner)),
+    })
 }
 
 /// The prototype roots `notice` names a change of.
@@ -4083,5 +4123,16 @@ mod tests {
             panic!("the interpolation change stays behind the mark");
         };
         assert!(payload.paths().any(|path| *path == root), "the root is named");
+    }
+
+    /// A prototype root is the root prim alone: neither a property of it nor
+    /// a prim beneath it.
+    #[test]
+    fn prototype_root_spellings() -> Result<()> {
+        assert!(is_prototype_root(&sdf::path("/__Prototype_1")?));
+        for path in ["/__Prototype_1.x", "/__Prototype_1/C", "/A"] {
+            assert!(!is_prototype_root(&sdf::path(path)?), "{path}");
+        }
+        Ok(())
     }
 }
