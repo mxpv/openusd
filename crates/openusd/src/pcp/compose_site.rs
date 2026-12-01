@@ -393,7 +393,7 @@ fn arc_tcps_scale(introducing: &sdf::Content, asset_path: &str, graph: LayerRead
         return 1.0;
     }
     graph.id_of(asset_path).map_or(1.0, |target| {
-        super::effective_time_codes_per_second(introducing.data())
-            / super::effective_time_codes_per_second(graph.layer(target).data())
+        sdf::effective_time_codes_per_second(introducing.data())
+            / sdf::effective_time_codes_per_second(graph.layer(target).data())
     })
 }

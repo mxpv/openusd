@@ -9,13 +9,13 @@ use std::rc::Rc;
 
 use crate::ar;
 use crate::sdf::schema::FieldKey;
-use crate::sdf::{LayerOffset, Path, expr};
+use crate::sdf::{self, LayerOffset, Path, expr};
 use crate::vt::Value;
 
 use crate::pcp::compose_site::{EvaluatedExpression, evaluate_expression};
 use crate::pcp::diagnostics::Diagnostics;
 use crate::pcp::layer_stack::{ExprVarId, LayerStackId, StackMarks, StackVarsDelta, VarsSource};
-use crate::pcp::{CompositionDiagnostic, ExpressionContext, effective_time_codes_per_second};
+use crate::pcp::{CompositionDiagnostic, ExpressionContext};
 
 use super::{LayerGraph, LayerId, LayerNode, LoadFailure, StackIdentity, SublayerEdges, maintenance_read};
 
@@ -495,7 +495,7 @@ impl LayerGraph {
             })
             .unwrap_or_default();
 
-        let parent_tcps = effective_time_codes_per_second(layer.data());
+        let parent_tcps = sdf::effective_time_codes_per_second(layer.data());
         let mut edges = Vec::with_capacity(sub_paths.len());
         for (i, sub_path) in sub_paths.into_iter().enumerate() {
             let sub_path = if expr::is_expression(&sub_path) {
@@ -548,7 +548,7 @@ impl LayerGraph {
             if !anchored && let Some(sink) = sink.as_deref_mut() {
                 sink.fallbacks.push(id);
             }
-            let ratio = parent_tcps / effective_time_codes_per_second(view.layer(sub_id).data());
+            let ratio = parent_tcps / sdf::effective_time_codes_per_second(view.layer(sub_id).data());
             let effective = offsets
                 .get(i)
                 .copied()

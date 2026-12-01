@@ -183,6 +183,53 @@ fn fallback_types_resync() -> Result<()> {
     Ok(())
 }
 
+/// A `framesPerSecond` edit recomposes only from a layer that authors no
+/// `timeCodesPerSecond`, whose rate falls back on it, whether the layer is
+/// the root, a sublayer or a reference target. Beside an authored rate it
+/// keeps every index, and the stage's own layers report the pseudo-root's
+/// info (C++ `Pcp_EntryRequiresLayerStackOffsetsChange` sees no rate change).
+#[test]
+fn fps_edit_follows_rate() -> Result<()> {
+    for authored in [true, false] {
+        let dir = tempfile::tempdir()?;
+        let rate = if authored { "    timeCodesPerSecond = 24\n" } else { "" };
+        fs::write(dir.path().join("sub.usda"), format!("#usda 1.0\n(\n{rate})\n"))?;
+        fs::write(
+            dir.path().join("ref.usda"),
+            format!("#usda 1.0\n(\n{rate})\n\ndef \"R\"\n{{\n}}\n"),
+        )?;
+        let root = dir.path().join("root.usda");
+        fs::write(
+            &root,
+            format!(
+                "#usda 1.0\n(\n{rate}    subLayers = [@./sub.usda@]\n)\n\n\
+                 def \"A\" (\n    references = @./ref.usda@</R>\n)\n{{\n}}\n"
+            ),
+        )?;
+        let stage = usd::Stage::open(root.to_str().expect("utf-8 temp path"))?;
+        let _ = stage.prim("/A")?.type_name()?;
+        let (notices, _sink) = capture_notices(&stage);
+        for leaf in ["ref.usda", "sub.usda", "root.usda"] {
+            let before = revision(&stage, "/A");
+            stage.edit_layer(&identifier_by_leaf(&stage, leaf), |e| {
+                e.pseudo_root_mut()?.set_frames_per_second(30.0);
+                Ok(())
+            })?;
+            let n = mem::take(&mut *notices.borrow_mut());
+            let _ = stage.prim("/A")?.type_name()?;
+            assert_eq!(revision(&stage, "/A") == before, authored, "{leaf}: {n:?}");
+            assert_eq!(n.resynced.is_empty(), authored, "{leaf}: {n:?}");
+            if leaf != "ref.usda" {
+                assert_eq!(n.resynced.contains(&sdf::Path::abs_root()), !authored, "{leaf}: {n:?}");
+                if authored {
+                    assert_eq!(n.changed_info_only, paths(&["/"]), "{leaf}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A significant change at an ancestor invalidates a self-root-only descendant.
 ///
 /// `/Foo/Bar`'s sole node is the skipped self-Root, so it registers only in the

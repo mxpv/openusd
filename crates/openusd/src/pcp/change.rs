@@ -699,6 +699,18 @@ impl Changes {
     /// The layer-stack flags a pseudo-root entry raises.
     fn stack_flags(entry: &ChangeEntry) -> LayerStackChanges {
         let mut flags = LayerStackChanges::empty();
+        // The effective timeCodesPerSecond (authored rate, else
+        // framesPerSecond) retimes each sublayer edge offset by the per-hop
+        // ratio (spec 12.3.2, folded into `LayerNode::children` by
+        // `build_sublayer_edges`). `TIME_CODES` rebuilds those edges so the
+        // stale ratio is refreshed; `SIGNIFICANT` then drops the indices that
+        // read the re-offset stack. A `framesPerSecond` edit counts only when
+        // it moves that rate, as C++ weighs the computed rate
+        // (`Pcp_EntryRequiresLayerStackOffsetsChange`). An authored
+        // `timeCodesPerSecond` edit counts unless put back, below.
+        if entry.flags.contains(sdf::ChangeFlags::CHANGE_TIME_RATE) {
+            flags |= LayerStackChanges::TIME_CODES | LayerStackChanges::SIGNIFICANT;
+        }
         for (key, change) in entry.fields() {
             // A time rate, expression variables or relocates put back leave
             // what the stack composes from them as it was, as C++ compares the
@@ -729,15 +741,7 @@ impl Changes {
                 flags |= LayerStackChanges::OFFSETS | LayerStackChanges::SIGNIFICANT;
             } else if !restored && *key == FieldKey::LayerRelocates.as_str() {
                 flags |= LayerStackChanges::RELOCATES | LayerStackChanges::SIGNIFICANT;
-            } else if !restored
-                && (*key == FieldKey::TimeCodesPerSecond.as_str() || *key == FieldKey::FramesPerSecond.as_str())
-            {
-                // The effective timeCodesPerSecond (authored rate, else
-                // framesPerSecond) retimes each sublayer edge offset by the
-                // per-hop ratio (spec 12.3.2, folded into `LayerNode::children`
-                // by `build_sublayer_edges`). `TIME_CODES` rebuilds those edges
-                // so the stale ratio is refreshed; `SIGNIFICANT` then drops the
-                // indices that read the re-offset stack.
+            } else if !restored && *key == FieldKey::TimeCodesPerSecond.as_str() {
                 flags |= LayerStackChanges::TIME_CODES | LayerStackChanges::SIGNIFICANT;
             } else if !restored && *key == FieldKey::ExpressionVariables.as_str() {
                 // An `expressionVariables` edit restales the graph's
@@ -1806,17 +1810,29 @@ mod tests {
 
     /// Editing the root layer's `timeCodesPerSecond` (or its `framesPerSecond`
     /// fallback) retimes reference/payload arcs, so it must mark the whole
-    /// layer stack significant to drop indices that folded the old ratio.
+    /// layer stack significant to drop indices that folded the old ratio. A
+    /// `framesPerSecond` edit that leaves the rate alone retimes nothing.
     #[test]
     fn time_codes_per_second_change_is_significant() {
-        for field in [FieldKey::TimeCodesPerSecond, FieldKey::FramesPerSecond] {
+        let rate = sdf::ChangeFlags::CHANGE_TIME_RATE;
+        let none = sdf::ChangeFlags::empty();
+        for (field, flags, significant) in [
+            (FieldKey::TimeCodesPerSecond, none, true),
+            (FieldKey::FramesPerSecond, rate, true),
+            (FieldKey::FramesPerSecond, none, false),
+        ] {
             let (graph, cache) = empty_cache();
             let mut cl = ChangeList::new();
-            cl.entry_mut(&Path::abs_root())
-                .note(field.as_str(), sdf::FieldChange::Value);
+            let entry = cl.entry_mut(&Path::abs_root());
+            entry.note(field.as_str(), sdf::FieldChange::Value);
+            entry.flags |= flags;
             let mut changes = Changes::new();
             changes.did_change(&cache, &graph, &[LayerChanges::plain(first_layer(&graph), &cl)]);
-            assert!(changes.layer_stack.contains(LayerStackChanges::SIGNIFICANT));
+            assert_eq!(
+                changes.layer_stack.contains(LayerStackChanges::SIGNIFICANT),
+                significant,
+                "{field:?} {flags:?}"
+            );
         }
     }
 
@@ -1976,7 +1992,13 @@ mod tests {
         ] {
             for (change, moves) in [(sdf::FieldChange::Restored, false), (sdf::FieldChange::Value, true)] {
                 let mut cl = ChangeList::new();
-                cl.entry_mut(&Path::abs_root()).note(field.as_str(), change);
+                let entry = cl.entry_mut(&Path::abs_root());
+                entry.note(field.as_str(), change);
+                // A `framesPerSecond` edit reaches the stack through the rate
+                // flag, which a put-back edit does not raise.
+                if matches!(field, FieldKey::FramesPerSecond) && moves {
+                    entry.flags |= sdf::ChangeFlags::CHANGE_TIME_RATE;
+                }
                 let effects = Changes::effects_of(&Path::abs_root(), entry_at(&cl, "/"), true);
                 assert_eq!(effects.report, Some(Report::Info), "{field:?} {change:?}");
                 assert_eq!(

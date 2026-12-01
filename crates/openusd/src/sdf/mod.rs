@@ -66,7 +66,7 @@ pub use layer::{
     AuthoringError, CommittedLayerChange, EditError, ExportError, Layer, LayerEdit, LayerSink, LayerSinkId,
     PendingLayerChange, default_prim_path,
 };
-pub(crate) use layer::{Content, TargetLayer, dry_run_layers, edit_layers};
+pub(crate) use layer::{Content, TargetLayer, dry_run_layers, edit_layers, effective_time_codes_per_second};
 pub use layer_registry::LayerRegistry;
 pub(crate) use layer_registry::{LargeLayers, LargeReads, LoadedLayer, PreparedLayer, Presence, ReadAhead};
 pub use layer_store::{AdoptError, LayerError, LayerGuard, LayerHandle, LayerKey};

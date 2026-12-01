@@ -1751,6 +1751,36 @@ pub fn default_prim_path(token: &str) -> Option<Path> {
     Some(Path::abs_root().make_absolute(&path))
 }
 
+/// The effective time-codes-per-second of a layer for offset retiming (spec
+/// 12.3.2): the authored `timeCodesPerSecond`, else `framesPerSecond`, else the
+/// 24.0 default. When a sublayer or reference/payload target has a different
+/// effective rate than the layer that introduces it, the arc retimes by
+/// `introducing / target`, folded into the composed [`sdf::LayerOffset`]'s
+/// scale.
+pub(crate) fn effective_time_codes_per_second(data: &dyn AbstractData) -> f64 {
+    // Read directly from the layer's `AbstractData`: this must work for any
+    // backend (text, crate, in-memory), whereas the `PseudoRootSpec` accessors
+    // require the concrete in-memory `Data` backing a `Layer` may not have.
+    let root = Path::abs_root();
+    let read = |key: FieldKey| -> Option<f64> {
+        match *data.try_field(&root, key.as_str()).ok()?? {
+            Value::Double(v) => Some(v),
+            Value::Float(v) => Some(v as f64),
+            _ => None,
+        }
+    };
+    let rate = read(FieldKey::TimeCodesPerSecond)
+        .or_else(|| read(FieldKey::FramesPerSecond))
+        .unwrap_or(24.0);
+    // A non-positive or non-finite authored rate is degenerate. Fall back to
+    // the 24.0 default so the retiming ratio stays finite and positive: the
+    // sublayer offset path folds this scale into the composed offset without
+    // re-running `LayerOffset::sanitized` (the scale > 0 guard), so an
+    // `inf`/`NaN`/negative rate here would otherwise corrupt downstream value
+    // resolution.
+    if rate.is_finite() && rate > 0.0 { rate } else { 24.0 }
+}
+
 /// Author across several layers as one atomic transaction `txn`: run `f` to
 /// stage edits into every layer through its [`LayerEdit`] view, then commit
 /// them together, in the order the [`commit`](super::commit) module sets out.
@@ -2679,6 +2709,37 @@ pub(crate) mod tests {
             e.set_time_codes_per_second(48.0).unwrap();
         });
         assert_eq!(layer.time_codes_per_second(), 48.0);
+    }
+
+    /// `effective_time_codes_per_second` reads the authored rate but clamps a
+    /// degenerate one (zero / negative / non-finite) back to the 24.0 default,
+    /// so the retiming ratio folded into sublayer offsets stays finite and
+    /// positive (the fold runs without re-`sanitized`-ing the result).
+    #[test]
+    fn effective_tcps_clamps_degenerate() {
+        let tcps = |meta: &str| {
+            let text = format!("#usda 1.0\n(\n{meta}\n)\ndef \"A\" {{}}\n");
+            let layer = Layer::new("l.usda", Box::new(usda::parse(&text).expect("parse usda")));
+            effective_time_codes_per_second(layer.data())
+        };
+
+        assert_eq!(tcps("    timeCodesPerSecond = 48"), 48.0, "authored rate is used");
+        assert_eq!(
+            tcps("    framesPerSecond = 12"),
+            12.0,
+            "framesPerSecond is the fallback"
+        );
+        assert_eq!(tcps(""), 24.0, "unset rate defaults to 24");
+        assert_eq!(
+            tcps("    timeCodesPerSecond = 0"),
+            24.0,
+            "zero rate clamps to the default"
+        );
+        assert_eq!(
+            tcps("    timeCodesPerSecond = -24"),
+            24.0,
+            "negative rate clamps to the default"
+        );
     }
 
     /// `clear_*` removes the opinion so `has_*` reports false and the getter

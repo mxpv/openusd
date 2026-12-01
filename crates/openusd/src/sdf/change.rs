@@ -132,6 +132,12 @@ bitflags! {
         /// its `propertyChildren` lists the same names in another order (C++
         /// `didReorderProperties`).
         const REORDER_PROPERTIES = 1 << 9;
+        /// A layer's effective `timeCodesPerSecond` changed: the authored
+        /// rate, or the `framesPerSecond` it falls back on without one. C++
+        /// reports this as a `timeCodesPerSecond` info change whose old and
+        /// new values are the computed rates
+        /// (`Sdf_ChangeManager::DidChangeField`).
+        const CHANGE_TIME_RATE = 1 << 10;
 
         /// Set bit when the change adds or removes a non-inert prim spec
         /// (anything that may shift composition graph topology).
@@ -441,12 +447,21 @@ impl ChangeList {
             // one too on a layer that authors no rate of its own, since the
             // rate falls back on it. That field stays unauthored, so it is
             // recorded as one the edit leaves as it was: `net_changed` answers
-            // false for it, and the effective rate moves with
-            // `framesPerSecond`, which a consumer reads for it.
-            let fps = entry.changed(FieldKey::FramesPerSecond.as_str());
-            let tcps = FieldKey::TimeCodesPerSecond.as_str();
-            if fps && path.is_abs_root() && !entry.changed(tcps) && !cow.has_field(path, tcps) {
-                entry.note(tcps, FieldChange::Restored);
+            // false for it, and whether the rate moved is the flag below.
+            if path.is_abs_root() {
+                let fps = entry.changed(FieldKey::FramesPerSecond.as_str());
+                let tcps = FieldKey::TimeCodesPerSecond.as_str();
+                let tcps_changed = entry.changed(tcps);
+                if fps && !tcps_changed && !cow.has_field(path, tcps) {
+                    entry.note(tcps, FieldChange::Restored);
+                }
+                // Compare the effective rate before and after the edit, read
+                // as composition reads it to retime arcs.
+                if (fps || tcps_changed)
+                    && super::effective_time_codes_per_second(base) != super::effective_time_codes_per_second(cow)
+                {
+                    entry.flags |= ChangeFlags::CHANGE_TIME_RATE;
+                }
             }
             // Each overlay path is distinct, so the derived entry is new — push it
             // directly (a patch that nets to nothing leaves an empty entry to drop).
@@ -751,6 +766,48 @@ mod tests {
             cow.erase_field(&p("/P"), field);
         });
         assert!(entry_at(&erased, "/P").presence_changed().any(|f| f == field));
+    }
+
+    /// A root entry raises `CHANGE_TIME_RATE` when the edit moves the
+    /// effective rate, read as composition reads it. A `framesPerSecond` edit
+    /// beside an authored rate or one that lands on the 24 default moves
+    /// nothing, and neither does an authored rate set and put back in the
+    /// same edit.
+    #[test]
+    fn time_rate_flag() {
+        let (tcps, fps) = (
+            FieldKey::TimeCodesPerSecond.as_str(),
+            FieldKey::FramesPerSecond.as_str(),
+        );
+        let root = Path::abs_root();
+        let rate = Value::Double(24.0);
+        let unreadable = [(tcps, Value::Int(24)), (fps, Value::Double(12.0))];
+        /// Root fields, each with the value it holds or is set to.
+        type Fields<'a, T> = &'a [(&'a str, T)];
+        let cases: [(Fields<'_, Value>, Fields<'_, f64>, bool); 5] = [
+            (&[], &[(fps, 30.0)], true),
+            (&[], &[(fps, 24.0)], false),
+            (&[(tcps, rate.clone())], &[(fps, 30.0)], false),
+            (&[(tcps, rate)], &[(tcps, 48.0), (tcps, 24.0), (fps, 30.0)], false),
+            (&unreadable, &[(fps, 30.0)], true),
+        ];
+        for (held, edits, moves) in cases {
+            let mut base = Data::rooted();
+            for (field, value) in held {
+                base.set_field(&root, field, value.clone());
+            }
+            let changes = derive(base, |cow| {
+                for (field, value) in edits {
+                    cow.set_field(&root, field, Value::Double(*value));
+                }
+            });
+            let flags = entry_at(&changes, "/").flags;
+            assert_eq!(
+                flags.contains(ChangeFlags::CHANGE_TIME_RATE),
+                moves,
+                "{held:?} {edits:?}"
+            );
+        }
     }
 
     /// Replacing a spec nets the base against the final overlay: a field the

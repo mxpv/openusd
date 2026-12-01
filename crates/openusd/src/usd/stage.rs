@@ -10334,17 +10334,31 @@ def "P" (payload = @./clip.usda@</M>) {}
         Ok(())
     }
 
-    /// Editing the root layer's `timeCodesPerSecond` re-scales the sublayer edge
-    /// offsets, so a time-sampled value from a sublayer at a different rate
-    /// recomposes to the value a fresh open at the new rate produces.
+    /// Editing the root layer's `timeCodesPerSecond`, or the `framesPerSecond`
+    /// it falls back on when unauthored, re-scales the sublayer edge offsets,
+    /// so a time-sampled value from a sublayer at a different rate recomposes
+    /// to the value a fresh open at the new rate produces.
     #[test]
     fn tcps_edit_rescales_samples() -> Result<()> {
+        for fps in [false, true] {
+            tcps_rescale_case(fps)?;
+        }
+        Ok(())
+    }
+
+    /// Checks [`tcps_edit_rescales_samples`] with the root rate authored as
+    /// `framesPerSecond` when `fps` is set, else as `timeCodesPerSecond`.
+    fn tcps_rescale_case(fps: bool) -> Result<()> {
         let build = |root_tcps: f64| -> Stage {
             let mut root = sdf::Layer::new_in_memory("root.usda");
             edit_layer(&mut root, |e| {
                 let mut pr = e.pseudo_root_mut().unwrap();
                 pr.set_sublayers(["sub.usda"]);
-                pr.set_time_codes_per_second(root_tcps);
+                if fps {
+                    pr.set_frames_per_second(root_tcps);
+                } else {
+                    pr.set_time_codes_per_second(root_tcps);
+                }
             });
             let mut sub = sdf::Layer::new_in_memory("sub.usda");
             edit_layer(&mut sub, |e| {
@@ -10362,14 +10376,18 @@ def "P" (payload = @./clip.usda@</M>) {}
 
         let stage = build(1.0);
         let before = read(&stage)?;
-        stage.set_time_codes_per_second(2.0)?;
+        if fps {
+            stage.set_frames_per_second(2.0)?;
+        } else {
+            stage.set_time_codes_per_second(2.0)?;
+        }
         let after = read(&stage)?;
         let fresh = read(&build(2.0))?;
 
-        assert_ne!(before, fresh, "the root rate changes the retimed sample value");
+        assert_ne!(before, fresh, "the root rate changes the retimed sample value ({fps})");
         assert_eq!(
             after, fresh,
-            "editing timeCodesPerSecond recomposes the sublayer offset to the fresh-open value"
+            "editing the rate recomposes the sublayer offset to the fresh-open value ({fps})"
         );
         Ok(())
     }
