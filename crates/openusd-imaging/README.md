@@ -44,7 +44,7 @@ index follow. See [issue #200](https://github.com/mxpv/openusd/issues/200).
 | Data on every prim | `usd_imaging::{xform, primvars, imageable, model, prim_info, prim_origin, globals}` | Transform and `geomXformVectors`, primvars, visibility, purpose, extent, `extentsHint`, `model`, `__usdPrimInfo`, `primOrigin`; the root's `sceneGlobals` and `__usdUpAxis`. Remaining — `primOrigin`'s path as an `OriginPath` |
 | Geometry adapters | `usd_imaging::{mesh, curves, nurbs_patch, implicit, geom_subset}` | Mesh, basis and NURBS curves, NURBS patches, points, the implicit shapes and geometry subsets. Remaining — tetrahedral meshes |
 | `UsdImagingCameraAdapter` | `usd_imaging::camera` | |
-| `UsdImagingMaterialAdapter`, `UsdImagingMaterialBindingAPIAdapter` | `usd_imaging::{material, material_binding}` | The material network in each render context and `__all`; a material represents its shaders and node graphs |
+| `UsdImagingMaterialAdapter`, `UsdImagingMaterialBindingAPIAdapter` | `usd_imaging::{material, material_binding}` | The material network in each render context and `__all`; a material represents its shaders and node graphs. Remaining — the node identifiers Sdr gives a shader without `info:id` |
 | Light adapters, `UsdImagingLightAPIAdapter`, `UsdImagingLightFilterAdapter` | `usd_imaging::light` | A light filter represents its shaders |
 | `UsdImagingCollectionAPIAdapter`, `UsdImagingCoordSysAPIAdapter` | `usd_imaging::{collection, coord_sys}` | One per applied instance; a rule-based collection's membership as one path expression |
 | Render settings, product, var and pass adapters | `usd_imaging::render` | `__usdRenderSettings`, `__usdRenderProduct`, `__usdRenderVar`, and `renderPass` |

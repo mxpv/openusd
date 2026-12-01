@@ -148,21 +148,6 @@ impl Adapter for Typed {
     }
 }
 
-/// The `LightAPI` adapter's type opinion: `light`, for a prim that applies
-/// the schema (single-apply, so never an instance of it), weaker than the
-/// prim type's own (`UsdImagingLightAPIAdapter::GetImagingSubprimType`). Its
-/// data is [`crate::usd_imaging::light::LightAdapter`]'s.
-struct LightApi;
-
-impl Adapter for LightApi {
-    fn prim_type(&self, ctx: &PrimContext) -> tf::Token {
-        if ctx.instance.is_some() {
-            return tf::Token::default();
-        }
-        tf::Token::new(prim_type::LIGHT)
-    }
-}
-
 /// The adapter of a prim another prim represents, contributing nothing
 /// (`UsdImagingRepresentedByAncestorPrimAdapter`: shaders and node graphs).
 struct RepresentedByAncestor;
@@ -300,17 +285,14 @@ impl AdapterRegistry {
             ("DiskLight", prim_type::DISK_LIGHT),
             ("CylinderLight", prim_type::CYLINDER_LIGHT),
             ("DistantLight", prim_type::DISTANT_LIGHT),
-            ("DomeLight", prim_type::DOME_LIGHT),
-            ("DomeLight_1", prim_type::DOME_LIGHT),
+            ("PluginLight", prim_type::PLUGIN_LIGHT),
         ] {
             registry.set_type(usd, with_prim_data(Custom::None, Rc::new(Typed(hydra))));
         }
+        registry.set_type("DomeLight", with_prim_data(Custom::None, Rc::new(light::DOME)));
+        registry.set_type("DomeLight_1", with_prim_data(Custom::None, Rc::new(light::DOME_1)));
         registry.set_type_and_derived(
             "LightFilter",
-            with_prim_data(Custom::None, Rc::new(light::LightFilterAdapter)),
-        );
-        registry.set_type(
-            "PluginLightFilter",
             with_prim_data(Custom::None, Rc::new(light::LightFilterAdapter)),
         );
         for usd in ["Shader", "NodeGraph"] {
@@ -329,10 +311,7 @@ impl AdapterRegistry {
         registry.set_type("RenderProduct", Rc::new(render::PRODUCT));
         registry.set_type("RenderVar", Rc::new(render::VAR));
         registry.set_type("RenderPass", Rc::new(render::PASS));
-        registry.add_api(
-            "LightAPI",
-            Rc::new(Composite(vec![Rc::new(LightApi), Rc::new(light::LightAdapter)])),
-        );
+        registry.add_api("LightAPI", Rc::new(light::LightAdapter));
         registry.add_api("MaterialBindingAPI", Rc::new(material_binding::MaterialBindingAdapter));
         registry.add_api("GeomModelAPI", Rc::new(model::GeomModelAdapter));
         registry.add_api("CollectionAPI", Rc::new(collection::CollectionsAdapter));
@@ -427,14 +406,14 @@ pub fn prim() -> Rc<dyn Adapter> {
 /// primvars, or a point instancer's instance data). A type's adapter
 /// composes them with its own in one [`Composite`].
 fn prim_data(custom: Custom) -> Vec<Rc<dyn Adapter>> {
-    use crate::usd_imaging::{imageable, prim_info, prim_origin, primvars, xform};
+    use crate::usd_imaging::{imageable, model, prim_info, prim_origin, primvars, xform};
     vec![
         Rc::new(xform::XformAdapter),
         Rc::new(primvars::PrimvarsAdapter(custom)),
         Rc::new(imageable::ImageableAdapter),
         Rc::new(prim_info::PrimInfoAdapter),
         Rc::new(prim_origin::PrimOriginAdapter),
-        Rc::new(crate::usd_imaging::model::ModelAdapter),
+        Rc::new(model::ModelAdapter),
     ]
 }
 

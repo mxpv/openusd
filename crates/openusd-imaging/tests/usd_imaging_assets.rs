@@ -2,7 +2,11 @@
 
 mod common;
 
+use std::fs;
+use std::path::Path;
+
 use common::{TempDir, open, p};
+use openusd::sdf;
 use openusd::vt::Value;
 use openusd_imaging::hd::data_source::locate;
 use openusd_imaging::hd::locator::Locator;
@@ -35,7 +39,7 @@ def Material "look"
 }
 "#;
 
-fn file(index: &StageSceneIndex, node: &str) -> openusd::sdf::AssetPath {
+fn file(index: &StageSceneIndex, node: &str) -> sdf::AssetPath {
     let data = index.prim(&p("/world/look")).data.unwrap();
     let value = locate(
         &data,
@@ -66,16 +70,13 @@ fn relative_textures_resolve() {
 
     let wood = file(&index, "tex");
     assert_eq!(wood.as_str(), "tex/wood.png", "the authored path is kept");
-    let resolved = std::fs::canonicalize(wood.resolved_path().unwrap()).unwrap();
-    assert_eq!(resolved, std::fs::canonicalize(assets.join("tex/wood.png")).unwrap());
+    let resolved = fs::canonicalize(wood.resolved_path().unwrap()).unwrap();
+    assert_eq!(resolved, fs::canonicalize(assets.join("tex/wood.png")).unwrap());
 
     let skin = file(&index, "udim");
     assert_eq!(
-        std::path::Path::new(skin.resolved_path().unwrap()),
-        std::fs::canonicalize(&assets)
-            .unwrap()
-            .join("tex/skin.<UDIM>.exr")
-            .as_path(),
+        Path::new(skin.resolved_path().unwrap()),
+        fs::canonicalize(&assets).unwrap().join("tex/skin.<UDIM>.exr").as_path(),
         "a UDIM set resolves beside its first tile's layer, not the root"
     );
 }

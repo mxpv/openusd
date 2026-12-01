@@ -7,6 +7,9 @@
 
 mod common;
 
+use std::path::Path;
+use std::rc::Rc;
+
 use common::{Notice, RecordingObserver};
 use common::{open, p, stage};
 use openusd::gf;
@@ -99,7 +102,7 @@ fn names(index: &StageSceneIndex, path: &str, locator: &str) -> Vec<String> {
         .collect()
 }
 
-fn setup() -> (common::TempDir, std::rc::Rc<StageSceneIndex>) {
+fn setup() -> (common::TempDir, Rc<StageSceneIndex>) {
     let (dir, usd) = stage(SPLATS);
     let index = StageSceneIndex::new();
     index.set_stage(usd);
@@ -238,7 +241,7 @@ fn nothing_authored_gives_nothing() {
 /// Written by OpenUSD's own `.usdc` writer (`scripts/particle-field-fixture.py`).
 #[test]
 fn usdc_written_by_openusd() {
-    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/particle_field.usdc");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/particle_field.usdc");
     let index = StageSceneIndex::new();
     index.set_stage(open(&fixture));
     let coefficients: Vec<_> = (0..8u8)

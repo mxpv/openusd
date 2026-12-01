@@ -2,8 +2,11 @@
 
 mod common;
 
+use std::rc::Rc;
+
 use common::{Notice, RecordingObserver};
 use common::{open_masked, p, stage};
+use openusd::gf;
 use openusd::tf::Token;
 use openusd::vt::Value;
 use openusd_imaging::hd::data_source::{ContainerHandle, locate};
@@ -60,7 +63,7 @@ def Material "mtlx"
 }
 "#;
 
-fn setup() -> (common::TempDir, std::rc::Rc<StageSceneIndex>) {
+fn setup() -> (common::TempDir, Rc<StageSceneIndex>) {
     let (dir, stage) = stage(SCENE);
     let index = StageSceneIndex::new();
     index.set_stage(stage);
@@ -275,6 +278,25 @@ fn shader_removal_silent() {
 }
 
 #[test]
+fn output_removal_dirties() {
+    let (_dir, index) = setup();
+    let recorder = RecordingObserver::on(index.as_ref());
+    index
+        .stage()
+        .unwrap()
+        .remove_property("/preview.outputs:surface")
+        .unwrap();
+    index.apply_pending_updates();
+    let notices = recorder.take();
+    assert!(
+        dirtied(&notices, "/preview").contains(&"material".to_string()),
+        "a removed output still dirties its network: {notices:?}"
+    );
+    let material = index.prim(&p("/preview")).data.unwrap();
+    assert!(locate(&material, &Locator::parse("material//terminals/surface")).is_none());
+}
+
+#[test]
 fn material_holds_shaders() {
     // The material represents its descendants: population and `children`
     // do not reach them, though they answer `prim`, typeless, as
@@ -446,7 +468,7 @@ def Material "m" (
 }
 "#;
 
-fn networks() -> (common::TempDir, std::rc::Rc<StageSceneIndex>) {
+fn networks() -> (common::TempDir, Rc<StageSceneIndex>) {
     let (dir, stage) = stage(NETWORKS);
     let index = StageSceneIndex::new();
     index.set_stage(stage);
@@ -507,7 +529,7 @@ fn interface_and_config() {
         // The interface gives the connected input its value.
         assert_eq!(
             value(&net, &["nodes", "surface", "parameters", "diffuseColor", "value"]),
-            Some(Value::Vec3f(openusd::gf::Vec3f { x: 1.0, y: 0.0, z: 0.0 }))
+            Some(Value::Vec3f(gf::Vec3f { x: 1.0, y: 0.0, z: 0.0 }))
         );
     }
 }

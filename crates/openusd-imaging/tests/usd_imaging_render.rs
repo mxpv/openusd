@@ -132,6 +132,52 @@ fn render_edits_dirty() {
 }
 
 #[test]
+fn ri_relationships_and_custom() {
+    let (_dir, stage) = stage(
+        r#"#usda 1.0
+def RenderSettings "settings"
+{
+    rel ri:integrator = None
+    custom int myCustom = 3
+}
+"#,
+    );
+    let index = StageSceneIndex::new();
+    index.set_stage(stage);
+    let data = index.prim(&p("/settings")).data.unwrap();
+    let names = locate(&data, &Locator::parse("__usdRenderSettings/namespacedSettings"))
+        .unwrap()
+        .as_container()
+        .unwrap()
+        .names();
+    // An authored empty target list is an opinion of its own.
+    assert!(names.contains(&Token::from("ri:integrator")), "{names:?}");
+    assert!(!names.contains(&Token::from("ri:sampleFilters")), "{names:?}");
+    assert_eq!(
+        read(
+            &index,
+            "/settings",
+            "__usdRenderSettings/namespacedSettings/ri:integrator"
+        ),
+        Some(Value::PathVec(Vec::new()))
+    );
+    assert_eq!(
+        read(
+            &index,
+            "/settings",
+            "__usdRenderSettings/namespacedSettings/ri:sampleFilters"
+        ),
+        None,
+        "a relationship the prim does not have"
+    );
+    // Any attribute answers by name, listed or not.
+    assert_eq!(
+        read(&index, "/settings", "__usdRenderSettings/myCustom"),
+        Some(Value::Int(3))
+    );
+}
+
+#[test]
 fn namespaced_and_pass_collections() {
     let (_dir, stage) = stage(common::render::SCENE);
     let index = StageSceneIndex::new();

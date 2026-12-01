@@ -8,12 +8,10 @@
 
 use std::rc::Rc;
 
-use openusd::gf;
-use openusd::tf::Token;
-use openusd::usd::{Attribute, TimeCode};
-use openusd::vt::Value;
+use openusd::{gf, tf, vt};
+use openusd_schemas::geom;
 
-use crate::hd::data_source::{Container, DataSource, Sampled, contributing_sample_times};
+use crate::hd::data_source::{Container, DataSource, Sampled, SampledHandle, merged_sample_times};
 use crate::hd::locator::{Locator, LocatorSet};
 use crate::hd::tokens::camera as t;
 use crate::hd::tokens::prim_type;
@@ -21,22 +19,11 @@ use crate::usd_imaging::adapter::Adapter;
 use crate::usd_imaging::attribute::{AttributeValue, MappedAttributeValue};
 use crate::usd_imaging::{Globals, PrimContext};
 
-/// Hydra member and the USD attribute it reads.
-const MEMBERS: &[(&str, &str)] = &[
-    ("projection", "projection"),
-    ("horizontalAperture", "horizontalAperture"),
-    ("verticalAperture", "verticalAperture"),
-    ("horizontalApertureOffset", "horizontalApertureOffset"),
-    ("verticalApertureOffset", "verticalApertureOffset"),
-    ("focalLength", "focalLength"),
-    ("clippingRange", "clippingRange"),
-    ("clippingPlanes", "clippingPlanes"),
-    ("fStop", "fStop"),
-    ("focusDistance", "focusDistance"),
-    ("stereoRole", "stereoRole"),
+/// The Hydra members named apart from the USD attribute they read; any
+/// other member reads the attribute of its own name.
+const RENAMED: &[(&str, &str)] = &[
     ("shutterOpen", "shutter:open"),
     ("shutterClose", "shutter:close"),
-    ("exposure", "exposure"),
     ("exposureTime", "exposure:time"),
     ("exposureIso", "exposure:iso"),
     ("exposureFStop", "exposure:fStop"),
@@ -76,45 +63,19 @@ const EXPOSURE: &[&str] = &[
     "exposure:responsivity",
 ];
 
-/// `GfCamera::APERTURE_UNIT` and `FOCAL_LENGTH_UNIT`.
-const UNIT: f32 = 0.1;
-
-fn scaled(value: Value) -> Option<Value> {
-    match value {
-        Value::Float(f) => Some(Value::Float(f * UNIT)),
-        _ => None,
-    }
-}
-
-fn planes_as_doubles(value: Value) -> Option<Value> {
-    match value {
-        Value::Vec4fVec(v) => Some(Value::Vec4dVec(
-            v.iter()
-                .map(|p| gf::Vec4d {
-                    x: f64::from(p.x),
-                    y: f64::from(p.y),
-                    z: f64::from(p.z),
-                    w: f64::from(p.w),
-                })
-                .collect(),
-        )),
-        other => Some(other),
-    }
-}
-
 /// The adapter of `Camera` prims.
 pub struct CameraAdapter;
 
 impl Adapter for CameraAdapter {
-    fn prim_type(&self, _ctx: &PrimContext) -> Token {
-        Token::from(prim_type::CAMERA)
+    fn prim_type(&self, _ctx: &PrimContext) -> tf::Token {
+        tf::Token::from(prim_type::CAMERA)
     }
 
-    fn names(&self, _ctx: &PrimContext) -> Vec<Token> {
-        vec![Token::from(t::CAMERA)]
+    fn names(&self, _ctx: &PrimContext) -> Vec<tf::Token> {
+        vec![tf::Token::from(t::CAMERA)]
     }
 
-    fn get(&self, ctx: &PrimContext, name: &Token) -> Option<DataSource> {
+    fn get(&self, ctx: &PrimContext, name: &tf::Token) -> Option<DataSource> {
         (name == t::CAMERA).then(|| DataSource::Container(Rc::new(CameraData(ctx.clone()))))
     }
 
@@ -123,11 +84,13 @@ impl Adapter for CameraAdapter {
         if !USD_NAMES.contains(&name) {
             return locators;
         }
-        let member = MEMBERS
+        let member = RENAMED
             .iter()
             .find(|(_, usd)| *usd == name)
             .map_or(name, |(member, _)| member);
         locators.insert(Locator::new([t::CAMERA, member]));
+        // `camera` lists the USD name, and answers it too.
+        locators.insert(Locator::new([t::CAMERA, name]));
         if EXPOSURE.contains(&name) {
             locators.insert(Locator::new([t::CAMERA, t::LINEAR_EXPOSURE_SCALE]));
         }
@@ -141,26 +104,33 @@ impl Container for CameraData {
     /// USD's attribute names, as UsdImaging lists them (its quirk: `get`
     /// answers the Hydra names, `shutterOpen` and `linearExposureScale`
     /// among them, and any attribute of the prim by its USD name).
-    fn names(&self) -> Vec<Token> {
-        USD_NAMES.iter().map(|n| Token::from(*n)).collect()
+    fn names(&self) -> Vec<tf::Token> {
+        USD_NAMES.iter().map(|n| tf::Token::from(*n)).collect()
     }
 
-    fn get(&self, name: &Token) -> Option<DataSource> {
+    fn get(&self, name: &tf::Token) -> Option<DataSource> {
         let prim = self.0.prim()?;
         let locator = Locator::new([t::CAMERA, name.as_str()]);
         if name == t::LINEAR_EXPOSURE_SCALE {
-            let attributes: Vec<Attribute> = EXPOSURE.iter().map(|a| prim.attribute(*a)).collect();
-            if attributes.iter().any(|a| a.might_be_time_varying().unwrap_or(false)) {
-                self.0.globals.flag_time_varying(&self.0.path, locator);
-            }
+            // The inputs' own data sources, flagged at `linearExposureScale`,
+            // tell whether it varies and give its sample times.
+            let inputs = EXPOSURE
+                .iter()
+                .filter_map(|a| {
+                    AttributeValue::data_source(prim.attribute(*a), &self.0, locator.clone())
+                        .as_sampled()
+                        .cloned()
+                })
+                .collect();
             return Some(DataSource::Sampled(Rc::new(LinearExposureScale {
-                attributes,
+                camera: geom::Camera::from_prim_unchecked(prim),
+                inputs,
                 globals: self.0.globals.clone(),
             })));
         }
         // The Hydra names that differ from USD's map to the attribute; any
         // other name is an attribute of the prim.
-        let usd = MEMBERS
+        let usd = RENAMED
             .iter()
             .find(|(m, _)| *m == name.as_str())
             .map_or(name.as_str(), |(_, usd)| usd);
@@ -169,11 +139,12 @@ impl Container for CameraData {
             return None;
         }
         let source = match name.as_str() {
-            "horizontalAperture"
-            | "verticalAperture"
-            | "horizontalApertureOffset"
-            | "verticalApertureOffset"
-            | "focalLength" => MappedAttributeValue::data_source(attribute, &self.0, locator, scaled),
+            "horizontalAperture" | "verticalAperture" | "horizontalApertureOffset" | "verticalApertureOffset" => {
+                MappedAttributeValue::data_source(attribute, &self.0, locator, |v| scaled(v, gf::Camera::APERTURE_UNIT))
+            }
+            "focalLength" => MappedAttributeValue::data_source(attribute, &self.0, locator, |v| {
+                scaled(v, gf::Camera::FOCAL_LENGTH_UNIT)
+            }),
             "clippingPlanes" => MappedAttributeValue::data_source(attribute, &self.0, locator, planes_as_doubles),
             _ => AttributeValue::data_source(attribute, &self.0, locator),
         };
@@ -181,51 +152,51 @@ impl Container for CameraData {
     }
 }
 
-/// `UsdGeomCamera::ComputeLinearExposureScale`.
+/// `UsdGeomCamera::ComputeLinearExposureScale`
+/// (`_CameraLinearExposureScaleDataSource`).
 struct LinearExposureScale {
-    /// `exposure`, `exposure:time`, `exposure:iso`, `exposure:fStop`,
+    camera: geom::Camera,
+    /// `exposure`, `exposure:time`, `exposure:iso`, `exposure:fStop` and
     /// `exposure:responsivity`.
-    attributes: Vec<Attribute>,
+    inputs: Vec<SampledHandle>,
     globals: Rc<Globals>,
 }
 
 impl Sampled for LinearExposureScale {
-    fn value(&self, offset: f32) -> Option<Value> {
-        let time = TimeCode::new(self.globals.time().value() + f64::from(offset));
-        let read = |i: usize, fallback: f32| -> f32 {
-            match self
-                .attributes
-                .get(i)
-                .and_then(|a| a.get_at::<Value>(time).ok().flatten())
-            {
-                Some(Value::Float(f)) => f,
-                _ => fallback,
-            }
-        };
-        let exponent = read(0, 0.0);
-        let exposure_time = read(1, 1.0);
-        let iso = read(2, 100.0);
-        let f_stop = read(3, 1.0);
-        let responsivity = read(4, 1.0);
-        let scale = (exposure_time * iso * 2.0f32.powf(exponent) * responsivity) / (100.0 * f_stop * f_stop);
-        Some(Value::Float(scale))
+    fn value(&self, offset: f32) -> Option<vt::Value> {
+        let scale = self.camera.linear_exposure_scale(self.globals.time_at(offset)).ok()?;
+        Some(vt::Value::Float(scale))
     }
 
-    /// The union of every input's bracketing samples.
+    /// The inputs' sample times merged
+    /// (`HdGetMergedContributingSampleTimesForInterval`).
     fn sample_times(&self, start: f32, end: f32) -> Option<Vec<f32>> {
-        let now = self.globals.time().value();
-        let mut times: Vec<f32> = Vec::new();
-        for attribute in &self.attributes {
-            let samples = attribute.time_sample_times().unwrap_or_default();
-            #[allow(clippy::cast_possible_truncation)]
-            let offsets: Vec<f32> = samples.iter().map(|t| (t - now) as f32).collect();
-            times.extend(contributing_sample_times(&offsets, start, end).unwrap_or_default());
-        }
-        if times.is_empty() {
-            return None;
-        }
-        times.sort_by(f32::total_cmp);
-        times.dedup();
-        Some(times)
+        merged_sample_times(&self.inputs, start, end)
+    }
+}
+
+/// `value` times `unit`, narrowed to `float` as C++ narrows
+/// `GfCamera::APERTURE_UNIT` and `FOCAL_LENGTH_UNIT`.
+#[allow(clippy::cast_possible_truncation)] // The C++ units are `float`-narrowed too.
+fn scaled(value: vt::Value, unit: f64) -> Option<vt::Value> {
+    match value {
+        vt::Value::Float(f) => Some(vt::Value::Float(f * unit as f32)),
+        _ => None,
+    }
+}
+
+fn planes_as_doubles(value: vt::Value) -> Option<vt::Value> {
+    match value {
+        vt::Value::Vec4fVec(v) => Some(vt::Value::Vec4dVec(
+            v.iter()
+                .map(|p| gf::Vec4d {
+                    x: f64::from(p.x),
+                    y: f64::from(p.y),
+                    z: f64::from(p.z),
+                    w: f64::from(p.w),
+                })
+                .collect(),
+        )),
+        other => Some(other),
     }
 }

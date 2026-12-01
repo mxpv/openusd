@@ -9,11 +9,9 @@
 
 use std::rc::Rc;
 
-use openusd::sdf;
-
-use openusd::tf::Token;
-use openusd::usd;
-use openusd::vt::Value;
+use openusd::tf;
+use openusd::vt;
+use openusd_schemas::vol;
 
 use crate::hd::data_source::retained::value;
 use crate::hd::data_source::{Container, DataSource};
@@ -27,29 +25,19 @@ use crate::usd_imaging::tokens::usd_vol;
 
 const FIELD_PREFIX: &str = "field:";
 
-/// The field relationship's single forwarded target, when it is one prim
-/// path (`UsdVolVolume::GetFieldPath`).
-fn field_path(relationship: &usd::Relationship) -> Option<sdf::Path> {
-    let targets = relationship.forwarded_targets().ok()?;
-    match targets.as_slice() {
-        [target] if target.is_prim() => Some(target.clone()),
-        _ => None,
-    }
-}
-
 /// The adapter of `Volume` prims.
 pub struct VolumeAdapter;
 
 impl Adapter for VolumeAdapter {
-    fn prim_type(&self, _ctx: &PrimContext) -> Token {
-        Token::from(prim_type::VOLUME)
+    fn prim_type(&self, _ctx: &PrimContext) -> tf::Token {
+        tf::Token::from(prim_type::VOLUME)
     }
 
-    fn names(&self, _ctx: &PrimContext) -> Vec<Token> {
-        vec![Token::from(t::VOLUME_FIELD_BINDING)]
+    fn names(&self, _ctx: &PrimContext) -> Vec<tf::Token> {
+        vec![tf::Token::from(t::VOLUME_FIELD_BINDING)]
     }
 
-    fn get(&self, ctx: &PrimContext, name: &Token) -> Option<DataSource> {
+    fn get(&self, ctx: &PrimContext, name: &tf::Token) -> Option<DataSource> {
         (name == t::VOLUME_FIELD_BINDING).then(|| DataSource::Container(Rc::new(FieldBindings(ctx.clone()))))
     }
 
@@ -67,31 +55,27 @@ struct FieldBindings(PrimContext);
 
 impl Container for FieldBindings {
     /// The base names of the `field:` relationships with a single prim
-    /// target, sorted (`GetFieldPaths`' map).
-    fn names(&self) -> Vec<Token> {
+    /// target, sorted (`UsdVolVolume::GetFieldPaths`' map).
+    fn names(&self) -> Vec<tf::Token> {
         let Some(prim) = self.0.prim() else {
             return Vec::new();
         };
-        let mut names: Vec<Token> = prim
-            .relationships_in_namespace("field")
+        vol::Volume::from_prim_unchecked(prim)
+            .field_paths()
             .unwrap_or_default()
-            .into_iter()
-            .filter(|rel| field_path(rel).is_some())
-            .filter_map(|rel| rel.name().rsplit(':').next().map(Token::from))
-            .collect();
-        names.sort();
-        names.dedup();
-        names
+            .into_keys()
+            .map(|name| tf::Token::from(name.as_str()))
+            .collect()
     }
 
-    /// The relationship `field:<name>`'s target. A binding named by the
-    /// base name of a nested `field:a:b` is not found again (UsdImaging's
-    /// quirk, reproduced).
-    fn get(&self, name: &Token) -> Option<DataSource> {
-        let prim = self.0.prim()?;
-        let relationship = prim.relationship(format!("{FIELD_PREFIX}{name}").as_str());
-        let path = field_path(&relationship)?;
-        Some(value(Value::Path(path)))
+    /// The single prim target of the relationship `field:<name>`
+    /// (`UsdVolVolume::GetFieldPath`, which also takes the namespaced name).
+    /// A binding named by the base name of a nested `field:a:b` is not found
+    /// again (UsdImaging's quirk, reproduced).
+    fn get(&self, name: &tf::Token) -> Option<DataSource> {
+        let volume = vol::Volume::from_prim_unchecked(self.0.prim()?);
+        let path = volume.field_path(name.as_str()).ok().flatten()?;
+        Some(value(vt::Value::Path(path)))
     }
 }
 
@@ -132,19 +116,19 @@ impl FieldAssetAdapter {
 }
 
 impl Adapter for FieldAssetAdapter {
-    fn prim_type(&self, _ctx: &PrimContext) -> Token {
-        Token::from(self.prim_type)
+    fn prim_type(&self, _ctx: &PrimContext) -> tf::Token {
+        tf::Token::from(self.prim_type)
     }
 
-    fn names(&self, _ctx: &PrimContext) -> Vec<Token> {
-        vec![Token::from(t::VOLUME_FIELD)]
+    fn names(&self, _ctx: &PrimContext) -> Vec<tf::Token> {
+        vec![tf::Token::from(t::VOLUME_FIELD)]
     }
 
-    fn get(&self, ctx: &PrimContext, name: &Token) -> Option<DataSource> {
+    fn get(&self, ctx: &PrimContext, name: &tf::Token) -> Option<DataSource> {
         (name == t::VOLUME_FIELD).then(|| {
             DataSource::Container(Rc::new(FieldAsset {
                 ctx: ctx.clone(),
-                names: self.attribute_names().map(Token::from).collect(),
+                names: self.attribute_names().map(tf::Token::from).collect(),
             }))
         })
     }
@@ -161,15 +145,15 @@ impl Adapter for FieldAssetAdapter {
 /// `UsdImagingDataSourceFieldAsset`.
 struct FieldAsset {
     ctx: PrimContext,
-    names: Vec<Token>,
+    names: Vec<tf::Token>,
 }
 
 impl Container for FieldAsset {
-    fn names(&self) -> Vec<Token> {
+    fn names(&self) -> Vec<tf::Token> {
         self.names.clone()
     }
 
-    fn get(&self, name: &Token) -> Option<DataSource> {
+    fn get(&self, name: &tf::Token) -> Option<DataSource> {
         let attribute = self.ctx.prim()?.attribute(name.clone());
         attribute
             .is_defined()

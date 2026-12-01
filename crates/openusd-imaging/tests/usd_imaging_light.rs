@@ -2,6 +2,10 @@
 
 mod common;
 
+use std::fs;
+use std::path::Path;
+use std::rc::Rc;
+
 use common::{Notice, RecordingObserver};
 use common::{p, stage};
 use openusd::tf::Token;
@@ -63,6 +67,9 @@ def Xform "lights"
     def LightFilter "filter"
     {
     }
+    def PluginLight "plugin"
+    {
+    }
 }
 "#;
 
@@ -75,9 +82,10 @@ const TYPES: &[(&str, &str)] = &[
     ("/lights/dome", "domeLight"),
     ("/lights/dome1", "domeLight"),
     ("/lights/bare", "light"),
+    ("/lights/plugin", "pluginLight"),
 ];
 
-fn setup() -> (common::TempDir, std::rc::Rc<StageSceneIndex>) {
+fn setup() -> (common::TempDir, Rc<StageSceneIndex>) {
     let (dir, stage) = stage(SCENE);
     let index = StageSceneIndex::new();
     index.set_stage(stage);
@@ -255,8 +263,8 @@ fn dome_texture_and_pole() {
         panic!()
     };
     assert_eq!(texture.as_str(), "sky.exr");
-    let resolved = std::path::Path::new(texture.resolved_path().unwrap());
-    assert_eq!(resolved.parent().unwrap(), std::fs::canonicalize(dir.path()).unwrap());
+    let resolved = Path::new(texture.resolved_path().unwrap());
+    assert_eq!(resolved.parent().unwrap(), fs::canonicalize(dir.path()).unwrap());
     assert_eq!(param(&light, "poleAxis"), Some(Value::Token(Token::from("Z"))));
     let names: Vec<String> = light.names().iter().map(ToString::to_string).collect();
     assert_eq!(

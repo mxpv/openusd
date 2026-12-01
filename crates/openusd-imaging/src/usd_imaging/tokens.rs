@@ -49,12 +49,6 @@ pub mod usd_vol {
     pub const FIELD3D_ASSET: &str = "field3dAsset";
 }
 
-/// The prefix of the property names UsdShade's `CoordSysAPI` may own
-/// (`UsdShadeTokens->coordSys`).
-pub mod coord_sys {
-    pub const COORD_SYS_PROPERTY_PREFIX: &str = "coordSys";
-}
-
 /// `UsdImagingGeomModelSchemaTokens` (`geomModel`): `GeomModelAPI`'s draw mode data.
 pub mod geom_model {
     pub const APPLY_DRAW_MODE: &str = "applyDrawMode";
@@ -77,7 +71,7 @@ pub mod material {
 }
 
 /// `UsdImagingMaterialBindingsSchemaTokens` (`usdMaterialBindings`) and its
-/// direct and collection bindings, with `UsdShadeTokens`' binding strengths.
+/// direct and collection bindings.
 pub mod material_bindings {
     pub const BINDING_STRENGTH: &str = "bindingStrength";
     pub const COLLECTION_MATERIAL_BINDINGS: &str = "collectionMaterialBindings";
@@ -85,9 +79,7 @@ pub mod material_bindings {
     pub const COLLECTION_PRIM_PATH: &str = "collectionPrimPath";
     pub const DIRECT_MATERIAL_BINDING: &str = "directMaterialBinding";
     pub const MATERIAL_PATH: &str = "materialPath";
-    pub const STRONGER_THAN_DESCENDANTS: &str = "strongerThanDescendants";
     pub const USD_MATERIAL_BINDINGS: &str = "usdMaterialBindings";
-    pub const WEAKER_THAN_DESCENDANTS: &str = "weakerThanDescendants";
 }
 
 /// `UsdImagingModelSchemaTokens` (`model`).
@@ -97,16 +89,6 @@ pub mod model {
     pub const ASSET_VERSION: &str = "assetVersion";
     pub const MODEL: &str = "model";
     pub const MODEL_PATH: &str = "modelPath";
-}
-
-/// The `UsdVolTokens` attribute names a particle field's primvars read.
-pub mod particle_field {
-    pub const OPACITIES: &str = "opacities";
-    pub const ORIENTATIONS: &str = "orientations";
-    pub const POSITIONS: &str = "positions";
-    pub const RADIANCE_SPHERICAL_HARMONICS_COEFFICIENTS: &str = "radiance:sphericalHarmonicsCoefficients";
-    pub const RADIANCE_SPHERICAL_HARMONICS_DEGREE: &str = "radiance:sphericalHarmonicsDegree";
-    pub const SCALES: &str = "scales";
 }
 
 /// `UsdImagingUsdRenderSettingsSchemaTokens`, `UsdImagingUsdRenderProductSchemaTokens`

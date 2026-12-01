@@ -3,6 +3,7 @@
 mod common;
 
 use common::{p, stage};
+use openusd::usd;
 use openusd::vt::Value;
 use openusd_imaging::hd::data_source::locate;
 use openusd_imaging::hd::locator::Locator;
@@ -129,7 +130,7 @@ def Camera "cam"
     );
     let index = StageSceneIndex::new();
     index.set_stage(stage);
-    index.set_time(openusd::usd::TimeCode::new(2.0));
+    index.set_time(usd::TimeCode::new(2.0));
     let data = index.prim(&p("/cam")).data.unwrap();
     let source = locate(&data, &Locator::parse("camera/linearExposureScale")).unwrap();
     let sampled = source.as_sampled().unwrap();
@@ -137,6 +138,36 @@ def Camera "cam"
     // 2^1 at the index's time, 2^2 one frame later.
     assert_eq!(sampled.value(0.0), Some(Value::Float(2.0)));
     assert_eq!(sampled.value(1.0), Some(Value::Float(4.0)));
+}
+
+#[test]
+fn exposure_merged_samples() {
+    let (_dir, stage) = stage(
+        r#"#usda 1.0
+def Camera "cam"
+{
+    float exposure.timeSamples = {
+        1: 0,
+        3: 2,
+    }
+    float exposure:time.timeSamples = {
+        0: 1,
+        4: 2,
+    }
+}
+"#,
+    );
+    let index = StageSceneIndex::new();
+    index.set_stage(stage);
+    index.set_time(usd::TimeCode::new(2.0));
+    let data = index.prim(&p("/cam")).data.unwrap();
+    let source = locate(&data, &Locator::parse("camera/linearExposureScale")).unwrap();
+    // The inputs' samples (-2, -1, 1, 2) merged, then bracketed to the
+    // shutter as one input's would be.
+    assert_eq!(
+        source.as_sampled().unwrap().sample_times(0.0, 0.5),
+        Some(vec![-1.0, 1.0])
+    );
 }
 
 #[test]
