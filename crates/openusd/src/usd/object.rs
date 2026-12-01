@@ -2,7 +2,7 @@
 
 use crate::{Error, Result, sdf, vt};
 
-use super::{Attribute, Prim, Relationship, Stage, StageAuthoringError};
+use super::{Attribute, Prim, Relationship, Stage, StageAuthoringError, authoring};
 
 /// A composed scene object, a prim or a property (C++ `UsdObject`). The
 /// fields its provided methods read answer as unauthored where the value
@@ -54,6 +54,9 @@ pub trait Object {
     /// `key`, or the field itself for an empty path (C++
     /// `UsdObject::HasAuthoredMetadataDictKey`).
     fn has_authored_metadata_key(&self, key: &str, key_path: &str) -> Result<bool> {
+        if key_path.is_empty() {
+            return self.has_authored_metadata(key);
+        }
         let authored = self.stage().field::<vt::Value>(self.path(), key)?;
         Ok(at_key(authored, key_path).is_some())
     }
@@ -111,10 +114,10 @@ pub trait Object {
 
     /// Whether a layer authors the metadata field `key` on the object (C++
     /// `UsdObject::HasAuthoredMetadata`). What the object's schema declares
-    /// for the field is not an authored opinion.
-    fn has_authored_metadata(&self, key: &str) -> Result<bool> {
-        Ok(self.stage().field::<vt::Value>(self.path(), key)?.is_some())
-    }
+    /// for the field is not an authored opinion, except a property's
+    /// `custom` and an attribute's `typeName` and `variability`, which C++
+    /// resolves from the declaration first.
+    fn has_authored_metadata(&self, key: &str) -> Result<bool>;
 
     /// The composed `doc` field, `None` where neither a layer nor the
     /// object's schema declaration carries one (C++
@@ -368,7 +371,7 @@ pub trait Property: Object {
 }
 
 macro_rules! impl_object {
-    ($($ty:ty),*) => {$(
+    ($($ty:ty => $kind:expr),*) => {$(
         impl Object for $ty {
             fn stage(&self) -> &Stage {
                 <$ty>::stage(self)
@@ -401,11 +404,19 @@ macro_rules! impl_object {
             ) -> Result<(), StageAuthoringError> {
                 <$ty>::update_metadata(self, key, f)
             }
+
+            fn has_authored_metadata(&self, key: &str) -> Result<bool> {
+                Ok(authoring::has_authored_metadata(<$ty>::stage(self), <$ty>::path(self), key, $kind)?)
+            }
         }
     )*};
 }
 
-impl_object!(Prim, Attribute, Relationship);
+impl_object!(
+    Prim => None,
+    Attribute => Some(sdf::SpecType::Attribute),
+    Relationship => Some(sdf::SpecType::Relationship)
+);
 
 impl Property for Attribute {}
 

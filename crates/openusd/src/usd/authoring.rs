@@ -1272,6 +1272,52 @@ pub(super) fn schema_definition(
     Ok(Some((stage.prim_type_info_composed(prim)?, tf::Token::from(name))))
 }
 
+/// Whether a layer authors the metadata field `key` on the object at `path`,
+/// a property of `kind` or, for `None`, a prim (C++
+/// `UsdObject::HasAuthoredMetadata`, which asks whether metadata
+/// resolution finds an opinion with fallbacks off).
+///
+/// A property the stage defines as another kind, by its composed spec or
+/// else its declaration, authors nothing. A property's `custom`, and an
+/// attribute's `typeName` and `variability`, answer from the declaration of
+/// a schema that declares the property, as C++ resolves them there before
+/// any layer (`_GetPropCustomImpl`, `_GetAttrTypeImpl`,
+/// `_GetAttrVariabilityImpl`). A field every property spec requires
+/// ([`sdf::property_fallback`]) is authored wherever a spec of the property
+/// exists, stored or not, as `SdfLayer::HasField` answers it.
+pub(super) fn has_authored_metadata(
+    stage: &Stage,
+    path: &sdf::Path,
+    key: &str,
+    kind: Option<sdf::SpecType>,
+) -> Result<bool, pcp::QueryError> {
+    let Some(kind) = kind else {
+        return Ok(stage.field::<vt::Value>(path, key)?.is_some());
+    };
+    let composed = stage.spec_type(path)?;
+    let defining = match composed {
+        Some(composed) => Some(composed),
+        None => schema_definition(stage, path)?.and_then(|(info, name)| {
+            info.prim_definition()
+                .property(&name)
+                .map(|property| property.spec_type())
+        }),
+    };
+    if defining != Some(kind) {
+        return Ok(false);
+    }
+    let declared_first = key == sdf::FieldKey::Custom.as_str()
+        || (kind == sdf::SpecType::Attribute
+            && (key == sdf::FieldKey::Variability.as_str() || key == sdf::FieldKey::TypeName.as_str()));
+    if declared_first && schema_field(stage, path, key)?.is_some() {
+        return Ok(true);
+    }
+    if sdf::property_fallback(key).is_some() {
+        return Ok(composed.is_some());
+    }
+    Ok(stage.field::<vt::Value>(path, key)?.is_some())
+}
+
 /// The field `key` the schema declares for the object at `path`: a prim's
 /// from its prim definition, a property's from the property's declaration
 /// there (C++ `UsdPrimDefinition`, keyed by the property name or by the empty

@@ -3303,6 +3303,58 @@ class Marker "Marker"
         Ok(())
     }
 
+    /// A schema-declared property answers `custom`, and an attribute its
+    /// `typeName` and `variability`, from the declaration, as C++ resolves
+    /// them there before any layer. A relationship's `variability` is
+    /// ordinary metadata, and the declaration is no opinion of it.
+    #[test]
+    fn authored_declaration_fields() -> Result<()> {
+        let stage = schema_stage()?;
+        stage.define_prim("/Sun")?.set_type_name("DistantLight")?;
+
+        let rule = stage.attribute("/Sun.collection:lightLink:expansionRule")?;
+        for key in ["typeName", "variability", "custom"] {
+            assert!(rule.has_authored_metadata(key)?, "{key}");
+        }
+        assert!(rule.has_authored_metadata_key("typeName", "")?);
+        let includes = stage.relationship("/Sun.collection:lightLink:includes")?;
+        assert!(includes.has_authored_metadata("custom")?);
+        assert!(!includes.has_authored_metadata("variability")?);
+        // A handle of the other kind names nothing the stage defines.
+        let mistaken = stage.attribute("/Sun.collection:lightLink:includes")?;
+        assert!(!mistaken.has_authored_metadata("variability")?);
+        assert!(!mistaken.has_authored_metadata("custom")?);
+        Ok(())
+    }
+
+    /// Every property spec states `custom` and `variability`, so a spec that
+    /// stores neither still authors both (C++ `SdfLayer::HasField` answers a
+    /// required field's fallback).
+    #[test]
+    fn authored_required_fields() -> Result<()> {
+        let stage = schema_stage()?;
+        stage.define_prim("/P")?;
+        root_edit(&stage, |edit| {
+            let data = edit.data_mut();
+            sdf::AttributeSpec::new(
+                data,
+                "/P.x",
+                sdf::ValueTypeName::DOUBLE,
+                sdf::Variability::Varying,
+                false,
+            )?;
+            sdf::RelationshipSpec::new(data, "/P.r", sdf::Variability::Varying, false)?;
+            Ok(())
+        })?;
+
+        for key in ["custom", "variability"] {
+            assert!(stage.attribute("/P.x")?.has_authored_metadata(key)?, "{key}");
+            assert!(stage.relationship("/P.r")?.has_authored_metadata(key)?, "{key}");
+            assert!(!stage.attribute("/P.y")?.has_authored_metadata(key)?, "{key}");
+        }
+        Ok(())
+    }
+
     /// A stage that counts the commits it makes.
     fn counted(stage: &Stage) -> (Rc<Cell<usize>>, impl Sized) {
         let commits = Rc::new(Cell::new(0));
