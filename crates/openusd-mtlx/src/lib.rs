@@ -134,14 +134,9 @@ impl sdf::FileFormat for MtlxFileFormat {
     /// The layer does not record which documents it included. A reload that
     /// is not forced reads it again only when the document at `resolved`
     /// itself changed.
-    // TODO: report the included documents as the layer's external asset
-    // dependencies (C++ `SdfFileFormat::GetExternalAssetDependencies`), a
-    // seam `sdf::FileFormat` and `sdf::Layer::reload` do not have yet.
-    fn read(
-        &self,
-        resolver: ar::ResolverView<'_>,
-        resolved: &ar::ResolvedPath,
-    ) -> Result<sdf::LayerData, sdf::FormatError> {
+    // TODO: list the included documents in `sdf::Read::dependencies`, so a
+    // reload reads the layer again when one of them changed.
+    fn read(&self, resolver: ar::ResolverView<'_>, resolved: &ar::ResolvedPath) -> Result<sdf::Read, sdf::FormatError> {
         let bytes = resolver.resolver.open_asset(resolved)?.into_buffer()?;
         layer(located(
             resolver,
@@ -150,6 +145,7 @@ impl sdf::FileFormat for MtlxFileFormat {
             &mut Vec::new(),
             &mut HashSet::new(),
         ))
+        .map(sdf::Read::from)
     }
 
     fn write(

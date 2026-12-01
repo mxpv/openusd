@@ -1,4 +1,4 @@
-//! The layers a [`LayerRegistry`] holds, and the
+//! The layers a [`LayerRegistry`](super::LayerRegistry) holds, and the
 //! [`LayerHandle`]s that share them (C++ `Sdf_LayerRegistry` and
 //! `SdfLayerRefPtr`).
 //!
@@ -29,12 +29,12 @@ use crate::ar;
 use super::commit::{Committed, Dispatch, Subscriber, TxnContext};
 use super::layer::{Content, Due, Reload};
 use super::{
-    AuthoringError, DataError, EditError, ExportError, Layer, LayerEdit, LayerRegistry, LayerSink, LayerSinkId,
-    Listing, ReadListing, TargetLayer, dry_run_layers, edit_layers, held_packages, sink,
+    AuthoringError, DataError, EditError, ExportError, Layer, LayerEdit, LayerSink, LayerSinkId, Listing, ReadListing,
+    TargetLayer, dry_run_layers, edit_layers, held_packages, sink,
 };
 
 /// A failure to read, edit or add a layer of a
-/// [`LayerRegistry`].
+/// [`LayerRegistry`](super::LayerRegistry).
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum LayerError {
@@ -109,7 +109,7 @@ pub enum LayerError {
     Export(#[from] ExportError),
 }
 
-/// A layer a [`LayerRegistry`] declined to hold, handed
+/// A layer a [`LayerRegistry`](super::LayerRegistry) declined to hold, handed
 /// back with the reason so nothing it holds is lost.
 #[derive(Debug, thiserror::Error)]
 #[error("cannot hold layer {}", layer.identifier())]
@@ -350,7 +350,7 @@ impl Drop for SlotToken {
     }
 }
 
-/// A shared reference to one layer a [`LayerRegistry`]
+/// A shared reference to one layer a [`LayerRegistry`](super::LayerRegistry)
 /// holds (C++ `SdfLayerRefPtr`). Cloning it shares the layer: an edit through
 /// any clone is seen through every other, and the layer stays open while any
 /// clone exists.
@@ -583,10 +583,7 @@ impl LayerHandle {
         {
             let read = store.read()?;
             for handle in &unique {
-                let layer = read.layer(handle);
-                if let Some(resolver) = layer.resolver() {
-                    LayerRegistry::forget_packages(resolver.as_ref(), layer.real_path());
-                }
+                read.layer(handle).forget_packages();
             }
             for handle in unique {
                 let step = match read.layer(handle).reload_due(force) {
@@ -675,6 +672,7 @@ impl LayerHandle {
                     if member.step.is_some() || !rewritten || told || layer.is_dirty() {
                         continue;
                     }
+                    layer.forget_packages();
                     match layer.reload_due(true) {
                         Ok(due) => member.step = due.map(Step::Due),
                         Err(error) if member.asked => failed.push((at, error)),
@@ -881,7 +879,7 @@ impl fmt::Debug for LayerHandle {
     }
 }
 
-/// A borrow of one layer a [`LayerRegistry`] holds, from
+/// A borrow of one layer a [`LayerRegistry`](super::LayerRegistry) holds, from
 /// [`LayerHandle::try_borrow`] or [`LayerHandle::borrow`]. It derefs to the
 /// [`Layer`].
 ///

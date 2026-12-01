@@ -202,11 +202,7 @@ impl sdf::FileFormat for UsdzFileFormat {
     /// Reads the root layer of the package at `resolved` from the
     /// package [`open_package`] gives, which a cache scope shares with the
     /// lookups around this read.
-    fn read(
-        &self,
-        resolver: ar::ResolverView<'_>,
-        resolved: &ar::ResolvedPath,
-    ) -> Result<sdf::LayerData, sdf::FormatError> {
+    fn read(&self, resolver: ar::ResolverView<'_>, resolved: &ar::ResolvedPath) -> Result<sdf::Read, sdf::FormatError> {
         // Failing to open the package's file is an I/O failure. Any failure
         // past that, an I/O error from reading the directory among them,
         // means the bytes are not a whole package.
@@ -216,6 +212,7 @@ impl sdf::FileFormat for UsdzFileFormat {
         })?;
         package
             .with(|archive| archive.read_root())
+            .map(sdf::Read::from)
             .map_err(|error| sdf::FormatError::Decode(Box::new(error)))
     }
 
@@ -449,10 +446,12 @@ pub(crate) mod tests {
             move || -> io::Result<Box<dyn ar::Asset>> { Ok(Box::new(Cursor::new(package.clone()))) }
         });
 
-        let data = UsdzFileFormat.read(
-            ar::ResolverView::new(&resolver, ar::ResolverContext::empty()),
-            &ar::ResolvedPath::new("pkg.usdz"),
-        )?;
+        let data = UsdzFileFormat
+            .read(
+                ar::ResolverView::new(&resolver, ar::ResolverContext::empty()),
+                &ar::ResolvedPath::new("pkg.usdz"),
+            )?
+            .data;
         assert_eq!(data.spec_type(&sdf::path("/Root").unwrap()), Some(sdf::SpecType::Prim));
         Ok(())
     }

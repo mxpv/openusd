@@ -215,10 +215,11 @@ pub trait FileFormat: Sync {
     ///
     /// A format that reads nothing but its own bytes needs only
     /// [`read_bytes`](Self::read_bytes); one that reaches for sibling assets
-    /// overrides this, and resolves them under the view's context.
-    fn read(&self, resolver: ar::ResolverView<'_>, resolved: &ar::ResolvedPath) -> Result<LayerData, FormatError> {
+    /// overrides this, resolves them under the view's context, and lists
+    /// those its data was built from in [`Read::dependencies`].
+    fn read(&self, resolver: ar::ResolverView<'_>, resolved: &ar::ResolvedPath) -> Result<Read, FormatError> {
         let bytes = resolver.resolver.open_asset(resolved)?.into_buffer()?;
-        self.read_bytes(bytes, &resolved.to_string())
+        Ok(self.read_bytes(bytes, &resolved.to_string())?.into())
     }
 
     /// Resolves the real path of the layer to open at `resolved` — the location
@@ -304,6 +305,29 @@ pub trait FileFormat: Sync {
     }
 }
 
+/// What [`FileFormat::read`] reads of a layer.
+pub struct Read {
+    /// The layer's data.
+    pub data: LayerData,
+    /// The resolved paths of the assets other than the layer's own that its
+    /// data was read from, such as the documents it includes (C++
+    /// `SdfFileFormat::GetExternalAssetDependencies`). A
+    /// [reload](super::Layer::reload) reads the layer again when one of them
+    /// changed. The layers a layer composes, its sublayers, references and
+    /// payloads, are not among them.
+    pub dependencies: Vec<ar::ResolvedPath>,
+}
+
+impl From<LayerData> for Read {
+    /// `data`, read from the layer's own asset alone.
+    fn from(data: LayerData) -> Self {
+        Self {
+            data,
+            dependencies: Vec::new(),
+        }
+    }
+}
+
 /// What [`FileFormat::write_bytes`] produces: the serialized bytes and, for
 /// a format whose data decodes from its bytes on demand, that data over them.
 pub struct Written {
@@ -355,7 +379,8 @@ mod tests {
                 ar::ResolverView::new(&resolver, ar::ResolverContext::empty()),
                 &resolved,
             )
-            .unwrap();
+            .unwrap()
+            .data;
 
         let foo = sdf::path("/Foo").unwrap();
         assert_eq!(read.spec_type(&foo), Some(SpecType::Prim));

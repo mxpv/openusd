@@ -43,6 +43,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, Cursor, Write};
+use std::iter;
 use std::mem;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -104,6 +105,12 @@ pub struct Layer {
     /// saved (C++ `SdfLayer::_assetModificationTime`), which a reload compares
     /// to leave an unchanged file unread.
     modified: AssetTime,
+    /// The other assets the layer was read from
+    /// ([`external_dependencies`](Self::external_dependencies)), each with the
+    /// modification time it had then (C++
+    /// `SdfLayer::_externalAssetModificationTimes`), which a reload compares
+    /// as it compares [`modified`](Self::modified).
+    dependencies: Box<[(ar::ResolvedPath, AssetTime)]>,
     /// What the reload being staged read of the asset, applied when its edit
     /// commits ([`LayerEdit::reload`]).
     reloading: Option<Reloaded>,
@@ -182,16 +189,21 @@ pub(crate) enum Due {
         resolved: ar::ResolvedPath,
         /// The asset's modification time.
         modified: AssetTime,
+        /// The layer's external dependencies, each with its modification
+        /// time, taken before the read.
+        dependencies: Box<[(ar::ResolvedPath, AssetTime)]>,
     },
 }
 
 /// What a reload read of a layer's asset besides its content.
-#[derive(Clone, Copy)]
 struct Reloaded {
     /// The format the content was read in.
     format: Option<&'static dyn super::FileFormat>,
     /// The asset's modification time.
     modified: AssetTime,
+    /// The other assets the content was read from, with their modification
+    /// times.
+    dependencies: Box<[(ar::ResolvedPath, AssetTime)]>,
 }
 
 /// When a layer's asset was modified, as the layer last read or saved it.
@@ -322,6 +334,7 @@ impl Layer {
             data,
             format,
             modified,
+            dependencies,
         } = prepared;
         let real_path = resolved.to_string();
         let real_path = (real_path != identifier).then_some(real_path);
@@ -331,6 +344,7 @@ impl Layer {
         layer.formats = Some(formats);
         layer.format = format;
         layer.modified = modified;
+        layer.dependencies = dependencies;
         layer
     }
 
@@ -388,6 +402,7 @@ impl Layer {
             format: None,
             unsaved: false,
             modified: AssetTime::Unread,
+            dependencies: Box::default(),
             reloading: None,
             package_changed: false,
         }
@@ -571,6 +586,16 @@ impl Layer {
     /// The layer's resolved, canonical identifier.
     pub fn identifier(&self) -> &str {
         &self.content.identifier
+    }
+
+    /// The resolved paths of the assets other than its own that the layer's
+    /// content was read from, such as the documents a `.mtlx` layer includes
+    /// (C++ `SdfLayer::GetExternalAssetDependencies`). Its format lists them
+    /// ([`Read::dependencies`](super::Read::dependencies)), and an unforced
+    /// [`reload`](Self::reload) reads the layer again when one of them
+    /// changed.
+    pub fn external_dependencies(&self) -> impl Iterator<Item = &ar::ResolvedPath> {
+        self.dependencies.iter().map(|(path, _)| path)
     }
 
     /// Where the layer was found, or `None` for an anonymous layer, which was
@@ -849,19 +874,20 @@ impl Layer {
     ///
     /// Nothing is read, and the layer is left as it is, when `force` is not
     /// set and the layer has no unsaved edits, its identifier resolves where
-    /// it did, and the asset's modification time is the one it had at the
-    /// last read or save. A layer that was not read from an asset is left as
-    /// it is, and an anonymous layer is emptied unless the format its tag
-    /// names [skips that](super::FileFormat::skip_anonymous_reload). An
+    /// it did, the asset's modification time is the one it had at the last
+    /// read or save, and each of its
+    /// [external dependencies](Self::external_dependencies) has the
+    /// modification time it had at the last read. A layer that was not read
+    /// from an asset is left as it is, and an anonymous layer is emptied
+    /// unless the format its tag names
+    /// [skips that](super::FileFormat::skip_anonymous_reload). An
     /// identifier that no longer resolves, one that resolves elsewhere than
     /// the layer was read from
     /// ([`LayerError::Moved`](super::LayerError::Moved)), or an asset that
     /// cannot be read is an error, and the layer is left as it is.
     pub fn reload(&mut self, force: bool) -> crate::Result<bool> {
         let _scope = ar::CacheScope::begin();
-        if let Some(resolver) = &self.resolver {
-            super::LayerRegistry::forget_packages(resolver.as_ref(), self.real_path());
-        }
+        self.forget_packages();
         let Some(due) = self.reload_due(force)? else {
             return Ok(false);
         };
@@ -873,9 +899,24 @@ impl Layer {
         Ok(true)
     }
 
+    /// Forgets the packages the layer's asset and its
+    /// [external dependencies](Self::external_dependencies) lie in
+    /// ([`LayerRegistry::forget_packages`](super::LayerRegistry::forget_packages)),
+    /// so a reload reads them as they are now.
+    pub(crate) fn forget_packages(&self) {
+        let Some(resolver) = &self.resolver else {
+            return;
+        };
+        let dependencies = self.dependencies.iter().map(|(path, _)| path.as_str());
+        for path in iter::once(self.real_path()).chain(dependencies) {
+            super::LayerRegistry::forget_packages(resolver.as_ref(), path);
+        }
+    }
+
     /// The reload a [`reload`](Self::reload) of the layer is due, or `None`
     /// when the reload leaves the layer as it is. Reads no asset's content:
-    /// it resolves the identifier and asks for the asset's modification time.
+    /// it resolves the identifier and asks for the modification times of the
+    /// asset and its external dependencies.
     pub(crate) fn reload_due(&self, force: bool) -> crate::Result<Option<Due>> {
         if self.is_anonymous() {
             // The format that decides is the one the tag's extension names,
@@ -890,6 +931,7 @@ impl Layer {
             let reloaded = Reloaded {
                 format: self.format,
                 modified: AssetTime::Unread,
+                dependencies: Box::default(),
             };
             return Ok((!edits.is_empty()).then_some(Due::Ready(Reload { edits, reloaded })));
         }
@@ -930,25 +972,40 @@ impl Layer {
             .into());
         }
         let modified = asset_time(resolver.as_ref(), &self.content.identifier, &resolved);
-        if !force && !self.is_dirty() && modified.same(self.modified) {
+        // The dependencies' times are taken before the read, as C++
+        // `SdfLayer::Reload` takes them, so a change made while it reads is
+        // seen by the next reload.
+        let dependencies: Box<[_]> = self
+            .dependencies
+            .iter()
+            .map(|(path, _)| (path.clone(), dependency_time(resolver.as_ref(), path)))
+            .collect();
+        let unchanged = modified.same(self.modified)
+            && dependencies
+                .iter()
+                .zip(&self.dependencies)
+                .all(|((_, now), (_, then))| now.same(*then));
+        if !force && !self.is_dirty() && unchanged {
             return Ok(None);
         }
         Ok(Some(Due::Read {
             resolver: Arc::clone(resolver),
             resolved,
             modified,
+            dependencies,
         }))
     }
 
     /// The reload `due` brings the layer to, reading the asset it names.
     pub(crate) fn read_due(&self, due: Due) -> crate::Result<Reload> {
-        let (resolver, resolved, modified) = match due {
+        let (resolver, resolved, modified, dependencies) = match due {
             Due::Ready(reload) => return Ok(reload),
             Due::Read {
                 resolver,
                 resolved,
                 modified,
-            } => (resolver, resolved, modified),
+                dependencies,
+            } => (resolver, resolved, modified, dependencies),
         };
         let formats = self.formats();
         let prepared = super::LayerRegistry::read(
@@ -957,10 +1014,12 @@ impl Layer {
             self.content.identifier.clone(),
             resolved,
             modified,
+            &dependencies,
         )?;
         let reloaded = Reloaded {
             format: prepared.format,
             modified: prepared.modified,
+            dependencies: prepared.dependencies,
         };
         let edits = content_edits(&self.content.data, prepared.data.as_ref())?;
         Ok(Reload { edits, reloaded })
@@ -1744,6 +1803,7 @@ pub(crate) fn edit_layers<E: From<sink::Error>>(
         if let Some(reloaded) = layer.reloading.take() {
             layer.format = reloaded.format;
             layer.modified = reloaded.modified;
+            layer.dependencies = reloaded.dependencies;
             layer.unsaved = false;
         }
     }
@@ -1854,6 +1914,13 @@ impl AssetTime {
     fn same(self, other: Self) -> bool {
         matches!((self, other), (Self::At(a), Self::At(b)) if a == b)
     }
+}
+
+/// The modification time of the external dependency at `resolved`
+/// ([`Layer::external_dependencies`]), asked by its resolved path alone, which
+/// C++ `Sdf_ComputeExternalAssetModificationTimestamps` passes for both.
+pub(crate) fn dependency_time(resolver: &dyn ar::Resolver, resolved: &ar::ResolvedPath) -> AssetTime {
+    asset_time(resolver, resolved.as_str(), resolved)
 }
 
 /// The modification time of the asset `identifier` resolved to at `resolved`

@@ -274,6 +274,12 @@ pub(crate) struct PreparedLayer {
     /// When the asset was modified, taken before its content was read, so a
     /// change made while it was read is not mistaken for the content read.
     pub modified: sdf::layer::AssetTime,
+    /// The other assets the data was read from ([`sdf::Read::dependencies`]),
+    /// each with when it was modified. A format lists them as it reads, so
+    /// their times are taken after the read, as C++ `SdfLayer` takes them,
+    /// and a change made to one while it was read goes unnoticed until its
+    /// next change.
+    pub dependencies: Box<[(ar::ResolvedPath, sdf::layer::AssetTime)]>,
 }
 
 /// A layer a load reached, with the identifier the load asked for it under.
@@ -497,6 +503,7 @@ impl LayerRegistry {
             data: Box::new(sdf::Data::rooted()),
             format: Some(format),
             modified: sdf::layer::AssetTime::Unread,
+            dependencies: Box::default(),
         };
         let layer = sdf::Layer::new_resolved(
             prepared,
@@ -910,6 +917,7 @@ impl LayerRegistry {
                 identifier.to_owned(),
                 resolved,
                 modified,
+                &[],
             )?
         };
         Ok(sdf::Layer::new_resolved(
@@ -1087,25 +1095,44 @@ impl LayerRegistry {
     /// `resolver`, under its context, with the format of `formats` claiming
     /// its extension (C++ `SdfFileFormat::FindByExtension`), or the one it
     /// [delegates](sdf::FileFormat::delegate) the layer's bytes to.
-    /// `modified` is the asset's modification time, taken before the read.
+    /// `modified` is the asset's modification time, taken before the read,
+    /// and `known` the times of external dependencies taken before it, which
+    /// a dependency the read lists again keeps. Each dependency is listed
+    /// once, in the order the format first lists it.
     pub(crate) fn read(
         formats: &[Format],
         resolver: ar::ResolverView<'_>,
         identifier: String,
         resolved: ar::ResolvedPath,
         modified: sdf::layer::AssetTime,
+        known: &[(ar::ResolvedPath, sdf::layer::AssetTime)],
     ) -> Result<PreparedLayer, LoadError> {
         let path = resolved.as_str();
         let format = chosen_format(formats, resolver.resolver, path)?;
-        let (data, format) = if format.reads_own_bytes() {
+        let (data, dependencies, format) = if format.reads_own_bytes() {
             let bytes = resolver
                 .resolver
                 .open_asset(&resolved)
                 .and_then(|asset| asset.into_buffer())
                 .map_err(sdf::FormatError::from)?;
-            decode(format, bytes, path)?
+            let (data, format) = decode(format, bytes, path)?;
+            (data, Box::default(), format)
         } else {
-            (format.read(resolver, &resolved)?, format)
+            let read = format.read(resolver, &resolved)?;
+            let mut listed = HashSet::new();
+            let dependencies = read
+                .dependencies
+                .into_iter()
+                .filter(|path| listed.insert(path.clone()))
+                .map(|path| {
+                    let time = known
+                        .iter()
+                        .find_map(|(known, time)| (*known == path).then_some(*time))
+                        .unwrap_or_else(|| sdf::layer::dependency_time(resolver.resolver, &path));
+                    (path, time)
+                })
+                .collect();
+            (read.data, dependencies, format)
         };
         Ok(PreparedLayer {
             identifier,
@@ -1113,6 +1140,7 @@ impl LayerRegistry {
             data,
             format: Some(format),
             modified,
+            dependencies,
         })
     }
 
@@ -1764,6 +1792,7 @@ impl AheadSource {
             data,
             format: Some(format),
             modified: self.modified,
+            dependencies: Box::default(),
         });
         let ahead = AheadLayer {
             resolved: self.resolved,
@@ -1877,11 +1906,13 @@ pub(crate) mod tests {
     use super::*;
     use crate::Result;
     use crate::sdf::FileFormatCaps;
+    use crate::sdf::layer::tests::{rewrite, touch_later};
     use crate::sdf::layer_store::tests::{document, documentation};
     use crate::sdf::usdz::UsdzResolver;
     use crate::sdf::usdz::tests::package;
     use crate::tf;
     use crate::tf::par::tests::on_threads;
+    use std::ffi::OsString;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::SystemTime;
@@ -2033,6 +2064,7 @@ pub(crate) mod tests {
             identifier,
             resolved,
             modified,
+            &[],
         )?;
         let (data, resolved) = (layer.data.as_ref(), &layer.resolved);
         // Resolve this layer's arc/sublayer paths against its stack context (root
@@ -2188,6 +2220,110 @@ pub(crate) mod tests {
                 reason: "planted is read-only".into(),
             })
         }
+    }
+
+    /// A read-only format for `.joined` files, a file name per line, each
+    /// naming a file beside it that holds a prim name, read as a `def
+    /// Scope`. The files it names are the layer's external dependencies.
+    struct Joined;
+
+    /// The one [`Joined`] a registry is given.
+    static JOINED: Joined = Joined;
+
+    impl sdf::FileFormat for Joined {
+        fn format_id(&self) -> tf::Token {
+            "joined".into()
+        }
+
+        fn extensions(&self) -> &[&str] {
+            &["joined"]
+        }
+
+        fn caps(&self) -> FileFormatCaps {
+            FileFormatCaps::READ
+        }
+
+        fn read_bytes(&self, _: ar::AssetBuffer, _: &str) -> Result<sdf::LayerData, sdf::FormatError> {
+            unreachable!("a joined layer is read with the files it names")
+        }
+
+        fn read(
+            &self,
+            resolver: ar::ResolverView<'_>,
+            resolved: &ar::ResolvedPath,
+        ) -> Result<sdf::Read, sdf::FormatError> {
+            let text = |path: &ar::ResolvedPath| -> Result<String, sdf::FormatError> {
+                let bytes = resolver.resolver.open_asset(path)?.into_buffer()?;
+                Ok(String::from_utf8_lossy(&bytes).into_owned())
+            };
+            let mut names = String::new();
+            let mut dependencies = Vec::new();
+            for name in text(resolved)?.lines() {
+                let identifier = resolver.create_identifier(name, Some(resolved));
+                let path = resolver
+                    .resolve(&identifier)
+                    .ok_or_else(|| sdf::FormatError::Io(io::Error::from(io::ErrorKind::NotFound)))?;
+                names.push_str(&text(&path)?);
+                names.push('\n');
+                dependencies.push(path);
+            }
+            Ok(sdf::Read {
+                data: PLANTED.read_bytes(names.into_bytes().into(), resolved.as_str())?,
+                dependencies,
+            })
+        }
+
+        fn write(
+            &self,
+            _: &dyn sdf::AbstractData,
+            _: &mut dyn sdf::WriteSeek,
+            _: &sdf::FileFormatArgs,
+        ) -> Result<(), sdf::FormatError> {
+            Err(sdf::FormatError::Encode {
+                reason: "joined is read-only".into(),
+            })
+        }
+    }
+
+    /// An unforced reload reads a layer again when an asset its format
+    /// read besides its own changed, and the assets the new read lists are
+    /// the ones the next reload asks. A reload whose dependency was removed
+    /// fails, leaving the layer as it was.
+    #[test]
+    fn reload_dependency_changed() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (a, b) = (dir.path().join("a.txt"), dir.path().join("b.txt"));
+        fs::write(&a, "A")?;
+        fs::write(&b, "B")?;
+        let path = dir.path().join("x.joined");
+        fs::write(&path, "a.txt\n")?;
+        let registry = registry().with_format(&JOINED);
+        let layer = registry
+            .find_or_open(path.to_str().expect("utf-8 path"), None)?
+            .expect("resolves");
+        let names = |layer: &sdf::LayerHandle| -> Vec<OsString> {
+            layer
+                .borrow()
+                .external_dependencies()
+                .map(|path| Path::new(path.as_str()).file_name().expect("a file").to_owned())
+                .collect()
+        };
+        assert_eq!(names(&layer), ["a.txt"]);
+        assert!(!layer.reload(false)?, "nothing changed");
+        rewrite(&a, "C")?;
+        assert!(layer.reload(false)?, "the file it names changed");
+        assert!(layer.borrow().prim("/C")?.is_some());
+        rewrite(&path, "b.txt\n")?;
+        assert!(layer.reload(false)?);
+        assert_eq!(names(&layer), ["b.txt"]);
+        touch_later(&a)?;
+        assert!(!layer.reload(false)?, "a file it no longer names changed");
+        touch_later(&b)?;
+        assert!(layer.reload(false)?);
+        fs::remove_file(&b)?;
+        assert!(layer.reload(false).is_err());
+        assert!(layer.borrow().prim("/B")?.is_some());
+        Ok(())
     }
 
     /// A format added to a registry reads its files; one without it does not.
