@@ -138,6 +138,12 @@ impl Owner {
     pub(crate) const fn id(self) -> u64 {
         self.id
     }
+
+    /// Who owns work `held` owned once this owner's change reaches it: this
+    /// owner, unless it is least and `held` is not.
+    fn over(self, held: Option<Owner>) -> Owner {
+        held.filter(|held| held.ranked && !self.ranked).unwrap_or(self)
+    }
 }
 
 /// A path whose instances settlement registers
@@ -655,8 +661,9 @@ impl IndexStore {
             } else if let Some(owner) = self.owner
                 && let Some(unsettled) = self.evicted.get_mut(path)
             {
-                // Dropped again while it waits: the latest change owns it.
-                unsettled.owner = Some(owner);
+                // Dropped again while it waits: the latest change owns it
+                // ([`Owner::over`]).
+                unsettled.owner = Some(owner.over(unsettled.owner));
             }
         }
         if let Some(owner) = self.owner.filter(|_| !self.quiet_removals) {
@@ -686,12 +693,12 @@ impl IndexStore {
                 "remove_subtrees called with empty prefix — use Path::abs_root() to drop everything",
             );
             // What waits in the work set beneath the prefix is the latest
-            // change's too.
+            // change's too, as a prim dropped again is.
             if let Some(owner) = self.owner {
                 let waiting: Vec<Path> = self.evicted.subtree(prefix).map(|(path, _)| path.clone()).collect();
                 for path in waiting {
                     if let Some(unsettled) = self.evicted.get_mut(&path) {
-                        unsettled.owner = Some(owner);
+                        unsettled.owner = Some(owner.over(unsettled.owner));
                     }
                 }
             }
@@ -1778,6 +1785,29 @@ pub(crate) mod tests {
         assert!(!store.stack_owners.contains_key(&stack));
         assert!(store.ownership_lost(), "the release schedules a sweep");
     }
+
+    /// A prim dropped again while it waits goes to the latest change's
+    /// owner, unless a least owner's change reaches a ranked owner's work.
+    #[test]
+    fn redrop_keeps_ranked() {
+        let g = graph(1);
+        let mut store = IndexStore::default();
+        for path in ["/A", "/B"] {
+            register(&mut store, &g, &p(path), PrimIndex::default());
+        }
+        store.set_owner(Some(Owner::new(3)));
+        store.remove_all([&p("/A")]);
+        store.remove_subtrees([&p("/B")]);
+        store.set_owner(Some(Owner::least(4)));
+        store.remove_all([&p("/A")]);
+        store.remove_subtrees([&p("/B")]);
+        assert_eq!(store.owner_at(&p("/A")), Some(Owner::new(3)));
+        assert_eq!(store.owner_at(&p("/B")), Some(Owner::new(3)));
+        store.set_owner(Some(Owner::new(5)));
+        store.remove_all([&p("/A")]);
+        assert_eq!(store.owner_at(&p("/A")), Some(Owner::new(5)));
+    }
+
     /// Transferred work owns its stacks once per copy, a copy merging into a
     /// held entry owns each stack once, and work with no target leaves.
     #[test]
