@@ -386,7 +386,9 @@ impl CommittedChange<'_> {
 /// A stage path beneath an instance whose prototype the stage holds is named
 /// in that prototype's `/__Prototype_N` namespace, where the prim it stands
 /// for composes (C++ `UsdStage` remaps its changes to prototypes the same
-/// way).
+/// way). An instance's own info and properties are named at the instance,
+/// and at its prototype root only where the change recomposes the root, or
+/// where the prototype's canonical instance lies in another prototype.
 pub struct ObjectsChanged<'a> {
     /// What changed the composed scene.
     pub cause: &'a Cause,
@@ -1311,6 +1313,31 @@ impl Payload {
             self.derived.take();
         }
     }
+
+    /// Leaves a change of a prototype root's info or properties, at the rows
+    /// `at_instances` names, to the instances that share the root, whose own
+    /// rows name it ([`pcp::IndexCache::names_at_instances`]). The reduced
+    /// coverage decides: a root the change recomposes keeps its row and the
+    /// entries that reached it, and an asset subtree keeps its bit.
+    pub(super) fn leave_to_instances(&mut self, at_instances: impl Fn(&sdf::Path) -> bool) {
+        let mut left = false;
+        self.rows.retain_mut(|row| {
+            if row
+                .object
+                .is_none_or(|coverage| coverage >= ObjectCoverage::ExactPrimRefresh)
+                || !at_instances(&row.path)
+            {
+                return true;
+            }
+            left = true;
+            row.object = None;
+            row.contributors = Contributors::None;
+            row.asset_subtree
+        });
+        if left {
+            self.derived.take();
+        }
+    }
 }
 
 /// The layer, path and entry `id` names in `layer_changes`.
@@ -1419,6 +1446,42 @@ mod tests {
             ]
         );
         assert_eq!(payload.derived().resynced, paths(&["/A", "/C", "/C/D.x"]));
+    }
+
+    /// The reduced coverage decides what a prototype root leaves to its
+    /// instances: an info projection at a root the change refreshes stays,
+    /// with its entry, while one at a root it does not, and a property of
+    /// either, goes.
+    #[test]
+    fn root_left_to_instances() {
+        let outcome = pcp::ApplyOutcome {
+            resynced_prims: paths(&["/__Prototype_1"]),
+            ..pcp::ApplyOutcome::default()
+        };
+        let info = pcp::Report::Info;
+        let mut payload = shaped(
+            &[],
+            &[
+                ("/__Prototype_1", info, 0),
+                ("/__Prototype_1.x", info, 1),
+                ("/__Prototype_2", info, 2),
+                ("/__Prototype_2/C.y", info, 3),
+            ],
+            outcome,
+        );
+        payload.leave_to_instances(|path| path.prim_element_count() == 1);
+        assert_eq!(
+            rows(&payload),
+            [
+                ("/__Prototype_1".into(), Some(ObjectCoverage::ExactPrimRefresh), false),
+                ("/__Prototype_2/C.y".into(), Some(ObjectCoverage::Info), false),
+            ]
+        );
+        assert_eq!(
+            payload.rows[0].contributors.as_slice(),
+            [EntryId { record: 0, entry: 0 }]
+        );
+        assert_eq!(payload.derived().changed_info_only, paths(&["/__Prototype_2/C.y"]));
     }
 
     /// A prototype root is a namespace of its own: a resynced `/` stands for

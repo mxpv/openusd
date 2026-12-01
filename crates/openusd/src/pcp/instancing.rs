@@ -622,6 +622,26 @@ impl IndexCache {
         Some(path)
     }
 
+    /// Whether a notice leaves a change of a prototype root's info or
+    /// properties to the root's instances, `path` being the root or a
+    /// property of it (C++ `UsdStage::_ProcessPendingChanges`).
+    ///
+    /// C++ gives a prototype root an empty prim index
+    /// (`Usd_PrimData::GetPrimIndex`, primData.cpp:83-87), so the root holds
+    /// no property. The change reaches each instance's own index and is named
+    /// at the instance, which lies beneath no instance and keeps its path
+    /// (stage.cpp:2873-2885). The root is named as well when its canonical
+    /// instance lies in another prototype, as C++ names each prototype an
+    /// index beneath an instance serves (instanceCache.cpp:559-637).
+    pub(crate) fn names_at_instances(&self, path: &Path) -> bool {
+        if !is_prototype_namespace(path) || path.prim_element_count() != 1 {
+            return false;
+        }
+        path.root_prim()
+            .and_then(|root| self.prototypes.canonical_of(&root))
+            .is_some_and(|instance| !is_prototype_namespace(&instance))
+    }
+
     /// Whether the stage's population admits `path` — the mask exposes it, it
     /// exists, and it and every ancestor are active. C++'s `_NameChildrenPred`
     /// gate, which decides both whether to descend past a prim and whether its
@@ -1071,6 +1091,11 @@ impl IndexCache {
     pub(crate) fn discard_notifications(&mut self, owner: Owner) {
         self.store.discard_walks(owner);
         self.minted.retain(|(_, credited)| *credited != owner);
+    }
+
+    /// Whether any prototype is registered.
+    pub(crate) fn has_prototypes(&self) -> bool {
+        !self.prototypes.by_root.is_empty()
     }
 
     /// Whether any prototype root is private

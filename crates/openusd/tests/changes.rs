@@ -2209,3 +2209,137 @@ fn reaped_sink_edit_unheard() -> Result<()> {
     assert_eq!(*heard, before[2..], "the sink installed next hears the second");
     Ok(())
 }
+
+/// Sets `path`'s default in the layer `layer` names to `value`.
+fn set_default(stage: &usd::Stage, layer: &str, path: &str, value: f64) -> Result<()> {
+    stage.edit_layer(layer, |e| {
+        let mut attribute = e.attribute_mut(path)?.expect("an attribute spec");
+        attribute.set(sdf::FieldKey::Default.as_str(), value);
+        Ok(())
+    })?;
+    Ok(())
+}
+
+/// A change of a top-level instance's own info or property is named at each
+/// instance, and not at the prototype root, which C++ names only where it
+/// recomposes (stage.cpp:5146-5156): an instance is no descendant of an
+/// instance, so C++ keeps the paths its dependencies give
+/// (`_IsObjectDescendantOfInstance`, stage.cpp:2873-2885). A descendant is
+/// named in the prototype, and an instance-local opinion at its instance.
+#[test]
+fn instance_rows_named() -> Result<()> {
+    use usd::ObjectCoverage::{Info, PropertyResync};
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("t.usda"),
+        "#usda 1.0\ndef \"K\" {\n    double z = 0\n    def \"C\" {\n        double y = 0\n    }\n}\n",
+    )?;
+    let root = dir.path().join("root.usda");
+    fs::write(
+        &root,
+        "#usda 1.0\n\
+         def \"I1\" (\n    instanceable = true\n    references = @./t.usda@</K>\n) {\n    double w = 1\n}\n\
+         def \"I2\" (\n    instanceable = true\n    references = @./t.usda@</K>\n) {}\n",
+    )?;
+    let stage = usd::Stage::open(root.to_str().expect("utf-8 temp path"))?;
+    for path in ["/I1.z", "/I2.z", "/I1/C.y", "/I2/C.y", "/I1.w"] {
+        stage.attribute(path)?.get::<f64>()?;
+    }
+    let prototype = stage.prim("/I1")?.prototype()?.expect("an instance");
+    assert_eq!(stage.prim("/I2")?.prototype()?, Some(prototype.clone()));
+    // A prototype root holds no property of its own (C++ giving it an empty
+    // prim index, primData.cpp:83-87).
+    assert!(stage.prim(&prototype)?.property_names()?.is_empty());
+    let (heard, _sink) = capture_rows(&stage);
+    let target = identifier_by_leaf(&stage, "t.usda");
+    let root_id = stage.root_layer().identifier().to_owned();
+
+    set_default(&stage, &target, "/K.z", 1.0)?;
+    stage.edit_layer(&target, |e| {
+        sdf::AttributeSpec::new(e.data_mut(), "/K.n", "double", sdf::Variability::Varying, true)?;
+        Ok(())
+    })?;
+    stage.edit_layer(&target, |e| {
+        let mut k = e.prim_mut("/K")?.expect("a spec of /K");
+        k.set("comment", "note".to_string());
+        Ok(())
+    })?;
+    set_default(&stage, &target, "/K/C.y", 1.0)?;
+    set_default(&stage, &root_id, "/I1.w", 2.0)?;
+
+    let z = [("t.usda", "/K.z")];
+    let n = [("t.usda", "/K.n")];
+    let k = [("t.usda", "/K")];
+    let added = ["custom", "typeName"];
+    assert_eq!(
+        *heard.borrow(),
+        [
+            vec![
+                row("/I1.z", Some(Info), &z, &["default"]),
+                row("/I2.z", Some(Info), &z, &["default"]),
+            ],
+            vec![
+                row("/I1.n", Some(PropertyResync), &n, &added),
+                row("/I2.n", Some(PropertyResync), &n, &added),
+            ],
+            vec![
+                row("/I1", Some(Info), &k, &["comment"]),
+                row("/I2", Some(Info), &k, &["comment"]),
+            ],
+            vec![row(
+                &format!("{prototype}/C.y"),
+                Some(Info),
+                &[("t.usda", "/K/C.y")],
+                &["default"]
+            )],
+            vec![row("/I1.w", Some(Info), &[("root.usda", "/I1.w")], &["default"])],
+        ]
+    );
+    Ok(())
+}
+
+/// A prototype whose canonical instance lies in another prototype is named
+/// for its own property, beside that instance's prim in the enclosing
+/// prototype, as C++ names both prototypes an index beneath an instance
+/// serves (`Usd_InstanceCache::_PrototypeUsesPrimIndexPath`,
+/// instanceCache.cpp:559-637). A top-level instance of it is named at
+/// itself.
+#[test]
+fn nested_prototype_named() -> Result<()> {
+    use usd::ObjectCoverage::Info;
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("t.usda"),
+        "#usda 1.0\ndef \"K\" {\n    double z = 0\n    def \"C\" {}\n}\n\
+         def \"W\" {\n    def \"N\" (\n        instanceable = true\n        references = </K>\n    ) {}\n}\n",
+    )?;
+    let root = dir.path().join("root.usda");
+    fs::write(
+        &root,
+        "#usda 1.0\n\
+         def \"W1\" (\n    instanceable = true\n    references = @./t.usda@</W>\n) {}\n\
+         def \"I1\" (\n    instanceable = true\n    references = @./t.usda@</K>\n) {}\n",
+    )?;
+    let stage = usd::Stage::open(root.to_str().expect("utf-8 temp path"))?;
+    assert!(stage.prim("/W1/N/C")?.is_valid()?);
+    stage.attribute("/W1/N.z")?.get::<f64>()?;
+    stage.attribute("/I1.z")?.get::<f64>()?;
+    let outer = stage.prim("/W1")?.prototype()?.expect("an instance");
+    let nested = outer.append_child("N")?;
+    let inner = stage.prim(&nested)?.prototype()?.expect("a nested instance");
+    assert_eq!(stage.prim("/I1")?.prototype()?, Some(inner.clone()));
+    let (heard, _sink) = capture_rows(&stage);
+    let target = identifier_by_leaf(&stage, "t.usda");
+
+    set_default(&stage, &target, "/K.z", 1.0)?;
+
+    let z = [("t.usda", "/K.z")];
+    let mut expected = vec![
+        row("/I1.z", Some(Info), &z, &["default"]),
+        row(&format!("{nested}.z"), Some(Info), &z, &["default"]),
+        row(&format!("{inner}.z"), Some(Info), &z, &["default"]),
+    ];
+    expected.sort_by(|a, b| a.path.cmp(&b.path));
+    assert_eq!(*heard.borrow(), [expected]);
+    Ok(())
+}

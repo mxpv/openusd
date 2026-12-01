@@ -497,3 +497,52 @@ def Xform "world"
     index.apply_pending_updates();
     assert_eq!(index.children(&p("/world")), [p("/world/b"), p("/world/a")]);
 }
+
+/// An edit of what instances share dirties each instance, and not the
+/// prototype root they share, which holds no property of its own (C++
+/// `Usd_PrimData::GetPrimIndex` giving a prototype an empty index,
+/// primData.cpp:83-87).
+#[test]
+fn instance_edit_dirties_instances() {
+    let (_dir, usd) = stage(
+        r#"#usda 1.0
+def Mesh "asset"
+{
+    int primvars:myRenderer:rayMask = 6
+}
+def Mesh "i1" (
+    instanceable = true
+    references = </asset>
+)
+{
+}
+def Mesh "i2" (
+    instanceable = true
+    references = </asset>
+)
+{
+}
+"#,
+    );
+    let index = StageSceneIndex::new();
+    index.set_stage(usd);
+    let stage = index.stage().unwrap();
+    let prototype = stage.prim("/i1").unwrap().prototype().unwrap().expect("an instance");
+    assert!(index.children(&sdf::Path::abs_root()).contains(&prototype));
+    let recorder = RecordingObserver::on(index.as_ref());
+    set_int(&index, "/asset.primvars:myRenderer:rayMask", 7);
+    index.apply_pending_updates();
+    let mut dirtied: Vec<sdf::Path> = recorder
+        .take()
+        .into_iter()
+        .map(|notice| match notice {
+            Notice::Dirtied(dirtied) => {
+                assert_eq!(dirtied.locators, attrs(&["myRenderer:rayMask"]));
+                dirtied.path
+            }
+            _ => panic!("only dirtied"),
+        })
+        .collect();
+    dirtied.sort();
+    assert_eq!(dirtied, [p("/asset"), p("/i1"), p("/i2")]);
+}
