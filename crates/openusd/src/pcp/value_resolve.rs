@@ -73,12 +73,12 @@ impl ResolveMode {
     }
 }
 
-/// The interpolation policy a read at a time applies, which lives above
-/// composition: the value it makes of samples ordered as an
-/// [`sdf::TimeSampleMap`] at a time, or `None` where the sample that answers
-/// is a block. The samples come owned where the read decoded them for it,
-/// so the policy can keep the one it answers with.
-pub(crate) type Interp<'a> = dyn Fn(Cow<'_, [(f64, vt::Value)]>, f64) -> Option<vt::Value> + 'a;
+/// Evaluates an ordered sample map at stage time under its layer-to-stage
+/// offset. The policy returns `None` for a blocked sample. It can take
+/// ownership of a value when the read supplies an owned map.
+pub(crate) trait Interp {
+    fn evaluate(&self, samples: Cow<'_, [(f64, vt::Value)]>, time: f64, offset: sdf::LayerOffset) -> Option<vt::Value>;
+}
 
 /// Whether the walk continues to the next-weaker opinion — C++'s `bool` return
 /// from `ProcessLayerAtTime` / `ProcessLayerAtDefault` / `ProcessClips`, named.
@@ -503,7 +503,7 @@ impl ClipAnswer {
 impl ClipProbe<'_> {
     /// What the set contributes at `time`, resolved exactly as the value read
     /// resolves it.
-    pub(crate) fn answer_at(&mut self, time: f64, interp: &Interp<'_>) -> Result<ClipAnswer, QueryError> {
+    pub(crate) fn answer_at(&mut self, time: f64, interp: &dyn Interp) -> Result<ClipAnswer, QueryError> {
         match self
             .cache
             .value_in_set(self.graph, self.diagnostics, self.set, &self.query, time, interp)?
@@ -696,5 +696,24 @@ pub(crate) trait OpinionResolver {
     /// [`Step::Continue`] walks on to the next set.
     fn on_clips(&mut self, _probe: &mut ClipProbe<'_>, _site: &OpinionSite<'_>) -> Result<Step, QueryError> {
         Ok(Step::Continue)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    impl<F> Interp for F
+    where
+        F: Fn(Cow<'_, [(f64, vt::Value)]>, f64, sdf::LayerOffset) -> Option<vt::Value>,
+    {
+        fn evaluate(
+            &self,
+            samples: Cow<'_, [(f64, vt::Value)]>,
+            time: f64,
+            offset: sdf::LayerOffset,
+        ) -> Option<vt::Value> {
+            self(samples, time, offset)
+        }
     }
 }

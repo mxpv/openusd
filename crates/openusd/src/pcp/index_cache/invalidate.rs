@@ -1211,7 +1211,7 @@ mod tests {
     fn nested_chain_invalidates() -> Result<()> {
         let root = format!("{}/fixtures/instancing_nested_chain.usda", manifest_dir());
         let (graph, mut cache) = single_layer_stack(&root);
-        let interp = |_: Cow<'_, [(f64, Value)]>, _: f64| None;
+        let interp = |_: Cow<'_, [(f64, Value)]>, _: f64, _: sdf::LayerOffset| None;
 
         assert_eq!(
             cache
@@ -1262,7 +1262,7 @@ mod tests {
     fn drop_victims_returns_retired() -> Result<()> {
         let root = format!("{}/fixtures/instancing_nested_chain.usda", manifest_dir());
         let (graph, mut cache) = single_layer_stack(&root);
-        let interp = |_: Cow<'_, [(f64, Value)]>, _: f64| None;
+        let interp = |_: Cow<'_, [(f64, Value)]>, _: f64, _: sdf::LayerOffset| None;
 
         cache
             .value_at(

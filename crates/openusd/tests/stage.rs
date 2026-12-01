@@ -10030,6 +10030,37 @@ fn arc_target_retimes_time_sample() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn retimed_cube_interpolation() -> Result<()> {
+    let dir = concat!(
+        env!("CARGO_WORKSPACE_DIR"),
+        "vendor/usd-wg-assets/test_assets/foundation/stage_configuration/timeCodesPerSecond"
+    );
+    let time = usd::TimeCode::new(2.0);
+    for (rate, x) in [(1, 48.00000000000001), (101, 0.4752475247524752)] {
+        let stage = Stage::open(&format!("{dir}/timeCodesPerSecond_{rate}.usda"))?;
+        let attr = stage.attribute("/World/animatedCube.xformOp:translate")?;
+        let expected = Some(gf::vec3d(x, 0.0, 0.0));
+        assert_eq!(attr.get_at::<gf::Vec3d>(time)?, expected);
+        assert_eq!(attr.query().get_at::<gf::Vec3d>(time)?, expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn float3_scale_interpolation() -> Result<()> {
+    let stage = Stage::open(concat!(
+        env!("CARGO_WORKSPACE_DIR"),
+        "vendor/usd-wg-assets/test_assets/USDZ/InterpolationTest/InterpolationTest.usdz"
+    ))?;
+    let scale = stage.attribute("/InterpolationTest/Geom/Cube_001.xformOp:scale")?;
+    assert_eq!(
+        scale.get_at::<gf::Vec3f>(usd::TimeCode::new(2.0))?,
+        Some([0.9444445; 3].into())
+    );
+    Ok(())
+}
+
 /// `time_sample_times` retimes samples brought in through a non-identity arc
 /// offset identically to the full `time_samples()` map and to `value_at`.
 #[test]

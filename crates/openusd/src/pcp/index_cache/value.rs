@@ -243,7 +243,7 @@ impl IndexCache {
         stage: &LayerStackIdentifier,
         attr_path: &Path,
         mode: ResolveMode,
-        interp: &Interp<'_>,
+        interp: &dyn Interp,
         declared: bool,
     ) -> Result<Gated<Resolution>, QueryError> {
         // Nothing authored, nothing blocked: what a prim the stage does not
@@ -315,7 +315,7 @@ impl IndexCache {
         graph: &LayerView<'_>,
         attr_path: &Path,
         time: Option<f64>,
-        interp: &Interp<'_>,
+        interp: &dyn Interp,
         read: ValueRead,
         declared: bool,
     ) -> Result<Gated<TimedValue>, QueryError> {
@@ -768,7 +768,7 @@ impl AttributeValueSource {
         path: &Path,
         offset: LayerOffset,
         time: f64,
-        interp: &Interp<'_>,
+        interp: &dyn Interp,
     ) -> Result<Option<Value>, QueryError> {
         // A source is replayed under the stamp that vouches for its layer; one
         // the stage could not stamp may outlive it, and then reads no value.
@@ -777,7 +777,7 @@ impl AttributeValueSource {
         };
         let field = layer.data().bracketing_samples(path, offset.inverse().apply(time))?;
         Ok(match field.as_deref() {
-            Some(Value::TimeSamples(samples)) => offset.sample_in_stage_time(samples, time, interp),
+            Some(Value::TimeSamples(samples)) => interp.evaluate(samples.into(), time, offset),
             _ => None,
         })
     }
@@ -1049,7 +1049,7 @@ struct ValueAtResolver<'a> {
     /// The stage time to resolve at, or `None` for the default time — which
     /// reaches neither of the time-varying tiers, since the walk skips them.
     time: Option<f64>,
-    interp: &'a Interp<'a>,
+    interp: &'a dyn Interp,
     composing: Composing,
     /// The expression failures met resolving an `asset` path in a source.
     errors: Diagnostics,
@@ -1094,9 +1094,9 @@ impl OpinionResolver for ValueAtResolver<'_> {
         let Some(time) = self.time else {
             return Step::Continue;
         };
-        let Some(value) = site
-            .offset
-            .sample_in_stage_time(samples, time, self.interp)
+        let Some(value) = self
+            .interp
+            .evaluate(samples.into(), time, site.offset)
             .and_then(block_to_none)
         else {
             // The map answers the walk by being here, but supplies no value at
@@ -1501,7 +1501,7 @@ struct InfoResolver<'a> {
     time: Option<f64>,
     /// The stage's interpolation policy, so a numeric query decides which
     /// samples answer exactly as the value read does.
-    interp: &'a Interp<'a>,
+    interp: &'a dyn Interp,
     resolution: Resolution,
     /// Whether the query asks what composed into the value. A proximal one does
     /// not — it answers which source would answer — so it records no link, as
@@ -1591,7 +1591,7 @@ impl OpinionResolver for InfoResolver<'_> {
         // names no time to read a sample at, and judges the map as a whole.
         let value = self
             .time
-            .map(|time| site.offset.sample_in_stage_time(samples, time, self.interp));
+            .map(|time| self.interp.evaluate(samples.into(), time, site.offset));
         let supplies = match &value {
             Some(value) => value.is_some(),
             None => value_resolve::samples_supply_any_value(samples),
@@ -1796,7 +1796,7 @@ mod tests {
         let (mut graph, mut cache) = single_layer_stack(&root);
         open_clips(&mut graph, &mut cache, "/Model.size")?;
         // Exact-match sampler: each clip authors a single sample at its frame.
-        let interp = |samples: Cow<'_, [(f64, Value)]>, t: f64| {
+        let interp = |samples: Cow<'_, [(f64, Value)]>, t: f64, _: LayerOffset| {
             samples.iter().find(|(time, _)| *time == t).map(|(_, v)| v.clone())
         };
 
@@ -1868,12 +1868,14 @@ mod tests {
     }
 
     /// Exact-match sampler: a clip resolves only at a frame it authors.
-    fn exact(samples: Cow<'_, [(f64, Value)]>, t: f64) -> Option<Value> {
+    fn exact(samples: Cow<'_, [(f64, Value)]>, t: f64, offset: LayerOffset) -> Option<Value> {
+        let t = offset.inverse().apply(t);
         samples.iter().find(|(time, _)| *time == t).map(|(_, v)| v.clone())
     }
 
     /// Linear sampler over `float` samples, held outside the sample range.
-    fn lerp(samples: Cow<'_, [(f64, Value)]>, t: f64) -> Option<Value> {
+    fn lerp(samples: Cow<'_, [(f64, Value)]>, t: f64, offset: LayerOffset) -> Option<Value> {
+        let t = offset.inverse().apply(t);
         let as_f = |v: &Value| match v {
             Value::Float(f) => *f as f64,
             Value::Double(d) => *d,
@@ -2140,7 +2142,7 @@ mod tests {
         );
         let graph = LayerGraph::from_layers(vec![root, reference], 0, sdf::LayerRegistry::default());
         let mut cache = fresh_cache();
-        let interp = |_: Cow<'_, [(f64, vt::Value)]>, _: f64| None;
+        let interp = |_: Cow<'_, [(f64, vt::Value)]>, _: f64, _: sdf::LayerOffset| None;
         assert_eq!(
             cache
                 .value_at(

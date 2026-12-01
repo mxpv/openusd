@@ -571,7 +571,7 @@ fn map_stage_to_clip(times: &[gf::Vec2d], stage_time: f64) -> f64 {
         return clip0;
     }
     let ratio = (stage_time - stage0) / (stage1 - stage0);
-    gf::lerp(clip0, clip1, ratio)
+    clip0 + (clip1 - clip0) * ratio
 }
 
 /// Derived `(assetPaths, active, times)` from a template clip set.
@@ -1036,7 +1036,7 @@ impl ClipCache {
         resolved: &ResolvedClipSet,
         query: &ClipQuery<'_>,
         time: f64,
-        interp: &Interp<'_>,
+        interp: &dyn Interp,
     ) -> Result<Option<Value>, QueryError> {
         let Some(clip) = self.active_clip(graph, diagnostics, resolved, query, time)? else {
             return Ok(None);
@@ -1088,7 +1088,13 @@ impl ClipCache {
             return Ok(Some(lower));
         }
         Ok(Some(
-            interp(Cow::Owned(vec![(lower_time, lower), (upper_time, upper)]), time).unwrap_or(Value::ValueBlock),
+            interp
+                .evaluate(
+                    Cow::Owned(vec![(lower_time, lower), (upper_time, upper)]),
+                    time,
+                    sdf::LayerOffset::IDENTITY,
+                )
+                .unwrap_or(Value::ValueBlock),
         ))
     }
 
@@ -1102,7 +1108,7 @@ impl ClipCache {
         resolved: &ResolvedClipSet,
         query: &ClipQuery<'_>,
         time: f64,
-        interp: &Interp<'_>,
+        interp: &dyn Interp,
     ) -> Result<Option<Value>, QueryError> {
         let Some(clip) = self.active_clip(graph, diagnostics, resolved, query, time)? else {
             return Ok(None);
@@ -1139,7 +1145,7 @@ impl ClipCache {
         resolved: &ResolvedClipSet,
         clip: &ActiveClip<'_>,
         time: f64,
-        interp: &Interp<'_>,
+        interp: &dyn Interp,
         assets: AssetMode,
     ) -> Result<Value, QueryError> {
         let set = &resolved.set;
@@ -2008,7 +2014,7 @@ impl ClipCache {
         asset: &str,
         clip_path: &Path,
         clip_time: f64,
-        interp: &Interp<'_>,
+        interp: &dyn Interp,
     ) -> Result<Option<(String, Value)>, QueryError> {
         let Some((clip_id, layer)) = self.held_clip(graph, asset, resolved.source.layer)? else {
             return Ok(None);
@@ -2029,12 +2035,14 @@ impl ClipCache {
         // Samples the read decoded go to `interp` owned, so a decoded sample
         // that answers is moved out of them.
         let value = match field {
-            Cow::Borrowed(Value::TimeSamples(samples)) => {
-                interp(Cow::Borrowed(samples), clip_time).or_else(|| blocked(samples))
-            }
+            Cow::Borrowed(Value::TimeSamples(samples)) => interp
+                .evaluate(Cow::Borrowed(samples), clip_time, sdf::LayerOffset::IDENTITY)
+                .or_else(|| blocked(samples)),
             Cow::Owned(Value::TimeSamples(samples)) => {
                 let block = blocked(&samples);
-                interp(Cow::Owned(samples), clip_time).or(block)
+                interp
+                    .evaluate(Cow::Owned(samples), clip_time, sdf::LayerOffset::IDENTITY)
+                    .or(block)
             }
             _ => return Ok(None),
         };
@@ -2126,7 +2134,7 @@ impl ClipCache {
         excluded: &[f64],
         clip_path: &Path,
         time: f64,
-        interp: &Interp<'_>,
+        interp: &dyn Interp,
         assets: AssetMode,
     ) -> Result<Option<Value>, QueryError> {
         // A clip still to open, the active one or a neighbour, reads as no
@@ -2193,7 +2201,7 @@ impl ClipCache {
                 if assets.reaches(&lv) || assets.reaches(&uv) {
                     Some(self.resolve_asset_in(graph, diagnostics, &lid, resolved, clip_path, lv, assets))
                 } else {
-                    interp(Cow::Owned(vec![(lt, lv), (ut, uv)]), time)
+                    interp.evaluate(Cow::Owned(vec![(lt, lv), (ut, uv)]), time, sdf::LayerOffset::IDENTITY)
                 }
             }
             (Some((_, (id, value))), None) | (None, Some((_, (id, value)))) => {

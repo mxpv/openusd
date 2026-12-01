@@ -1114,9 +1114,7 @@ impl PrimIndex {
     ///
     /// The map reaches `extract` in the contributing layer's own time frame, so
     /// an extract that reads a time — the map's keys or a `timecode` sample —
-    /// retimes it by `Opinion::offset` itself. A per-time extract does that
-    /// through [`sdf::LayerOffset::sample_in_stage_time`], which reads the
-    /// borrowed map directly.
+    /// retimes it by `Opinion::offset` itself.
     fn first_time_samples<R>(
         &self,
         layers: LayerRead<'_>,

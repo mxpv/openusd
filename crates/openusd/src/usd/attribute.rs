@@ -6,14 +6,13 @@
 //! fluent setters take `self` by value and return `Self`, so writes chain in a
 //! single statement that ends with the final handle bound.
 
-use std::borrow::Cow;
 use std::cell::RefCell;
 use std::sync::Arc;
 
 use super::stage::Pin;
 use super::{
     ListPosition, Object, Prim, PrimTypeInfo, ResolveInfo, ResolveInfoSource, SpecSite, Stage, StageAuthoringError,
-    StageEdit, TimeCode, TypeConflict, authoring, interp, list_edit,
+    StageEdit, TimeCode, TypeConflict, authoring, list_edit,
 };
 use crate::Result;
 use crate::gf;
@@ -1894,10 +1893,7 @@ impl AttributeQuery {
                 offset,
                 site,
             } => {
-                let interpolation = stage.interpolation();
-                let interp = |map: Cow<'_, [(f64, vt::Value)]>, layer_time: f64| {
-                    interp::evaluate(map, layer_time, interpolation)
-                };
+                let interp = stage.interpolation();
                 // The layers are read as the stamp check left them: the view
                 // loads nothing, so no opinion can change between that check
                 // and this read.

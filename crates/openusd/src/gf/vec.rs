@@ -84,8 +84,11 @@ impl IndexMut<usize> for Vec2f {
 }
 
 impl Vec2f {
-    pub fn lerp(self, other: Self, t: f32) -> Self {
-        self + (other - self) * t
+    pub fn lerp(self, other: Self, t: f64) -> Self {
+        Self {
+            x: lerp_float_component(self.x, other.x, t),
+            y: lerp_float_component(self.y, other.y, t),
+        }
     }
 
     /// The dot product of `self` and `other`.
@@ -186,7 +189,7 @@ impl Vec2d {
     }
 
     pub fn lerp(self, other: Self, t: f64) -> Self {
-        self + (other - self) * t
+        self * (1.0 - t) + other * t
     }
 }
 
@@ -256,10 +259,10 @@ impl IndexMut<usize> for Vec2h {
 }
 
 impl Vec2h {
-    pub fn lerp(self, other: Self, t: f32) -> Self {
+    pub fn lerp(self, other: Self, t: f64) -> Self {
         Self {
-            x: super::lerp_half(self.x, other.x, t),
-            y: super::lerp_half(self.y, other.y, t),
+            x: lerp_half_component(self.x, other.x, t),
+            y: lerp_half_component(self.y, other.y, t),
         }
     }
 }
@@ -461,8 +464,12 @@ impl Vec3f {
         self * (1.0 / self.length().max(MIN_VECTOR_LENGTH as f32))
     }
 
-    pub fn lerp(self, other: Self, t: f32) -> Self {
-        self + (other - self) * t
+    pub fn lerp(self, other: Self, t: f64) -> Self {
+        Self {
+            x: lerp_float_component(self.x, other.x, t),
+            y: lerp_float_component(self.y, other.y, t),
+            z: lerp_float_component(self.z, other.z, t),
+        }
     }
 }
 
@@ -670,7 +677,7 @@ impl Vec3d {
     }
 
     pub fn lerp(self, other: Self, t: f64) -> Self {
-        self + (other - self) * t
+        self * (1.0 - t) + other * t
     }
 }
 
@@ -743,11 +750,11 @@ impl IndexMut<usize> for Vec3h {
 }
 
 impl Vec3h {
-    pub fn lerp(self, other: Self, t: f32) -> Self {
+    pub fn lerp(self, other: Self, t: f64) -> Self {
         Self {
-            x: super::lerp_half(self.x, other.x, t),
-            y: super::lerp_half(self.y, other.y, t),
-            z: super::lerp_half(self.z, other.z, t),
+            x: lerp_half_component(self.x, other.x, t),
+            y: lerp_half_component(self.y, other.y, t),
+            z: lerp_half_component(self.z, other.z, t),
         }
     }
 }
@@ -892,8 +899,13 @@ impl IndexMut<usize> for Vec4f {
 }
 
 impl Vec4f {
-    pub fn lerp(self, other: Self, t: f32) -> Self {
-        self + (other - self) * t
+    pub fn lerp(self, other: Self, t: f64) -> Self {
+        Self {
+            x: lerp_float_component(self.x, other.x, t),
+            y: lerp_float_component(self.y, other.y, t),
+            z: lerp_float_component(self.z, other.z, t),
+            w: lerp_float_component(self.w, other.w, t),
+        }
     }
 }
 
@@ -970,7 +982,7 @@ impl IndexMut<usize> for Vec4d {
 
 impl Vec4d {
     pub fn lerp(self, other: Self, t: f64) -> Self {
-        self + (other - self) * t
+        self * (1.0 - t) + other * t
     }
 }
 
@@ -1046,12 +1058,12 @@ impl IndexMut<usize> for Vec4h {
 }
 
 impl Vec4h {
-    pub fn lerp(self, other: Self, t: f32) -> Self {
+    pub fn lerp(self, other: Self, t: f64) -> Self {
         Self {
-            x: super::lerp_half(self.x, other.x, t),
-            y: super::lerp_half(self.y, other.y, t),
-            z: super::lerp_half(self.z, other.z, t),
-            w: super::lerp_half(self.w, other.w, t),
+            x: lerp_half_component(self.x, other.x, t),
+            y: lerp_half_component(self.y, other.y, t),
+            z: lerp_half_component(self.z, other.z, t),
+            w: lerp_half_component(self.w, other.w, t),
         }
     }
 }
@@ -1125,6 +1137,16 @@ impl IndexMut<usize> for Vec4i {
             _ => panic!("index {i} out of bounds for Vec4i"),
         }
     }
+}
+
+// Gf vectors round each scaled component before adding the two products.
+fn lerp_float_component(a: f32, b: f32, t: f64) -> f32 {
+    ((1.0 - t) * f64::from(a)) as f32 + (t * f64::from(b)) as f32
+}
+
+// C++ `GfHalf::operator*=(float)` also narrows each weight to float.
+fn lerp_half_component(a: f16, b: f16, t: f64) -> f16 {
+    f16::from_f32(a.to_f32() * (1.0 - t) as f32) + f16::from_f32(b.to_f32() * t as f32)
 }
 
 #[cfg(test)]

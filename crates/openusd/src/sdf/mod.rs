@@ -5,7 +5,6 @@
 //! in [`usda`], binary in [`usdc`], either one in [`UsdFileFormat`], and
 //! packages in [`usdz`].
 
-use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
 use std::{fmt::Debug, mem};
@@ -304,27 +303,6 @@ impl LayerOffset {
         if self.scale < 0.0 {
             samples.reverse();
         }
-    }
-
-    /// Interpolates a sample map at stage `time`, returning the result in stage
-    /// time.
-    ///
-    /// `samples` stays in its authoring layer's frame: `time` maps backwards
-    /// through this offset to select and blend the samples, and the interpolated
-    /// value maps forward again through [`apply_to_value`](Self::apply_to_value).
-    /// The lerp fraction is invariant under an affine offset, so the result is
-    /// the one stage-frame samples would give, and a per-time query allocates
-    /// only the value it returns.
-    ///
-    /// `interp` supplies the interpolation policy, which lives above this tier.
-    pub fn sample_in_stage_time(
-        &self,
-        samples: &TimeSampleMap,
-        time: f64,
-        interp: impl Fn(Cow<'_, [(f64, Value)]>, f64) -> Option<Value>,
-    ) -> Option<Value> {
-        let value = interp(samples.into(), self.inverse().apply(time))?;
-        Some(self.apply_to_value(&value).unwrap_or(value))
     }
 
     /// Returns the inverse offset, undoing [`apply`](Self::apply): if `self`

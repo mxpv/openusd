@@ -639,7 +639,7 @@ mod tests {
         path: &Path,
         time: f64,
     ) -> Result<TimedValue> {
-        let interp = |_: Cow<'_, [(f64, vt::Value)]>, _: f64| None;
+        let interp = |_: Cow<'_, [(f64, vt::Value)]>, _: f64, _: sdf::LayerOffset| None;
         loop {
             let value = cache
                 .value_at(

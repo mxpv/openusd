@@ -38,6 +38,8 @@
 //! Quaternion layout — `(w, x, y, z)` with `w` the real (scalar) part,
 //! matching `GfQuatf`'s constructor order.
 
+use num_traits::AsPrimitive;
+
 mod bbox;
 mod camera;
 mod color;
@@ -116,20 +118,16 @@ pub fn vec3h(x: f16, y: f16, z: f16) -> Vec3h {
 pub fn vec4h(x: f16, y: f16, z: f16, w: f16) -> Vec4h {
     Vec4h { x, y, z, w }
 }
-/// Linear interpolation: `a + (b - a) * t`.
-///
-/// Works for `f32`, `f64`, and any scalar type that implements the
-/// corresponding arithmetic traits.
-pub fn lerp<T>(a: T, b: T, t: T) -> T
+/// Interpolates two scalars with the double-precision weights of C++ `GfLerp`.
+pub fn lerp<T: AsPrimitive<f64>>(a: T, b: T, t: f64) -> T
 where
-    T: Copy + std::ops::Add<Output = T> + std::ops::Sub<Output = T> + std::ops::Mul<Output = T>,
+    f64: AsPrimitive<T>,
 {
-    a + (b - a) * t
+    ((1.0 - t) * a.as_() + t * b.as_()).as_()
 }
 
-/// Linear interpolation between two `f16` values, computed in `f32`
-/// to avoid f16 precision loss.
-pub fn lerp_half(a: f16, b: f16, t: f32) -> f16 {
+/// Interpolates two half scalars. C++ `GfHalf` takes the result as a float.
+pub fn lerp_half(a: f16, b: f16, t: f64) -> f16 {
     f16::from_f32(lerp(a.to_f32(), b.to_f32(), t))
 }
 

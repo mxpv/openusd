@@ -11,11 +11,10 @@
 //! prims, each prim's metadata, and each property's declaration, value and
 //! targets.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::usd::{
-    Attribute, Prim, PrimDefinition, PrimPredicate, PrimStatus, PrimTypeInfo, SpecSite, Stage, authoring, interp,
+    Attribute, Prim, PrimDefinition, PrimPredicate, PrimStatus, PrimTypeInfo, SpecSite, Stage, authoring,
 };
 use crate::{Result, pcp, sdf, tf, ts, vt};
 
@@ -426,8 +425,7 @@ fn read_properties(
         .iter()
         .map(|name| prim.path().append_property(name.as_str()))
         .collect::<Result<Vec<_>, _>>()?;
-    let interpolation = stage.interpolation();
-    let interp = |samples: Cow<'_, [(f64, vt::Value)]>, t: f64| interp::evaluate(samples, t, interpolation);
+    let interp = stage.interpolation();
     let reads = stage.masked_opinions(prim.path(), |g, c| {
         let reads = names
             .iter()
@@ -453,7 +451,7 @@ fn read_property(
     source: &sdf::Path,
     clips: bool,
     assets: pcp::AssetMode,
-    interp: &pcp::Interp<'_>,
+    interp: &dyn pcp::Interp,
 ) -> Result<Reads, pcp::QueryError> {
     let outline = c.property_outline(g, source)?;
     let definition = schema.prim_definition();

@@ -29,10 +29,9 @@
 
 use std::borrow::Cow;
 
-use crate::gf;
 use crate::pcp::value_resolve::is_block;
-use crate::sdf;
 use crate::vt::Value;
+use crate::{gf, pcp, sdf};
 
 /// Stage-level interpolation mode for time-sampled attributes.
 ///
@@ -49,45 +48,37 @@ pub enum InterpolationType {
     Linear,
 }
 
-/// Evaluate a sample list at `time` under the requested interpolation
-/// `mode`.
-///
-/// `samples` MUST be ordered as an [`sdf::TimeSampleMap`] is, and `time` is
-/// compared in that same order, so a query outside the sampled range takes
-/// the nearest end sample. A NaN is such a query: the order puts it past
-/// every number on its sign bit's side, so a positive one takes the last
-/// sample and a negative one the first. Returns `None` when the list is
-/// empty or when the sample the query answers from is blocked
-/// (`Value::ValueBlock` / `Value::None`).
-///
-/// An owned list gives up the sample a query answers with, where a borrowed
-/// one is copied from.
-pub fn evaluate<'a>(samples: impl Into<Cow<'a, [(f64, Value)]>>, time: f64, mode: InterpolationType) -> Option<Value> {
-    let samples = samples.into();
-    let (at, next) = bracket(&samples, time)?;
-    if let Some(next) = next {
-        let (t_lo, v_lo) = &samples[at];
-        let (t_hi, v_hi) = &samples[next];
-        // A block as the later sample, or a pair less than `1e-6` apart, falls
-        // back to held, as in C++ `Usd_Interpolator::GetInterpolatingSamples`.
-        let held = mode == InterpolationType::Held || is_block(v_hi) || t_hi - t_lo < 1e-6;
-        if !is_block(v_lo)
-            && !held
-            && let Some(value) = lerp_value(v_lo, v_hi, (time - t_lo) / (t_hi - t_lo))
+impl pcp::Interp for InterpolationType {
+    fn evaluate(&self, samples: Cow<'_, [(f64, Value)]>, time: f64, offset: sdf::LayerOffset) -> Option<Value> {
+        let local_time = if offset.is_identity() {
+            time
+        } else {
+            offset.inverse().apply(time)
+        };
+        let (at, next) = bracket(&samples, local_time)?;
+        let (t_lo, lower) = &samples[at];
+        if is_block(lower) {
+            return None;
+        }
+        if *self == Self::Linear
+            && let Some((t_hi, upper)) = next.map(|i| &samples[i])
+            && !is_block(upper)
+            && let Some(t) = weight(*t_lo, *t_hi, time, offset)
+            && let Some(value) = lerp_value(lower, upper, t, offset)
         {
             return Some(value);
         }
+        Some(offset.apply_to_value(lower).unwrap_or_else(|| match samples {
+            Cow::Borrowed(samples) => samples[at].1.clone(),
+            Cow::Owned(mut samples) => samples.swap_remove(at).1,
+        }))
     }
-    clean(match samples {
-        Cow::Borrowed(samples) => samples[at].1.clone(),
-        Cow::Owned(mut samples) => samples.swap_remove(at).1,
-    })
 }
 
 /// The position of the sample a query at `time` answers from in `samples`,
-/// ordered as [`evaluate`] requires, with the position of the later sample
+/// ordered as a [`sdf::TimeSampleMap`], with the position of the later sample
 /// of the pair when `time` falls between two. `None` when there are no
-/// samples.
+/// samples. A positive NaN selects the last sample and a negative NaN the first.
 fn bracket(samples: &[(f64, Value)], time: f64) -> Option<(usize, Option<usize>)> {
     let last = samples.len().checked_sub(1)?;
     if sdf::compare_sample_times(time, samples[0].0).is_le() {
@@ -104,10 +95,22 @@ fn bracket(samples: &[(f64, Value)], time: f64) -> Option<(usize, Option<usize>)
     )
 }
 
-/// Filter out blocked sentinels at the read boundary so callers can
-/// treat the return shape as "Some(real value) or no value".
-fn clean(v: Value) -> Option<Value> {
-    if is_block(&v) { None } else { Some(v) }
+/// USD tests the sample spacing in layer time and computes the weight in
+/// stage time. A pair that maps to one stage time holds its lower value.
+fn weight(lo: f64, hi: f64, time: f64, offset: sdf::LayerOffset) -> Option<f64> {
+    if hi - lo < 1e-6 {
+        return None;
+    }
+    let (lo, hi) = if offset.is_identity() {
+        (lo, hi)
+    } else {
+        (offset.apply(lo), offset.apply(hi))
+    };
+    if lo >= hi {
+        return None;
+    }
+    let t = (time - lo) / (hi - lo);
+    (t != 0.0).then_some(t)
 }
 
 /// Component-wise lerp between two authored samples. Returns `None`
@@ -115,30 +118,27 @@ fn clean(v: Value) -> Option<Value> {
 /// caller then falls back to held. The local alias `V` avoids
 /// `use Value::*` (which would shadow `Option::None` with the
 /// `Value::None` variant in `match` arms).
-///
-/// `t` is f64 throughout; f32-sample paths narrow once at the call
-/// site so we don't double-cast f64 → f32 → f64.
-fn lerp_value(a: &Value, b: &Value, t: f64) -> Option<Value> {
+fn lerp_value(a: &Value, b: &Value, t: f64, offset: sdf::LayerOffset) -> Option<Value> {
     use crate::vt::Value as V;
-    let t32 = t as f32;
+    let lerp_time = |a: sdf::TimeCode, b: sdf::TimeCode| gf::lerp(offset.apply(a.0), offset.apply(b.0), t).into();
     Some(match (a, b) {
-        (V::Half(x), V::Half(y)) => V::Half(gf::lerp_half(*x, *y, t32)),
-        (V::Float(x), V::Float(y)) => V::Float(gf::lerp(*x, *y, t32)),
+        (V::Half(x), V::Half(y)) => V::Half(gf::lerp_half(*x, *y, t)),
+        (V::Float(x), V::Float(y)) => V::Float(gf::lerp(*x, *y, t)),
         (V::Double(x), V::Double(y)) => V::Double(gf::lerp(*x, *y, t)),
-        (V::TimeCode(x), V::TimeCode(y)) => V::TimeCode(gf::lerp(x.0, y.0, t).into()),
+        (V::TimeCode(x), V::TimeCode(y)) => V::TimeCode(lerp_time(*x, *y)),
 
         (V::Matrix2d(x), V::Matrix2d(y)) => V::Matrix2d(x.lerp(*y, t)),
         (V::Matrix3d(x), V::Matrix3d(y)) => V::Matrix3d(x.lerp(*y, t)),
         (V::Matrix4d(x), V::Matrix4d(y)) => V::Matrix4d(x.lerp(*y, t)),
 
-        (V::Vec2h(x), V::Vec2h(y)) => V::Vec2h(x.lerp(*y, t32)),
-        (V::Vec2f(x), V::Vec2f(y)) => V::Vec2f(x.lerp(*y, t32)),
+        (V::Vec2h(x), V::Vec2h(y)) => V::Vec2h(x.lerp(*y, t)),
+        (V::Vec2f(x), V::Vec2f(y)) => V::Vec2f(x.lerp(*y, t)),
         (V::Vec2d(x), V::Vec2d(y)) => V::Vec2d(x.lerp(*y, t)),
-        (V::Vec3h(x), V::Vec3h(y)) => V::Vec3h(x.lerp(*y, t32)),
-        (V::Vec3f(x), V::Vec3f(y)) => V::Vec3f(x.lerp(*y, t32)),
+        (V::Vec3h(x), V::Vec3h(y)) => V::Vec3h(x.lerp(*y, t)),
+        (V::Vec3f(x), V::Vec3f(y)) => V::Vec3f(x.lerp(*y, t)),
         (V::Vec3d(x), V::Vec3d(y)) => V::Vec3d(x.lerp(*y, t)),
-        (V::Vec4h(x), V::Vec4h(y)) => V::Vec4h(x.lerp(*y, t32)),
-        (V::Vec4f(x), V::Vec4f(y)) => V::Vec4f(x.lerp(*y, t32)),
+        (V::Vec4h(x), V::Vec4h(y)) => V::Vec4h(x.lerp(*y, t)),
+        (V::Vec4f(x), V::Vec4f(y)) => V::Vec4f(x.lerp(*y, t)),
         (V::Vec4d(x), V::Vec4d(y)) => V::Vec4d(x.lerp(*y, t)),
 
         (V::Quath(x), V::Quath(y)) => V::Quath(x.slerp(*y, t)),
@@ -148,16 +148,16 @@ fn lerp_value(a: &Value, b: &Value, t: f64) -> Option<Value> {
         // Array (VtArray) variants. Per C++: bracketing samples must
         // agree on length, otherwise fall back to held.
         (V::HalfVec(x), V::HalfVec(y)) if x.len() == y.len() => {
-            V::HalfVec(x.iter().zip(y).map(|(a, b)| gf::lerp_half(*a, *b, t32)).collect())
+            V::HalfVec(x.iter().zip(y).map(|(a, b)| gf::lerp_half(*a, *b, t)).collect())
         }
         (V::FloatVec(x), V::FloatVec(y)) if x.len() == y.len() => {
-            V::FloatVec(x.iter().zip(y).map(|(a, b)| gf::lerp(*a, *b, t32)).collect())
+            V::FloatVec(x.iter().zip(y).map(|(a, b)| gf::lerp(*a, *b, t)).collect())
         }
         (V::DoubleVec(x), V::DoubleVec(y)) if x.len() == y.len() => {
             V::DoubleVec(x.iter().zip(y).map(|(a, b)| gf::lerp(*a, *b, t)).collect())
         }
         (V::TimeCodeVec(x), V::TimeCodeVec(y)) if x.len() == y.len() => {
-            V::TimeCodeVec(x.iter().zip(y).map(|(a, b)| gf::lerp(a.0, b.0, t).into()).collect())
+            V::TimeCodeVec(x.iter().zip(y).map(|(a, b)| lerp_time(*a, *b)).collect())
         }
 
         (V::Matrix2dVec(x), V::Matrix2dVec(y)) if x.len() == y.len() => {
@@ -171,28 +171,28 @@ fn lerp_value(a: &Value, b: &Value, t: f64) -> Option<Value> {
         }
 
         (V::Vec2hVec(x), V::Vec2hVec(y)) if x.len() == y.len() => {
-            V::Vec2hVec(x.iter().zip(y).map(|(a, b)| a.lerp(*b, t32)).collect())
+            V::Vec2hVec(x.iter().zip(y).map(|(a, b)| a.lerp(*b, t)).collect())
         }
         (V::Vec2fVec(x), V::Vec2fVec(y)) if x.len() == y.len() => {
-            V::Vec2fVec(x.iter().zip(y).map(|(a, b)| a.lerp(*b, t32)).collect())
+            V::Vec2fVec(x.iter().zip(y).map(|(a, b)| a.lerp(*b, t)).collect())
         }
         (V::Vec2dVec(x), V::Vec2dVec(y)) if x.len() == y.len() => {
             V::Vec2dVec(x.iter().zip(y).map(|(a, b)| a.lerp(*b, t)).collect())
         }
         (V::Vec3hVec(x), V::Vec3hVec(y)) if x.len() == y.len() => {
-            V::Vec3hVec(x.iter().zip(y).map(|(a, b)| a.lerp(*b, t32)).collect())
+            V::Vec3hVec(x.iter().zip(y).map(|(a, b)| a.lerp(*b, t)).collect())
         }
         (V::Vec3fVec(x), V::Vec3fVec(y)) if x.len() == y.len() => {
-            V::Vec3fVec(x.iter().zip(y).map(|(a, b)| a.lerp(*b, t32)).collect())
+            V::Vec3fVec(x.iter().zip(y).map(|(a, b)| a.lerp(*b, t)).collect())
         }
         (V::Vec3dVec(x), V::Vec3dVec(y)) if x.len() == y.len() => {
             V::Vec3dVec(x.iter().zip(y).map(|(a, b)| a.lerp(*b, t)).collect())
         }
         (V::Vec4hVec(x), V::Vec4hVec(y)) if x.len() == y.len() => {
-            V::Vec4hVec(x.iter().zip(y).map(|(a, b)| a.lerp(*b, t32)).collect())
+            V::Vec4hVec(x.iter().zip(y).map(|(a, b)| a.lerp(*b, t)).collect())
         }
         (V::Vec4fVec(x), V::Vec4fVec(y)) if x.len() == y.len() => {
-            V::Vec4fVec(x.iter().zip(y).map(|(a, b)| a.lerp(*b, t32)).collect())
+            V::Vec4fVec(x.iter().zip(y).map(|(a, b)| a.lerp(*b, t)).collect())
         }
         (V::Vec4dVec(x), V::Vec4dVec(y)) if x.len() == y.len() => {
             V::Vec4dVec(x.iter().zip(y).map(|(a, b)| a.lerp(*b, t)).collect())
@@ -215,6 +215,11 @@ fn lerp_value(a: &Value, b: &Value, t: f64) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pcp::Interp as _;
+
+    fn evaluate<'a>(samples: impl Into<Cow<'a, [(f64, Value)]>>, time: f64, mode: InterpolationType) -> Option<Value> {
+        mode.evaluate(samples.into(), time, sdf::LayerOffset::IDENTITY)
+    }
 
     fn samples_f64(pairs: &[(f64, f64)]) -> Vec<(f64, Value)> {
         pairs.iter().map(|(t, v)| (*t, Value::Double(*v))).collect()
@@ -266,6 +271,42 @@ mod tests {
     fn linear_double_lerps() {
         let s = samples_f64(&[(0.0, 0.0), (10.0, 20.0)]);
         assert_eq!(evaluate(&s, 5.0, InterpolationType::Linear), Some(Value::Double(10.0)));
+    }
+
+    #[test]
+    fn weighted_scalar_rounding() {
+        let s = samples_f64(&[(0.0, 1.0), (10.0, 0.5)]);
+        assert_eq!(
+            evaluate(s, 1.0, InterpolationType::Linear),
+            Some(Value::Double(0.9500000000000001))
+        );
+
+        let floats = vec![(0.0, Value::FloatVec(vec![-1.0])), (1.0, Value::FloatVec(vec![1.0]))];
+        let halves = vec![(0.0, Value::Half(gf::f16::NEG_ONE)), (1.0, Value::Half(gf::f16::ONE))];
+        let time = 0.50000002;
+        assert_eq!(
+            evaluate(floats, time, InterpolationType::Linear),
+            Some(Value::FloatVec(vec![4e-8]))
+        );
+        assert_eq!(
+            evaluate(halves, time, InterpolationType::Linear),
+            Some(Value::Half(gf::f16::from_bits(1)))
+        );
+    }
+
+    #[test]
+    fn half_vector_rounding() {
+        let a = gf::f16::ONE;
+        let b = gf::f16::from_f32(0.5);
+        let samples = vec![
+            (0.0, Value::Vec2hVec(vec![[a, a].into()])),
+            (10.0, Value::Vec2hVec(vec![[b, b].into()])),
+        ];
+        let expected = gf::f16::from_f32(0.94970703);
+        assert_eq!(
+            evaluate(samples, 1.0, InterpolationType::Linear),
+            Some(Value::Vec2hVec(vec![[expected, expected].into()]))
+        );
     }
 
     #[test]
@@ -323,20 +364,25 @@ mod tests {
 
     #[test]
     fn linear_matrix4d_lerps_componentwise() {
-        let mut a = [0.0f64; 16];
-        let mut b = [0.0f64; 16];
-        a[0] = 1.0;
-        b[0] = 3.0;
-        let s = vec![
-            (0.0, Value::Matrix4d(gf::Mat4d(a))),
-            (10.0, Value::Matrix4d(gf::Mat4d(b))),
+        let a = gf::Mat4d::IDENTITY;
+        let b = gf::Mat4d::IDENTITY * 0.5;
+        let s = vec![(0.0, Value::Matrix4d(a)), (10.0, Value::Matrix4d(b))];
+        assert_eq!(
+            evaluate(s, 1.0, InterpolationType::Linear),
+            Some(Value::Matrix4d(gf::Mat4d::IDENTITY * 0.9500000000000001))
+        );
+    }
+
+    #[test]
+    fn retimed_timecode_array() {
+        let samples = vec![
+            (0.0, Value::TimeCodeVec(vec![sdf::TimeCode(1.0)])),
+            (10.0, Value::TimeCodeVec(vec![sdf::TimeCode(0.5)])),
         ];
-        let out = evaluate(&s, 5.0, InterpolationType::Linear).unwrap();
-        if let Value::Matrix4d(m) = out {
-            assert!((m[(0, 0)] - 2.0).abs() < 1e-9);
-        } else {
-            panic!("expected Matrix4d, got {out:?}");
-        }
+        assert_eq!(
+            InterpolationType::Linear.evaluate(samples.into(), 0.2, sdf::LayerOffset::new(0.1, 0.1)),
+            Some(Value::TimeCodeVec(vec![sdf::TimeCode(0.19500000000000003)]))
+        );
     }
 
     #[test]

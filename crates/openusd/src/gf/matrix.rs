@@ -25,7 +25,7 @@ impl Mat2d {
 
     /// Component-wise linear interpolation.
     pub fn lerp(self, other: Self, t: f64) -> Self {
-        Self(array::from_fn(|i| self.0[i] + (other.0[i] - self.0[i]) * t))
+        Self(array::from_fn(|i| super::lerp(self.0[i], other.0[i], t)))
     }
 }
 
@@ -132,7 +132,7 @@ impl Mat3d {
 
     /// Component-wise linear interpolation.
     pub fn lerp(self, other: Self, t: f64) -> Self {
-        Self(array::from_fn(|i| self.0[i] + (other.0[i] - self.0[i]) * t))
+        Self(array::from_fn(|i| super::lerp(self.0[i], other.0[i], t)))
     }
 
     /// The determinant (C++ `GetDeterminant`).
@@ -458,7 +458,7 @@ impl Mat4d {
 
     /// Component-wise linear interpolation.
     pub fn lerp(self, other: Self, t: f64) -> Self {
-        Self(array::from_fn(|i| self.0[i] + (other.0[i] - self.0[i]) * t))
+        Self(array::from_fn(|i| super::lerp(self.0[i], other.0[i], t)))
     }
 
     /// Compose a transform from translation, rotation, and scale components.

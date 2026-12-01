@@ -57,7 +57,7 @@ use crate::{Error, Result, ar, pcp, sdf, tf, ts, vt};
 use super::composition::{self, PendingEdit, StageComposition};
 
 use super::authoring::{Operation, PlanStamp, PlanState, PrimOp};
-use super::interp::{self, InterpolationType};
+use super::interp::InterpolationType;
 use super::sink::{
     Cause, Interests, Payload, PendingChange, Provenance, ReplayId, StageSink, Subscription, TxnObserver,
 };
@@ -4015,8 +4015,7 @@ impl Stage {
         read: pcp::ValueRead,
     ) -> Result<pcp::TimedValue> {
         let attr_path = sdf::try_into_path(attr_path)?;
-        let interp_type = self.interpolation.get();
-        let interp = |samples: Cow<'_, [(f64, vt::Value)]>, t: f64| interp::evaluate(samples, t, interp_type);
+        let interp = self.interpolation.get();
         self.attribute_opinions(&attr_path, |g, c, declared| {
             c.value_at(g, &attr_path, time, &interp, read, declared)
         })
@@ -4075,8 +4074,7 @@ impl Stage {
         let stage_id = self.layer_stack_id().clone();
         // The same policy [`Self::resolve_at`] reads through, so a timed query
         // decides which samples answer exactly as the value read does.
-        let interp_type = self.interpolation.get();
-        let interp = |samples: Cow<'_, [(f64, vt::Value)]>, t: f64| interp::evaluate(samples, t, interp_type);
+        let interp = self.interpolation.get();
         self.attribute_opinions(attr_path, |g, c, declared| {
             c.resolve_info(g, &stage_id, attr_path, mode, &interp, declared)
         })
