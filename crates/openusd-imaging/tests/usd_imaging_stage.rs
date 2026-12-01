@@ -642,9 +642,8 @@ fn load_leaves_siblings() {
     usd.load("/world/a", usd::LoadPolicy::WithDescendants).unwrap();
     index.apply_pending_updates();
     // The loaded prim is resynced with its subtree, as USD names it alone.
-    // `/world`, which openusd reports recomposed in place (its loaded state
-    // flipped, with no payload of its own), is not notified, nor is
-    // `/world/b`.
+    // `/world`, which openusd names by its load rule alone (it has no
+    // payload of its own), is not notified, nor is `/world/b`.
     assert_eq!(recorder.take(), [added("/world/a", ""), added("/world/a/geo", "mesh")]);
 }
 

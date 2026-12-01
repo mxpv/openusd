@@ -2254,7 +2254,7 @@ mod tests {
         rules.load_with_descendants(sdf::path("/World/A")?);
         rules.load_with_descendants(sdf::path("/Group/C")?);
         let victims = cache.set_load_rules(rules, Requested::default());
-        assert_eq!(victims.prims, [sdf::path("/World")?]);
+        assert_eq!(victims.ruled, [sdf::path("/World")?]);
         assert!(
             victims.subtrees.contains(&sdf::path("/Group")?),
             "{:?}",

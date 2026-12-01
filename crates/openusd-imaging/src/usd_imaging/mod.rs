@@ -217,8 +217,8 @@ impl StageSceneIndex {
             );
             added.extend(now);
         }
-        // A prim recomposed in place, with nothing beneath it implied (the
-        // ancestor whose loaded state a load flips): what is held for it is
+        // An ancestor whose load rule alone changed, with nothing beneath it
+        // implied (`usd::ObjectCoverage::LoadRule`): what is held for it is
         // read again, without a notice, since USD names no such prim and
         // UsdImaging sends nothing for it; added with its subtree when the
         // stage newly exposes it, and removed with it when the stage no

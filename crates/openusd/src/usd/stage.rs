@@ -3455,8 +3455,9 @@ impl Stage {
     ///
     /// The stage's sinks hear [`Cause::LoadRules`]: an observer
     /// re-reads `path`'s subtree, and an ancestor whose own payload this
-    /// loads, and re-reads alone an ancestor whose loaded state flipped
-    /// with no payload to recompose.
+    /// loads, and is told of each ancestor the rules now include with no
+    /// payload of its own to read them
+    /// ([`ObjectCoverage::LoadRule`](super::ObjectCoverage::LoadRule)).
     ///
     /// A `path` that normalizes into a `/__Prototype_N` prototype's namespace
     /// is silently ignored: load rules are always authored in real-namespace
@@ -3906,7 +3907,7 @@ impl Stage {
     /// anywhere; the current mode tells them nothing.
     pub fn set_interpolation(&self, mode: InterpolationType) {
         if self.interpolation.replace(mode) != mode && self.listeners.get().objects > 0 {
-            let root = Payload::structural(vec![sdf::Path::abs_root()], Vec::new());
+            let root = Payload::structural(vec![sdf::Path::abs_root()]);
             let notice = composition::StageNotice::Objects(Cause::Interpolation, Box::new(root));
             self.composition.announce(notice, self);
         }

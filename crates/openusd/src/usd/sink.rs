@@ -398,15 +398,17 @@ pub struct ObjectsChanged<'a> {
     /// The paths a consumer must re-resolve outright (C++ `ResyncedPaths`):
     /// the [`objects`](Self::objects) covered by a
     /// [`SubtreeResync`](ObjectCoverage::SubtreeResync), an
-    /// [`ExactPrimRefresh`](ObjectCoverage::ExactPrimRefresh) or a
+    /// [`ExactPrimRefresh`](ObjectCoverage::ExactPrimRefresh), a
+    /// [`LoadRule`](ObjectCoverage::LoadRule) or a
     /// [`PropertyResync`](ObjectCoverage::PropertyResync), sorted.
     ///
     /// A prim path is one to rebuild: from that prim down when its index and
     /// namespace descendants were dropped, or C++ `UsdStage` would recompose
     /// it for notification, keeping its index: its children reordered, or its
     /// `typeName`, `apiSchemas`, `kind`, `specifier`, `active` or clip metadata
-    /// edited; the prim alone when a spec of it appeared or vanished, or its
-    /// loaded state flipped with no payload to recompose. The absolute root is
+    /// edited; the prim alone when a spec of it appeared or vanished, or the
+    /// load rules now include or exclude it with no payload of its own to
+    /// read them, which C++ names in neither set. The absolute root is
     /// here for the same edits at `/`, its root prims reordered, or the
     /// stage's root or session layer editing `fallbackPrimTypes`. A
     /// *property* path is one whose spec appeared or vanished: the owning
@@ -496,12 +498,13 @@ pub enum Cause {
     /// rows are the paths whose own payload inclusion changed, with an
     /// ancestor whose own payload it includes or leaves out, the prototype
     /// roots retired with them and their instances, and what settling the
-    /// change dropped; its
-    /// [`ExactPrimRefresh`](ObjectCoverage::ExactPrimRefresh) rows are the
-    /// ancestors whose loaded state flipped with no payload to recompose.
-    /// Loading `/world/element_0` on a stage that loads nothing resyncs the
-    /// subtree at `/world/element_0` and, when `/world` has no payload of
-    /// its own, refreshes `/world` alone, leaving `/world/element_1` out.
+    /// change dropped; its [`LoadRule`](ObjectCoverage::LoadRule) rows are
+    /// the ancestors the rules now include or exclude with no payload of
+    /// their own to read them. Loading `/world/element_0` on a stage that
+    /// loads nothing resyncs the subtree at `/world/element_0` and, when
+    /// `/world` has no payload of its own, names `/world` alone as a
+    /// [`LoadRule`](ObjectCoverage::LoadRule) row, leaving
+    /// `/world/element_1` out.
     LoadRules,
     /// The stage tried its failed loads again: at [`Stage::retry_loads`], or
     /// once a reload reached its layers (C++ `UsdNotice::ObjectsChanged`
@@ -546,6 +549,12 @@ pub enum ObjectCoverage {
     /// The property's spec appeared or vanished, so a handle to it must be
     /// re-resolved; its prim composes as it did.
     PropertyResync,
+    /// A load rules change ([`Cause::LoadRules`]) flipped whether the rules
+    /// include the prim, which has no payload of its own to read them. It
+    /// composes as it did and is [loaded](super::Prim::is_loaded) as before.
+    /// What changed beneath it has rows of its own. C++ `UsdStage` names no
+    /// such prim.
+    LoadRule,
     /// The prim alone recomposed: a spec of it appeared or vanished, or its
     /// index was rebuilt, and nothing beneath it is implied.
     ExactPrimRefresh,
@@ -1128,15 +1137,21 @@ impl Payload {
     }
 
     /// A report of structural outcomes alone, no entry reaching any of
-    /// them: each of `subtrees` with everything beneath it, each of `prims`
-    /// alone.
-    pub(super) fn structural(subtrees: Vec<sdf::Path>, prims: Vec<sdf::Path>) -> Self {
+    /// them: each of `subtrees` with everything beneath it.
+    pub(super) fn structural(subtrees: Vec<sdf::Path>) -> Self {
+        Self::load_rules(subtrees, Vec::new())
+    }
+
+    /// The report of a load rules change ([`Cause::LoadRules`]): each of
+    /// `subtrees` with everything beneath it, and each of `ruled`, whose
+    /// load rule alone changed ([`LoadRule`](ObjectCoverage::LoadRule)).
+    pub(super) fn load_rules(subtrees: Vec<sdf::Path>, ruled: Vec<sdf::Path>) -> Self {
         let with = |coverage| move |path| Row::structural(path, coverage);
         let mut payload = Self {
             rows: subtrees
                 .into_iter()
                 .map(with(ObjectCoverage::SubtreeResync))
-                .chain(prims.into_iter().map(with(ObjectCoverage::ExactPrimRefresh)))
+                .chain(ruled.into_iter().map(with(ObjectCoverage::LoadRule)))
                 .collect(),
             ..Self::default()
         };
@@ -1489,7 +1504,7 @@ mod tests {
     /// prototype's own subtree folds into its root as any other.
     #[test]
     fn prototype_root_beside_root() {
-        let resync = Payload::structural(paths(&["/__Prototype_1/A", "/A", "/", "/__Prototype_1"]), Vec::new());
+        let resync = Payload::structural(paths(&["/__Prototype_1/A", "/A", "/", "/__Prototype_1"]));
         assert_eq!(resync.derived().resynced, paths(&["/", "/__Prototype_1"]));
 
         let outcome = pcp::ApplyOutcome {
@@ -1507,7 +1522,7 @@ mod tests {
     #[test]
     fn change_beats_discovery() {
         let roots = || paths(&["/__Prototype_2", "/__Prototype_1", "/__Prototype_2"]);
-        let mut payload = Payload::structural(paths(&["/__Prototype_1"]), Vec::new());
+        let mut payload = Payload::structural(paths(&["/__Prototype_1"]));
         payload.discover(roots());
         assert_eq!(payload.derived().resynced, paths(&["/__Prototype_1"]));
         assert_eq!(payload.discovered, paths(&["/__Prototype_2"]));
@@ -1519,16 +1534,16 @@ mod tests {
         assert_eq!(payload.discovered, paths(&["/__Prototype_1"]));
     }
 
-    /// A structural report keeps an exact prim alone and folds one a
-    /// subtree covers into it.
+    /// A load rules report keeps a ruled prim alone and folds one a subtree
+    /// covers into it.
     #[test]
-    fn structural_exact_prims() {
-        let payload = Payload::structural(paths(&["/A"]), paths(&["/A/B", "/C", "/C"]));
+    fn load_rules_ruled_prims() {
+        let payload = Payload::load_rules(paths(&["/A"]), paths(&["/A/B", "/C", "/C"]));
         assert_eq!(
             rows(&payload),
             [
                 ("/A".into(), Some(ObjectCoverage::SubtreeResync), false),
-                ("/C".into(), Some(ObjectCoverage::ExactPrimRefresh), false),
+                ("/C".into(), Some(ObjectCoverage::LoadRule), false),
             ]
         );
     }

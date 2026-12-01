@@ -47,12 +47,12 @@ struct RecordingSink {
     complete: bool,
 }
 
-/// The resynced rows of an [`ObjectsChanged`]: each subtree, and each prim
-/// recomposed alone.
+/// The structural rows of an [`ObjectsChanged`]: each subtree, and each
+/// prim whose load rule alone changed.
 #[derive(Debug, Default)]
 struct Resynced {
     subtrees: Vec<sdf::Path>,
-    prims: Vec<sdf::Path>,
+    ruled: Vec<sdf::Path>,
 }
 
 impl Resynced {
@@ -61,7 +61,7 @@ impl Resynced {
         for row in change.objects.iter() {
             match row.coverage() {
                 Some(usd::ObjectCoverage::SubtreeResync) => resynced.subtrees.push(row.path().clone()),
-                Some(usd::ObjectCoverage::ExactPrimRefresh) => resynced.prims.push(row.path().clone()),
+                Some(usd::ObjectCoverage::LoadRule) => resynced.ruled.push(row.path().clone()),
                 _ => {}
             }
         }
@@ -233,8 +233,8 @@ struct Notices {
     muting: Vec<sdf::Path>,
     /// What a load-rules edit resynced, as subtrees.
     load_rules: Vec<sdf::Path>,
-    /// What a load-rules edit recomposed in place.
-    load_rules_prims: Vec<sdf::Path>,
+    /// The prims whose load rule alone a load-rules edit changed.
+    load_rules_ruled: Vec<sdf::Path>,
     /// What settling or a delivery's walks found, as subtrees.
     recomposed: Vec<sdf::Path>,
     /// The prototypes reads discovered.
@@ -293,7 +293,7 @@ fn capture(stage: &Stage, complete: bool) -> (Rc<RefCell<Notices>>, usd::Subscri
             load_rules: Some(Box::new(move |_stage: &Stage, resynced: &Resynced| {
                 let mut notices = load_rules.borrow_mut();
                 notices.load_rules.extend(resynced.subtrees.iter().cloned());
-                notices.load_rules_prims.extend(resynced.prims.iter().cloned());
+                notices.load_rules_ruled.extend(resynced.ruled.iter().cloned());
             })),
             complete,
             ..Default::default()
@@ -2275,7 +2275,7 @@ def "rock"
         expected.push(sdf::path("/world/a")?);
         let notices = notices.borrow();
         assert_eq!(notices.load_rules, expected, "with a prototype before: {existing}");
-        assert_eq!(notices.load_rules_prims, paths(&["/world"]));
+        assert_eq!(notices.load_rules_ruled, paths(&["/world"]));
     }
     Ok(())
 }
@@ -18070,8 +18070,9 @@ def "A" (instanceable = true references = </Proto>) {}
 }
 
 /// Loading one element of a group on a stage that loads nothing resyncs that
-/// element alone, and recomposes its parent in place: the sibling, which
-/// composes as it did, is in neither set (#174). Unloading reports the same.
+/// element alone and names its parent by its load rule alone. The parent has
+/// no payload and is loaded before and after. The sibling composes as it did
+/// and is in neither set (#174). Unloading reports the same.
 #[test]
 fn load_reports_element_alone() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -18089,19 +18090,23 @@ fn load_reports_element_alone() -> Result<()> {
         .open(&dir.path().join("root.usda").to_string_lossy())?;
     let (notices, _sink) = capture_notices(&stage);
     let element = sdf::path("/world/element_0")?;
+    assert!(stage.prim("/world")?.is_loaded()?);
 
     stage.load(element.clone(), LoadPolicy::WithDescendants)?;
     {
         let notices = notices.borrow();
         assert_eq!(notices.load_rules, slice::from_ref(&element));
-        assert_eq!(notices.load_rules_prims, [sdf::path("/world")?]);
+        assert_eq!(notices.load_rules_ruled, [sdf::path("/world")?]);
     }
     notices.take();
+    assert!(stage.prim("/world")?.is_loaded()?);
+    assert!(stage.prim(element.clone())?.is_loaded()?);
 
     stage.unload(element.clone())?;
+    assert!(stage.prim("/world")?.is_loaded()?);
     let notices = notices.borrow();
     assert_eq!(notices.load_rules, [element]);
-    assert_eq!(notices.load_rules_prims, [sdf::path("/world")?]);
+    assert_eq!(notices.load_rules_ruled, [sdf::path("/world")?]);
     Ok(())
 }
 
@@ -18129,7 +18134,7 @@ fn load_reports_parent_payload() -> Result<()> {
     stage.load("/world/element_0", LoadPolicy::WithDescendants)?;
     let notices = notices.borrow();
     assert_eq!(notices.load_rules, [sdf::path("/world")?]);
-    assert!(notices.load_rules_prims.is_empty());
+    assert!(notices.load_rules_ruled.is_empty());
     Ok(())
 }
 
@@ -18160,7 +18165,7 @@ fn load_keeps_instanced_sibling() -> Result<()> {
     let notices = notices.borrow();
     assert_eq!(after, before, "the sibling keeps its prototype");
     assert!(!notices.load_rules.contains(&sibling), "{:?}", notices.load_rules);
-    assert_eq!(notices.load_rules_prims, [sdf::path("/world")?]);
+    assert_eq!(notices.load_rules_ruled, [sdf::path("/world")?]);
     Ok(())
 }
 
@@ -18192,7 +18197,7 @@ fn load_reports_ancestral_payload() -> Result<()> {
     assert!(stage.prim("/world/Extra")?.is_valid()?, "the payload is included");
     let notices = notices.borrow();
     assert_eq!(notices.load_rules, [sdf::path("/world")?]);
-    assert!(notices.load_rules_prims.is_empty());
+    assert!(notices.load_rules_ruled.is_empty());
     Ok(())
 }
 

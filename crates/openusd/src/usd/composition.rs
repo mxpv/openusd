@@ -273,7 +273,7 @@ impl StageNotice {
     /// everything beneath it, and of `discovered`, the prototype roots reads
     /// composed.
     fn objects(cause: Cause, subtrees: Vec<sdf::Path>, discovered: Vec<sdf::Path>) -> Self {
-        let mut payload = Payload::structural(subtrees, Vec::new());
+        let mut payload = Payload::structural(subtrees);
         if !discovered.is_empty() {
             payload.discover(discovered);
         }
@@ -1758,7 +1758,7 @@ impl StageComposition {
         debug_assert!(!self.cache.is_borrowed_mut(), "a drain names the prototypes");
         let mut subtrees = vec![sdf::Path::abs_root()];
         subtrees.extend(self.cache.borrow().prototypes());
-        **payload = Payload::structural(subtrees, Vec::new());
+        **payload = Payload::structural(subtrees);
     }
 
     /// Drops from `notice` the paths in the namespace of a prototype no
@@ -3496,8 +3496,8 @@ impl StageComposition {
         self.compose_flipped(&rules, hooks);
         let victims = self.swap_load_rules(rules, requested, hooks);
         // What the change reports is walked for the instances it registers,
-        // the ancestors it refreshes in place included.
-        self.cache.borrow_mut().queue_resyncs(&victims.subtrees, &victims.prims);
+        // the ancestors whose rule alone changed included.
+        self.cache.borrow_mut().queue_resyncs(&victims.subtrees, &victims.ruled);
         // The prims the change dropped settle before the stacks they held are
         // swept: an unloaded payload's prims are retired, and a loaded one's
         // rebuilt.
@@ -3510,11 +3510,11 @@ impl StageComposition {
             self.close_mutation(owner, &Cause::LoadRules, &mut found);
         }
         found.extend(self.discovered.take());
-        if victims.subtrees.is_empty() && victims.prims.is_empty() {
+        if victims.subtrees.is_empty() && victims.ruled.is_empty() {
             self.discover(found, hooks);
         } else if hooks.wants_objects() {
             found.extend(victims.subtrees);
-            let payload = Payload::structural(found, victims.prims);
+            let payload = Payload::load_rules(found, victims.ruled);
             self.queue_at(mark, StageNotice::Objects(Cause::LoadRules, Box::new(payload)), hooks);
         }
         self.settle_follow_ups(hooks);
