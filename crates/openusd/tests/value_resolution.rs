@@ -180,7 +180,7 @@ fn fallback_tier() -> Result<()> {
         ResolveInfoSource::Fallback
     );
 
-    let attr = attr.set(Value::token("explicitOnly"))?;
+    attr.set(Value::token("explicitOnly"))?;
     assert_eq!(attr.get::<Value>()?, Some(Value::token("explicitOnly")));
     assert_eq!(attr.resolve_info()?.source(), ResolveInfoSource::Default);
     Ok(())

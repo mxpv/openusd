@@ -335,9 +335,8 @@ fn metadata_traits() -> Result<()> {
         None,
         "a property falls back to its definition only"
     );
-    let normals = normals
-        .set_interpolation(Token::new("faceVarying"))?
-        .set_element_size(3)?;
+    normals.set_interpolation(Token::new("faceVarying"))?;
+    normals.set_element_size(3)?;
     assert_eq!(normals.interpolation()?, Some(Token::new("faceVarying")));
     assert_eq!(normals.element_size()?, Some(3));
     Ok(())
@@ -363,10 +362,9 @@ fn xform_cache_stage(shift: f64) -> Result<Stage, SchemaError> {
         "/RootPrim/Scope/Bar",
     ] {
         Xform::define(&stage, path)?.set_transform(step)?;
-        stage
-            .attribute(format!("{path}.xformOp:transform"))?
-            .set_at(step * step, TimeCode::new(1.0 + shift))?
-            .set_at(step * step * step, TimeCode::new(2.0 + shift))?;
+        let attr = stage.attribute(format!("{path}.xformOp:transform"))?;
+        attr.set_at(step * step, TimeCode::new(1.0 + shift))?;
+        attr.set_at(step * step * step, TimeCode::new(2.0 + shift))?;
     }
     xform(&stage, "/RootPrim/Scope/Foo/Bar")?.set_xform_op_order(["!resetXformStack!", "xformOp:transform"])?;
     Ok(stage)
@@ -1106,9 +1104,9 @@ fn basis_curves_roundtrip() -> Result<()> {
     ]))?;
     c.create_curve_vertex_counts_attr()?.set(vt::Value::IntVec(vec![2]))?;
     c.create_type_attr()?.set(vt::Value::Token("linear".into()))?;
-    c.create_widths_attr()?
-        .set_metadata(geom::tokens::INTERPOLATION, vt::Value::Token("vertex".into()))?
-        .set(vt::Value::FloatVec(vec![0.1, 0.1]))?;
+    let attr = c.create_widths_attr()?;
+    attr.set_metadata(geom::tokens::INTERPOLATION, vt::Value::Token("vertex".into()))?;
+    attr.set(vt::Value::FloatVec(vec![0.1, 0.1]))?;
 
     let c = BasisCurves::get(&stage, "/C")?.expect("BasisCurves");
     assert_eq!(c.curve_vertex_counts_attr().get()?, Some(vt::Value::IntVec(vec![2])));
@@ -1858,7 +1856,8 @@ mod bbox_cache {
         let stage = usd::Stage::builder()
             .schema_registry(openusd_schemas::schema_registry())
             .in_memory("anon.usda")?;
-        let model = stage.define_typed_prim("/Model", "Xform")?.set_kind("component")?;
+        let model = stage.define_typed_prim("/Model", "Xform")?;
+        model.set_kind("component")?;
         stage.define_typed_prim("/Model/Geom", "Xform")?;
         let ball = Sphere::define(&stage, "/Model/Geom/ball")?;
         let hint = [gf::vec3f(-5.0, -5.0, -5.0), gf::vec3f(5.0, 5.0, 5.0)];

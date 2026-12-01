@@ -27,9 +27,10 @@ use crate::SchemaError;
 /// let stage = usd::Stage::builder()
 ///     .schema_registry(openusd_schemas::schema_registry())
 ///     .in_memory("scene.usda")?;
-/// let xform = geom::Xform::define(&stage, "/Hero")?.set_translate(gf::vec3d(10.0, 0.0, 0.0))?;
-/// let hero = xform.prim().clone().set_kind("component")?;
-/// let model = geom::ModelAPI::from_prim_unchecked(hero);
+/// let xform = geom::Xform::define(&stage, "/Hero")?;
+/// xform.set_translate(gf::vec3d(10.0, 0.0, 0.0))?;
+/// xform.prim().set_kind("component")?;
+/// let model = geom::ModelAPI::from_prim_unchecked(xform.prim().clone());
 ///
 /// let hand = model.create_constraint_target("leftHand")?;
 /// assert_eq!(hand.attribute().name(), "constraintTargets:leftHand");
@@ -116,8 +117,7 @@ impl ConstraintTarget {
         frame: gf::Mat4d,
         time: impl Into<Option<usd::TimeCode>>,
     ) -> Result<(), usd::StageAuthoringError> {
-        self.attribute.clone().set_at(frame, time)?;
-        Ok(())
+        self.attribute.set_at(frame, time)
     }
 
     /// The name the target is known by within its model, which need not be
@@ -131,10 +131,7 @@ impl ConstraintTarget {
     /// Author `identifier` as the name the target is known by within its
     /// model (C++ `SetIdentifier`).
     pub fn set_identifier(&self, identifier: impl Into<tf::Token>) -> Result<(), usd::StageAuthoringError> {
-        self.attribute
-            .clone()
-            .set_constraint_target_identifier(identifier.into())?;
-        Ok(())
+        self.attribute.set_constraint_target_identifier(identifier.into())
     }
 
     /// The frame in world space at the time of `xforms`: its value in the
@@ -174,8 +171,10 @@ mod tests {
     /// it that is no model.
     fn hero() -> Result<(usd::Stage, ModelAPI)> {
         let stage = crate::tests::stage("anon.usda")?;
-        let xform = Xform::define(&stage, "/Hero")?.set_translate(gf::vec3d(10.0, 0.0, 0.0))?;
-        let hero = xform.prim().clone().set_kind("component")?;
+        let xform = Xform::define(&stage, "/Hero")?;
+        xform.set_translate(gf::vec3d(10.0, 0.0, 0.0))?;
+        let hero = xform.prim().clone();
+        hero.set_kind("component")?;
         Xform::define(&stage, "/Hero/Rig")?;
         Ok((stage, ModelAPI::from_prim_unchecked(hero)))
     }
@@ -380,8 +379,10 @@ def Xform "Hero" (kind = "component")
         // The frame comes first and the model's transform after it: a
         // frame one along X of a model turned a quarter about Z is one
         // along Y in the world.
-        let turned = Xform::define(&stage, "/Turned")?.set_rotate_z(90.0)?;
-        let turned = ModelAPI::from_prim_unchecked(turned.prim().clone().set_kind("component")?);
+        let turned = Xform::define(&stage, "/Turned")?;
+        turned.set_rotate_z(90.0)?;
+        turned.prim().set_kind("component")?;
+        let turned = ModelAPI::from_prim_unchecked(turned.prim().clone());
         let grip = turned.create_constraint_target("grip")?;
         let frame = gf::Mat4d::translation([1.0, 0.0, 0.0]);
         grip.set_at(frame, None)?;

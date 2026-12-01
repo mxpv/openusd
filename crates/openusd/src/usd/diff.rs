@@ -36,7 +36,7 @@
 //! # fn main() -> openusd::Result<()> {
 //! // Producer: record every committed edit as a transferable diff.
 //! let producer = ReplayStage::from(Stage::builder().in_memory("producer.usda")?);
-//! producer.define_prim("/World")?.set_type_name("Xform")?;
+//! producer.define_typed_prim("/World", "Xform")?;
 //!
 //! // Consumer: replay each recorded diff through its own edit target.
 //! let mirror = Stage::builder().in_memory("mirror.usda")?;
@@ -1124,7 +1124,7 @@ pub(crate) mod tests {
         stage.define_prim("/World")?;
         stage.create_attribute("/World.target", "double")?;
         let attr = stage.create_attribute("/World.size", "double")?;
-        let attr = attr.set_connections([sdf::Path::new("/World.target")?])?;
+        attr.set_connections([sdf::Path::new("/World.target")?])?;
         // Field name erased on /World.size, captured from the diff's edits.
         let erased: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
         let _id = {
@@ -1195,7 +1195,7 @@ pub(crate) mod tests {
         a.define_prim("/World/Doomed")?;
         a.define_prim("/World/Target")?;
         let attr = a.create_attribute("/World.size", "double")?;
-        let attr = attr.set_connections([sdf::Path::new("/World/Target.size")?])?;
+        attr.set_connections([sdf::Path::new("/World/Target.size")?])?;
         assert!(a.remove_prim("/World/Doomed")?);
         attr.clear_connections()?;
 

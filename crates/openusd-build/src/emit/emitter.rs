@@ -130,26 +130,18 @@ fn metadata_trait(generated: &MetadataTrait) -> TokenStream {
             } = field;
             let documentation = super::doc_lines(documentation);
             let read = quote! { fn #getter(&self) -> ::openusd::Result<::std::option::Option<#rust_type>> };
-            // A stage is not consumed by an edit, where a prim or property
-            // handle is handed back to chain the next one.
-            let (write, sized, write_doc, writes) = if *stage {
+            let write = quote! {
+                fn #setter(&self, value: #rust_type) -> ::std::result::Result<(), ::openusd::usd::StageAuthoringError>
+            };
+            let (write_doc, writes) = if *stage {
                 (
-                    quote! {
-                        fn #setter(&self, value: #rust_type) -> ::std::result::Result<(), ::openusd::usd::StageAuthoringError>
-                    },
-                    quote! {},
                     "Authors the field on the edit target, which must be the
 stage's root or session layer.",
                     quote! { self.set_stage_metadata(#token, value) },
                 )
             } else {
                 (
-                    quote! {
-                        fn #setter(self, value: #rust_type) -> ::std::result::Result<Self, ::openusd::usd::StageAuthoringError>
-                    },
-                    quote! { where Self: ::std::marker::Sized },
-                    "Authors the field on the edit target, and returns the
-handle.",
+                    "Authors the field on the edit target.",
                     quote! { self.set_metadata(#token, value) },
                 )
             };
@@ -159,8 +151,7 @@ handle.",
                 #read;
 
                 #(#[doc = #write_doc])*
-                #write
-                #sized;
+                #write;
             };
             let reads = if *stage {
                 quote! {
@@ -595,7 +586,8 @@ fn constructors(class: &RustClass) -> TokenStream {
 
             /// Applies the schema to `prim` and views it.
             pub fn apply(prim: &::openusd::usd::Prim) -> ::openusd::Result<Self> {
-                ::std::result::Result::Ok(Self(prim.clone().apply_api(#constant)?))
+                prim.apply_api(#constant)?;
+                ::std::result::Result::Ok(Self(prim.clone()))
             }
 
             /// Whether the schema may be applied to `prim`.
@@ -654,7 +646,8 @@ fn constructors(class: &RustClass) -> TokenStream {
                 let name = name.into();
                 let applied =
                     ::openusd::usd::SchemaRegistry::make_applied_name(#constant, name.as_str());
-                ::std::result::Result::Ok(Self::from_prim_unchecked(prim.clone().apply_api(applied)?, name))
+                prim.apply_api(applied)?;
+                ::std::result::Result::Ok(Self::from_prim_unchecked(prim.clone(), name))
             }
 
             /// Views `prim` as this schema applied under `name`, or `None`

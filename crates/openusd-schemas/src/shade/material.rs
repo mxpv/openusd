@@ -352,22 +352,22 @@ impl Material {
 
     /// Author `base` as the one prim this material specializes (C++
     /// `SetBaseMaterial`).
-    pub fn set_base_material(&self, base: &Material) -> Result<&Self> {
+    pub fn set_base_material(&self, base: &Material) -> Result<()> {
         self.set_base_material_path(base.path())
     }
 
     /// Author the prim at `path` as the one this material specializes (C++
     /// `SetBaseMaterialPath`).
-    pub fn set_base_material_path(&self, path: impl sdf::IntoPath) -> Result<&Self> {
+    pub fn set_base_material_path(&self, path: impl sdf::IntoPath) -> Result<()> {
         self.specializes().set([path])?;
-        Ok(self)
+        Ok(())
     }
 
     /// Drop the edit target's specializes arcs (C++ `ClearBaseMaterial`, and
     /// `SetBaseMaterialPath` given the empty path).
-    pub fn clear_base_material(&self) -> Result<&Self> {
+    pub fn clear_base_material(&self) -> Result<()> {
         self.specializes().clear()?;
-        Ok(self)
+        Ok(())
     }
 
     /// The universal terminal where it is defined, which a Material's schema
@@ -655,7 +655,7 @@ mod tests {
         let material = Material::define(&stage, "/Mat")?;
         // The ri terminal ends on a custom-typed node; the universal terminal
         // ends on a Shader.
-        let custom = stage.define_prim("/Mat/Custom")?.set_type_name("MyNode")?;
+        let custom = stage.define_typed_prim("/Mat/Custom", "MyNode")?;
         let custom_out = Output::new(custom.create_attribute("outputs:out", "token")?);
         material.create_surface_output_for("ri")?.connect_to(&custom_out)?;
         let universal = Shader::define(&stage, "/Mat/Universal")?;
@@ -679,7 +679,8 @@ mod tests {
         let shader = Shader::define(&stage, "/Mat/S")?;
         let shader_out = shader.create_output("surface", "token")?;
         let graph = NodeGraph::define(&stage, "/Mat/NG")?;
-        let graph_out = graph.create_output("out", "token")?.connect_to(&shader_out)?;
+        let graph_out = graph.create_output("out", "token")?;
+        graph_out.connect_to(&shader_out)?;
         // Two branches of the terminal converge on one shader endpoint.
         material
             .create_surface_output()?
@@ -963,11 +964,10 @@ def "Shot"
         let stage = crate::tests::stage("anon.usda")?;
         let parent = Material::define(&stage, "/Materials/Parent")?;
         parent.create_input("floatVal", "float")?;
-        let input = Shader::define(&stage, "/Materials/Parent/Shader_1")?
-            .create_input("floatInput", "float")?
-            .set(1.0_f32)?;
+        let input = Shader::define(&stage, "/Materials/Parent/Shader_1")?.create_input("floatInput", "float")?;
+        input.set(1.0_f32)?;
         let output = Shader::define(&stage, "/Materials/Parent/Shader_2")?.create_output("floatOutput", "float")?;
-        let input = input.connect_to(&output)?;
+        input.connect_to(&output)?;
         assert!(input.has_connected_source()?);
         assert!(!input.source_from_base_material()?);
         assert!(!parent.has_base_material()?);

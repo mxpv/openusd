@@ -35,10 +35,8 @@ impl Input {
 
     /// Author this input's `connectability` metadata
     /// (C++ `UsdShadeInput::SetConnectability`).
-    pub fn set_connectability(self, connectability: Connectability) -> Result<Self, usd::StageAuthoringError> {
-        self.attribute
-            .set_metadata(CONNECTABILITY, connectability)
-            .map(Self::new)
+    pub fn set_connectability(&self, connectability: Connectability) -> Result<(), usd::StageAuthoringError> {
+        self.attribute.set_metadata(CONNECTABILITY, connectability)
     }
 
     /// Whether this input may connect to `source` under the behavior of its
@@ -50,20 +48,20 @@ impl Input {
 
     /// Drop this input's local `connectability` opinion
     /// (C++ `UsdShadeInput::ClearConnectability`).
-    pub fn clear_connectability(self) -> Result<Self, usd::StageAuthoringError> {
-        self.attribute.clear_metadata(CONNECTABILITY).map(Self::new)
+    pub fn clear_connectability(&self) -> Result<(), usd::StageAuthoringError> {
+        self.attribute.clear_metadata(CONNECTABILITY)
     }
 
     /// Author this input's `doc` field (C++
     /// `UsdShadeInput::SetDocumentation`).
-    pub fn set_doc(self, doc: impl Into<String>) -> Result<Self, usd::StageAuthoringError> {
-        self.attribute.set_doc(doc).map(Self::new)
+    pub fn set_doc(&self, doc: impl Into<String>) -> Result<(), usd::StageAuthoringError> {
+        self.attribute.set_doc(doc)
     }
 
     /// Author this input's `displayGroup` (C++
     /// `UsdShadeInput::SetDisplayGroup`).
-    pub fn set_display_group(self, display_group: impl Into<String>) -> Result<Self, usd::StageAuthoringError> {
-        self.attribute.set_display_group(display_group).map(Self::new)
+    pub fn set_display_group(&self, display_group: impl Into<String>) -> Result<(), usd::StageAuthoringError> {
+        self.attribute.set_display_group(display_group)
     }
 }
 
@@ -106,7 +104,7 @@ mod tests {
         assert!(!color.has_connected_source()?);
         assert!(color.connected_source()?.is_none());
 
-        let color = color.connect_to(&rgb)?;
+        color.connect_to(&rgb)?;
         assert!(color.has_connected_source()?);
         let source = color.connected_source()?.expect("connected");
         assert_eq!(source.path().as_str(), "/Mat/Tex.outputs:rgb");
@@ -136,10 +134,10 @@ def Material "Mat" {
         let color = surface.input("diffuseColor");
         assert!(color.has_connected_source()?);
 
-        let color = color.disconnect()?;
+        color.disconnect()?;
         assert!(color.connections()?.is_empty());
 
-        let color = color.clear_sources()?;
+        color.clear_sources()?;
         assert_eq!(
             color.connected_source()?.expect("the weaker layer's").path().as_str(),
             "/Mat/Tex.outputs:rgb"
@@ -157,11 +155,10 @@ def Material "Mat" {
     fn connectability_cleared() -> Result<()> {
         let stage = crate::tests::stage("anon.usda")?;
         let shader = Shader::define(&stage, "/Surface")?;
-        let input = shader
-            .create_input("scale", "float")?
-            .set_connectability(Connectability::InterfaceOnly)?;
+        let input = shader.create_input("scale", "float")?;
+        input.set_connectability(Connectability::InterfaceOnly)?;
         assert_eq!(input.connectability()?, Connectability::InterfaceOnly);
-        let input = input.clear_connectability()?;
+        input.clear_connectability()?;
         assert_eq!(input.connectability()?, Connectability::Full);
         Ok(())
     }
@@ -171,10 +168,9 @@ def Material "Mat" {
     fn doc_and_display_group() -> Result<()> {
         let stage = crate::tests::stage("anon.usda")?;
         let shader = Shader::define(&stage, "/Surface")?;
-        let input = shader
-            .create_input("scale", "float")?
-            .set_doc("Scales the result.")?
-            .set_display_group("Basic")?;
+        let input = shader.create_input("scale", "float")?;
+        input.set_doc("Scales the result.")?;
+        input.set_display_group("Basic")?;
         assert_eq!(input.doc()?.as_deref(), Some("Scales the result."));
         assert_eq!(input.display_group()?.as_deref(), Some("Basic"));
         assert_eq!(input.base_name(), "scale");

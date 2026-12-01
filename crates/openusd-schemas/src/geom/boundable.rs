@@ -510,11 +510,11 @@ pub(crate) mod tests {
         assert_eq!(sphere.compute_extent(None)?, computed);
 
         let attr = sphere.create_extent_attr()?;
-        let attr = attr.set(vec![gf::vec3f(0.0, 0.0, 0.0), gf::vec3f(1.0, 2.0, 3.0)])?;
+        attr.set(vec![gf::vec3f(0.0, 0.0, 0.0), gf::vec3f(1.0, 2.0, 3.0)])?;
         assert_eq!(sphere.compute_extent(None)?, Some(extent([0.0; 3], [1.0, 2.0, 3.0])));
         assert_eq!(sphere.shape_extent(None, None)?, computed);
 
-        let attr = attr.set(vec![gf::vec3f(0.0, 0.0, 0.0)])?;
+        attr.set(vec![gf::vec3f(0.0, 0.0, 0.0)])?;
         assert_eq!(sphere.compute_extent(None)?, computed);
         attr.block()?;
         assert_eq!(sphere.compute_extent(None)?, computed);
@@ -578,7 +578,7 @@ pub(crate) mod tests {
         );
 
         let widths = points.create_widths_attr()?;
-        let widths = widths.set(vec![2.0f32; 3])?;
+        widths.set(vec![2.0f32; 3])?;
         assert_eq!(
             points.compute_extent(None)?,
             Some(extent([-1.0, -1.0, -2.0], [5.0, 3.0, 1.0]))

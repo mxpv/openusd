@@ -47,8 +47,8 @@
 //! field.create_field_name_attr().unwrap().set(vt::Value::token("density")).unwrap();
 //!
 //! // A Volume binds named fields through `field:<name>` relationships.
-//! let volume = vol::Volume::define(&stage, "/Smoke").unwrap()
-//!     .create_field_rel("density", "/Smoke/density").unwrap();
+//! let volume = vol::Volume::define(&stage, "/Smoke").unwrap();
+//! volume.create_field_rel("density", "/Smoke/density").unwrap();
 //!
 //! assert_eq!(
 //!     volume.field_paths().unwrap(),

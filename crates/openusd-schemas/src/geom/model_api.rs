@@ -171,10 +171,12 @@ impl ModelAPI {
     /// let stage = usd::Stage::builder()
     ///     .schema_registry(openusd_schemas::schema_registry())
     ///     .in_memory("scene.usda")?;
-    /// let set = geom::Xform::define(&stage, "/Set")?.prim().clone().set_kind("group")?;
-    /// let chair = geom::Xform::define(&stage, "/Set/Chair")?.prim().clone().set_kind("component")?;
-    /// let set = geom::ModelAPI::apply(&set)?;
-    /// let chair = geom::ModelAPI::apply(&chair)?;
+    /// let set = geom::Xform::define(&stage, "/Set")?;
+    /// set.prim().set_kind("group")?;
+    /// let chair = geom::Xform::define(&stage, "/Set/Chair")?;
+    /// chair.prim().set_kind("component")?;
+    /// let set = geom::ModelAPI::apply(set.prim())?;
+    /// let chair = geom::ModelAPI::apply(chair.prim())?;
     /// assert_eq!(chair.compute_model_draw_mode(None)?, DrawMode::Default);
     ///
     /// // The set's mode reaches the models beneath it.
@@ -506,17 +508,17 @@ def Xform "Plain" (kind = "component")
         let model = model(&stage)?;
         let unit = extent([0.0; 3], [1.0; 3]);
         let attr = model.set_extents_hint(&[unit], None)?;
-        let attr = attr.set(vec![unit[0], unit[1], gf::vec3f(5.0, 5.0, 5.0)])?;
+        attr.set(vec![unit[0], unit[1], gf::vec3f(5.0, 5.0, 5.0)])?;
         assert_eq!(model.extents_hint_at(None)?, Some(vec![unit]));
 
-        let attr = attr.set(vec![gf::vec3f(1.0, 1.0, 1.0); 11])?;
+        attr.set(vec![gf::vec3f(1.0, 1.0, 1.0); 11])?;
         assert_eq!(
             model.extents_hint_at(None)?,
             Some(vec![[gf::vec3f(1.0, 1.0, 1.0); 2]; 4])
         );
 
         for corners in [0, 1] {
-            attr.clone().set(vec![unit[0]; corners])?;
+            attr.set(vec![unit[0]; corners])?;
             assert_eq!(model.extents_hint_at(None)?, None);
         }
 

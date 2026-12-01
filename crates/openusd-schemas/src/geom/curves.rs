@@ -387,9 +387,9 @@ mod tests {
             .create_curve_vertex_counts_attr()?
             .set_at(vec![4, 4, 4], usd::TimeCode::new(1.0))?;
         let both = BasisCurves::define(&stage, "/Both")?;
-        both.create_curve_vertex_counts_attr()?
-            .set(vec![4, 4, 4, 4])?
-            .set_at(vec![4, 4, 4, 4, 4], usd::TimeCode::new(1.0))?;
+        let attr = both.create_curve_vertex_counts_attr()?;
+        attr.set(vec![4, 4, 4, 4])?;
+        attr.set_at(vec![4, 4, 4, 4, 4], usd::TimeCode::new(1.0))?;
 
         for (schema, earliest, default) in [
             (&unset, 0, 0),

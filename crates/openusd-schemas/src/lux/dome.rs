@@ -34,7 +34,7 @@ impl DomeLight {
         if order.contains(&name) {
             return Err(SchemaError::XformOpExists { op: name.to_string() });
         }
-        self.clone().set_xform_op(&name, XformOpPrecision::Float, 90.0f32)?;
+        self.set_xform_op(&name, XformOpPrecision::Float, 90.0f32)?;
         Ok(())
     }
 }

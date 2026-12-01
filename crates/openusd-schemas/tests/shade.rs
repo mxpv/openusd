@@ -508,7 +508,7 @@ fn connect_connectability_render_type() -> Result<(), SchemaError> {
     tex.create_output("rgb", "float3")?;
 
     let surf = Shader::define(&stage, "/Mat/Surface")?;
-    // The typed connection method keeps the input view for chaining.
+    // The typed connection method connects the input to the output view.
     surf.create_input("diffuseColor", "color3f")?
         .connect_to(&tex.output("rgb"))?;
     assert_eq!(
@@ -560,7 +560,7 @@ fn has_connectable_api() -> Result<()> {
     assert!(material.is_container()? && material.requires_encapsulation()?);
     let shader = shade::ConnectableAPI::from_prim(stage.prim("/Mat/Shader")?)?.expect("a Shader is connectable");
     assert!(!shader.is_container()? && shader.requires_encapsulation()?);
-    let sphere = stage.define_prim("/Sphere")?.set_type_name("Sphere")?;
+    let sphere = stage.define_typed_prim("/Sphere", "Sphere")?;
     assert!(shade::ConnectableAPI::from_prim(sphere)?.is_none());
     Ok(())
 }
@@ -585,9 +585,8 @@ fn connectability_basic() -> Result<(), SchemaError> {
     let x = stage.prim("/Material")?.create_attribute("x", "double")?;
     assert!(!float_interface.can_connect(&x)?);
 
-    let color_interface = material
-        .create_input("colorInput", "color3f")?
-        .set_connectability(interface_only)?;
+    let color_interface = material.create_input("colorInput", "color3f")?;
+    color_interface.set_connectability(interface_only)?;
     let color_mat_out = material.create_output("colorOutput", "color3f")?;
 
     // Shader inputs are full, and connect to their container's inputs.
@@ -606,8 +605,8 @@ fn connectability_basic() -> Result<(), SchemaError> {
     assert!(!shader_out_float.can_connect(node_graph_float.attribute())?);
 
     // A Material input connects to an output of a shader it holds.
-    let float_interface = float_interface.set_connectability(full)?;
-    let color_interface = color_interface.set_connectability(full)?;
+    float_interface.set_connectability(full)?;
+    color_interface.set_connectability(full)?;
     assert!(float_interface.can_connect(shader_out_float.attribute())?);
     assert!(color_interface.can_connect(shader_out_color.attribute())?);
 
@@ -616,38 +615,36 @@ fn connectability_basic() -> Result<(), SchemaError> {
 
     // An interfaceOnly NodeGraph input does not connect to an output; a full
     // one does.
-    let node_graph_float = node_graph_float.set_connectability(interface_only)?;
+    node_graph_float.set_connectability(interface_only)?;
     assert!(!node_graph_float.can_connect(shader_out_float.attribute())?);
-    let node_graph_float = node_graph_float.set_connectability(full)?;
+    node_graph_float.set_connectability(full)?;
     assert!(node_graph_float.can_connect(shader_out_float.attribute())?);
 
-    let node_graph_color = node_graph
-        .create_input("nodeGraphColor", "color3f")?
-        .set_connectability(interface_only)?;
+    let node_graph_color = node_graph.create_input("nodeGraphColor", "color3f")?;
+    node_graph_color.set_connectability(interface_only)?;
     assert!(!node_graph_color.can_connect(shader_out_color.attribute())?);
     assert!(!node_graph_color.can_connect(color_mat_out.attribute())?);
     // Nor to a full input, nor, by encapsulation, to an interfaceOnly one on
     // a shader.
     assert!(!node_graph_color.can_connect(shader_color.attribute())?);
-    let shader_color = shader_color.set_connectability(interface_only)?;
+    shader_color.set_connectability(interface_only)?;
     assert!(!node_graph_color.can_connect(shader_color.attribute())?);
 
     // A nested shader input does not reach an interface beyond its nearest
     // container, whatever the interface's connectability.
-    let float_interface = float_interface.set_connectability(full)?;
-    let nested_float = nested_shader
-        .create_input("nestedShaderFloat", "float")?
-        .set_connectability(interface_only)?;
+    float_interface.set_connectability(full)?;
+    let nested_float = nested_shader.create_input("nestedShaderFloat", "float")?;
+    nested_float.set_connectability(interface_only)?;
     assert!(!nested_float.can_connect(float_interface.attribute())?);
-    let float_interface = float_interface.set_connectability(interface_only)?;
+    float_interface.set_connectability(interface_only)?;
     assert!(!nested_float.can_connect(float_interface.attribute())?);
 
     // A NodeGraph input does not connect to its own child's output, full or
     // interfaceOnly.
     let nested_out = nested_shader.create_output("fOut", "float")?;
-    let node_graph_float = node_graph_float.set_connectability(full)?;
+    node_graph_float.set_connectability(full)?;
     assert!(!node_graph_float.can_connect(nested_out.attribute())?);
-    let node_graph_float = node_graph_float.set_connectability(interface_only)?;
+    node_graph_float.set_connectability(interface_only)?;
     assert!(!node_graph_float.can_connect(nested_out.attribute())?);
 
     // A shader input does not reach into another NodeGraph.
@@ -682,7 +679,7 @@ fn set_connected_sources() -> Result<(), SchemaError> {
         shader(&stage, "/Mat/A")?.output("out").into(),
         shader(&stage, "/Mat/B")?.input("value").into(),
     ];
-    let input = input.set_connected_sources(sources)?;
+    input.set_connected_sources(sources)?;
     let authored = [sdf::path("/Mat/A.outputs:out")?, sdf::path("/Mat/B.inputs:value")?];
     assert_eq!(input.connections()?, authored);
 
@@ -692,7 +689,7 @@ fn set_connected_sources() -> Result<(), SchemaError> {
         .into_iter()
         .map(|source| source.attribute())
         .collect();
-    let input = input.set_connected_sources(read_back)?;
+    input.set_connected_sources(read_back)?;
     assert_eq!(input.connections()?, authored);
     Ok(())
 }
@@ -701,16 +698,15 @@ fn set_connected_sources() -> Result<(), SchemaError> {
 #[test]
 fn append_prepend_order() -> Result<(), SchemaError> {
     let (stage, input) = consumer()?;
-    let input = input
-        .connect_to(&shader(&stage, "/Mat/A")?.output("out"))?
-        .connect_to_with(
-            &shader(&stage, "/Mat/B")?.output("out"),
-            shade::ConnectionModification::Append,
-        )?
-        .connect_to_with(
-            &shader(&stage, "/Mat/C")?.output("out"),
-            shade::ConnectionModification::Prepend,
-        )?;
+    input.connect_to(&shader(&stage, "/Mat/A")?.output("out"))?;
+    input.connect_to_with(
+        &shader(&stage, "/Mat/B")?.output("out"),
+        shade::ConnectionModification::Append,
+    )?;
+    input.connect_to_with(
+        &shader(&stage, "/Mat/C")?.output("out"),
+        shade::ConnectionModification::Prepend,
+    )?;
     assert_eq!(
         input.connections()?,
         [
@@ -728,14 +724,13 @@ fn disconnect_one_source() -> Result<(), SchemaError> {
     let (stage, input) = consumer()?;
     let a = shader(&stage, "/Mat/A")?.output("out");
     let b = shader(&stage, "/Mat/B")?.output("out");
-    let input = input
-        .connect_to(&a)?
-        .connect_to_with(&b, shade::ConnectionModification::Append)?;
+    input.connect_to(&a)?;
+    input.connect_to_with(&b, shade::ConnectionModification::Append)?;
     assert!(input.disconnect_source(&a)?);
     assert_eq!(input.connections()?, [sdf::path("/Mat/B.outputs:out")?]);
-    let input = input.disconnect()?;
+    input.disconnect()?;
     assert!(input.connections()?.is_empty());
-    let input = input.clear_sources()?;
+    input.clear_sources()?;
     assert!(input.connections()?.is_empty());
     Ok(())
 }
@@ -757,9 +752,9 @@ fn clear_vs_disconnect() -> Result<(), SchemaError> {
     )?;
     let input = shader(&stage, "/Consumer")?.input("in");
     assert_eq!(input.connections()?, [sdf::path("/Source.outputs:out")?]);
-    let input = input.disconnect()?;
+    input.disconnect()?;
     assert!(input.connections()?.is_empty());
-    let input = input.clear_sources()?;
+    input.clear_sources()?;
     assert_eq!(input.connections()?, [sdf::path("/Source.outputs:out")?]);
     Ok(())
 }
@@ -798,8 +793,7 @@ fn untyped_source_refused() -> Result<(), SchemaError> {
     let untyped = shader(&stage, "/Mat/Consumer")?.input("untyped");
     let error = untyped
         .connect_to(&shader(&stage, "/Mat/A")?.output("out"))
-        .err()
-        .expect("no type to author the source with");
+        .expect_err("no type to author the source with");
     assert!(
         matches!(error, SchemaError::UntypedConnectionSource { .. }),
         "{error:?}"

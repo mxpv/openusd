@@ -56,7 +56,7 @@ impl<O: usd::Object> Hints<O> {
     /// Author the display name hint, and the `displayName` field with it
     /// (C++ `UsdUIObjectHints::SetDisplayName`). These are two layer edits,
     /// and when the second fails the first stays committed.
-    pub fn set_display_name(self, name: impl Into<String>) -> Result<Self, StageAuthoringError> {
+    pub fn set_display_name(&self, name: impl Into<String>) -> Result<(), StageAuthoringError> {
         self.set_with_field(DISPLAY_NAME, sdf::FieldKey::DisplayName, vt::Value::String(name.into()))
     }
 
@@ -72,7 +72,7 @@ impl<O: usd::Object> Hints<O> {
     /// Author the hidden hint, and the `hidden` field with it (C++
     /// `UsdUIObjectHints::SetHidden`). These are two layer edits, and when
     /// the second fails the first stays committed.
-    pub fn set_hidden(self, hidden: bool) -> Result<Self, StageAuthoringError> {
+    pub fn set_hidden(&self, hidden: bool) -> Result<(), StageAuthoringError> {
         self.set_with_field(HIDDEN, sdf::FieldKey::Hidden, vt::Value::Bool(hidden))
     }
 
@@ -83,23 +83,20 @@ impl<O: usd::Object> Hints<O> {
     }
 
     /// Author `value` as the hint at `key_path`.
-    fn set_hint(self, key_path: &str, value: vt::Value) -> Result<Self, StageAuthoringError> {
-        let object = self.object.set_metadata_by_key(UI_HINTS, key_path, value)?;
-        Ok(Self { object })
+    fn set_hint(&self, key_path: &str, value: vt::Value) -> Result<(), StageAuthoringError> {
+        self.object.set_metadata_by_key(UI_HINTS, key_path, value)
     }
 
     /// Author `value` as the hint at `key_path` and then as the core `field`
     /// that carries the same hint.
     fn set_with_field(
-        self,
+        &self,
         key_path: &str,
         field: sdf::FieldKey,
         value: vt::Value,
-    ) -> Result<Self, StageAuthoringError> {
-        let object = self.set_hint(key_path, value.clone())?.object;
-        Ok(Self {
-            object: object.set_metadata(field.as_str(), value)?,
-        })
+    ) -> Result<(), StageAuthoringError> {
+        self.set_hint(key_path, value.clone())?;
+        self.object.set_metadata(field.as_str(), value)
     }
 }
 
@@ -117,7 +114,7 @@ impl<O: usd::Property> Hints<O> {
     /// Author the display group hint, and the `displayGroup` field with it
     /// (C++ `UsdUIPropertyHints::SetDisplayGroup`). These are two layer
     /// edits, and when the second fails the first stays committed.
-    pub fn set_display_group(self, group: impl Into<String>) -> Result<Self, StageAuthoringError> {
+    pub fn set_display_group(&self, group: impl Into<String>) -> Result<(), StageAuthoringError> {
         self.set_with_field(
             DISPLAY_GROUP,
             sdf::FieldKey::DisplayGroup,
@@ -133,7 +130,7 @@ impl<O: usd::Property> Hints<O> {
 
     /// Author the shown-if expression hint (C++
     /// `UsdUIPropertyHints::SetShownIf`).
-    pub fn set_shown_if(self, expr: impl Into<String>) -> Result<Self, StageAuthoringError> {
+    pub fn set_shown_if(&self, expr: impl Into<String>) -> Result<(), StageAuthoringError> {
         self.set_hint(SHOWN_IF, vt::Value::String(expr.into()))
     }
 }
@@ -152,9 +149,9 @@ impl Hints<usd::Prim> {
     /// edit target's dictionary (C++
     /// `UsdUIPrimHints::SetDisplayGroupsExpanded`).
     pub fn set_groups_expanded(
-        self,
+        &self,
         expanded: impl IntoIterator<Item = (impl Into<String>, bool)>,
-    ) -> Result<Self, StageAuthoringError> {
+    ) -> Result<(), StageAuthoringError> {
         let dict = expanded
             .into_iter()
             .map(|(group, expanded)| (group.into(), vt::Value::Bool(expanded)))
@@ -182,7 +179,7 @@ impl Hints<usd::Prim> {
     /// entry set, the entries weaker layers author included. An entry of it
     /// that holds no `bool` is [`SchemaError::HintEntryType`], and nothing is
     /// written; such an entry is cleared in the layer that authors it.
-    pub fn set_group_expanded(self, group: impl Into<String>, expanded: bool) -> Result<Self, SchemaError> {
+    pub fn set_group_expanded(&self, group: impl Into<String>, expanded: bool) -> Result<(), SchemaError> {
         let mut dict = self.groups_expanded()?;
         if let Some((entry, _)) = dict.iter().find(|(_, value)| !value.is_bool()) {
             return Err(SchemaError::HintEntryType {
@@ -211,9 +208,9 @@ impl Hints<usd::Prim> {
     /// as C++ writes it. [`group_shown_if`](Self::group_shown_if) reads a `:`
     /// as nesting and finds a nested group's entry only where it nests.
     pub fn set_groups_shown_if(
-        self,
+        &self,
         shown_if: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
-    ) -> Result<Self, StageAuthoringError> {
+    ) -> Result<(), StageAuthoringError> {
         let dict = shown_if
             .into_iter()
             .map(|(group, expr)| (group.into(), vt::Value::String(expr.into())))
@@ -234,7 +231,7 @@ impl Hints<usd::Prim> {
     /// is shown, at the key path [`group_shown_if`](Self::group_shown_if)
     /// reads (C++ `UsdUIPrimHints::SetDisplayGroupShownIf`). The other
     /// entries are left as they are.
-    pub fn set_group_shown_if(self, group: &str, expr: impl Into<String>) -> Result<Self, StageAuthoringError> {
+    pub fn set_group_shown_if(&self, group: &str, expr: impl Into<String>) -> Result<(), StageAuthoringError> {
         self.set_hint(
             &key_path(DISPLAY_GROUPS_SHOWN_IF, group),
             vt::Value::String(expr.into()),
@@ -255,7 +252,7 @@ impl Hints<usd::Attribute> {
     /// Author the named values the attribute offers, replacing the edit
     /// target's dictionary (C++ `UsdUIAttributeHints::SetValueLabels`). The
     /// values are authored as given, whatever the attribute's type.
-    pub fn set_value_labels(self, labels: vt::Dictionary) -> Result<Self, StageAuthoringError> {
+    pub fn set_value_labels(&self, labels: vt::Dictionary) -> Result<(), StageAuthoringError> {
         self.set_hint(VALUE_LABELS, vt::Value::Dictionary(labels))
     }
 
@@ -270,16 +267,15 @@ impl Hints<usd::Attribute> {
     /// Author the order the value labels are shown in (C++
     /// `UsdUIAttributeHints::SetValueLabelsOrder`).
     pub fn set_value_labels_order(
-        self,
+        &self,
         order: impl IntoIterator<Item = impl Into<tf::Token>>,
-    ) -> Result<Self, StageAuthoringError> {
+    ) -> Result<(), StageAuthoringError> {
         self.set_hint(VALUE_LABELS_ORDER, vt::Value::token_vec(order))
     }
 
     /// Author the value labelled `label` as the attribute's default value
     /// (C++ `UsdUIAttributeHints::ApplyValueLabel`). Returns `false` and
-    /// authors nothing when no value has that label. It borrows the hints,
-    /// so one handle applies label after label.
+    /// authors nothing when no value has that label.
     ///
     /// `label` extends the dictionary's key path, and a `:` in it nests. A
     /// value whose type differs from the attribute's fails as
@@ -288,7 +284,7 @@ impl Hints<usd::Attribute> {
         let Some(value) = self.hint(&key_path(VALUE_LABELS, label), Some)? else {
             return Ok(false);
         };
-        self.object.clone().set(value)?;
+        self.object.set(value)?;
         Ok(true)
     }
 }

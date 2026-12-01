@@ -85,7 +85,8 @@ impl ThingAPI {
     }
     /// Applies the schema to `prim` and views it.
     pub fn apply(prim: &::openusd::usd::Prim) -> ::openusd::Result<Self> {
-        ::std::result::Result::Ok(Self(prim.clone().apply_api(tokens::THING_API)?))
+        prim.apply_api(tokens::THING_API)?;
+        ::std::result::Result::Ok(Self(prim.clone()))
     }
     /// Whether the schema may be applied to `prim`.
     pub fn can_apply(

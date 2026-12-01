@@ -722,7 +722,7 @@ mod tests {
 
     /// Define `prim` as a `Scope` and apply the collection `name` to it.
     fn author_collection(stage: &Stage, prim: &str, name: &str) -> Result<CollectionAPI> {
-        CollectionAPI::apply(&stage.define_prim(prim)?.set_type_name("Scope")?, name)
+        CollectionAPI::apply(&stage.define_typed_prim(prim, "Scope")?, name)
     }
 
     #[test]
@@ -775,12 +775,10 @@ mod tests {
     #[test]
     fn enumerates_collections_on_prim() -> Result<()> {
         let stage = Stage::builder().in_memory("anon.usda")?;
-        stage
-            .define_prim("/W")?
-            .set_type_name("Scope")?
-            .add_applied_schema("CollectionAPI:render")?
-            .add_applied_schema("CollectionAPI:proxy")?
-            .add_applied_schema("MaterialBindingAPI")?; // not a collection — ignored
+        let prim = stage.define_typed_prim("/W", "Scope")?;
+        prim.add_applied_schema("CollectionAPI:render")?;
+        prim.add_applied_schema("CollectionAPI:proxy")?;
+        prim.add_applied_schema("MaterialBindingAPI")?; // not a collection — ignored
 
         let names: Vec<String> = CollectionAPI::all(&stage.prim("/W")?)?
             .into_iter()
@@ -831,7 +829,8 @@ mod tests {
         let stage = Stage::builder()
             .schema_registry(SchemaRegistry::test_registry())
             .in_memory("anon.usda")?;
-        let prim = stage.define_prim("/Light")?.apply_api("LightAPI")?;
+        let prim = stage.define_prim("/Light")?;
+        prim.apply_api("LightAPI")?;
         let coll = CollectionAPI::from_prim_unchecked(prim, "lightLink");
 
         assert_eq!(coll.include_root()?, Some(true), "the definition declares includeRoot");
@@ -1230,12 +1229,10 @@ mod tests {
     #[test]
     fn enumerates_namespaced_names() -> Result<()> {
         let stage = Stage::builder().in_memory("anon.usda")?;
-        stage
-            .define_prim("/W")?
-            .set_type_name("Scope")?
-            .add_applied_schema("CollectionAPI:render")?
-            .add_applied_schema("CollectionAPI:")? // no instance name
-            .add_applied_schema("CollectionAPI:lighting:key")?;
+        let prim = stage.define_typed_prim("/W", "Scope")?;
+        prim.add_applied_schema("CollectionAPI:render")?;
+        prim.add_applied_schema("CollectionAPI:")?; // no instance name
+        prim.add_applied_schema("CollectionAPI:lighting:key")?;
         let names: Vec<String> = CollectionAPI::all(&stage.prim("/W")?)?
             .into_iter()
             .map(|c| c.name().to_string())
@@ -1544,10 +1541,8 @@ mod tests {
     #[test]
     fn predicate_unknown_keyword() -> Result<()> {
         let stage = scene()?;
-        stage
-            .define_prim("/W/M")?
-            .set_type_name("Scope")?
-            .set_kind("component")?;
+        let prim = stage.define_typed_prim("/W/M", "Scope")?;
+        prim.set_kind("component")?;
 
         // A stray keyword refuses to bind, so the expression fails to
         // compile and the query matches nothing.

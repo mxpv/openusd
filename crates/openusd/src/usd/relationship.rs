@@ -3,8 +3,7 @@
 //!
 //! Like [`Prim`], the handle is freely [`Clone`], holds no borrow on the
 //! composition cache, and re-acquires state from the [`Stage`] per call. Its
-//! fluent setters take `self` by value and return `Self`, so writes chain in a
-//! single statement that ends with the final handle bound.
+//! setters borrow the handle, as C++ `UsdRelationship`'s are `const`.
 
 use super::{ListPosition, Prim, SpecSite, Stage, StageAuthoringError, StageEdit, authoring, list_edit};
 use crate::Result;
@@ -140,7 +139,7 @@ impl<'a> RelationshipBuilder<'a> {
 /// Returned by [`Stage::create_relationship`] / [`Prim::create_relationship`],
 /// which declare it as C++ generic property authoring does — `custom = true`,
 /// and a relationship is always uniform — or by a [`RelationshipBuilder`]
-/// where it is declared as something else. The fluent setters below edit a
+/// where it is declared as something else. The setters below edit a
 /// relationship that already exists.
 ///
 /// Two handles are equal when they name the same path on the same stage
@@ -184,8 +183,8 @@ impl Relationship {
     /// explicit opinion (see [`Attribute::set_variability`] for rationale).
     ///
     /// [`Attribute::set_variability`]: crate::usd::Attribute::set_variability
-    pub fn set_variability(self, v: sdf::Variability) -> Result<Self, StageAuthoringError> {
-        self.edit(|spec| {
+    pub fn set_variability(&self, v: sdf::Variability) -> Result<(), StageAuthoringError> {
+        authoring::author::<Self>(&self.stage, &self.path, |spec| {
             spec.set(sdf::FieldKey::Variability.as_str(), vt::Value::Variability(v));
             Ok(())
         })
@@ -195,8 +194,8 @@ impl Relationship {
     /// opinion (see [`Attribute::set_variability`] for rationale).
     ///
     /// [`Attribute::set_variability`]: crate::usd::Attribute::set_variability
-    pub fn set_custom(self, custom: bool) -> Result<Self, StageAuthoringError> {
-        self.edit(|spec| {
+    pub fn set_custom(&self, custom: bool) -> Result<(), StageAuthoringError> {
+        authoring::author::<Self>(&self.stage, &self.path, |spec| {
             spec.set(sdf::FieldKey::Custom.as_str(), vt::Value::Bool(custom));
             Ok(())
         })
@@ -246,20 +245,18 @@ impl Relationship {
     /// Put `target` at the back of the edit target's prepended list, where
     /// C++ `UsdRelationship::AddTarget` puts one unless told otherwise; see
     /// [`add_target_at`](Self::add_target_at).
-    pub fn add_target(self, target: impl sdf::IntoPath) -> Result<Self, StageAuthoringError> {
+    pub fn add_target(&self, target: impl sdf::IntoPath) -> Result<(), StageAuthoringError> {
         self.add_target_at(target, ListPosition::default())
     }
 
     /// Put `target` at `position` in the edit target's `targetPaths` (C++
     /// `UsdRelationship::AddTarget`); see [`ListPosition`]. The target is
     /// mapped as [`set_targets`](Self::set_targets) maps one.
-    pub fn add_target_at(
-        self,
-        target: impl sdf::IntoPath,
-        position: ListPosition,
-    ) -> Result<Self, StageAuthoringError> {
+    pub fn add_target_at(&self, target: impl sdf::IntoPath, position: ListPosition) -> Result<(), StageAuthoringError> {
         let target = authoring::target_for_authoring(&self.stage, &self.path, target)?;
-        self.edit(move |spec| Ok(spec.edit_targets().edit(|op| list_edit::insert(op, target, position))?))
+        authoring::author::<Self>(&self.stage, &self.path, move |spec| {
+            Ok(spec.edit_targets().edit(|op| list_edit::insert(op, target, position))?)
+        })
     }
 
     /// Author the targets as the explicit list `targets`, strongest first
@@ -268,15 +265,17 @@ impl Relationship {
     /// layer namespace; one the mapping does not reach is
     /// [`OutsideEditTarget`](StageAuthoringError::OutsideEditTarget).
     /// Setting the targets it holds still reports it changed, as in C++.
-    pub fn set_targets(self, targets: impl IntoIterator<Item: sdf::IntoPath>) -> Result<Self, StageAuthoringError> {
+    pub fn set_targets(&self, targets: impl IntoIterator<Item: sdf::IntoPath>) -> Result<(), StageAuthoringError> {
         let targets = authoring::targets_for_authoring(&self.stage, &self.path, targets)?;
-        self.edit(|spec| Ok(spec.edit_targets().clear_and_set(targets)?))
+        authoring::author::<Self>(&self.stage, &self.path, |spec| {
+            Ok(spec.edit_targets().clear_and_set(targets)?)
+        })
     }
 
     /// Author an explicit empty target list on the edit target, which hides
     /// the targets weaker layers author (C++ `SetTargets({})`).
-    pub fn block_targets(self) -> Result<Self, StageAuthoringError> {
-        self.edit(|spec| Ok(spec.edit_targets().block()?))
+    pub fn block_targets(&self) -> Result<(), StageAuthoringError> {
+        authoring::author::<Self>(&self.stage, &self.path, |spec| Ok(spec.edit_targets().block()?))
     }
 
     /// Composed value of a generic metadata field on the relationship decoded
@@ -310,10 +309,10 @@ impl Relationship {
     /// [`StageAuthoringError::ValueType`] otherwise.
     ///
     /// [`Attribute::set_metadata`]: crate::usd::Attribute::set_metadata
-    pub fn set_metadata(self, key: &'static str, value: impl Into<vt::Value>) -> Result<Self, StageAuthoringError> {
+    pub fn set_metadata(&self, key: &'static str, value: impl Into<vt::Value>) -> Result<(), StageAuthoringError> {
         authoring::check_reserved(sdf::SpecType::Relationship, key)?;
         let value = self.stage.metadata_to_spec(&self.path, key, value.into())?;
-        self.edit(|spec| {
+        authoring::author::<Self>(&self.stage, &self.path, |spec| {
             spec.set(key, value);
             Ok(())
         })
@@ -325,21 +324,20 @@ impl Relationship {
     /// out of the edit target. The read is fallible, so an undecodable local
     /// field surfaces instead of being overwritten, and both sides of `f`
     /// are in the target layer's own time frame.
-    pub fn update_metadata<F>(self, key: &'static str, f: F) -> Result<Self, StageAuthoringError>
+    pub fn update_metadata<F>(&self, key: &'static str, f: F) -> Result<(), StageAuthoringError>
     where
         F: FnOnce(Option<vt::Value>) -> Option<vt::Value>,
     {
-        authoring::update_metadata::<Self>(&self.stage, &self.path, key, f)?;
-        Ok(self)
+        authoring::update_metadata::<Self>(&self.stage, &self.path, key, f)
     }
 
     /// Remove a metadata field's opinion from the relationship's spec on the
     /// edit-target layer (C++ `UsdObject::ClearMetadata`). Only the local
     /// opinion goes away; one on a weaker layer still composes. A spec the
     /// layer does not hold is left alone.
-    pub fn clear_metadata(self, key: &'static str) -> Result<Self, StageAuthoringError> {
+    pub fn clear_metadata(&self, key: &'static str) -> Result<(), StageAuthoringError> {
         authoring::check_reserved(sdf::SpecType::Relationship, key)?;
-        self.edit_existing(|spec| {
+        authoring::edit_existing::<Self>(&self.stage, &self.path, |spec| {
             spec.erase(key);
             Ok(())
         })
@@ -349,8 +347,8 @@ impl Relationship {
     /// `UsdRelationship::ClearTargets` without removing the spec): the targets
     /// weaker layers author compose again. A target holding no spec is left
     /// alone; an attribute at the path is an error.
-    pub fn clear_targets(self) -> Result<Self, StageAuthoringError> {
-        self.edit_existing(|spec| {
+    pub fn clear_targets(&self) -> Result<(), StageAuthoringError> {
+        authoring::edit_existing::<Self>(&self.stage, &self.path, |spec| {
             spec.edit_targets().clear();
             Ok(())
         })
@@ -427,33 +425,6 @@ impl Relationship {
     pub fn property_stack(&self) -> Result<Vec<SpecSite>> {
         self.stage.property_stack(&self.path, None)
     }
-
-    /// Borrow the relationship spec at `self.path` on the edit target's
-    /// layer, apply `f`, and return `self` for chaining. The layer records
-    /// whatever fields `f` writes, setting `CHANGE_RELATIONSHIP_TARGETS` when
-    /// the write touches `targetPaths`. That flag is what routes the edit to
-    /// `pcp::Changes::effects_of`'s property branch, which drops the affected prims'
-    /// memoized resolved targets (the owner and each dependent that reads the
-    /// site through an arc) so the next query recomposes them.
-    /// Returns `InvalidPath` if nothing declares the relationship at all.
-    fn edit<F>(self, f: F) -> Result<Self, StageAuthoringError>
-    where
-        F: FnOnce(&mut sdf::RelationshipSpecMut<'_>) -> Result<(), StageAuthoringError>,
-    {
-        authoring::author::<Self>(&self.stage, &self.path, f)?;
-        Ok(self)
-    }
-
-    /// Edit the relationship's spec on the edit target where the layer holds
-    /// one, leaving a layer that says nothing about it untouched (the
-    /// relationship half of `Attribute::edit_existing`).
-    fn edit_existing<F>(self, f: F) -> Result<Self, StageAuthoringError>
-    where
-        F: FnOnce(&mut sdf::RelationshipSpecMut<'_>) -> Result<(), StageAuthoringError>,
-    {
-        authoring::edit_existing::<Self>(&self.stage, &self.path, f)?;
-        Ok(self)
-    }
 }
 
 #[cfg(test)]
@@ -466,15 +437,14 @@ mod tests {
     use crate::vt;
 
     #[test]
-    fn relationship_chain() -> Result<()> {
+    fn relationship_add_remove() -> Result<()> {
         let stage = stage()?;
-        let mesh = stage.define_prim("/World/Mesh")?.set_type_name("Mesh")?;
+        let mesh = stage.define_typed_prim("/World/Mesh", "Mesh")?;
         stage.define_prim("/World/Material")?.set_type_name("Material")?;
         stage.define_prim("/World/Material2")?.set_type_name("Material")?;
-        let binding = mesh
-            .create_relationship("material:binding")?
-            .add_target(sdf::Path::new("/World/Material")?)?
-            .add_target(sdf::Path::new("/World/Material2")?)?;
+        let binding = mesh.create_relationship("material:binding")?;
+        binding.add_target(sdf::Path::new("/World/Material")?)?;
+        binding.add_target(sdf::Path::new("/World/Material2")?)?;
         assert!(binding.remove_target(&sdf::Path::new("/World/Material2")?)?);
         assert_eq!(stage.spec_type(binding.path())?, Some(sdf::SpecType::Relationship));
         assert_eq!(
@@ -489,12 +459,11 @@ mod tests {
         let stage = stage()?;
         stage.define_prim("/World/Material")?.set_type_name("Material")?;
         stage.define_prim("/World/Material2")?.set_type_name("Material")?;
-        let mesh = stage.define_prim("/World/Mesh")?.set_type_name("Mesh")?;
+        let mesh = stage.define_typed_prim("/World/Mesh", "Mesh")?;
 
-        let binding = mesh
-            .create_relationship("material:binding")?
-            .add_target(sdf::Path::new("/World/Material")?)?
-            .add_target(sdf::Path::new("/World/Material2")?)?;
+        let binding = mesh.create_relationship("material:binding")?;
+        binding.add_target(sdf::Path::new("/World/Material")?)?;
+        binding.add_target(sdf::Path::new("/World/Material2")?)?;
         assert!(binding.has_authored_targets()?);
         assert_eq!(
             binding.targets()?,
@@ -511,8 +480,7 @@ mod tests {
     fn relationship_targets_unauthored() -> Result<()> {
         let stage = stage()?;
         let rel = stage
-            .define_prim("/World/Mesh")?
-            .set_type_name("Mesh")?
+            .define_typed_prim("/World/Mesh", "Mesh")?
             .create_relationship("material:binding")?;
         assert!(!rel.has_authored_targets()?);
         assert!(rel.targets()?.is_empty());
@@ -533,10 +501,8 @@ mod tests {
             .define_prim("/baz")?
             .create_relationship("bazrel")?
             .set_targets([sdf::path("/foo/foobar")?, sdf::path("/foo/foobar/barbaz")?])?;
-        let my_rel = stage
-            .define_prim("/foo")?
-            .create_relationship("myRel")?
-            .set_targets([sdf::path("/foo/bar")?, sdf::path("/baz.bazrel")?])?;
+        let my_rel = stage.define_prim("/foo")?.create_relationship("myRel")?;
+        my_rel.set_targets([sdf::path("/foo/bar")?, sdf::path("/baz.bazrel")?])?;
 
         assert_eq!(
             my_rel.forwarded_targets()?,
@@ -561,7 +527,8 @@ mod tests {
         let p = stage.define_prim("/P")?;
         p.create_relationship("c")?.set_targets(["/Geom"])?;
         p.create_relationship("b")?.set_targets(["/P.c"])?;
-        let a = p.create_relationship("a")?.set_targets(["/P.b"])?;
+        let a = p.create_relationship("a")?;
+        a.set_targets(["/P.b"])?;
 
         assert_eq!(a.forwarded_targets()?, vec![sdf::path("/Geom")?]);
         Ok(())
@@ -576,7 +543,8 @@ mod tests {
         let host = stage.define_prim("/Host")?;
         const N: usize = 4_000;
         // r0 -> r1 -> ... -> r{N-1} -> /Geom, all relationships on one prim.
-        let r0 = host.create_relationship("r0")?.set_targets(["/Host.r1"])?;
+        let r0 = host.create_relationship("r0")?;
+        r0.set_targets(["/Host.r1"])?;
         for i in 1..N - 1 {
             host.create_relationship(format!("r{i}"))?
                 .set_targets([sdf::path(format!("/Host.r{}", i + 1))?])?;
@@ -596,7 +564,8 @@ mod tests {
         let stage = stage()?;
         stage.define_prim("/Geom")?;
         let p = stage.define_prim("/P")?;
-        let a = p.create_relationship("a")?.set_targets(["/P.b"])?;
+        let a = p.create_relationship("a")?;
+        a.set_targets(["/P.b"])?;
 
         // /P.b is not a relationship yet -> a forwards to the raw path /P.b.
         assert_eq!(a.forwarded_targets()?, vec![sdf::path("/P.b")?]);
@@ -614,10 +583,8 @@ mod tests {
     fn forwarded_targets_keeps_dangling() -> Result<()> {
         let stage = stage()?;
         stage.define_prim("/Geom")?;
-        let a = stage
-            .define_prim("/P")?
-            .create_relationship("a")?
-            .set_targets([sdf::path("/Geom")?, sdf::path("/Nowhere.rel")?])?;
+        let a = stage.define_prim("/P")?.create_relationship("a")?;
+        a.set_targets([sdf::path("/Geom")?, sdf::path("/Nowhere.rel")?])?;
 
         assert_eq!(
             a.forwarded_targets()?,
@@ -634,9 +601,8 @@ mod tests {
         stage.define_prim("/Geom")?;
         let p = stage.define_prim("/P")?;
         p.create_relationship("b")?.set_targets(["/Geom"])?;
-        let a = p
-            .create_relationship("a")?
-            .set_targets([sdf::path("/Geom")?, sdf::path("/P.b")?])?;
+        let a = p.create_relationship("a")?;
+        a.set_targets([sdf::path("/Geom")?, sdf::path("/P.b")?])?;
 
         // /Geom is reached directly and again via /P.b; it appears once.
         assert_eq!(a.forwarded_targets()?, vec![sdf::path("/Geom")?]);
@@ -650,7 +616,7 @@ mod tests {
         let stage = Stage::builder()
             .schema_registry(crate::usd::SchemaRegistry::test_registry())
             .in_memory("anon.usda")?;
-        let sun = stage.define_prim("/Sun")?.set_type_name("DistantLight")?;
+        let sun = stage.define_typed_prim("/Sun", "DistantLight")?;
 
         assert!(sun.relationship("collection:lightLink:includes").is_defined()?);
         assert!(!sun.relationship("nope").is_defined()?);
@@ -669,7 +635,8 @@ mod tests {
     fn forwarded_targets_cycle() -> Result<()> {
         let stage = stage()?;
         let p = stage.define_prim("/P")?;
-        let a = p.create_relationship("a")?.set_targets(["/P.b"])?;
+        let a = p.create_relationship("a")?;
+        a.set_targets(["/P.b"])?;
         p.create_relationship("b")?.set_targets(["/P.a"])?;
 
         assert!(a.forwarded_targets()?.is_empty());
@@ -683,15 +650,17 @@ mod tests {
         assert_eq!(rel.doc()?, None);
         assert_eq!(rel.display_group()?, None);
 
-        let rel = rel.set_doc("The look.")?.set_display_group("Shading")?;
+        rel.set_doc("The look.")?;
+        rel.set_display_group("Shading")?;
         assert_eq!(rel.doc()?.as_deref(), Some("The look."));
         assert_eq!(rel.display_group()?.as_deref(), Some("Shading"));
 
-        let rel = rel.clear_doc()?.clear_display_group()?;
+        rel.clear_doc()?;
+        rel.clear_display_group()?;
         assert_eq!(rel.doc()?, None);
         assert_eq!(rel.display_group()?, None);
         // A reserved field stays with its own setter.
-        assert!(rel.clone().clear_metadata("targetPaths").is_err());
+        assert!(rel.clear_metadata("targetPaths").is_err());
         Ok(())
     }
     /// A target authored through a reference arc's edit target lands in the
@@ -700,9 +669,8 @@ mod tests {
     fn targets_through_reference() -> Result<()> {
         let (_dir, stage, child, target) = reference_scene("", "    def \"Sibling\"\n    {\n    }\n    rel r\n")?;
         let rel = child.relationship("r");
-        rel.clone()
-            .set_targets(["/Child/Sibling"])?
-            .add_target("/Child/Sibling.attr")?;
+        rel.set_targets(["/Child/Sibling"])?;
+        rel.add_target("/Child/Sibling.attr")?;
         assert!(rel.remove_target("/Child/Sibling.attr")?);
         let layer = stage.layer(target.layer_identifier())?.expect("the referenced layer");
         let op: sdf::PathListOp = authored(&layer, "/R.r", sdf::FieldKey::TargetPaths).expect("authored");
@@ -721,7 +689,9 @@ mod tests {
     fn block_targets_explicit() -> Result<()> {
         let stage = stage()?;
         let prim = stage.define_prim("/A")?;
-        let rel = prim.create_relationship("r")?.set_targets(["/B"])?.block_targets()?;
+        let rel = prim.create_relationship("r")?;
+        rel.set_targets(["/B"])?;
+        rel.block_targets()?;
         assert!(rel.targets()?.is_empty());
         let built = prim.relationship_builder("s").block_targets().build()?;
         assert!(built.targets()?.is_empty());
@@ -739,13 +709,12 @@ mod tests {
     fn add_target_positions() -> Result<()> {
         let stage = stage()?;
         let rel = stage.define_prim("/A")?.create_relationship("r")?;
-        rel.clone()
-            .add_target("/B")?
-            .add_target("/C")?
-            .add_target_at("/B", ListPosition::BackOfPrepend)?
-            .add_target_at("/D", ListPosition::BackOfAppend)?
-            .add_target("E")?
-            .add_target("/F{v=x}G")?;
+        rel.add_target("/B")?;
+        rel.add_target("/C")?;
+        rel.add_target_at("/B", ListPosition::BackOfPrepend)?;
+        rel.add_target_at("/D", ListPosition::BackOfAppend)?;
+        rel.add_target("E")?;
+        rel.add_target("/F{v=x}G")?;
         let op: sdf::PathListOp = authored(&stage.root_layer(), "/A.r", sdf::FieldKey::TargetPaths).expect("targets");
         assert_eq!(strings(op.prepended_items()), ["/C", "/B", "/A/E", "/F/G"]);
         assert_eq!(strings(op.appended_items()), ["/D"]);

@@ -71,7 +71,6 @@ where
             .map(|item| -> Result<T, StageAuthoringError> { into_item(item)?.translate(self.prim.stage()) })
             .collect::<Result<Vec<_>, _>>()?;
         self.prim
-            .clone()
             .edit(|spec| Ok(spec.edit_list(self.field, |op| *op = sdf::ListOp::explicit(items))?))?;
         Ok(())
     }
@@ -92,7 +91,6 @@ where
     pub fn add_at(&self, item: impl IntoItem<T>, position: ListPosition) -> Result<(), StageAuthoringError> {
         let item = into_item(item)?.translate(self.prim.stage())?;
         self.prim
-            .clone()
             .edit(|spec| Ok(spec.edit_list(self.field, |op| insert(op, item, position))?))?;
         Ok(())
     }
@@ -104,7 +102,7 @@ where
     /// translates one.
     pub fn remove(&self, item: impl IntoItem<T>) -> Result<(), StageAuthoringError> {
         let item = into_item(item)?.translate(self.prim.stage())?;
-        self.prim.clone().edit(|spec| {
+        self.prim.edit(|spec| {
             Ok(spec.edit_list(self.field, |op| {
                 op.remove(&item);
             })?)
@@ -114,7 +112,7 @@ where
 
     /// Drop the edit target's opinion (C++ `ClearInherits` and kin).
     pub fn clear(&self) -> Result<(), StageAuthoringError> {
-        self.prim.clone().clear_metadata(self.field.as_str())?;
+        self.prim.clear_metadata(self.field.as_str())?;
         Ok(())
     }
 }
@@ -390,9 +388,7 @@ mod tests {
     fn refuses_other_type() -> Result<()> {
         let stage = stage()?;
         let child = stage.define_prim("/Child")?;
-        child
-            .clone()
-            .set_metadata(sdf::FieldKey::InheritPaths.as_str(), vt::Value::Int(1))?;
+        child.set_metadata(sdf::FieldKey::InheritPaths.as_str(), vt::Value::Int(1))?;
         assert!(child.inherits().add("/A").is_err());
         assert_eq!(
             authored::<vt::Value>(&stage.root_layer(), "/Child", sdf::FieldKey::InheritPaths),

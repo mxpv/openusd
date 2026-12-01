@@ -578,7 +578,8 @@ impl ColorSpaceAPI {
     }
     /// Applies the schema to `prim` and views it.
     pub fn apply(prim: &::openusd::usd::Prim) -> ::openusd::Result<Self> {
-        ::std::result::Result::Ok(Self(prim.clone().apply_api(tokens::COLOR_SPACE_API)?))
+        prim.apply_api(tokens::COLOR_SPACE_API)?;
+        ::std::result::Result::Ok(Self(prim.clone()))
     }
     /// Whether the schema may be applied to `prim`.
     pub fn can_apply(
@@ -704,9 +705,8 @@ impl ColorSpaceDefinitionAPI {
             tokens::COLOR_SPACE_DEFINITION_API,
             name.as_str(),
         );
-        ::std::result::Result::Ok(
-            Self::from_prim_unchecked(prim.clone().apply_api(applied)?, name),
-        )
+        prim.apply_api(applied)?;
+        ::std::result::Result::Ok(Self::from_prim_unchecked(prim.clone(), name))
     }
     /// Views `prim` as this schema applied under `name`, or `None`
     /// where it does not carry it.
@@ -1290,9 +1290,8 @@ impl CollectionAPI {
             tokens::COLLECTION_API,
             name.as_str(),
         );
-        ::std::result::Result::Ok(
-            Self::from_prim_unchecked(prim.clone().apply_api(applied)?, name),
-        )
+        prim.apply_api(applied)?;
+        ::std::result::Result::Ok(Self::from_prim_unchecked(prim.clone(), name))
     }
     /// Views `prim` as this schema applied under `name`, or `None`
     /// where it does not carry it.

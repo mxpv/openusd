@@ -590,19 +590,14 @@ class Widget "Widget"
         .schema_registry(registry(manifest, schematics))
         .in_memory("anon.usda")
         .expect("a stage");
-    let prim = stage
-        .define_prim("/W")
-        .expect("defines")
-        .set_type_name("Widget")
-        .expect("types");
+    let prim = stage.define_typed_prim("/W", "Widget").expect("defines");
 
     let names = prim.property_names().expect("lists");
     assert_eq!(names, ["b", "a"]);
 
     // An authored order, even an empty one, is the prim's own and hides the
     // schema's.
-    let prim = prim
-        .set_metadata("propertyOrder", vt::Value::TokenVec(Vec::new()))
+    prim.set_metadata("propertyOrder", vt::Value::TokenVec(Vec::new()))
         .expect("authors");
     assert_eq!(prim.property_names().expect("lists"), ["a", "b"]);
 }

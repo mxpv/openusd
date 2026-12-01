@@ -265,10 +265,10 @@ mod tests {
     #[test]
     fn round_trip_under_parent() -> Result<(), SchemaError> {
         let stage = stage("anon.usda")?;
-        Xform::define(&stage, "/Rig")?
-            .set_translate(gf::vec3d(10.0, -2.0, 3.0))?
-            .set_rotate_xyz(gf::vec3f(20.0, 40.0, 60.0))?
-            .set_scale(gf::vec3f(2.0, 0.5, 3.0))?;
+        let rig = Xform::define(&stage, "/Rig")?;
+        rig.set_translate(gf::vec3d(10.0, -2.0, 3.0))?;
+        rig.set_rotate_xyz(gf::vec3f(20.0, 40.0, 60.0))?;
+        rig.set_scale(gf::vec3f(2.0, 0.5, 3.0))?;
         let prim = Camera::define(&stage, "/Rig/camera")?;
         let camera = busy_camera();
 
@@ -292,9 +292,9 @@ mod tests {
     fn round_trip_over_reset() -> Result<(), SchemaError> {
         let stage = stage("anon.usda")?;
         Xform::define(&stage, "/Rig")?.set_translate(gf::vec3d(10.0, 0.0, 0.0))?;
-        let prim = Camera::define(&stage, "/Rig/camera")?
-            .set_translate(gf::vec3d(1.0, 1.0, 1.0))?
-            .set_reset_xform_stack(true)?;
+        let prim = Camera::define(&stage, "/Rig/camera")?;
+        prim.set_translate(gf::vec3d(1.0, 1.0, 1.0))?;
+        prim.set_reset_xform_stack(true)?;
         let camera = busy_camera();
 
         prim.set_from_camera(&camera, None)?;
@@ -398,7 +398,8 @@ mod tests {
     #[test]
     fn missing_attributes_default() -> Result<(), SchemaError> {
         let stage = stage("anon.usda")?;
-        let xform = Xform::define(&stage, "/NotACamera")?.set_translate(gf::vec3d(1.0, 2.0, 3.0))?;
+        let xform = Xform::define(&stage, "/NotACamera")?;
+        xform.set_translate(gf::vec3d(1.0, 2.0, 3.0))?;
         let prim = Camera::from_prim_unchecked(xform.prim().clone());
         let expected = gf::Camera {
             transform: gf::Mat4d::translation([1.0, 2.0, 3.0]),

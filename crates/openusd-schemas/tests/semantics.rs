@@ -179,10 +179,9 @@ fn query_refuses_nothing_to_read() {
 fn sampled() -> Result<Prim, SchemaError> {
     let stage = memory()?;
     let chair = stage.define_prim("/World/Chair")?;
-    LabelsAPI::apply(&chair, "category")?
-        .create_labels_attr()?
-        .set_at(tokens(&["wip"]), TimeCode::from(1.0))?
-        .set_at(tokens(&["final", "approved"]), TimeCode::from(10.0))?;
+    let attr = LabelsAPI::apply(&chair, "category")?.create_labels_attr()?;
+    attr.set_at(tokens(&["wip"]), TimeCode::from(1.0))?;
+    attr.set_at(tokens(&["final", "approved"]), TimeCode::from(10.0))?;
     Ok(chair)
 }
 

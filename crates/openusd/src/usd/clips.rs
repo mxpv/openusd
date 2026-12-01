@@ -55,7 +55,6 @@ impl ClipsAPI {
     /// prepend/append/delete operators to edit a composed order.
     pub fn set_clip_sets(&self, clip_sets: sdf::StringListOp) -> Result<(), StageAuthoringError> {
         self.prim()
-            .clone()
             .set_metadata(sdf::FieldKey::ClipSets.as_str(), Value::StringListOp(clip_sets))?;
         Ok(())
     }
@@ -75,7 +74,6 @@ impl ClipsAPI {
     /// read-modify-write the dictionary.
     pub fn set_clips(&self, clips: vt::Dictionary) -> Result<(), StageAuthoringError> {
         self.prim()
-            .clone()
             .set_metadata(sdf::FieldKey::Clips.as_str(), Value::Dictionary(clips))?;
         Ok(())
     }
@@ -319,7 +317,6 @@ impl ClipsAPI {
     /// authored there (C++ `SetMetadataByDictKey` with `clipSet:key`).
     fn set_field(&self, clip_set: &str, key: &str, value: Value) -> Result<(), StageAuthoringError> {
         self.prim()
-            .clone()
             .set_metadata_by_key(sdf::FieldKey::Clips.as_str(), &format!("{clip_set}:{key}"), value)?;
         Ok(())
     }

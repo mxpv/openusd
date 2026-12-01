@@ -202,9 +202,10 @@ pub trait ImageableExt: ImageableSchema {
     ///
     /// A `proxy` the stage holds no prim for is
     /// [`usd::StageAuthoringError::PrimNotValid`].
-    fn set_proxy_prim(&self, proxy: &usd::Prim) -> Result<usd::Relationship> {
+    fn set_proxy_prim(&self, proxy: &usd::Prim) -> Result<()> {
         proxy.require_valid()?;
-        Ok(self.proxy_prim_rel_builder().set_targets([proxy.path()]).build()?)
+        self.proxy_prim_rel_builder().set_targets([proxy.path()]).build()?;
+        Ok(())
     }
 
     /// Make this prim visible at `time`, where `None` is the default time,
@@ -321,7 +322,8 @@ pub trait ImageableExt: ImageableSchema {
     /// let stage = usd::Stage::builder()
     ///     .schema_registry(openusd_schemas::schema_registry())
     ///     .in_memory("scene.usda")?;
-    /// let set = geom::Xform::define(&stage, "/Set")?.set_translate(gf::vec3d(10.0, 0.0, 0.0))?;
+    /// let set = geom::Xform::define(&stage, "/Set")?;
+    /// set.set_translate(gf::vec3d(10.0, 0.0, 0.0))?;
     /// geom::Sphere::define(&stage, "/Set/Ball")?;
     ///
     /// let own = set.untransformed_bound(None, [Purpose::Default])?.aligned_range();
@@ -647,9 +649,9 @@ mod tests {
         let stage = crate::tests::stage("anon.usda")?;
         let root = Scope::define(&stage, "/Root")?;
         let child = Scope::define(&stage, "/Root/Child")?;
-        root.create_visibility_attr()?
-            .set_at(Visibility::Inherited, usd::TimeCode::new(1.0))?
-            .set_at(Visibility::Invisible, usd::TimeCode::new(2.0))?;
+        let attr = root.create_visibility_attr()?;
+        attr.set_at(Visibility::Inherited, usd::TimeCode::new(1.0))?;
+        attr.set_at(Visibility::Invisible, usd::TimeCode::new(2.0))?;
 
         for (time, overall, render) in [
             (1.0, Visibility::Inherited, PurposeVisibility::Inherited),
@@ -670,10 +672,9 @@ mod tests {
     fn purpose_vis_animated() -> Result<()> {
         let stage = crate::tests::stage("anon.usda")?;
         let root = vis_scope(&stage, "/Root")?;
-        api(&root)
-            .create_guide_visibility_attr()?
-            .set_at(PurposeVisibility::Visible, usd::TimeCode::new(1.0))?
-            .set_at(PurposeVisibility::Invisible, usd::TimeCode::new(2.0))?;
+        let attr = api(&root).create_guide_visibility_attr()?;
+        attr.set_at(PurposeVisibility::Visible, usd::TimeCode::new(1.0))?;
+        attr.set_at(PurposeVisibility::Invisible, usd::TimeCode::new(2.0))?;
 
         for (time, expected) in [(1.0, PurposeVisibility::Visible), (2.0, PurposeVisibility::Invisible)] {
             let time = usd::TimeCode::new(time);
@@ -879,16 +880,15 @@ mod tests {
         let foo = Scope::define(&stage, "/foo")?;
         Scope::define(&stage, "/foo/thing")?;
         Scope::define(&stage, "/_prototype/mesh")?;
-        stage
-            .define_prim("/foo/props")?
-            .set_metadata(
-                sdf::FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    prim_path: sdf::path("/_prototype")?,
-                    ..Default::default()
-                }])),
-            )?
-            .set_instanceable(true)?;
+        let prim = stage.define_prim("/foo/props")?;
+        prim.set_metadata(
+            sdf::FieldKey::References.as_str(),
+            vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
+                prim_path: sdf::path("/_prototype")?,
+                ..Default::default()
+            }])),
+        )?;
+        prim.set_instanceable(true)?;
         foo.create_visibility_attr()?.set(Visibility::Invisible)?;
 
         Imageable::get(&stage, "/foo/thing")?
@@ -975,9 +975,9 @@ mod tests {
         let stage = crate::tests::stage("anon.usda")?;
         let root = Scope::define(&stage, "/Root")?;
         let time = usd::TimeCode::new(2.0);
-        root.create_visibility_attr()?
-            .set_at(Visibility::Inherited, usd::TimeCode::new(1.0))?
-            .set_at(Visibility::Invisible, time)?;
+        let attr = root.create_visibility_attr()?;
+        attr.set_at(Visibility::Inherited, usd::TimeCode::new(1.0))?;
+        attr.set_at(Visibility::Invisible, time)?;
 
         root.make_visible(time)?;
         assert_eq!(root.compute_visibility(time)?, Visibility::Inherited);
@@ -1079,17 +1079,16 @@ def Xform "World"
             .create_guide_visibility_attr()?
             .set(PurposeVisibility::Visible)?;
         vis_scope(&stage, "/_prototype/child")?;
-        Scope::define(&stage, "/instance")?
-            .prim()
-            .clone()
-            .set_metadata(
-                sdf::FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    prim_path: sdf::path("/_prototype")?,
-                    ..Default::default()
-                }])),
-            )?
-            .set_instanceable(true)?;
+        let scope = Scope::define(&stage, "/instance")?;
+        let prim = scope.prim();
+        prim.set_metadata(
+            sdf::FieldKey::References.as_str(),
+            vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
+                prim_path: sdf::path("/_prototype")?,
+                ..Default::default()
+            }])),
+        )?;
+        prim.set_instanceable(true)?;
 
         let child = Imageable::get(&stage, "/instance/child")?.expect("Imageable");
         assert!(child.prim().is_instance_proxy()?);

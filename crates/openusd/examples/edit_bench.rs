@@ -194,12 +194,12 @@ fn undo() -> openusd::Result<()> {
         stage.prim("/Q/C")?.is_valid()?;
         let x = stage.attribute("/P.x")?;
         for i in 0..h {
-            x.clone().set(f64::from(i))?;
+            x.set(f64::from(i))?;
         }
         const EDITS: u32 = 200;
         let (time, tally) = timed(&stage, || {
             for i in 0..EDITS {
-                x.clone().set(f64::from(i))?;
+                x.set(f64::from(i))?;
             }
             Ok(())
         })?;
@@ -355,7 +355,7 @@ fn field(listeners: Listeners) -> openusd::Result<()> {
     let _listening = Listening::install(&stage, listeners, &heard)?;
     measure("1000 one-field edits", EDITS, &[&stage], &heard, |_| {
         for attribute in &attributes {
-            attribute.clone().set(1.0)?;
+            attribute.set(1.0)?;
         }
         Ok(())
     })
@@ -517,7 +517,7 @@ fn reentrant(listeners: Listeners) -> openusd::Result<()> {
     measure("100 chains of 8", CHAINS, &[&stage], &heard, |_| {
         for chain in 0..CHAINS {
             remaining.set(GENERATIONS - 1);
-            x.clone().set(f64::from(GENERATIONS + chain))?;
+            x.set(f64::from(GENERATIONS + chain))?;
             assert_eq!(remaining.get(), 0, "every generation drained with the call");
         }
         Ok(())

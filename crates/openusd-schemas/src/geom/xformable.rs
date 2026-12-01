@@ -59,9 +59,7 @@ impl XformOpPrecision {
 ///
 /// Reader methods compose the `xformOp:*` stack `xformOpOrder` names; the
 /// `set_*` setters author one op and append it to `xformOpOrder`, so
-/// successive calls build the canonical T·R·S ordering. Setters consume
-/// `self` and return it, so they chain
-/// (`xform.set_translate(t)?.set_rotate_y(d)?`).
+/// successive calls build the canonical T·R·S ordering.
 ///
 /// # Example
 ///
@@ -72,9 +70,9 @@ impl XformOpPrecision {
 /// let stage = usd::Stage::builder()
 ///     .schema_registry(openusd_schemas::schema_registry())
 ///     .in_memory("scene.usda")?;
-/// let prop = geom::Xform::define(&stage, "/Prop")?
-///     .set_translate(gf::vec3d(1.0, 2.0, 3.0))?
-///     .set_scale(gf::vec3f(2.0, 2.0, 2.0))?;
+/// let prop = geom::Xform::define(&stage, "/Prop")?;
+/// prop.set_translate(gf::vec3d(1.0, 2.0, 3.0))?;
+/// prop.set_scale(gf::vec3f(2.0, 2.0, 2.0))?;
 ///
 /// // Each setter appended its op to `xformOpOrder`.
 /// let (ops, resets) = prop.ordered_xform_ops()?;
@@ -156,23 +154,19 @@ pub trait XformableExt: XformableSchema {
     /// Replace `xformOpOrder` with `order` verbatim (C++
     /// `SetXformOpOrderAttr`-style), rather than the per-op append the
     /// `set_*` helpers do.
-    fn set_xform_op_order<I, S>(self, order: I) -> Result<Self>
+    fn set_xform_op_order<I, S>(&self, order: I) -> Result<()>
     where
-        Self: Sized,
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
         let order: Vec<String> = order.into_iter().map(Into::into).collect();
         self.create_xform_op_order_attr()?.set(vt::Value::token_vec(order))?;
-        Ok(self)
+        Ok(())
     }
 
     /// Empty `xformOpOrder`, so the prim has no local transform and inherits
     /// its parent's (C++ `ClearXformOpOrder`). The op attributes stay.
-    fn clear_xform_op_order(self) -> Result<Self>
-    where
-        Self: Sized,
-    {
+    fn clear_xform_op_order(&self) -> Result<()> {
         self.set_xform_op_order([""; 0])
     }
 
@@ -183,14 +177,11 @@ pub trait XformableExt: XformableSchema {
     /// lists. Unsetting it drops the last `!resetXformStack!` together with
     /// every entry before it, which are the ones it was discarding. Either
     /// authors nothing when the stack is already as asked.
-    fn set_reset_xform_stack(self, reset: bool) -> Result<Self>
-    where
-        Self: Sized,
-    {
+    fn set_reset_xform_stack(&self, reset: bool) -> Result<()> {
         let order = self.xform_op_order()?.unwrap_or_default();
         let last_reset = order.iter().rposition(|entry| entry == TOKEN_RESET_XFORM_STACK);
         let order = match (reset, last_reset) {
-            (true, Some(_)) | (false, None) => return Ok(self),
+            (true, Some(_)) | (false, None) => return Ok(()),
             (true, None) => [tf::Token::from(TOKEN_RESET_XFORM_STACK)]
                 .into_iter()
                 .chain(order)
@@ -200,7 +191,7 @@ pub trait XformableExt: XformableSchema {
         self.xform_op_order_attr_builder()
             .set(vt::Value::TokenVec(order))
             .build()?;
-        Ok(self)
+        Ok(())
     }
 
     /// Declare an op of `kind` at `precision` and append it to the stack,
@@ -282,14 +273,11 @@ pub trait XformableExt: XformableSchema {
     /// [`SchemaError::UnknownXformOp`], since it would contribute nothing to
     /// the stack.
     fn set_xform_op(
-        self,
+        &self,
         op: &str,
         precision: XformOpPrecision,
         value: impl Into<vt::Value>,
-    ) -> Result<Self, SchemaError>
-    where
-        Self: Sized,
-    {
+    ) -> Result<(), SchemaError> {
         let name = tf::Token::from(op_attr_name(op));
         let token = name.split(':').nth(1).unwrap_or_default();
         let kind =
@@ -305,74 +293,50 @@ pub trait XformableExt: XformableSchema {
             order
         });
         StackEdit::prepare(self.prim(), vec![write], order, None)?.commit(self.prim())?;
-        Ok(self)
+        Ok(())
     }
 
     /// Author `xformOp:translate` (`double3` when new) and append it to the
     /// stack.
-    fn set_translate(self, value: gf::Vec3d) -> Result<Self, SchemaError>
-    where
-        Self: Sized,
-    {
+    fn set_translate(&self, value: gf::Vec3d) -> Result<(), SchemaError> {
         self.set_xform_op("translate", XformOpPrecision::Double, value)
     }
 
     /// Author `xformOp:scale` (`float3` when new) and append it to the stack.
-    fn set_scale(self, value: gf::Vec3f) -> Result<Self, SchemaError>
-    where
-        Self: Sized,
-    {
+    fn set_scale(&self, value: gf::Vec3f) -> Result<(), SchemaError> {
         self.set_xform_op("scale", XformOpPrecision::Float, value)
     }
 
     /// Author `xformOp:rotateX` in degrees and append it to the stack.
-    fn set_rotate_x(self, degrees: f32) -> Result<Self, SchemaError>
-    where
-        Self: Sized,
-    {
+    fn set_rotate_x(&self, degrees: f32) -> Result<(), SchemaError> {
         self.set_xform_op("rotateX", XformOpPrecision::Float, degrees)
     }
 
     /// Author `xformOp:rotateY` in degrees and append it to the stack.
-    fn set_rotate_y(self, degrees: f32) -> Result<Self, SchemaError>
-    where
-        Self: Sized,
-    {
+    fn set_rotate_y(&self, degrees: f32) -> Result<(), SchemaError> {
         self.set_xform_op("rotateY", XformOpPrecision::Float, degrees)
     }
 
     /// Author `xformOp:rotateZ` in degrees and append it to the stack.
-    fn set_rotate_z(self, degrees: f32) -> Result<Self, SchemaError>
-    where
-        Self: Sized,
-    {
+    fn set_rotate_z(&self, degrees: f32) -> Result<(), SchemaError> {
         self.set_xform_op("rotateZ", XformOpPrecision::Float, degrees)
     }
 
     /// Author `xformOp:rotateXYZ` (Euler degrees, applied X → Y → Z,
     /// `float3` when new) and append it to the stack.
-    fn set_rotate_xyz(self, degrees: gf::Vec3f) -> Result<Self, SchemaError>
-    where
-        Self: Sized,
-    {
+    fn set_rotate_xyz(&self, degrees: gf::Vec3f) -> Result<(), SchemaError> {
         self.set_xform_op("rotateXYZ", XformOpPrecision::Float, degrees)
     }
 
     /// Author `xformOp:orient` (`quatf` when new, `(w, x, y, z)`) and append
     /// it.
-    fn set_orient(self, q: gf::Quatf) -> Result<Self, SchemaError>
-    where
-        Self: Sized,
-    {
+    fn set_orient(&self, q: gf::Quatf) -> Result<(), SchemaError> {
         self.set_xform_op("orient", XformOpPrecision::Float, q)
     }
 
     /// Author `xformOp:transform` (`matrix4d`, row-major flattened) and
     /// append it — for an exact 4×4 that does not decompose into T·R·S.
-    fn set_transform(self, matrix: gf::Mat4d) -> Result<Self, SchemaError>
-    where
-        Self: Sized,
-    {
+    fn set_transform(&self, matrix: gf::Mat4d) -> Result<(), SchemaError> {
         self.set_xform_op("transform", XformOpPrecision::Double, matrix)
     }
 }
@@ -411,13 +375,13 @@ impl Xformable {
 /// let stage = usd::Stage::builder()
 ///     .schema_registry(openusd_schemas::schema_registry())
 ///     .in_memory("scene.usda")?;
-/// let prop = geom::Xform::define(&stage, "/Prop")?.set_translate(gf::vec3d(0.0, 0.0, 0.0))?;
+/// let prop = geom::Xform::define(&stage, "/Prop")?;
+/// prop.set_translate(gf::vec3d(0.0, 0.0, 0.0))?;
 ///
 /// // Two time samples animate the op.
-/// stage
-///     .attribute("/Prop.xformOp:translate")?
-///     .set_at(gf::vec3d(0.0, 0.0, 0.0), usd::TimeCode::new(1.0))?
-///     .set_at(gf::vec3d(10.0, 0.0, 0.0), usd::TimeCode::new(11.0))?;
+/// let translate = stage.attribute("/Prop.xformOp:translate")?;
+/// translate.set_at(gf::vec3d(0.0, 0.0, 0.0), usd::TimeCode::new(1.0))?;
+/// translate.set_at(gf::vec3d(10.0, 0.0, 0.0), usd::TimeCode::new(11.0))?;
 ///
 /// // One query reads `xformOpOrder` once and answers at every time.
 /// let query = geom::XformQuery::new(&prop)?;
@@ -740,11 +704,11 @@ pub(crate) mod tests {
     #[test]
     fn op_precision_selects_type() -> Result<(), SchemaError> {
         let stage = crate::tests::stage("anon.usda")?;
-        Xform::define(&stage, "/X")?
-            .set_xform_op("scale", XformOpPrecision::Double, gf::vec3f(2.0, 2.0, 2.0))?
-            .set_xform_op("rotateX", XformOpPrecision::Half, 90.0_f32)?
-            .set_xform_op("orient", XformOpPrecision::Double, gf::Quatf::IDENTITY)?
-            .set_xform_op("transform", XformOpPrecision::Half, gf::Mat4d::IDENTITY)?;
+        let x = Xform::define(&stage, "/X")?;
+        x.set_xform_op("scale", XformOpPrecision::Double, gf::vec3f(2.0, 2.0, 2.0))?;
+        x.set_xform_op("rotateX", XformOpPrecision::Half, 90.0_f32)?;
+        x.set_xform_op("orient", XformOpPrecision::Double, gf::Quatf::IDENTITY)?;
+        x.set_xform_op("transform", XformOpPrecision::Half, gf::Mat4d::IDENTITY)?;
 
         let declared = |path: &str| stage.attribute(path)?.type_name();
         assert_eq!(declared("/X.xformOp:scale")?, Some(sdf::ValueTypeName::DOUBLE3));
@@ -775,11 +739,8 @@ pub(crate) mod tests {
     #[test]
     fn suffix_keeps_kind() -> Result<(), SchemaError> {
         let stage = crate::tests::stage("anon.usda")?;
-        let x = Xform::define(&stage, "/X")?.set_xform_op(
-            "translate:pivot",
-            XformOpPrecision::Float,
-            gf::vec3f(1.0, 2.0, 3.0),
-        )?;
+        let x = Xform::define(&stage, "/X")?;
+        x.set_xform_op("translate:pivot", XformOpPrecision::Float, gf::vec3f(1.0, 2.0, 3.0))?;
 
         assert_eq!(
             stage.attribute("/X.xformOp:translate:pivot")?.type_name()?,
@@ -798,7 +759,6 @@ pub(crate) mod tests {
         let x = Xform::define(&stage, "/X")?;
         for op in ["bogusOp", "!invert!translate"] {
             let error = x
-                .clone()
                 .set_xform_op(op, XformOpPrecision::Float, gf::vec3f(1.0, 2.0, 3.0))
                 .err()
                 .unwrap_or_else(|| panic!("{op} was accepted"));
@@ -832,7 +792,6 @@ pub(crate) mod tests {
         stage.create_attribute("/X.xformOp:scale", "double3d[]")?;
 
         let error = x
-            .clone()
             .set_xform_op("scale", XformOpPrecision::Float, gf::vec3f(2.0, 2.0, 2.0))
             .err()
             .unwrap_or_else(|| panic!("the unregistered declaration was accepted"));
@@ -856,7 +815,6 @@ pub(crate) mod tests {
 
         // 70000 is past the half range, so the conversion to `half3` fails.
         let error = x
-            .clone()
             .set_xform_op("scale", XformOpPrecision::Half, gf::vec3f(70000.0, 1.0, 1.0))
             .err()
             .unwrap_or_else(|| panic!("the out-of-range value was accepted"));
@@ -882,11 +840,8 @@ pub(crate) mod tests {
     #[test]
     fn prefixed_op_not_doubled() -> Result<(), SchemaError> {
         let stage = crate::tests::stage("anon.usda")?;
-        let x = Xform::define(&stage, "/X")?.set_xform_op(
-            "xformOp:translate",
-            XformOpPrecision::Double,
-            gf::vec3d(1.0, 2.0, 3.0),
-        )?;
+        let x = Xform::define(&stage, "/X")?;
+        x.set_xform_op("xformOp:translate", XformOpPrecision::Double, gf::vec3d(1.0, 2.0, 3.0))?;
         assert_eq!(x.xform_op_order()?.expect("authored"), vec!["xformOp:translate"]);
         assert_eq!(
             stage.field::<vt::Value>("/X.xformOp:translate", sdf::FieldKey::Default)?,
@@ -908,7 +863,8 @@ pub(crate) mod tests {
     #[test]
     fn translate_appears_in_order() -> Result<(), SchemaError> {
         let stage = crate::tests::stage("anon.usda")?;
-        let x = Xform::define(&stage, "/X")?.set_translate(gf::vec3d(1.0, 2.0, 3.0))?;
+        let x = Xform::define(&stage, "/X")?;
+        x.set_translate(gf::vec3d(1.0, 2.0, 3.0))?;
         assert_eq!(x.xform_op_order()?.expect("authored"), vec!["xformOp:translate"]);
         assert_eq!(
             stage.field::<vt::Value>("/X.xformOp:translate", sdf::FieldKey::Default)?,
@@ -920,10 +876,10 @@ pub(crate) mod tests {
     #[test]
     fn trs_preserves_insertion_order() -> Result<(), SchemaError> {
         let stage = crate::tests::stage("anon.usda")?;
-        let x = Xform::define(&stage, "/X")?
-            .set_translate(gf::vec3d(1.0, 2.0, 3.0))?
-            .set_rotate_y(90.0)?
-            .set_scale(gf::vec3f(2.0, 2.0, 2.0))?;
+        let x = Xform::define(&stage, "/X")?;
+        x.set_translate(gf::vec3d(1.0, 2.0, 3.0))?;
+        x.set_rotate_y(90.0)?;
+        x.set_scale(gf::vec3f(2.0, 2.0, 2.0))?;
         assert_eq!(
             x.xform_op_order()?.expect("authored"),
             vec!["xformOp:translate", "xformOp:rotateY", "xformOp:scale"]
@@ -934,9 +890,9 @@ pub(crate) mod tests {
     #[test]
     fn local_to_parent_translate_unrotated() -> Result<(), SchemaError> {
         let stage = crate::tests::stage("anon.usda")?;
-        let x = Xform::define(&stage, "/X")?
-            .set_translate(gf::vec3d(3.0, 5.0, 7.0))?
-            .set_rotate_z(90.0)?;
+        let x = Xform::define(&stage, "/X")?;
+        x.set_translate(gf::vec3d(3.0, 5.0, 7.0))?;
+        x.set_rotate_z(90.0)?;
         let m = x.local_transform(None)?;
         assert_eq!([m.0[12], m.0[13], m.0[14]], [3.0, 5.0, 7.0]);
         Ok(())
@@ -945,9 +901,9 @@ pub(crate) mod tests {
     #[test]
     fn re_authoring_op_does_not_duplicate() -> Result<(), SchemaError> {
         let stage = crate::tests::stage("anon.usda")?;
-        let x = Xform::define(&stage, "/X")?
-            .set_translate(gf::vec3d(1.0, 0.0, 0.0))?
-            .set_translate(gf::vec3d(2.0, 0.0, 0.0))?;
+        let x = Xform::define(&stage, "/X")?;
+        x.set_translate(gf::vec3d(1.0, 0.0, 0.0))?;
+        x.set_translate(gf::vec3d(2.0, 0.0, 0.0))?;
         assert_eq!(x.xform_op_order()?.expect("authored"), vec!["xformOp:translate"]);
         Ok(())
     }
@@ -1003,18 +959,18 @@ pub(crate) mod tests {
     #[test]
     fn inverse_ops_cancel() -> Result<(), SchemaError> {
         let stage = crate::tests::stage("anon.usda")?;
-        let x = Xform::define(&stage, "/X")?
-            .set_translate(gf::vec3d(20.0, 30.0, 40.0))?
-            .set_scale(gf::vec3f(2.0, 3.0, 4.0))?
-            .set_rotate_x(30.0)?
-            .set_xform_op("rotateXYZ:first", XformOpPrecision::Float, gf::vec3f(10.0, 20.0, 30.0))?
-            .set_xform_op("rotateZYX:last", XformOpPrecision::Float, gf::vec3f(30.0, 60.0, 45.0))?;
+        let x = Xform::define(&stage, "/X")?;
+        x.set_translate(gf::vec3d(20.0, 30.0, 40.0))?;
+        x.set_scale(gf::vec3f(2.0, 3.0, 4.0))?;
+        x.set_rotate_x(30.0)?;
+        x.set_xform_op("rotateXYZ:first", XformOpPrecision::Float, gf::vec3f(10.0, 20.0, 30.0))?;
+        x.set_xform_op("rotateZYX:last", XformOpPrecision::Float, gf::vec3f(30.0, 60.0, 45.0))?;
         let mut order = Vec::new();
         for op in x.xform_op_order()?.unwrap_or_default() {
             order.push(op.to_string());
             order.push(format!("!invert!{op}"));
         }
-        let x = x.set_xform_op_order(order)?;
+        x.set_xform_op_order(order)?;
         assert_close(x.local_transform(None)?, gf::Mat4d::IDENTITY);
         Ok(())
     }
@@ -1031,14 +987,14 @@ pub(crate) mod tests {
             11.0, 17.0, 14.0, 26.0, //
             17.0, 23.0, 26.0, 2.0,
         ]);
-        let x = Xform::define(&stage, "/X")?
-            .set_transform(singular)?
-            .set_translate(gf::vec3d(1.0, 1.0, 1.0))?
-            .set_xform_op_order(["xformOp:transform", "xformOp:translate", "!invert!xformOp:transform"])?;
+        let x = Xform::define(&stage, "/X")?;
+        x.set_transform(singular)?;
+        x.set_translate(gf::vec3d(1.0, 1.0, 1.0))?;
+        x.set_xform_op_order(["xformOp:transform", "xformOp:translate", "!invert!xformOp:transform"])?;
         let error = x.local_transform(None).expect_err("the lone inverse is singular");
         assert!(matches!(error, SchemaError::SingularTransform { .. }), "{error:?}");
 
-        let x = x.set_xform_op_order(["xformOp:transform", "!invert!xformOp:transform"])?;
+        x.set_xform_op_order(["xformOp:transform", "!invert!xformOp:transform"])?;
         assert_eq!(x.local_transform(None)?, gf::Mat4d::IDENTITY);
         Ok(())
     }
@@ -1048,9 +1004,9 @@ pub(crate) mod tests {
     #[test]
     fn missing_op_skipped() -> Result<(), SchemaError> {
         let stage = crate::tests::stage("anon.usda")?;
-        let x = Xform::define(&stage, "/X")?
-            .set_translate(gf::vec3d(1.0, 2.0, 3.0))?
-            .set_xform_op_order(["xformOp:transform", "xformOp:translate"])?;
+        let x = Xform::define(&stage, "/X")?;
+        x.set_translate(gf::vec3d(1.0, 2.0, 3.0))?;
+        x.set_xform_op_order(["xformOp:transform", "xformOp:translate"])?;
         let (ops, resets) = x.ordered_xform_ops()?;
         let names: Vec<_> = ops.iter().map(XformOp::op_name).collect();
         assert_eq!(names, vec!["xformOp:translate"]);
@@ -1064,10 +1020,10 @@ pub(crate) mod tests {
     #[test]
     fn mid_stack_reset() -> Result<(), SchemaError> {
         let stage = crate::tests::stage("anon.usda")?;
-        let x = Xform::define(&stage, "/X")?
-            .set_translate(gf::vec3d(1.0, 0.0, 0.0))?
-            .set_xform_op("translate:after", XformOpPrecision::Double, gf::vec3d(0.0, 2.0, 0.0))?
-            .set_xform_op_order(["xformOp:translate", "!resetXformStack!", "xformOp:translate:after"])?;
+        let x = Xform::define(&stage, "/X")?;
+        x.set_translate(gf::vec3d(1.0, 0.0, 0.0))?;
+        x.set_xform_op("translate:after", XformOpPrecision::Double, gf::vec3d(0.0, 2.0, 0.0))?;
+        x.set_xform_op_order(["xformOp:translate", "!resetXformStack!", "xformOp:translate:after"])?;
         assert!(x.resets_xform_stack()?);
         let (ops, resets) = x.ordered_xform_ops()?;
         assert!(resets);
@@ -1084,11 +1040,11 @@ pub(crate) mod tests {
         let x = Xform::define(&stage, "/X")?;
         assert!(!x.transform_might_be_time_varying()?);
 
-        let x = x.set_translate(gf::vec3d(10.0, 20.0, 30.0))?;
+        x.set_translate(gf::vec3d(10.0, 20.0, 30.0))?;
         let op = stage.attribute("/X.xformOp:translate")?;
         assert!(!x.transform_might_be_time_varying()?);
 
-        let op = op.set_at(gf::vec3d(20.0, 40.0, 60.0), usd::TimeCode::new(1.0))?;
+        op.set_at(gf::vec3d(20.0, 40.0, 60.0), usd::TimeCode::new(1.0))?;
         assert!(!x.transform_might_be_time_varying()?, "one sample does not vary");
         assert_eq!(x.time_samples()?, vec![1.0]);
 
@@ -1097,11 +1053,11 @@ pub(crate) mod tests {
         assert!(XformQuery::new(&x)?.transform_might_be_time_varying()?);
         assert_eq!(x.time_samples()?, vec![1.0, 2.0]);
 
-        let x = x.set_xform_op_order(["xformOp:translate", "!resetXformStack!"])?;
+        x.set_xform_op_order(["xformOp:translate", "!resetXformStack!"])?;
         assert!(!x.transform_might_be_time_varying()?);
         assert!(x.time_samples()?.is_empty());
 
-        let x = x.set_xform_op_order(["!resetXformStack!", "xformOp:translate"])?;
+        x.set_xform_op_order(["!resetXformStack!", "xformOp:translate"])?;
         assert!(x.transform_might_be_time_varying()?);
         assert_eq!(x.time_samples()?, vec![1.0, 2.0]);
         Ok(())
@@ -1112,19 +1068,17 @@ pub(crate) mod tests {
     #[test]
     fn time_samples_union() -> Result<(), SchemaError> {
         let stage = crate::tests::stage("anon.usda")?;
-        let x = Xform::define(&stage, "/X")?
-            .set_translate(gf::vec3d(0.0, 0.0, 0.0))?
-            .set_scale(gf::vec3f(1.0, 1.0, 1.0))?;
+        let x = Xform::define(&stage, "/X")?;
+        x.set_translate(gf::vec3d(0.0, 0.0, 0.0))?;
+        x.set_scale(gf::vec3f(1.0, 1.0, 1.0))?;
         assert!(x.time_samples()?.is_empty());
 
-        stage
-            .attribute("/X.xformOp:translate")?
-            .set_at(gf::vec3d(10.0, 20.0, 30.0), usd::TimeCode::new(1.0))?
-            .set_at(gf::vec3d(10.0, 20.0, 30.0), usd::TimeCode::new(3.0))?;
-        stage
-            .attribute("/X.xformOp:scale")?
-            .set_at(gf::vec3f(1.0, 2.0, 3.0), usd::TimeCode::new(2.0))?
-            .set_at(gf::vec3f(1.0, 2.0, 3.0), usd::TimeCode::new(4.0))?;
+        let attr = stage.attribute("/X.xformOp:translate")?;
+        attr.set_at(gf::vec3d(10.0, 20.0, 30.0), usd::TimeCode::new(1.0))?;
+        attr.set_at(gf::vec3d(10.0, 20.0, 30.0), usd::TimeCode::new(3.0))?;
+        let attr = stage.attribute("/X.xformOp:scale")?;
+        attr.set_at(gf::vec3f(1.0, 2.0, 3.0), usd::TimeCode::new(2.0))?;
+        attr.set_at(gf::vec3f(1.0, 2.0, 3.0), usd::TimeCode::new(4.0))?;
 
         assert_eq!(x.time_samples()?, vec![1.0, 2.0, 3.0, 4.0]);
         assert_eq!(x.time_samples_in(1.5..=3.2)?, vec![2.0, 3.0]);
@@ -1138,9 +1092,9 @@ pub(crate) mod tests {
     #[test]
     fn query_matches_prim() -> Result<(), SchemaError> {
         let stage = crate::tests::stage("anon.usda")?;
-        let x = Xform::define(&stage, "/X")?
-            .set_translate(gf::vec3d(1.0, 2.0, 3.0))?
-            .set_rotate_z(90.0)?;
+        let x = Xform::define(&stage, "/X")?;
+        x.set_translate(gf::vec3d(1.0, 2.0, 3.0))?;
+        x.set_rotate_z(90.0)?;
         let query = XformQuery::new(&x)?;
         assert_eq!(query.local_transform(None)?, x.local_transform(None)?);
         assert!(!query.resets_xform_stack());
@@ -1150,7 +1104,7 @@ pub(crate) mod tests {
         assert!(!query.affects_transform("xformOp:scale"));
 
         // An op beside its own inverse has no effect; an empty stack neither.
-        let x = x.set_xform_op_order(["xformOp:translate", "!invert!xformOp:translate"])?;
+        x.set_xform_op_order(["xformOp:translate", "!invert!xformOp:translate"])?;
         assert!(!XformQuery::new(&x)?.transform_might_have_effect());
         let empty = XformQuery::for_prim(&stage.define_prim("/Untyped")?)?;
         assert!(!empty.has_ops());
@@ -1164,9 +1118,9 @@ pub(crate) mod tests {
     #[test]
     fn query_from_ops() -> Result<(), SchemaError> {
         let stage = crate::tests::stage("anon.usda")?;
-        let x = Xform::define(&stage, "/X")?
-            .set_translate(gf::vec3d(1.0, 2.0, 3.0))?
-            .set_rotate_z(90.0)?;
+        let x = Xform::define(&stage, "/X")?;
+        x.set_translate(gf::vec3d(1.0, 2.0, 3.0))?;
+        x.set_rotate_z(90.0)?;
         stage
             .attribute("/X.xformOp:rotateZ")?
             .set_at(45.0_f32, usd::TimeCode::new(2.0))?;
@@ -1348,7 +1302,7 @@ class PivotXform "PivotXform"
         assert!(found(XformOpKind::RotateZ, None, true)?);
         assert!(!found(XformOpKind::RotateZ, None, false)?);
 
-        let x = x.clear_xform_op_order()?;
+        x.clear_xform_op_order()?;
         assert!(x.xform_op(XformOpKind::RotateZ, None, true)?.is_none());
         assert!(stage.attribute("/X.xformOp:rotateZ")?.is_defined()?);
         Ok(())
@@ -1359,27 +1313,26 @@ class PivotXform "PivotXform"
     #[test]
     fn set_reset_stack() -> Result<(), SchemaError> {
         let stage = crate::tests::stage("anon.usda")?;
-        let x = Xform::define(&stage, "/X")?
-            .set_translate(gf::vec3d(1.0, 2.0, 3.0))?
-            .set_reset_xform_stack(true)?;
+        let x = Xform::define(&stage, "/X")?;
+        x.set_translate(gf::vec3d(1.0, 2.0, 3.0))?;
+        x.set_reset_xform_stack(true)?;
         assert_eq!(
             x.xform_op_order()?.expect("authored"),
             vec!["!resetXformStack!", "xformOp:translate"]
         );
 
         let (commits, _sink) = crate::tests::commits(&stage);
-        let x = x.set_reset_xform_stack(true)?;
+        x.set_reset_xform_stack(true)?;
         assert_eq!(commits.get(), 0);
 
-        let x = x.set_reset_xform_stack(false)?;
+        x.set_reset_xform_stack(false)?;
         assert_eq!(x.xform_op_order()?.expect("authored"), vec!["xformOp:translate"]);
         assert_eq!(commits.get(), 1);
-        let x = x.set_reset_xform_stack(false)?;
+        x.set_reset_xform_stack(false)?;
         assert_eq!(commits.get(), 1);
 
-        let x = x
-            .set_xform_op_order(["xformOp:scale", "!resetXformStack!", "xformOp:translate"])?
-            .set_reset_xform_stack(false)?;
+        x.set_xform_op_order(["xformOp:scale", "!resetXformStack!", "xformOp:translate"])?;
+        x.set_reset_xform_stack(false)?;
         assert_eq!(x.xform_op_order()?.expect("authored"), vec!["xformOp:translate"]);
         Ok(())
     }
@@ -1388,10 +1341,10 @@ class PivotXform "PivotXform"
     #[test]
     fn make_matrix_xform() -> Result<(), SchemaError> {
         let stage = crate::tests::stage("anon.usda")?;
-        let x = Xform::define(&stage, "/X")?
-            .set_translate(gf::vec3d(1.0, 2.0, 3.0))?
-            .set_scale(gf::vec3f(2.0, 2.0, 2.0))?
-            .set_reset_xform_stack(true)?;
+        let x = Xform::define(&stage, "/X")?;
+        x.set_translate(gf::vec3d(1.0, 2.0, 3.0))?;
+        x.set_scale(gf::vec3f(2.0, 2.0, 2.0))?;
+        x.set_reset_xform_stack(true)?;
 
         let op = x.make_matrix_xform()?;
         assert_eq!(x.xform_op_order()?.expect("authored"), vec!["xformOp:transform"]);

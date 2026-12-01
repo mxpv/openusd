@@ -662,6 +662,11 @@ fn defining(value: Option<&Value>) -> bool {
 
 /// The shape flag a field write implies. Target/connection edits set a
 /// dedicated bit; ordinary metadata sets none.
+///
+/// `CHANGE_RELATIONSHIP_TARGETS` routes a `targetPaths` write to the property
+/// branch of `pcp::Changes::effects_of`, which drops the memoized resolved
+/// targets of the affected prims: the owner and each dependent that reads the
+/// site through an arc. The next query recomposes them.
 fn flag_for_field(field: &str) -> ChangeFlags {
     if field == FieldKey::TargetPaths.as_str() {
         ChangeFlags::CHANGE_RELATIONSHIP_TARGETS

@@ -153,13 +153,13 @@ mod tests {
     fn chain_stage() -> Result<Stage> {
         let stage = Stage::builder().in_memory("anon.usda")?;
         stage.define_prim("/G")?.set_type_name("Scope")?;
-        let c = stage.define_prim("/G/C")?.set_type_name("Shader")?;
+        let c = stage.define_typed_prim("/G/C", "Shader")?;
         c.create_attribute("outputs:out", "float")?;
-        let b = stage.define_prim("/G/B")?.set_type_name("Shader")?;
+        let b = stage.define_typed_prim("/G/B", "Shader")?;
         b.create_attribute("outputs:out", "float")?;
         b.create_attribute("inputs:in", "float")?
             .set_connections(["/G/C.outputs:out"])?;
-        let a = stage.define_prim("/G/A")?.set_type_name("Shader")?;
+        let a = stage.define_typed_prim("/G/A", "Shader")?;
         a.create_attribute("inputs:in", "float")?
             .set_connections(["/G/B.outputs:out"])?;
         Ok(stage)
@@ -204,7 +204,7 @@ mod tests {
         // Deep chain — the iterative walk must finish without overflowing
         // the call stack the recursive form would on a long chain.
         let stage = Stage::builder().in_memory("anon.usda")?;
-        let host = stage.define_prim("/Host")?.set_type_name("Shader")?;
+        let host = stage.define_typed_prim("/Host", "Shader")?;
         const N: usize = 2_000;
         for i in 0..N - 1 {
             host.create_attribute(format!("inputs:n{i}"), "float")?
@@ -220,7 +220,7 @@ mod tests {
     #[test]
     fn cycle_is_broken() -> Result<()> {
         let stage = Stage::builder().in_memory("anon.usda")?;
-        let p = stage.define_prim("/P")?.set_type_name("Shader")?;
+        let p = stage.define_typed_prim("/P", "Shader")?;
         p.create_attribute("inputs:a", "float")?
             .set_connections(["/P.inputs:b"])?;
         p.create_attribute("inputs:b", "float")?

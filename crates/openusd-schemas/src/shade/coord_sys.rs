@@ -92,17 +92,17 @@ impl CoordSysAPI {
 
     /// Author the binding relationship with `coord_sys` as its one target
     /// (C++ `Bind`).
-    pub fn bind(&self, coord_sys: impl sdf::IntoPath) -> Result<&Self> {
+    pub fn bind(&self, coord_sys: impl sdf::IntoPath) -> Result<()> {
         self.binding_rel_builder().set_targets([coord_sys]).build()?;
-        Ok(self)
+        Ok(())
     }
 
     /// Erase the edit target's opinion on the binding relationship's targets,
     /// keeping the spec (C++ `ClearBinding` without `removeSpec`). The targets
     /// weaker layers author compose again.
-    pub fn clear_binding(&self) -> Result<&Self> {
+    pub fn clear_binding(&self) -> Result<()> {
         self.binding_rel().clear_targets()?;
-        Ok(self)
+        Ok(())
     }
 
     /// Remove the binding relationship's spec from the edit target's layer
@@ -116,9 +116,9 @@ impl CoordSysAPI {
     /// target, which hides the targets weaker layers author (C++
     /// `BlockBinding`). A binding an ancestor makes of the name stays in
     /// force, since resolution skips an instance that targets nothing.
-    pub fn block_binding(&self) -> Result<&Self> {
+    pub fn block_binding(&self) -> Result<()> {
         self.binding_rel_builder().block_targets().build()?;
-        Ok(self)
+        Ok(())
     }
 }
 

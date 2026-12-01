@@ -607,14 +607,14 @@ mod tests {
         let stage = scene(1.0, 1.0)?;
         let body = RigidBodyAPI::apply(Xform::define(&stage, "/xform")?.prim())?;
         let scale = gf::vec3f(3.0, 2.0, 3.0);
-        let cube0 = collider_cube(&stage, "/xform/cube0", 1.0)?
-            .set_translate(gf::vec3d(100.0, 20.0, 10.0))?
-            .set_rotate_xyz(gf::vec3f(0.0, 0.0, 45.0))?
-            .set_scale(scale)?;
-        collider_cube(&stage, "/xform/cube1", 1.0)?
-            .set_translate(gf::vec3d(-100.0, 20.0, 10.0))?
-            .set_rotate_xyz(gf::vec3f(0.0, 0.0, 45.0))?
-            .set_scale(scale)?;
+        let cube0 = collider_cube(&stage, "/xform/cube0", 1.0)?;
+        cube0.set_translate(gf::vec3d(100.0, 20.0, 10.0))?;
+        cube0.set_rotate_xyz(gf::vec3f(0.0, 0.0, 45.0))?;
+        cube0.set_scale(scale)?;
+        let cube1 = collider_cube(&stage, "/xform/cube1", 1.0)?;
+        cube1.set_translate(gf::vec3d(-100.0, 20.0, 10.0))?;
+        cube1.set_rotate_xyz(gf::vec3f(0.0, 0.0, 45.0))?;
+        cube1.set_scale(scale)?;
 
         let before = mass_of(&body)?;
         cube0.set_rotate_xyz(gf::vec3f(0.0, 90.0, 45.0))?;
@@ -702,16 +702,15 @@ mod tests {
 
         let body = RigidBodyAPI::apply(Xform::define(&stage, "/World/Body")?.prim())?;
         MassAPI::apply(body.prim())?.create_density_attr()?.set(1000.0_f32)?;
-        stage
-            .define_prim("/World/Body/collisions")?
-            .set_metadata(
-                sdf::FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    prim_path: sdf::path("/Prototype_Collisions")?,
-                    ..Default::default()
-                }])),
-            )?
-            .set_instanceable(true)?;
+        let prim = stage.define_prim("/World/Body/collisions")?;
+        prim.set_metadata(
+            sdf::FieldKey::References.as_str(),
+            vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
+                prim_path: sdf::path("/Prototype_Collisions")?,
+                ..Default::default()
+            }])),
+        )?;
+        prim.set_instanceable(true)?;
         assert!(stage.prim("/World/Body/collisions/cube")?.is_instance_proxy()?);
 
         assert_mass(&mass_of(&body)?, 1000.0, uniform(UNIT_CUBE), ORIGIN);

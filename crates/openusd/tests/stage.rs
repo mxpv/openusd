@@ -7190,7 +7190,7 @@ fn define_below_inactive() -> Result<()> {
         "the spec is authored"
     );
     assert!(matches!(
-        new.clone().set_kind("component"),
+        new.set_kind("component"),
         Err(StageAuthoringError::PrimNotValid { .. })
     ));
 
@@ -7304,7 +7304,8 @@ over \"P\" (
     );
 
     stage.prim("/P")?.set_active(true)?;
-    let radius = stage.create_attribute("/P/C.radius", "float")?.set(2.0)?;
+    let radius = stage.create_attribute("/P/C.radius", "float")?;
+    radius.set(2.0)?;
     assert_eq!(radius.get::<f64>()?, Some(2.0), "stamped as the weaker layer's double");
     assert!(matches!(
         stage.create_relationship("/P/C.radius"),
@@ -7541,7 +7542,7 @@ fn variant_selection_paths() -> Result<()> {
 #[test]
 fn nested_variant_sets() -> Result<()> {
     let stage = in_memory_stage()?;
-    let foo = stage.define_prim("/Foo")?.set_type_name("Scope")?;
+    let foo = stage.define_typed_prim("/Foo", "Scope")?;
     let sets = foo.variant_sets();
     let lod = sets.add("LOD")?;
     lod.add_variant("High")?;
@@ -7555,7 +7556,7 @@ fn nested_variant_sets() -> Result<()> {
             let _costume = stage.edit_context(costume.edit_target(None)?)?;
             stage.define_prim("/Foo/SpookyHat")?.set_type_name("Cone")?;
         }
-        let stuff = stage.define_prim("/Foo/DetailedStuff")?.set_type_name("Scope")?;
+        let stuff = stage.define_typed_prim("/Foo/DetailedStuff", "Scope")?;
         let variant = stuff.variant_sets().add("StuffVariant")?;
         variant.add_variant("A")?;
         variant.set_selection("A")?;
@@ -10084,11 +10085,9 @@ fn time_sample_times_retimed() -> Result<()> {
     let stage = in_memory_stage()?;
     // `/Prim` references `/Source` with offset 10, scale 1: a source time `t`
     // composes to stage time `t + 10`.
-    stage
-        .define_prim("/Source")?
-        .create_attribute("x", "double")?
-        .set_at(vt::Value::Double(1.0), usd::TimeCode::new(0.0))?
-        .set_at(vt::Value::Double(3.0), usd::TimeCode::new(10.0))?;
+    let attr = stage.define_prim("/Source")?.create_attribute("x", "double")?;
+    attr.set_at(vt::Value::Double(1.0), usd::TimeCode::new(0.0))?;
+    attr.set_at(vt::Value::Double(3.0), usd::TimeCode::new(10.0))?;
     reference_with_offset(&stage, sdf::LayerOffset::new(10.0, 1.0))?;
 
     let attr = stage.attribute("/Prim.x")?;
@@ -10570,14 +10569,12 @@ fn default_hides_inherited_samples() -> Result<()> {
         .override_prim("/C")?
         .create_attribute("x", "double")?
         .set_at(vt::Value::Double(2.0), usd::TimeCode::new(0.0))?;
-    stage
-        .define_prim("/A")?
-        .set_metadata(
-            sdf::FieldKey::InheritPaths.as_str(),
-            vt::Value::PathListOp(sdf::PathListOp::prepended([sdf::path("/C")?])),
-        )?
-        .create_attribute("x", "double")?
-        .set(vt::Value::Double(1.0))?;
+    let prim = stage.define_prim("/A")?;
+    prim.set_metadata(
+        sdf::FieldKey::InheritPaths.as_str(),
+        vt::Value::PathListOp(sdf::PathListOp::prepended([sdf::path("/C")?])),
+    )?;
+    prim.create_attribute("x", "double")?.set(vt::Value::Double(1.0))?;
 
     assert_eq!(
         stage.attribute("/A.x")?.get_at::<f64>(usd::TimeCode::new(0.0))?,
@@ -10591,11 +10588,9 @@ fn default_hides_inherited_samples() -> Result<()> {
 #[test]
 fn proximal_differs_from_default() -> Result<()> {
     let stage = in_memory_stage()?;
-    stage
-        .define_prim("/A")?
-        .create_attribute("x", "double")?
-        .set(vt::Value::Double(1.0))?
-        .set_at(vt::Value::Double(2.0), usd::TimeCode::new(0.0))?;
+    let attr = stage.define_prim("/A")?.create_attribute("x", "double")?;
+    attr.set(vt::Value::Double(1.0))?;
+    attr.set_at(vt::Value::Double(2.0), usd::TimeCode::new(0.0))?;
 
     let attr = stage.attribute("/A.x")?;
     // Without a time, the time-varying source is the proximal one; asking about
@@ -10614,7 +10609,7 @@ fn proximal_differs_from_default() -> Result<()> {
 fn resolve_info_reports_block() -> Result<()> {
     let stage = in_memory_stage()?;
     let attr = stage.define_prim("/A")?.create_attribute("x", "double")?;
-    attr.clone().set(vt::Value::Double(1.0))?;
+    attr.set(vt::Value::Double(1.0))?;
     assert!(stage.attribute("/A.x")?.resolve_info()?.has_authored_value());
 
     attr.block()?;
@@ -11133,7 +11128,7 @@ def "Model"
 fn text_samples_keep_their_map() -> Result<()> {
     let stage = in_memory_stage()?;
     let attr = stage.define_prim("/A")?.create_attribute("s", "string")?;
-    attr.clone().set_at("first", usd::TimeCode::new(0.0))?;
+    attr.set_at("first", usd::TimeCode::new(0.0))?;
     attr.set_at("second", usd::TimeCode::new(1.0))?;
 
     let samples = stage.attribute("/A.s")?.time_samples()?.expect("an authored map");
@@ -12243,10 +12238,8 @@ fn blocked_field_is_authored() -> Result<()> {
 #[test]
 fn blocked_samples_fall_through() -> Result<()> {
     let stage = in_memory_stage()?;
-    let attr = stage
-        .define_prim("/A")?
-        .create_attribute("x", "double")?
-        .set(vt::Value::Double(5.0))?;
+    let attr = stage.define_prim("/A")?.create_attribute("x", "double")?;
+    attr.set(vt::Value::Double(5.0))?;
     author_raw_field(&attr, sdf::FieldKey::TimeSamples.as_str(), vt::Value::ValueBlock)?;
 
     let attr = stage.attribute("/A.x")?;
@@ -12323,11 +12316,9 @@ fn default_time_sees_samples() -> Result<()> {
 #[test]
 fn mixed_blocks_track_time() -> Result<()> {
     let stage = in_memory_stage()?;
-    stage
-        .define_prim("/A")?
-        .create_attribute("x", "double")?
-        .set_at(vt::Value::Double(1.0), usd::TimeCode::new(0.0))?
-        .set_at(vt::Value::ValueBlock, usd::TimeCode::new(10.0))?;
+    let attr = stage.define_prim("/A")?.create_attribute("x", "double")?;
+    attr.set_at(vt::Value::Double(1.0), usd::TimeCode::new(0.0))?;
+    attr.set_at(vt::Value::ValueBlock, usd::TimeCode::new(10.0))?;
 
     let attr = stage.attribute("/A.x")?;
     let live = attr.resolve_info_at(usd::TimeCode::new(0.0))?;
@@ -12359,12 +12350,10 @@ fn mixed_blocks_track_time() -> Result<()> {
 #[test]
 fn blocked_values_report_block() -> Result<()> {
     let stage = in_memory_stage()?;
-    stage
-        .define_prim("/A")?
-        .create_attribute("x", "double")?
-        .set_at(vt::Value::Double(1.0), usd::TimeCode::new(0.0))?
-        .set_at(vt::Value::Double(3.0), usd::TimeCode::new(10.0))?
-        .block()?;
+    let attr = stage.define_prim("/A")?.create_attribute("x", "double")?;
+    attr.set_at(vt::Value::Double(1.0), usd::TimeCode::new(0.0))?;
+    attr.set_at(vt::Value::Double(3.0), usd::TimeCode::new(10.0))?;
+    attr.block()?;
 
     let attr = stage.attribute("/A.x")?;
     let at = usd::TimeCode::new(5.0);
@@ -12422,10 +12411,8 @@ def \"A\"
 #[test]
 fn empty_samples_no_source() -> Result<()> {
     let stage = in_memory_stage()?;
-    let attr = stage
-        .define_prim("/B")?
-        .create_attribute("y", "double")?
-        .set(vt::Value::Double(7.0))?;
+    let attr = stage.define_prim("/B")?.create_attribute("y", "double")?;
+    attr.set(vt::Value::Double(7.0))?;
     author_raw_field(
         &attr,
         sdf::FieldKey::TimeSamples.as_str(),
@@ -13380,8 +13367,8 @@ fn value_queries_agree() -> Result<()> {
         (
             "plain samples",
             authored_shape(|attr| {
-                attr.set_at(vt::Value::Double(1.0), usd::TimeCode::new(0.0))?
-                    .set_at(vt::Value::Double(3.0), usd::TimeCode::new(10.0))?;
+                attr.set_at(vt::Value::Double(1.0), usd::TimeCode::new(0.0))?;
+                attr.set_at(vt::Value::Double(3.0), usd::TimeCode::new(10.0))?;
                 Ok(())
             })?,
             "/A.x",
@@ -13389,7 +13376,8 @@ fn value_queries_agree() -> Result<()> {
         (
             "blocked default",
             authored_shape(|attr| {
-                attr.set(vt::Value::Double(1.0))?.set(vt::Value::ValueBlock)?;
+                attr.set(vt::Value::Double(1.0))?;
+                attr.set(vt::Value::ValueBlock)?;
                 Ok(())
             })?,
             "/A.x",
@@ -13397,7 +13385,7 @@ fn value_queries_agree() -> Result<()> {
         (
             "blocked timeSamples field",
             authored_shape(|attr| {
-                let attr = attr.set(vt::Value::Double(5.0))?;
+                attr.set(vt::Value::Double(5.0))?;
                 author_raw_field(&attr, sdf::FieldKey::TimeSamples.as_str(), vt::Value::ValueBlock)?;
                 Ok(())
             })?,
@@ -13406,9 +13394,9 @@ fn value_queries_agree() -> Result<()> {
         (
             "every sample blocked",
             authored_shape(|attr| {
-                attr.set_at(vt::Value::Double(1.0), usd::TimeCode::new(0.0))?
-                    .set_at(vt::Value::Double(3.0), usd::TimeCode::new(10.0))?
-                    .block()?;
+                attr.set_at(vt::Value::Double(1.0), usd::TimeCode::new(0.0))?;
+                attr.set_at(vt::Value::Double(3.0), usd::TimeCode::new(10.0))?;
+                attr.block()?;
                 Ok(())
             })?,
             "/A.x",
@@ -13416,8 +13404,8 @@ fn value_queries_agree() -> Result<()> {
         (
             "mixed blocked samples",
             authored_shape(|attr| {
-                attr.set_at(vt::Value::Double(1.0), usd::TimeCode::new(0.0))?
-                    .set_at(vt::Value::ValueBlock, usd::TimeCode::new(10.0))?;
+                attr.set_at(vt::Value::Double(1.0), usd::TimeCode::new(0.0))?;
+                attr.set_at(vt::Value::ValueBlock, usd::TimeCode::new(10.0))?;
                 Ok(())
             })?,
             "/A.x",
@@ -13425,7 +13413,7 @@ fn value_queries_agree() -> Result<()> {
         (
             "empty sample map",
             authored_shape(|attr| {
-                let attr = attr.set(vt::Value::Double(1.0))?;
+                attr.set(vt::Value::Double(1.0))?;
                 author_raw_field(
                     &attr,
                     sdf::FieldKey::TimeSamples.as_str(),
@@ -13851,7 +13839,8 @@ fn source_answers_conform() -> Result<()> {
                 authored: true,
             },
             authored_shape(|attr| {
-                attr.set(vt::Value::Double(1.0))?.set(vt::Value::ValueBlock)?;
+                attr.set(vt::Value::Double(1.0))?;
+                attr.set(vt::Value::ValueBlock)?;
                 Ok(())
             })?,
             "/A.x",
@@ -13865,8 +13854,8 @@ fn source_answers_conform() -> Result<()> {
                 authored: true,
             },
             authored_shape(|attr| {
-                attr.set_at(vt::Value::Double(1.0), usd::TimeCode::new(0.0))?
-                    .set_at(vt::Value::Double(3.0), usd::TimeCode::new(10.0))?;
+                attr.set_at(vt::Value::Double(1.0), usd::TimeCode::new(0.0))?;
+                attr.set_at(vt::Value::Double(3.0), usd::TimeCode::new(10.0))?;
                 Ok(())
             })?,
             "/A.x",
@@ -13881,9 +13870,9 @@ fn source_answers_conform() -> Result<()> {
                 authored: true,
             },
             authored_shape(|attr| {
-                attr.set_at(vt::Value::Double(1.0), usd::TimeCode::new(0.0))?
-                    .set_at(vt::Value::Double(3.0), usd::TimeCode::new(10.0))?
-                    .block()?;
+                attr.set_at(vt::Value::Double(1.0), usd::TimeCode::new(0.0))?;
+                attr.set_at(vt::Value::Double(3.0), usd::TimeCode::new(10.0))?;
+                attr.block()?;
                 Ok(())
             })?,
             "/A.x",
@@ -13897,8 +13886,8 @@ fn source_answers_conform() -> Result<()> {
                 authored: true,
             },
             authored_shape(|attr| {
-                attr.set_at(vt::Value::ValueBlock, usd::TimeCode::new(0.0))?
-                    .set_at(vt::Value::ValueBlock, usd::TimeCode::new(10.0))?;
+                attr.set_at(vt::Value::ValueBlock, usd::TimeCode::new(0.0))?;
+                attr.set_at(vt::Value::ValueBlock, usd::TimeCode::new(10.0))?;
                 Ok(())
             })?,
             "/A.x",
@@ -17632,7 +17621,7 @@ fn unsorted_samples_normalized() -> Result<()> {
     assert_eq!(attr.get_at::<f64>(usd::TimeCode::new(0.0))?, Some(2.0));
     assert_eq!(attr.get_at::<f64>(usd::TimeCode::new(5.0))?, Some(3.5));
 
-    let attr = attr.set_at(3.0_f64, usd::TimeCode::new(10.0))?;
+    attr.set_at(3.0_f64, usd::TimeCode::new(10.0))?;
     assert_eq!(attr.num_time_samples()?, 2, "the write replaces the sample at its time");
     assert_eq!(attr.get_at::<f64>(usd::TimeCode::new(10.0))?, Some(3.0));
     Ok(())
@@ -17655,11 +17644,11 @@ fn instancing_edits_refused() -> Result<()> {
     let proxy = stage.prim("/Inst/Child")?;
     assert!(proxy.is_instance_proxy()?);
     assert!(matches!(
-        proxy.clone().apply_api("SomeAPI"),
+        proxy.apply_api("SomeAPI"),
         Err(StageAuthoringError::InstanceProxyEdit { .. })
     ));
     assert!(matches!(
-        proxy.clone().set_kind("component"),
+        proxy.set_kind("component"),
         Err(StageAuthoringError::InstanceProxyEdit { .. })
     ));
     assert!(matches!(
@@ -18076,7 +18065,7 @@ def "A" (instanceable = true references = </Proto>) {}
         paths(kept.filtered_children(PrimPredicate::DEFAULT)?),
         ["/Root/Kept/Leaf"]
     );
-    root.clone().set_active(false)?;
+    root.set_active(false)?;
     assert!(kept.filtered_children(PrimPredicate::DEFAULT)?.is_empty());
     assert!(
         kept.filtered_children_from(PrimPredicate::DEFAULT, Some(composed))?

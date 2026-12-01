@@ -78,8 +78,8 @@ use openusd::usd;
 
 let stage = usd::Stage::builder().in_memory("root.usda")?;
 
-stage.define_prim("/World")?.set_type_name("Xform")?;
-stage.define_prim("/World/Sphere")?.set_type_name("Sphere")?;
+stage.define_typed_prim("/World", "Xform")?;
+stage.define_typed_prim("/World/Sphere", "Sphere")?;
 stage.set_default_prim("World")?;
 
 stage.create_attribute("/World/Sphere.radius", "double")?.set(2.5_f64)?;

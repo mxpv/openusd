@@ -570,7 +570,7 @@ fn check_shader_ids(ids: ShaderIds<'_>) -> Result<()> {
     assert_eq!(id(&[])?, None);
     assert_eq!(id(&["other", "ri"])?, None);
 
-    ids.universal.clone().set(vt::Value::token("DefaultLight"))?;
+    ids.universal.set(vt::Value::token("DefaultLight"))?;
     assert_eq!(names("ri")?, None);
     assert_eq!(id(&[])?.as_deref(), Some("DefaultLight"));
     assert_eq!(id(&["other", "ri"])?.as_deref(), Some("DefaultLight"));
@@ -662,7 +662,7 @@ fn dome_orient_existing() -> Result<(), SchemaError> {
 
     let inverted = DomeLight::define(&stage, "/Inverted")?;
     stage.prim("/Inverted")?.create_attribute(name, "float")?;
-    let inverted = inverted.set_xform_op_order([format!("!invert!{name}")])?;
+    inverted.set_xform_op_order([format!("!invert!{name}")])?;
     inverted.orient_to_stage_up_axis()?;
     assert_eq!(inverted.xform_op_order()?.map(|order| order.len()), Some(1));
 
@@ -685,7 +685,7 @@ fn dome_orient_errors() -> Result<(), SchemaError> {
     assert!(dome.orient_to_stage_up_axis().is_err());
 
     geom::set_stage_up_axis(&stage, geom::UpAxis::Z)?;
-    let dome = dome.set_xform_op_order(["xformOp:rotateX:orientToStageUpAxis", "!resetXformStack!"])?;
+    dome.set_xform_op_order(["xformOp:rotateX:orientToStageUpAxis", "!resetXformStack!"])?;
     let result = dome.orient_to_stage_up_axis();
     assert!(matches!(result, Err(SchemaError::XformOpExists { .. })), "{result:?}");
     Ok(())
@@ -794,7 +794,8 @@ fn light_list_halt() -> Result<()> {
     // filter of a derived type counts as a filter.
     let root = LightListAPI::from_prim_unchecked(stage.prim("/")?);
     stage.define_prim("/Group")?.set_kind("group")?;
-    let model = stage.define_prim("/Group/Model")?.set_kind("component")?;
+    let model = stage.define_prim("/Group/Model")?;
+    model.set_kind("component")?;
     SphereLight::define(&stage, "/Group/Model/Hidden")?;
     let cached = LightListAPI::apply(&model)?;
     cached.store_light_list(&BTreeSet::from([sdf::path("/Group/Model/Cached")?]))?;
@@ -941,7 +942,7 @@ fn light_has_connectable() -> Result<()> {
 #[test]
 fn shadow_api_unconnectable() -> Result<()> {
     let stage = memory()?;
-    let sphere = stage.define_prim("/Sphere")?.set_type_name("Sphere")?;
+    let sphere = stage.define_typed_prim("/Sphere", "Sphere")?;
     assert!(ShadowAPI::apply(&sphere)?.connectable_api()?.is_none());
     assert!(ShapingAPI::apply(&sphere)?.connectable_api()?.is_none());
     Ok(())
@@ -956,10 +957,10 @@ fn light_container_sources() -> Result<(), SchemaError> {
     let stage = memory()?;
     let rig = RectLight::define(&stage, "/Rig")?.light_api();
     let inner = Shader::define(&stage, "/Rig/Tex")?.create_output("out", "float")?;
-    let routed = rig.create_output("out", "float")?.connect_to(&inner)?;
-    let consumer = Shader::define(&stage, "/Consumer")?
-        .create_input("in", "float")?
-        .connect_to(&routed)?;
+    let routed = rig.create_output("out", "float")?;
+    routed.connect_to(&inner)?;
+    let consumer = Shader::define(&stage, "/Consumer")?.create_input("in", "float")?;
+    consumer.connect_to(&routed)?;
     let producing = consumer.value_producing_attributes(ProducerFilter::Any)?;
     let producing: Vec<_> = producing.iter().map(|attribute| attribute.path().clone()).collect();
     assert_eq!(producing, [inner.path().clone()]);
@@ -967,7 +968,8 @@ fn light_container_sources() -> Result<(), SchemaError> {
     let graph = NodeGraph::define(&stage, "/Graph")?;
     let gain = graph.create_input("gain", "float")?;
     let bulb = SphereLight::define(&stage, "/Graph/Bulb")?.light_api();
-    let intensity = bulb.input("intensity").connect_to(&gain)?;
+    let intensity = bulb.input("intensity");
+    intensity.connect_to(&gain)?;
     let consumers = graph.interface_input_consumers(false)?;
     let consumers = consumers.consumers(&gain).expect("gain is an interface input");
     assert_eq!(paths(consumers), [intensity.path().clone()]);

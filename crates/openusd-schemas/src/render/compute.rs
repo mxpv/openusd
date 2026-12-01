@@ -660,9 +660,9 @@ mod tests {
 
     /// An `int` attribute `name` on `/S`, set to 1.
     fn int_attr(stage: &Stage, name: &str) -> Result<Attribute> {
-        Ok(stage
-            .create_attribute(sdf::path("/S")?.append_property(name)?, "int")?
-            .set(vt::Value::Int(1))?)
+        let attr = stage.create_attribute(sdf::path("/S")?.append_property(name)?, "int")?;
+        attr.set(vt::Value::Int(1))?;
+        Ok(attr)
     }
 
     #[test]
@@ -762,7 +762,8 @@ mod tests {
         stage.define_prim("/S")?;
         stage.define_prim("/Box")?.set_type_name("TestTyped")?;
         let inner = crate::shade::Shader::define(&stage, "/Box/Inner")?.create_output("out", "float")?;
-        let routed = output(&stage, "/Box", "outputs:out", "float")?.connect_to(&inner)?;
+        let routed = output(&stage, "/Box", "outputs:out", "float")?;
+        routed.connect_to(&inner)?;
         output(&stage, "/S", "outputs:ri:f", "float")?.connect_to(&routed)?;
 
         let paths = |prims: &[&str]| -> Result<Option<Value>> {

@@ -951,9 +951,7 @@ mod tests {
             "primvars:displayColor",
         ];
         let order = order.into_iter().map(tf::Token::from).collect();
-        mesh.prim()
-            .clone()
-            .set_metadata("propertyOrder", vt::Value::TokenVec(order))?;
+        mesh.prim().set_metadata("propertyOrder", vt::Value::TokenVec(order))?;
 
         assert_eq!(
             names(&mesh.primvars()?),
@@ -1292,7 +1290,7 @@ mod tests {
         let s = chain()?;
         valued(&s[1], "u1", None)?;
         valued(&s[3], "u1", None)?
-            .into_attribute()
+            .attribute()
             .set_metadata(tokens::INTERPOLATION, vt::Value::Token(tf::Token::from("frobosity")))?;
 
         assert!(s[4].inheritable_primvars()?.is_empty());

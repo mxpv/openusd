@@ -102,7 +102,7 @@ impl UndoStage {
     ///
     /// let undo = UndoStage::from(Stage::builder().in_memory("scene.usda")?);
     /// undo.group(|stage| {
-    ///     stage.define_prim("/World")?.set_type_name("Xform")?;
+    ///     stage.define_typed_prim("/World", "Xform")?;
     ///     Ok::<_, openusd::Error>(())
     /// })?;
     /// assert_eq!(undo.undo_depth(), 1);
@@ -2303,7 +2303,7 @@ mod tests {
                 return;
             }
             let x = stage.attribute("/A.x").expect("a valid path");
-            let x = x.set(1.0_f64).expect("the first set");
+            x.set(1.0_f64).expect("the first set");
             x.set(2.0_f64).expect("the second set");
         })?;
         source.define_prim("/Trigger")?;

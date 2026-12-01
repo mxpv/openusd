@@ -216,20 +216,17 @@ fn significant_at_ancestor_drops_descendant() {
 fn attribute_value_keeps_owner_indexed() {
     let stage = open_in_memory();
     let attr = stage
-        .define_prim("/A")
-        .unwrap()
-        .set_type_name("Xform")
+        .define_typed_prim("/A", "Xform")
         .unwrap()
         .create_attribute("x", "double")
-        .unwrap()
-        .set(vt::Value::Double(1.0))
         .unwrap();
+    attr.set(vt::Value::Double(1.0)).unwrap();
 
     let _ = stage.prim("/A").unwrap().type_name().unwrap();
     let before = revision(&stage, "/A");
     assert!(before.is_some());
 
-    let attr = attr.set(vt::Value::Double(2.0)).unwrap();
+    attr.set(vt::Value::Double(2.0)).unwrap();
     assert_eq!(
         revision(&stage, "/A"),
         before,
@@ -333,7 +330,7 @@ fn specifier_flips_defined() -> Result<()> {
 #[test]
 fn kind_change_no_op_for_cache() {
     let stage = open_in_memory();
-    let prim = stage.define_prim("/A").unwrap().set_type_name("Xform").unwrap();
+    let prim = stage.define_typed_prim("/A", "Xform").unwrap();
     let _ = stage.prim("/A").unwrap().type_name().unwrap();
     let before = revision(&stage, "/A");
     assert!(before.is_some());
@@ -459,7 +456,7 @@ fn idempotent_override_preserves_cache() {
 #[test]
 fn add_applied_schema_invalidates_owner() {
     let stage = open_in_memory();
-    let prim = stage.define_prim("/A").unwrap().set_type_name("Xform").unwrap();
+    let prim = stage.define_typed_prim("/A", "Xform").unwrap();
     assert_eq!(
         stage.prim(prim.path()).unwrap().api_schemas().unwrap(),
         Vec::<tf::Token>::new()

@@ -150,10 +150,8 @@ impl Primvar {
     }
 
     /// Author the primvar's `interpolation` (C++ `SetInterpolation`).
-    pub fn set_interpolation(self, interpolation: Interpolation) -> Result<Self, usd::StageAuthoringError> {
-        Ok(Self {
-            attribute: self.attribute.set_metadata(tokens::INTERPOLATION, interpolation)?,
-        })
+    pub fn set_interpolation(&self, interpolation: Interpolation) -> Result<(), usd::StageAuthoringError> {
+        self.attribute.set_metadata(tokens::INTERPOLATION, interpolation)
     }
 
     /// Whether a layer authors the primvar's `interpolation` (C++
@@ -189,13 +187,11 @@ impl Primvar {
 
     /// Author the primvar's `elementSize` (C++ `SetElementSize`). A size below
     /// one is [`SchemaError::InvalidElementSize`], and nothing is authored.
-    pub fn set_element_size(self, element_size: i32) -> Result<Self, SchemaError> {
+    pub fn set_element_size(&self, element_size: i32) -> Result<(), SchemaError> {
         element_stride(self.attribute.path(), element_size)?;
-        Ok(Self {
-            attribute: self
-                .attribute
-                .set_metadata(tokens::ELEMENT_SIZE, vt::Value::Int(element_size))?,
-        })
+        Ok(self
+            .attribute
+            .set_metadata(tokens::ELEMENT_SIZE, vt::Value::Int(element_size))?)
     }
 
     /// Whether a layer authors the primvar's `elementSize` (C++
@@ -229,12 +225,9 @@ impl Primvar {
 
     /// Author the primvar's `unauthoredValuesIndex` (C++
     /// `SetUnauthoredValuesIndex`).
-    pub fn set_unauthored_values_index(self, index: i32) -> Result<Self, usd::StageAuthoringError> {
-        Ok(Self {
-            attribute: self
-                .attribute
-                .set_metadata(tokens::UNAUTHORED_VALUES_INDEX, vt::Value::Int(index))?,
-        })
+    pub fn set_unauthored_values_index(&self, index: i32) -> Result<(), usd::StageAuthoringError> {
+        self.attribute
+            .set_metadata(tokens::UNAUTHORED_VALUES_INDEX, vt::Value::Int(index))
     }
 
     /// The `<name>:indices` attribute that indexes the primvar's values (C++
@@ -685,7 +678,7 @@ mod tests {
         assert_eq!(primvar.interpolation()?, Interpolation::Constant);
         assert!(!primvar.has_authored_interpolation()?);
 
-        let primvar = primvar.set_interpolation(Interpolation::FaceVarying)?;
+        primvar.set_interpolation(Interpolation::FaceVarying)?;
         assert_eq!(primvar.interpolation()?, Interpolation::FaceVarying);
         assert!(primvar.has_authored_interpolation()?);
         Ok(())
@@ -710,7 +703,7 @@ mod tests {
         assert_eq!(primvar.element_size()?, 1);
         assert!(!primvar.has_authored_element_size()?);
 
-        let primvar = primvar.set_element_size(3)?;
+        primvar.set_element_size(3)?;
         assert_eq!(primvar.element_size()?, 3);
         assert!(primvar.has_authored_element_size()?);
         Ok(())
@@ -719,9 +712,10 @@ mod tests {
     /// A size below one is refused, and leaves the primvar as it was.
     #[test]
     fn element_size_rejects_zero() -> Result {
-        let primvar = floats(&[1.0])?.set_element_size(2)?;
+        let primvar = floats(&[1.0])?;
+        primvar.set_element_size(2)?;
         for size in [0, -1] {
-            let error = primvar.clone().set_element_size(size).expect_err("below one");
+            let error = primvar.set_element_size(size).expect_err("below one");
             assert!(matches!(
                 error,
                 SchemaError::InvalidElementSize { element_size, .. } if element_size == size
@@ -812,7 +806,8 @@ mod tests {
     fn unauthored_index_fallback() -> Result {
         let primvar = floats(&[1.0])?;
         assert_eq!(primvar.unauthored_values_index()?, -1);
-        assert_eq!(primvar.set_unauthored_values_index(2)?.unauthored_values_index()?, 2);
+        primvar.set_unauthored_values_index(2)?;
+        assert_eq!(primvar.unauthored_values_index()?, 2);
         Ok(())
     }
 
@@ -956,15 +951,15 @@ mod tests {
         primvar.set_indices(vec![0, 1, 2, 0, 1, 2], None)?;
         assert_eq!(flat(&primvar)?, Some(vec![0.0, 1.0, 2.0, 0.0, 1.0, 2.0]));
 
-        let primvar = primvar.set_element_size(2)?;
+        primvar.set_element_size(2)?;
         let pairs: Vec<f32> = (0..6u8).map(f32::from).collect();
         assert_eq!(flat(&primvar)?, Some([pairs.clone(), pairs].concat()));
 
-        let primvar = primvar.set_element_size(3)?;
+        primvar.set_element_size(3)?;
         assert_eq!(flat(&primvar)?, Some([values.clone(), values].concat()));
 
         // Index 2 at four values an element needs values 8 to 11 of 9.
-        let primvar = primvar.set_element_size(4)?;
+        primvar.set_element_size(4)?;
         let error = out_of_range(flat(&primvar).expect_err("out of range"));
         assert_eq!((error.invalid, error.len, error.element_size), (2, 9, 4));
         assert_eq!(error.first, vec![(2, 2), (5, 2)]);
@@ -976,11 +971,9 @@ mod tests {
     fn flatten_at_time() -> Result {
         let primvar = mesh()?.create_primvar("x", "float[]")?;
         let (one, two) = (TimeCode::new(1.0), TimeCode::new(2.0));
-        primvar
-            .attribute()
-            .clone()
-            .set_at(vt::Value::FloatVec(vec![1.0, 2.0]), one)?
-            .set_at(vt::Value::FloatVec(vec![3.0, 4.0]), two)?;
+        let attr = primvar.attribute();
+        attr.set_at(vt::Value::FloatVec(vec![1.0, 2.0]), one)?;
+        attr.set_at(vt::Value::FloatVec(vec![3.0, 4.0]), two)?;
         primvar.set_indices(vec![1, 0], one)?;
         primvar.set_indices(Vec::new(), two)?;
 
@@ -1087,7 +1080,6 @@ mod tests {
         primvar.set_indices(vec![0], None)?;
         primvar
             .attribute()
-            .clone()
             .set_metadata(tokens::ELEMENT_SIZE, vt::Value::Int(0))?;
         assert!(matches!(
             flat(&primvar),
@@ -1126,11 +1118,9 @@ mod tests {
     fn samples_union_indices() -> Result {
         let primvar = mesh()?.create_primvar("x", "float[]")?;
         let at = TimeCode::new;
-        primvar
-            .attribute()
-            .clone()
-            .set_at(vt::Value::FloatVec(vec![1.0]), at(1.0))?
-            .set_at(vt::Value::FloatVec(vec![2.0]), at(2.0))?;
+        let attr = primvar.attribute();
+        attr.set_at(vt::Value::FloatVec(vec![1.0]), at(1.0))?;
+        attr.set_at(vt::Value::FloatVec(vec![2.0]), at(2.0))?;
         assert_eq!(primvar.time_sample_times()?, vec![1.0, 2.0]);
 
         primvar.set_indices(vec![0], at(0.0))?;
@@ -1147,7 +1137,6 @@ mod tests {
         let primvar = mesh()?.create_primvar("x", "float[]")?;
         primvar
             .attribute()
-            .clone()
             .set_at(vt::Value::FloatVec(vec![1.0]), TimeCode::new(1.0))?;
         primvar.set_indices(vec![0], TimeCode::new(5.0))?;
         assert_eq!(primvar.time_sample_times()?, vec![1.0, 5.0]);
@@ -1173,10 +1162,7 @@ mod tests {
     fn single_sample_not_varying() -> Result {
         let primvar = mesh()?.create_primvar("x", "float[]")?;
         let one = TimeCode::new(1.0);
-        primvar
-            .attribute()
-            .clone()
-            .set_at(vt::Value::FloatVec(vec![1.0]), one)?;
+        primvar.attribute().set_at(vt::Value::FloatVec(vec![1.0]), one)?;
         primvar.set_indices(vec![0], one)?;
         assert_eq!(primvar.time_sample_times()?, vec![1.0]);
         assert!(!primvar.might_be_time_varying()?);

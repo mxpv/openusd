@@ -382,7 +382,8 @@ mod tests {
             ColorSpaceAPI::compute_attribute_name(&inherited, None)?,
             Some(tf::Token::new("studio"))
         );
-        let own = chair.create_attribute("albedo", "color3f")?.set_color_space("raw")?;
+        let own = chair.create_attribute("albedo", "color3f")?;
+        own.set_color_space("raw")?;
         assert_eq!(own.color_space()?, Some(tf::Token::new("raw")));
         assert_eq!(
             ColorSpaceAPI::compute_attribute_name(&own, None)?,

@@ -37,7 +37,7 @@
 //!     .in_memory("scene.usda")
 //!     .unwrap();
 //! let prim = stage.define_prim("/Mat/Surface").unwrap();
-//! prim.clone().set_type_name("Shader").unwrap();
+//! prim.set_type_name("Shader").unwrap();
 //!
 //! // An API schema is applied to the prim it is carried by.
 //! let node = ui::NodeGraphNodeAPI::apply(&prim).unwrap();

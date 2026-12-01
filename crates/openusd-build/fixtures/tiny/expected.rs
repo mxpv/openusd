@@ -569,7 +569,8 @@ impl TagAPI {
     }
     /// Applies the schema to `prim` and views it.
     pub fn apply(prim: &::openusd::usd::Prim) -> ::openusd::Result<Self> {
-        ::std::result::Result::Ok(Self(prim.clone().apply_api(tokens::TAG_API)?))
+        prim.apply_api(tokens::TAG_API)?;
+        ::std::result::Result::Ok(Self(prim.clone()))
     }
     /// Whether the schema may be applied to `prim`.
     pub fn can_apply(
@@ -684,9 +685,8 @@ impl SlotAPI {
             tokens::SLOT_API,
             name.as_str(),
         );
-        ::std::result::Result::Ok(
-            Self::from_prim_unchecked(prim.clone().apply_api(applied)?, name),
-        )
+        prim.apply_api(applied)?;
+        ::std::result::Result::Ok(Self::from_prim_unchecked(prim.clone(), name))
     }
     /// Views `prim` as this schema applied under `name`, or `None`
     /// where it does not carry it.
@@ -904,14 +904,11 @@ pub trait PrimMetadata {
     fn tiny_hints(
         &self,
     ) -> ::openusd::Result<::std::option::Option<::openusd::vt::Value>>;
-    /// Authors the field on the edit target, and returns the
-    /// handle.
+    /// Authors the field on the edit target.
     fn set_tiny_hints(
-        self,
+        &self,
         value: ::openusd::vt::Value,
-    ) -> ::std::result::Result<Self, ::openusd::usd::StageAuthoringError>
-    where
-        Self: ::std::marker::Sized;
+    ) -> ::std::result::Result<(), ::openusd::usd::StageAuthoringError>;
 }
 
 impl PrimMetadata for ::openusd::usd::Prim {
@@ -921,9 +918,9 @@ impl PrimMetadata for ::openusd::usd::Prim {
         self.metadata::<::openusd::vt::Value>(tokens::TINY_HINTS)
     }
     fn set_tiny_hints(
-        self,
+        &self,
         value: ::openusd::vt::Value,
-    ) -> ::std::result::Result<Self, ::openusd::usd::StageAuthoringError> {
+    ) -> ::std::result::Result<(), ::openusd::usd::StageAuthoringError> {
         self.set_metadata(tokens::TINY_HINTS, value)
     }
 }
@@ -936,14 +933,11 @@ pub trait AttributeMetadata {
     fn tiny_hints(
         &self,
     ) -> ::openusd::Result<::std::option::Option<::openusd::vt::Value>>;
-    /// Authors the field on the edit target, and returns the
-    /// handle.
+    /// Authors the field on the edit target.
     fn set_tiny_hints(
-        self,
+        &self,
         value: ::openusd::vt::Value,
-    ) -> ::std::result::Result<Self, ::openusd::usd::StageAuthoringError>
-    where
-        Self: ::std::marker::Sized;
+    ) -> ::std::result::Result<(), ::openusd::usd::StageAuthoringError>;
     /// The `tinyRole` metadata field, declared `token`.
     ///
     /// Its declared default, `"plain"`, is not applied: like C++ `GetMetadata`,
@@ -952,14 +946,11 @@ pub trait AttributeMetadata {
     fn tiny_role(
         &self,
     ) -> ::openusd::Result<::std::option::Option<::openusd::tf::Token>>;
-    /// Authors the field on the edit target, and returns the
-    /// handle.
+    /// Authors the field on the edit target.
     fn set_tiny_role(
-        self,
+        &self,
         value: ::openusd::tf::Token,
-    ) -> ::std::result::Result<Self, ::openusd::usd::StageAuthoringError>
-    where
-        Self: ::std::marker::Sized;
+    ) -> ::std::result::Result<(), ::openusd::usd::StageAuthoringError>;
 }
 
 impl AttributeMetadata for ::openusd::usd::Attribute {
@@ -969,9 +960,9 @@ impl AttributeMetadata for ::openusd::usd::Attribute {
         self.metadata::<::openusd::vt::Value>(tokens::TINY_HINTS)
     }
     fn set_tiny_hints(
-        self,
+        &self,
         value: ::openusd::vt::Value,
-    ) -> ::std::result::Result<Self, ::openusd::usd::StageAuthoringError> {
+    ) -> ::std::result::Result<(), ::openusd::usd::StageAuthoringError> {
         self.set_metadata(tokens::TINY_HINTS, value)
     }
     fn tiny_role(
@@ -980,9 +971,9 @@ impl AttributeMetadata for ::openusd::usd::Attribute {
         self.metadata::<::openusd::tf::Token>(tokens::TINY_ROLE)
     }
     fn set_tiny_role(
-        self,
+        &self,
         value: ::openusd::tf::Token,
-    ) -> ::std::result::Result<Self, ::openusd::usd::StageAuthoringError> {
+    ) -> ::std::result::Result<(), ::openusd::usd::StageAuthoringError> {
         self.set_metadata(tokens::TINY_ROLE, value)
     }
 }
@@ -995,14 +986,11 @@ pub trait RelationshipMetadata {
     fn tiny_hints(
         &self,
     ) -> ::openusd::Result<::std::option::Option<::openusd::vt::Value>>;
-    /// Authors the field on the edit target, and returns the
-    /// handle.
+    /// Authors the field on the edit target.
     fn set_tiny_hints(
-        self,
+        &self,
         value: ::openusd::vt::Value,
-    ) -> ::std::result::Result<Self, ::openusd::usd::StageAuthoringError>
-    where
-        Self: ::std::marker::Sized;
+    ) -> ::std::result::Result<(), ::openusd::usd::StageAuthoringError>;
 }
 
 impl RelationshipMetadata for ::openusd::usd::Relationship {
@@ -1012,9 +1000,9 @@ impl RelationshipMetadata for ::openusd::usd::Relationship {
         self.metadata::<::openusd::vt::Value>(tokens::TINY_HINTS)
     }
     fn set_tiny_hints(
-        self,
+        &self,
         value: ::openusd::vt::Value,
-    ) -> ::std::result::Result<Self, ::openusd::usd::StageAuthoringError> {
+    ) -> ::std::result::Result<(), ::openusd::usd::StageAuthoringError> {
         self.set_metadata(tokens::TINY_HINTS, value)
     }
 }

@@ -442,7 +442,7 @@ class Box "Box" (
     #[test]
     fn applied_constructors() {
         let text = kinds();
-        assert!(text.contains("prim.clone().apply_api(tokens::TAG_API)?"), "{text}");
+        assert!(text.contains("prim.apply_api(tokens::TAG_API)?"), "{text}");
         assert!(
             text.contains("prim.has_api_schema(tokens::TAG_API)?.then_some(Self(prim))"),
             "{text}"

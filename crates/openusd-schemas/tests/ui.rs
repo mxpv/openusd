@@ -123,11 +123,11 @@ fn object_hints_setters() -> Result<()> {
     let hints = Hints::new(stage.define_prim("/test_ObjectHintsSetters")?);
 
     assert_eq!(hints.display_name()?, None);
-    let hints = hints.set_display_name("displayName")?;
+    hints.set_display_name("displayName")?;
     assert_eq!(hints.display_name()?.as_deref(), Some("displayName"));
 
     assert!(!hints.is_hidden()?);
-    let hints = hints.set_hidden(true)?;
+    hints.set_hidden(true)?;
     assert!(hints.is_hidden()?);
     Ok(())
 }
@@ -145,12 +145,12 @@ fn legacy_hint_writes() -> Result<()> {
     assert_eq!(attr.display_group()?, None);
     assert!(!attr.is_hidden()?);
 
-    let attr = Hints::new(attr)
-        .set_display_name("display name")?
-        .set_display_group("display group")?
-        .set_hidden(true)?
-        .set_shown_if("x == 1")?
-        .into_object();
+    let hints = Hints::new(attr);
+    hints.set_display_name("display name")?;
+    hints.set_display_group("display group")?;
+    hints.set_hidden(true)?;
+    hints.set_shown_if("x == 1")?;
+    let attr = hints.into_object();
     assert_eq!(attr.display_name()?.as_deref(), Some("display name"));
     assert_eq!(attr.display_group()?.as_deref(), Some("display group"));
     assert!(attr.is_hidden()?);
@@ -166,10 +166,11 @@ fn legacy_hint_writes() -> Result<()> {
 #[test]
 fn hint_beats_legacy() -> Result<()> {
     let stage = memory()?;
-    let prim = stage.define_prim("/P")?.set_display_name("old")?;
+    let prim = stage.define_prim("/P")?;
+    prim.set_display_name("old")?;
     assert_eq!(Hints::new(prim.clone()).display_name()?.as_deref(), Some("old"));
 
-    let prim = prim.set_metadata_by_key(hint_keys::UI_HINTS, hint_keys::DISPLAY_NAME, "new".to_string())?;
+    prim.set_metadata_by_key(hint_keys::UI_HINTS, hint_keys::DISPLAY_NAME, "new".to_string())?;
     assert_eq!(Hints::new(prim).display_name()?.as_deref(), Some("new"));
     Ok(())
 }
@@ -178,12 +179,11 @@ fn hint_beats_legacy() -> Result<()> {
 #[test]
 fn hint_wrong_type() -> Result<()> {
     let stage = memory()?;
-    let prim = stage
-        .define_prim("/P")?
-        .set_display_name("legacy")?
-        .set_metadata_by_key(hint_keys::UI_HINTS, hint_keys::DISPLAY_NAME, 5)?
-        .set_hidden(true)?
-        .set_metadata_by_key(hint_keys::UI_HINTS, hint_keys::HIDDEN, "no".to_string())?;
+    let prim = stage.define_prim("/P")?;
+    prim.set_display_name("legacy")?;
+    prim.set_metadata_by_key(hint_keys::UI_HINTS, hint_keys::DISPLAY_NAME, 5)?;
+    prim.set_hidden(true)?;
+    prim.set_metadata_by_key(hint_keys::UI_HINTS, hint_keys::HIDDEN, "no".to_string())?;
     let hints = Hints::new(prim);
     assert_eq!(hints.display_name()?.as_deref(), Some("legacy"));
     assert!(hints.is_hidden()?);
@@ -315,7 +315,7 @@ fn prim_hints_setters() -> Result<(), SchemaError> {
     check_prim(&hints, &vt::Dictionary::default(), &vt::Dictionary::default())?;
     assert!(!hints.group_expanded("group:subgroup")?);
 
-    let hints = hints.set_groups_expanded([("group", true), ("group:subgroup", true)])?;
+    hints.set_groups_expanded([("group", true), ("group:subgroup", true)])?;
     let mut expanded = dict([
         ("group", vt::Value::Bool(true)),
         ("group:subgroup", vt::Value::Bool(true)),
@@ -323,15 +323,15 @@ fn prim_hints_setters() -> Result<(), SchemaError> {
     check_prim(&hints, &expanded, &vt::Dictionary::default())?;
     assert!(!hints.group_expanded("group2")?);
 
-    let hints = hints.set_group_expanded("group2", true)?;
+    hints.set_group_expanded("group2", true)?;
     expanded.insert("group2".into(), vt::Value::Bool(true));
     check_prim(&hints, &expanded, &vt::Dictionary::default())?;
 
-    let hints = hints.set_groups_shown_if([("group", "x == 1")])?;
+    hints.set_groups_shown_if([("group", "x == 1")])?;
     check_prim(&hints, &expanded, &dict([("group", vt::Value::from("x == 1"))]))?;
     assert_eq!(hints.group_shown_if("group2")?, None);
 
-    let hints = hints.set_group_shown_if("group2", "x == 2")?;
+    hints.set_group_shown_if("group2", "x == 2")?;
     check_prim(
         &hints,
         &expanded,
@@ -347,7 +347,8 @@ fn prim_hints_setters() -> Result<(), SchemaError> {
 #[test]
 fn group_expanded_flat() -> Result<(), SchemaError> {
     let stage = memory()?;
-    let hints = Hints::new(stage.define_prim("/P")?).set_group_expanded("A:B", true)?;
+    let hints = Hints::new(stage.define_prim("/P")?);
+    hints.set_group_expanded("A:B", true)?;
     assert_eq!(hints.groups_expanded()?, dict([("A:B", vt::Value::Bool(true))]));
     assert!(hints.group_expanded("A:B")?);
     Ok(())
@@ -358,7 +359,8 @@ fn group_expanded_flat() -> Result<(), SchemaError> {
 #[test]
 fn group_shown_nested() -> Result<()> {
     let stage = memory()?;
-    let hints = Hints::new(stage.define_prim("/P")?).set_group_shown_if("A:B", "x == 1")?;
+    let hints = Hints::new(stage.define_prim("/P")?);
+    hints.set_group_shown_if("A:B", "x == 1")?;
     assert_eq!(
         hints.groups_shown_if()?,
         dict([("A", vt::Value::Dictionary(dict([("B", vt::Value::from("x == 1"))])))])
@@ -371,7 +373,8 @@ fn group_shown_nested() -> Result<()> {
 #[test]
 fn group_expanded_empty() -> Result<(), SchemaError> {
     let stage = memory()?;
-    let hints = Hints::new(stage.define_prim("/P")?).set_group_expanded("", true)?;
+    let hints = Hints::new(stage.define_prim("/P")?);
+    hints.set_group_expanded("", true)?;
     assert_eq!(hints.groups_expanded()?, dict([("", vt::Value::Bool(true))]));
     assert!(hints.group_expanded("")?);
     Ok(())
@@ -382,7 +385,8 @@ fn group_expanded_empty() -> Result<(), SchemaError> {
 #[test]
 fn group_shown_empty() -> Result<()> {
     let stage = memory()?;
-    let hints = Hints::new(stage.define_prim("/P")?).set_group_shown_if("", "x == 1")?;
+    let hints = Hints::new(stage.define_prim("/P")?);
+    hints.set_group_shown_if("", "x == 1")?;
     assert_eq!(hints.groups_shown_if()?, dict([("", vt::Value::from("x == 1"))]));
     assert_eq!(hints.group_shown_if("")?.as_deref(), Some("x == 1"));
     Ok(())
@@ -418,7 +422,8 @@ fn layer_texts(stage: &Stage) -> Result<[String; 2]> {
 fn group_expanded_weaker() -> Result<(), SchemaError> {
     let (_dir, stage) = weaker_hints_stage("dictionary displayGroupsExpanded = { bool old = 1 }")?;
     assert!(!root_text(&stage)?.contains("old"));
-    let hints = Hints::new(stage.prim("/P")?).set_group_expanded("new", false)?;
+    let hints = Hints::new(stage.prim("/P")?);
+    hints.set_group_expanded("new", false)?;
 
     let root = root_text(&stage)?;
     assert!(root.contains("old") && root.contains("new"), "{root}");
@@ -453,7 +458,8 @@ fn group_expanded_malformed() -> Result<(), SchemaError> {
 #[test]
 fn group_shown_sibling() -> Result<()> {
     let (_dir, stage) = weaker_hints_stage("dictionary displayGroupsShownIf = { int bad = 5 }")?;
-    let hints = Hints::new(stage.prim("/P")?).set_group_shown_if("good", "x == 1")?;
+    let hints = Hints::new(stage.prim("/P")?);
+    hints.set_group_shown_if("good", "x == 1")?;
     assert_eq!(
         hints.groups_shown_if()?,
         dict([("bad", vt::Value::Int(5)), ("good", vt::Value::from("x == 1"))])
@@ -492,10 +498,10 @@ fn attribute_hints_setters() -> Result<()> {
     check_attribute(&hints, &vt::Dictionary::default(), &[])?;
 
     let labels = dict([("round", vt::Value::Int(1)), ("square", vt::Value::Int(2))]);
-    let hints = hints.set_value_labels(labels.clone())?;
+    hints.set_value_labels(labels.clone())?;
     check_attribute(&hints, &labels, &[])?;
 
-    let hints = hints.set_value_labels_order(["square", "round"])?;
+    hints.set_value_labels_order(["square", "round"])?;
     check_attribute(&hints, &labels, &["square", "round"])?;
     Ok(())
 }
@@ -538,7 +544,8 @@ fn value_label_mismatch() -> Result<(), SchemaError> {
         .attribute_builder("count", "int")
         .set(3)
         .build()?;
-    let hints = Hints::new(attr).set_value_labels(dict([("bad", vt::Value::from("three"))]))?;
+    let hints = Hints::new(attr);
+    hints.set_value_labels(dict([("bad", vt::Value::from("three"))]))?;
     assert!(hints.apply_value_label("bad").is_err());
     assert_eq!(hints.object().get::<i32>()?, Some(3));
     Ok(())

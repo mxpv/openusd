@@ -108,7 +108,8 @@ fn splat_prefers_authored_precision() -> Result<()> {
     assert!(!splat.uses_float(SplatData::Positions)?, "and says so as a bool");
 
     // An empty float array is no more authored than none at all.
-    let positions = splat.create_positions_attr()?.set(Vec::<gf::Vec3f>::new())?;
+    let positions = splat.create_positions_attr()?;
+    positions.set(Vec::<gf::Vec3f>::new())?;
     assert_eq!(in_use(SplatData::Positions)?, sdf::path("/Splat.positionsh")?);
 
     positions.set(vec![gf::vec3f(0.0, 1.0, 2.0)])?;
@@ -142,20 +143,18 @@ fn attribute_api_reflects_base() -> Result<()> {
 fn splat_precision_at_earliest_time() -> Result<()> {
     let stage = memory()?;
     let splat = vol::ParticleField3DGaussianSplat::define(&stage, "/Splat")?;
-    splat
-        .create_positions_attr()?
-        .set_at(Vec::<gf::Vec3f>::new(), usd::TimeCode::from(1.0))?
-        .set_at(vec![gf::vec3f(0.0, 0.0, 0.0)], usd::TimeCode::from(2.0))?;
+    let attr = splat.create_positions_attr()?;
+    attr.set_at(Vec::<gf::Vec3f>::new(), usd::TimeCode::from(1.0))?;
+    attr.set_at(vec![gf::vec3f(0.0, 0.0, 0.0)], usd::TimeCode::from(2.0))?;
 
     assert!(!splat.uses_float(SplatData::Positions)?, "the earliest sample is empty");
 
     // The samples are what is read, not the default: the same shape with a
     // filled first sample answers the other way.
     let filled = vol::ParticleField3DGaussianSplat::define(&stage, "/Filled")?;
-    filled
-        .create_positions_attr()?
-        .set_at(vec![gf::vec3f(0.0, 0.0, 0.0)], usd::TimeCode::from(1.0))?
-        .set_at(Vec::<gf::Vec3f>::new(), usd::TimeCode::from(2.0))?;
+    let attr = filled.create_positions_attr()?;
+    attr.set_at(vec![gf::vec3f(0.0, 0.0, 0.0)], usd::TimeCode::from(1.0))?;
+    attr.set_at(Vec::<gf::Vec3f>::new(), usd::TimeCode::from(2.0))?;
     assert!(filled.uses_float(SplatData::Positions)?);
     Ok(())
 }
@@ -169,8 +168,8 @@ fn field_rels_referenced() -> Result<(), SchemaError> {
     let vol = vol::Volume::define(&stage, "/base/volume")?;
     let f1 = Field3DAsset::define(&stage, "/base/volume/f3dField")?;
     let f2 = OpenVDBAsset::define(&stage, "/base/volume/vdbField")?;
-    vol.create_field_rel("diffuse", f1.path().clone())?
-        .create_field_rel("emissive", f2.path().clone())?;
+    vol.create_field_rel("diffuse", f1.path().clone())?;
+    vol.create_field_rel("emissive", f2.path().clone())?;
 
     stage.define_prim("/volModel")?.references().add(sdf::Reference {
         prim_path: sdf::path("/base")?,
@@ -195,7 +194,7 @@ fn field_rels_referenced() -> Result<(), SchemaError> {
     assert!(!ref_vol.block_field_rel("unbound")?, "nothing to block");
 
     // A target need not exist.
-    let ref_vol = ref_vol.create_field_rel("specular", specular.1.clone())?;
+    ref_vol.create_field_rel("specular", specular.1.clone())?;
     assert_eq!(
         ref_vol.field_paths()?,
         BTreeMap::from([emissive.clone(), specular.clone()])
@@ -203,7 +202,7 @@ fn field_rels_referenced() -> Result<(), SchemaError> {
     assert!(ref_vol.has_field_rel("specular")?);
 
     // Re-establish diffuse locally.
-    let ref_vol = ref_vol.create_field_rel("diffuse", diffuse.1.clone())?;
+    ref_vol.create_field_rel("diffuse", diffuse.1.clone())?;
     assert_eq!(ref_vol.field_paths()?, BTreeMap::from([diffuse, emissive, specular]));
     Ok(())
 }
@@ -213,9 +212,9 @@ fn field_rels_referenced() -> Result<(), SchemaError> {
 #[test]
 fn create_field_replaces() -> Result<(), SchemaError> {
     let stage = memory()?;
-    let volume = vol::Volume::define(&stage, "/V")?
-        .create_field_rel("density", "/V/a")?
-        .create_field_rel("density", "/V/b")?;
+    let volume = vol::Volume::define(&stage, "/V")?;
+    volume.create_field_rel("density", "/V/a")?;
+    volume.create_field_rel("density", "/V/b")?;
     let rel = volume.field_rel("density");
     assert_eq!(rel.targets()?, [sdf::path("/V/b")?]);
     assert!(rel.is_custom()?);
@@ -229,14 +228,14 @@ fn field_target_rejected() -> Result<(), SchemaError> {
     let stage = memory()?;
     let volume = vol::Volume::define(&stage, "/V")?;
     for target in ["/V/f.rel[/T].attr", "/V/f.rel[/T]"] {
-        let result = volume.clone().create_field_rel("density", target);
+        let result = volume.create_field_rel("density", target);
         assert!(
             matches!(&result, Err(SchemaError::FieldTarget { path }) if path.as_str() == target),
             "{target}: {result:?}"
         );
         assert!(!volume.has_field_rel("density")?, "{target} authored nothing");
     }
-    let volume = volume.create_field_rel("density", "/V/f.grid")?;
+    volume.create_field_rel("density", "/V/f.grid")?;
     assert_eq!(volume.field_rel("density").targets()?, [sdf::path("/V/f.grid")?]);
     // A property is a target, but not a bound prim.
     assert_eq!(volume.field_path("density")?, None);

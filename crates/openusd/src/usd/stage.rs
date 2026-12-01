@@ -2061,7 +2061,7 @@ impl Stage {
 
     /// Author a `def` prim spec at `path` on the edit target's layer and
     /// return a [`Prim`](super::Prim) handle (C++ `UsdStage::DefinePrim` with no
-    /// type). The returned handle lets callers chain field setters (`set_type_name`,
+    /// type). The returned handle takes field setters (`set_type_name`,
     /// `set_active`, `set_kind`, …) and child-property authoring
     /// (`create_attribute`, `create_relationship`) on a prim the stage
     /// composes. One it will not compose — outside its population mask, below
@@ -2099,8 +2099,8 @@ impl Stage {
     /// `UsdStage::OverridePrim`). A prim some layer already composes is
     /// returned as it is, with no spec added: a later write through the
     /// handle creates the spec it needs on the edit target. An `over` is
-    /// authored with `over` ancestors where they have no spec there. Chain
-    /// fluent setters on the returned handle to author additional fields.
+    /// authored with `over` ancestors where they have no spec there. The
+    /// returned handle's setters author additional fields.
     pub fn override_prim(&self, path: impl sdf::IntoPath) -> Result<super::Prim, StageAuthoringError> {
         let path = sdf::try_into_path(path)?;
         self.author_prim(path, PrimOp::Override)
@@ -5496,7 +5496,7 @@ impl StageBuilder {
     /// let stage = usd::Stage::builder()
     ///     .in_memory("anon.usda")
     ///     .unwrap();
-    /// stage.define_prim("/World").unwrap().set_type_name("Xform").unwrap();
+    /// stage.define_typed_prim("/World", "Xform").unwrap();
     /// ```
     pub fn in_memory(self, identifier: impl Into<String>) -> Result<Stage> {
         self.open_layer(sdf::Layer::new_anonymous(identifier.into()))
@@ -6674,7 +6674,7 @@ pub(crate) mod tests {
 
         let stage = Stage::builder().make_stage(vec![strong, weak], 0, pcp::Diagnostics::default());
         let attr = crate::usd::Attribute::new(&stage, input.clone());
-        let attr = attr.add_connection(target.clone())?;
+        attr.add_connection(target.clone())?;
 
         assert_eq!(attr.connections()?, vec![target.clone()]);
         let op = stage
@@ -6728,7 +6728,7 @@ pub(crate) mod tests {
 
         assert!(attr.remove_connection(&target)?);
         assert!(attr.connections()?.is_empty());
-        let attr = attr.add_connection(target.clone())?;
+        attr.add_connection(target.clone())?;
 
         assert_eq!(attr.connections()?, vec![target.clone()]);
         let op = stage
@@ -7596,7 +7596,7 @@ def "T" {
     #[test]
     fn type_memo_follows_edit() -> Result<()> {
         let stage = in_memory_stage()?;
-        let prim = stage.define_prim("/A")?.set_type_name("Scope")?;
+        let prim = stage.define_typed_prim("/A", "Scope")?;
         assert_eq!(stage.prim_type_info_composed("/A")?.id().type_name().as_str(), "Scope");
 
         prim.set_type_name("Xform")?;

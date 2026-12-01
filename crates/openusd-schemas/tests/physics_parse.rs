@@ -104,10 +104,10 @@ const SCALE: gf::Vec3f = gf::Vec3f { x: 3.0, y: 3.0, z: 3.0 };
 
 /// `xformable` translated, rotated and scaled by the constants above.
 fn placed<X: XformableExt>(xformable: X) -> Result<X> {
-    xformable
-        .set_translate(gf::Vec3d::from(POSITION))?
-        .set_rotate_xyz(ROTATE_XYZ)?
-        .set_scale(SCALE)
+    xformable.set_translate(gf::Vec3d::from(POSITION))?;
+    xformable.set_rotate_xyz(ROTATE_XYZ)?;
+    xformable.set_scale(SCALE)?;
+    Ok(xformable)
 }
 
 /// The physics material at `path`, with `PhysicsMaterialAPI`.
@@ -133,7 +133,7 @@ fn only_shape(parsed: &Parsed) -> &desc::Shape {
 /// registry does not know.
 fn author_api_schemas(prim: &usd::Prim, names: &[&str]) -> Result {
     for name in names {
-        prim.clone().add_applied_schema(*name)?;
+        prim.add_applied_schema(*name)?;
     }
     Ok(())
 }
@@ -400,11 +400,9 @@ fn body_collision() -> Result {
     let stage = new_stage()?;
     define_scene(&stage)?;
     let (xform, _) = body(&stage, "/rigidBody")?;
-    xform
-        .clone()
-        .set_translate(gf::vec3d(100.0, 0.0, 0.0))?
-        .set_rotate_xyz(gf::Vec3f::default())?
-        .set_scale(SCALE)?;
+    xform.set_translate(gf::vec3d(100.0, 0.0, 0.0))?;
+    xform.set_rotate_xyz(gf::Vec3f::default())?;
+    xform.set_scale(SCALE)?;
     let (cube, _) = collider(&stage, "/rigidBody/cube")?;
     let parsed = parse(&stage)?;
     assert_eq!(parsed.scenes.len(), 1);
@@ -1211,7 +1209,7 @@ class TestNestedPhysicsCollisionAPI "TestNestedPhysicsCollisionAPI" (
     let stage = Stage::builder().schema_registry(registry).in_memory("nested.usda")?;
     define_scene(&stage)?;
     let cube = Cube::define(&stage, "/cube")?;
-    cube.prim().clone().apply_api("TestNestedPhysicsCollisionAPI")?;
+    cube.prim().apply_api("TestNestedPhysicsCollisionAPI")?;
     assert!(cube.prim().has_api_schema("TestNestedPhysicsCollisionAPI")?);
     assert!(cube.prim().has_api_schema(tokens::PHYSICS_COLLISION_API)?);
     let parsed = parse(&stage)?;
@@ -1389,7 +1387,9 @@ fn points_diagnostics() -> Result {
     let bare = Points::define(&stage, "/bare")?;
     CollisionAPI::apply(bare.prim())?;
     let blocked = Points::define(&stage, "/blocked")?;
-    blocked.create_widths_attr()?.set(vec![1.0_f32])?.block()?;
+    let attr = blocked.create_widths_attr()?;
+    attr.set(vec![1.0_f32])?;
+    attr.block()?;
     CollisionAPI::apply(blocked.prim())?;
     let mismatch = Points::define(&stage, "/mismatch")?;
     mismatch.create_widths_attr()?.set(vec![1.0_f32, 2.0])?;
@@ -1435,7 +1435,9 @@ fn binding_without_api() -> Result {
 fn blocked_shape() -> Result {
     let stage = new_stage()?;
     let sphere = placed(Sphere::define(&stage, "/sphere")?)?;
-    sphere.create_radius_attr()?.set(30.0_f64)?.block()?;
+    let attr = sphere.create_radius_attr()?;
+    attr.set(30.0_f64)?;
+    attr.block()?;
     CollisionAPI::apply(sphere.prim())?;
     let parsed = parse(&stage)?;
     assert_eq!(only_shape(&parsed).geometry, desc::Geometry::Sphere { radius: SCALE.x });
@@ -1481,9 +1483,9 @@ fn body_outside_range() -> Result {
 fn joint_rel_collider() -> Result {
     let stage = new_stage()?;
     let (xform, _) = body(&stage, "/body")?;
-    xform.clone().set_translate(gf::vec3d(10.0, 0.0, 0.0))?;
+    xform.set_translate(gf::vec3d(10.0, 0.0, 0.0))?;
     let (cube, _) = collider(&stage, "/body/cube")?;
-    cube.clone().set_translate(gf::vec3d(0.0, 5.0, 0.0))?;
+    cube.set_translate(gf::vec3d(0.0, 5.0, 0.0))?;
     let joint = FixedJoint::define(&stage, "/joint")?;
     joint.create_body0_rel()?.add_target(cube.path().clone())?;
     let parsed = parse(&stage)?;
@@ -1539,8 +1541,12 @@ fn joint_body_outside_range() -> Result {
 fn blocked_limit() -> Result {
     let stage = new_stage()?;
     let joint = RevoluteJoint::define(&stage, "/joint")?;
-    joint.create_lower_limit_attr()?.set(0.0_f32)?.block()?;
-    joint.create_upper_limit_attr()?.set(90.0_f32)?.block()?;
+    let attr = joint.create_lower_limit_attr()?;
+    attr.set(0.0_f32)?;
+    attr.block()?;
+    let attr = joint.create_upper_limit_attr()?;
+    attr.set(90.0_f32)?;
+    attr.block()?;
     let parsed = parse(&stage)?;
     let desc::JointKind::Revolute { limit, .. } = &parsed.joints[0].kind else {
         panic!("a revolute joint");
@@ -1578,10 +1584,9 @@ fn sentinel_limit() -> Result {
 fn blocked_drive() -> Result {
     let stage = new_stage()?;
     let joint = RevoluteJoint::define(&stage, "/joint")?;
-    DriveAPI::apply(joint.prim(), tokens::ANGULAR)?
-        .create_max_force_attr()?
-        .set(5.0_f32)?
-        .block()?;
+    let attr = DriveAPI::apply(joint.prim(), tokens::ANGULAR)?.create_max_force_attr()?;
+    attr.set(5.0_f32)?;
+    attr.block()?;
     let parsed = parse(&stage)?;
     let desc::JointKind::Revolute { drive, .. } = &parsed.joints[0].kind else {
         panic!("a revolute joint");

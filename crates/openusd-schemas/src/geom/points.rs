@@ -186,9 +186,9 @@ mod tests {
             .create_points_attr()?
             .set_at(points(3), usd::TimeCode::new(1.0))?;
         let both = Points::define(&stage, "/Both")?;
-        both.create_points_attr()?
-            .set(points(4))?
-            .set_at(points(5), usd::TimeCode::new(1.0))?;
+        let attr = both.create_points_attr()?;
+        attr.set(points(4))?;
+        attr.set_at(points(5), usd::TimeCode::new(1.0))?;
 
         for (schema, earliest, default) in [
             (&unset, 0, 0),
@@ -211,10 +211,9 @@ mod tests {
     /// Points sampled at times 0 and 10, one unit along x per time code.
     fn moving(stage: &usd::Stage, path: &str) -> Result<Points> {
         let points = Points::define(stage, path)?;
-        points
-            .create_points_attr()?
-            .set_at(vec![gf::vec3f(0.0, 0.0, 0.0)], usd::TimeCode::new(0.0))?
-            .set_at(vec![gf::vec3f(10.0, 0.0, 0.0)], usd::TimeCode::new(10.0))?;
+        let attr = points.create_points_attr()?;
+        attr.set_at(vec![gf::vec3f(0.0, 0.0, 0.0)], usd::TimeCode::new(0.0))?;
+        attr.set_at(vec![gf::vec3f(10.0, 0.0, 0.0)], usd::TimeCode::new(10.0))?;
         Ok(points)
     }
 
@@ -243,10 +242,9 @@ mod tests {
         assert_close(at(&points, 5.0, 0.0)?, [5.0, 0.0, 0.0]);
 
         // Nor do velocities sampled at other times than the points.
-        points
-            .velocities_attr()
-            .set_at(vec![gf::vec3f(48.0, 0.0, 0.0)], usd::TimeCode::new(0.0))?
-            .set_at(vec![gf::vec3f(48.0, 0.0, 0.0)], usd::TimeCode::new(5.0))?;
+        let attr = points.velocities_attr();
+        attr.set_at(vec![gf::vec3f(48.0, 0.0, 0.0)], usd::TimeCode::new(0.0))?;
+        attr.set_at(vec![gf::vec3f(48.0, 0.0, 0.0)], usd::TimeCode::new(5.0))?;
         assert_close(at(&points, 5.0, 0.0)?, [5.0, 0.0, 0.0]);
         Ok(())
     }
@@ -257,10 +255,9 @@ mod tests {
     fn points_by_velocity() -> Result {
         let stage = crate::tests::stage("anon.usda")?;
         let points = moving(&stage, "/Points")?;
-        points
-            .create_velocities_attr()?
-            .set_at(vec![gf::vec3f(48.0, 0.0, 0.0)], usd::TimeCode::new(0.0))?
-            .set_at(vec![gf::vec3f(0.0, 24.0, 0.0)], usd::TimeCode::new(10.0))?;
+        let attr = points.create_velocities_attr()?;
+        attr.set_at(vec![gf::vec3f(48.0, 0.0, 0.0)], usd::TimeCode::new(0.0))?;
+        attr.set_at(vec![gf::vec3f(0.0, 24.0, 0.0)], usd::TimeCode::new(10.0))?;
 
         assert_close(at(&points, 5.0, 0.0)?, [10.0, 0.0, 0.0]);
         assert_close(at(&points, -1.0, 0.0)?, [-2.0, 0.0, 0.0]);

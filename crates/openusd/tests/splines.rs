@@ -236,7 +236,7 @@ fn removed_knot_roundtrip() -> Result<()> {
         let mut spline = attr.spline()?.expect("authored spline");
         let interior = spline.knots()[spline.knots().len() / 2].time;
         spline.remove_knot(interior).expect("interior knot");
-        let attr = attr.set_spline(spline)?;
+        attr.set_spline(spline)?;
 
         let text = stage.root_layer().export_to_string()?;
         let reloaded = open(&dir, &[("edited.usda", &text)])?;
@@ -278,41 +278,42 @@ fn authoring() -> Result<()> {
     let attr = stage.create_attribute("/P.x", "double")?;
     assert!(!attr.has_spline()?);
 
-    let attr = attr.set_spline(ramp())?;
+    attr.set_spline(ramp())?;
     assert!(attr.has_spline()?);
     assert_eq!(attr.spline()?, Some(ramp()));
     assert_eq!(attr.get_at::<f64>(TimeCode::new(2.5))?, Some(5.0));
 
     // A time sample at the same site answers first.
-    let attr = attr.set_at(1.0, TimeCode::new(0.0))?;
+    attr.set_at(1.0, TimeCode::new(0.0))?;
     assert_eq!(attr.get_at::<f64>(TimeCode::new(2.5))?, Some(1.0));
     assert!(!attr.has_spline()?);
 
-    let attr = attr.clear()?;
+    attr.clear()?;
     assert!(!attr.has_spline()?);
     assert_eq!(attr.get_at::<f64>(TimeCode::new(2.5))?, None);
 
-    let attr = attr.set_spline(ramp())?.block()?;
+    attr.set_spline(ramp())?;
+    attr.block()?;
     assert!(!attr.has_spline()?);
     assert_eq!(attr.get_at::<f64>(TimeCode::new(2.5))?, None);
 
     // The spline's type must be the attribute's, and a spline is not
     // metadata.
     let float = stage.create_attribute("/P.f", "float")?;
-    let error = float.clone().set_spline(ramp()).expect_err("a spline of doubles");
+    let error = float.set_spline(ramp()).expect_err("a spline of doubles");
     assert!(
         error.to_string().contains("cannot hold a spline of double values"),
         "{error}"
     );
     let time = stage.create_attribute("/P.t", "timecode")?;
-    let error = time.clone().set_spline(ramp()).expect_err("not time-valued");
+    let error = time.set_spline(ramp()).expect_err("not time-valued");
     assert!(matches!(error, StageAuthoringError::ValueType(_)), "{error:?}");
     let mut timed = ramp();
     timed.set_time_valued(true);
     time.set_spline(timed)?;
 
     let token = stage.create_attribute("/P.s", "token")?;
-    token.clone().set_spline(ramp()).expect_err("no spline of tokens");
+    token.set_spline(ramp()).expect_err("no spline of tokens");
     let error = float
         .set_metadata("spline", Value::Spline(ramp()))
         .expect_err("a reserved field");
@@ -326,7 +327,8 @@ fn authoring() -> Result<()> {
 fn edits_reach_queries() -> Result<()> {
     let stage = Stage::builder().in_memory("root.usda")?;
     stage.define_prim("/P")?;
-    let attr = stage.create_attribute("/P.x", "double")?.set(1.0)?;
+    let attr = stage.create_attribute("/P.x", "double")?;
+    attr.set(1.0)?;
     let query = attr.query();
     let at = |time: f64| query.get_at::<f64>(TimeCode::new(time));
     assert_eq!(at(2.5)?, Some(1.0));
@@ -335,7 +337,7 @@ fn edits_reach_queries() -> Result<()> {
     let heard = notices.clone();
     let _sink = stage.add_sink(move |_: &Stage, _: &usd::CommittedChange<'_>| heard.set(heard.get() + 1))?;
 
-    let attr = attr.set_spline(ramp())?;
+    attr.set_spline(ramp())?;
     assert_eq!(at(2.5)?, Some(5.0));
     assert_eq!(notices.get(), 1);
     assert!(query.might_be_time_varying()?);
@@ -343,14 +345,15 @@ fn edits_reach_queries() -> Result<()> {
     // A second spline replaces the first.
     let mut steeper = ramp();
     steeper.retime(0.0, 0.5)?;
-    let attr = attr.set_spline(steeper)?;
+    attr.set_spline(steeper)?;
     assert_eq!(at(2.5)?, Some(10.0));
 
-    let attr = attr.clear()?;
+    attr.clear()?;
     assert_eq!(at(2.5)?, None);
     assert!(!query.might_be_time_varying()?);
 
-    attr.set_spline(ramp())?.block()?;
+    attr.set_spline(ramp())?;
+    attr.block()?;
     assert_eq!(at(2.5)?, None);
     assert_eq!(notices.get(), 5);
     Ok(())
@@ -367,7 +370,8 @@ fn authoring_through_offset() -> Result<()> {
 
     let target = stage.edit_target_for_node(&sdf::path("/A")?, usd::EditTargetArc::Reference)?;
     stage.set_edit_target(target)?;
-    let attr = stage.attribute("/A.x")?.set_spline(ramp())?;
+    let attr = stage.attribute("/A.x")?;
+    attr.set_spline(ramp())?;
 
     assert_eq!(attr.spline()?, Some(ramp()));
     assert_eq!(attr.get_at::<f64>(TimeCode::new(5.0))?, Some(10.0));

@@ -299,8 +299,7 @@ impl PointInstancer {
     /// (C++ `ActivateAllIds`).
     pub fn activate_all_ids(&self) -> Result<()> {
         let none = sdf::Int64ListOp::explicit([]);
-        self.prim().clone().set_inactive_ids(vt::Value::Int64ListOp(none))?;
-        Ok(())
+        Ok(self.prim().set_inactive_ids(vt::Value::Int64ListOp(none))?)
     }
 
     /// Prune the instance `id` at every time (C++ `DeactivateId`); see
@@ -846,7 +845,7 @@ where
 /// `SdfListOp::ApplyOperations`): neither adds, and one op states a fold of
 /// such ops.
 fn merge_inactive_ids(prim: &usd::Prim, proposed: sdf::Int64ListOp) -> Result<()> {
-    prim.clone().update_metadata(tokens::INACTIVE_IDS, |local| {
+    prim.update_metadata(tokens::INACTIVE_IDS, |local| {
         let current = local
             .and_then(|value| value.try_as_int_64_list_op())
             .unwrap_or_default();
@@ -1061,10 +1060,9 @@ mod tests {
         instancer
             .positions_attr()
             .set(vec![gf::vec3f(7.0, 0.0, 0.0), gf::vec3f(0.0, 8.0, 0.0)])?;
-        instancer
-            .create_velocities_attr()?
-            .set(vec![gf::vec3f(24.0, 0.0, 0.0); 2])?
-            .set_at(vec![gf::vec3f(24.0, 0.0, 0.0); 2], START)?;
+        let attr = instancer.create_velocities_attr()?;
+        attr.set(vec![gf::vec3f(24.0, 0.0, 0.0); 2])?;
+        attr.set_at(vec![gf::vec3f(24.0, 0.0, 0.0); 2], START)?;
         let at = |time: Option<TimeCode>, base_time: Option<TimeCode>| {
             instancer.instance_transforms_at(time, base_time, ProtoXformInclusion::Exclude, MaskApplication::Ignore)
         };
@@ -1683,7 +1681,7 @@ def PointInstancer "TimeSampledAndDefaultIndices"
         assert_eq!(attr, instancer.orientations_attr());
 
         let orientationsf = instancer.create_orientationsf_attr()?;
-        let orientationsf = orientationsf.set(vt::Value::QuatfVec(Vec::new()))?;
+        orientationsf.set(vt::Value::QuatfVec(Vec::new()))?;
         assert!(!instancer.uses_orientationsf()?.0);
 
         orientationsf.set_at(vt::Value::QuatfVec(vec![gf::Quatf::IDENTITY]), TimeCode::new(5.0))?;

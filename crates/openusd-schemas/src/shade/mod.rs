@@ -130,7 +130,7 @@ pub use openusd::ar::{UdimPath, UdimTile};
 use tokens::*;
 
 /// Implement the shading-attribute surface shared by [`Input`] and [`Output`]:
-/// the namespace-checked constructors, the fluent authoring setters, the
+/// the namespace-checked constructors, the authoring setters, the
 /// connection queries, and the [`SdrMetadata`] accessors. `$prefix` is the
 /// namespace prefix every attribute the view wraps carries. All paths are fully
 /// qualified, so the call site only needs the macro in scope.
@@ -172,36 +172,33 @@ macro_rules! impl_shading_attribute {
 
             /// Author this attribute's default value.
             pub fn set(
-                self,
+                &self,
                 value: impl Into<$crate::openusd::vt::Value>,
-            ) -> Result<Self, $crate::openusd::usd::StageAuthoringError> {
-                self.attribute.set(value).map(Self::new)
+            ) -> Result<(), $crate::openusd::usd::StageAuthoringError> {
+                self.attribute.set(value)
             }
 
             /// Author this attribute's value at a numeric time code.
             pub fn set_at(
-                self,
+                &self,
                 value: impl Into<$crate::openusd::vt::Value>,
                 time: impl Into<Option<$crate::openusd::usd::TimeCode>>,
-            ) -> Result<Self, $crate::openusd::usd::StageAuthoringError> {
-                self.attribute.set_at(value, time).map(Self::new)
+            ) -> Result<(), $crate::openusd::usd::StageAuthoringError> {
+                self.attribute.set_at(value, time)
             }
 
             /// Replace this attribute's composed connection source paths.
             pub fn set_connections(
-                self,
+                &self,
                 targets: impl IntoIterator<Item: $crate::openusd::sdf::IntoPath>,
-            ) -> Result<Self, $crate::openusd::usd::StageAuthoringError> {
-                self.attribute.set_connections(targets).map(Self::new)
+            ) -> Result<(), $crate::openusd::usd::StageAuthoringError> {
+                self.attribute.set_connections(targets)
             }
 
             /// Connect this attribute to `source`, replacing existing
             /// connections (C++ `UsdShadeConnectableAPI::ConnectToSource`);
             /// see [`connect_to_with`](Self::connect_to_with).
-            pub fn connect_to(
-                self,
-                source: &impl $crate::shade::ConnectionTarget,
-            ) -> Result<Self, $crate::SchemaError> {
+            pub fn connect_to(&self, source: &impl $crate::shade::ConnectionTarget) -> Result<(), $crate::SchemaError> {
                 self.connect_to_with(source, $crate::shade::ConnectionModification::Replace)
             }
 
@@ -216,12 +213,12 @@ macro_rules! impl_shading_attribute {
             /// connection is authored whatever `can_connect` would answer, as
             /// C++ `ConnectToSource` authors it.
             pub fn connect_to_with(
-                self,
+                &self,
                 source: &impl $crate::shade::ConnectionTarget,
                 modification: $crate::shade::ConnectionModification,
-            ) -> Result<Self, $crate::SchemaError> {
+            ) -> Result<(), $crate::SchemaError> {
                 let path = $crate::shade::connectable::define_source(source.attribute(), &self.attribute)?;
-                let attribute = match modification {
+                match modification {
                     $crate::shade::ConnectionModification::Replace => self.attribute.set_connections([path]),
                     $crate::shade::ConnectionModification::Prepend => self
                         .attribute
@@ -230,7 +227,7 @@ macro_rules! impl_shading_attribute {
                         .attribute
                         .add_connection_at(path, $crate::openusd::usd::ListPosition::BackOfAppend),
                 }?;
-                Ok(Self::new(attribute))
+                Ok(())
             }
 
             /// Connect this attribute to `sources` alone, in order (C++
@@ -238,9 +235,9 @@ macro_rules! impl_shading_attribute {
             /// is not defined is authored first, as
             /// [`connect_to_with`](Self::connect_to_with) authors it.
             pub fn set_connected_sources(
-                self,
+                &self,
                 sources: impl IntoIterator<Item: $crate::shade::ConnectionTarget>,
-            ) -> Result<Self, $crate::SchemaError> {
+            ) -> Result<(), $crate::SchemaError> {
                 let paths = sources
                     .into_iter()
                     .map(|source| {
@@ -280,8 +277,8 @@ macro_rules! impl_shading_attribute {
             /// Block every connection with an explicit empty connection list
             /// on the edit target, which hides the sources weaker layers
             /// author (C++ `DisconnectSource` given no source).
-            pub fn disconnect(self) -> Result<Self, $crate::openusd::usd::StageAuthoringError> {
-                self.attribute.block_connections().map(Self::new)
+            pub fn disconnect(&self) -> Result<(), $crate::openusd::usd::StageAuthoringError> {
+                self.attribute.block_connections()
             }
 
             /// Remove the connection to `source` (C++ `DisconnectSource` given
@@ -297,8 +294,8 @@ macro_rules! impl_shading_attribute {
 
             /// Drop the edit target's connection opinion (C++ `ClearSources`).
             /// The sources weaker layers author compose again.
-            pub fn clear_sources(self) -> Result<Self, $crate::openusd::usd::StageAuthoringError> {
-                self.attribute.clear_connections().map(Self::new)
+            pub fn clear_sources(&self) -> Result<(), $crate::openusd::usd::StageAuthoringError> {
+                self.attribute.clear_connections()
             }
 
             /// The renderer-specific `renderType` hint, when authored.
@@ -308,10 +305,10 @@ macro_rules! impl_shading_attribute {
 
             /// Author this attribute's renderer-specific `renderType` hint.
             pub fn set_render_type(
-                self,
+                &self,
                 render_type: impl Into<$crate::openusd::tf::Token>,
-            ) -> Result<Self, $crate::openusd::usd::StageAuthoringError> {
-                $crate::shade::AttributeMetadata::set_render_type(self.attribute, render_type.into()).map(Self::new)
+            ) -> Result<(), $crate::openusd::usd::StageAuthoringError> {
+                $crate::shade::AttributeMetadata::set_render_type(&self.attribute, render_type.into())
             }
 
             /// The composed `sdrMetadata` dictionary on this shading attribute.
@@ -347,39 +344,35 @@ macro_rules! impl_shading_attribute {
             /// so keys this call does not name keep composing from wherever
             /// they are authored.
             pub fn set_sdr_metadata(
-                self,
+                &self,
                 metadata: &$crate::shade::SdrMetadata,
-            ) -> Result<Self, $crate::openusd::usd::StageAuthoringError> {
-                $crate::shade::node_def::set_attribute_sdr_metadata(self.attribute, metadata).map(Self::new)
+            ) -> Result<(), $crate::openusd::usd::StageAuthoringError> {
+                $crate::shade::node_def::set_attribute_sdr_metadata(&self.attribute, metadata)
             }
 
             /// Author one `sdrMetadata` entry on this shading attribute
             /// (C++ `SetSdrMetadataByKey`).
             pub fn set_sdr_metadata_by_key(
-                self,
+                &self,
                 key: impl Into<String>,
                 value: impl Into<String>,
-            ) -> Result<Self, $crate::openusd::usd::StageAuthoringError> {
-                $crate::shade::node_def::set_attribute_sdr_metadata_by_key(self.attribute, key.into(), value.into())
-                    .map(Self::new)
+            ) -> Result<(), $crate::openusd::usd::StageAuthoringError> {
+                $crate::shade::node_def::set_attribute_sdr_metadata_by_key(&self.attribute, key.into(), value.into())
             }
 
             /// Drop this shading attribute's whole `sdrMetadata` opinion on the
             /// edit-target layer (C++ `ClearSdrMetadata`).
-            pub fn clear_sdr_metadata(self) -> Result<Self, $crate::openusd::usd::StageAuthoringError> {
-                self.attribute
-                    .clear_metadata($crate::shade::tokens::SDR_METADATA)
-                    .map(Self::new)
+            pub fn clear_sdr_metadata(&self) -> Result<(), $crate::openusd::usd::StageAuthoringError> {
+                self.attribute.clear_metadata($crate::shade::tokens::SDR_METADATA)
             }
 
             /// Drop one `sdrMetadata` entry from this shading attribute's
             /// opinion on the edit-target layer (C++ `ClearSdrMetadataByKey`).
             pub fn clear_sdr_metadata_by_key(
-                self,
+                &self,
                 key: impl AsRef<str>,
-            ) -> Result<Self, $crate::openusd::usd::StageAuthoringError> {
-                $crate::shade::node_def::clear_attribute_sdr_metadata_by_key(self.attribute, key.as_ref())
-                    .map(Self::new)
+            ) -> Result<(), $crate::openusd::usd::StageAuthoringError> {
+                $crate::shade::node_def::clear_attribute_sdr_metadata_by_key(&self.attribute, key.as_ref())
             }
 
             /// Valid and invalid upstream connection sources, in composed order

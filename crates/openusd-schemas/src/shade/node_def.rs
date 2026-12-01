@@ -108,12 +108,8 @@ impl NodeDefAPI {
     /// (C++ `SetSourceAsset`).
     ///
     /// An empty source type authors the universal `info:sourceAsset`; any other
-    /// authors `info:<sourceType>:sourceAsset`. Returns the authored attribute.
-    pub fn set_source_asset(
-        &self,
-        asset: impl Into<sdf::AssetPath>,
-        source_type: impl AsRef<str>,
-    ) -> Result<usd::Attribute> {
+    /// authors `info:<sourceType>:sourceAsset`.
+    pub fn set_source_asset(&self, asset: impl Into<sdf::AssetPath>, source_type: impl AsRef<str>) -> Result<()> {
         set_source_value(
             self,
             &SOURCE_ASSET,
@@ -137,7 +133,7 @@ impl NodeDefAPI {
         &self,
         subidentifier: impl Into<tf::Token>,
         source_type: impl AsRef<str>,
-    ) -> Result<usd::Attribute> {
+    ) -> Result<()> {
         set_source_value(
             self,
             &SOURCE_ASSET_SUBIDENTIFIER,
@@ -157,7 +153,7 @@ impl NodeDefAPI {
 
     /// Author the inline source for `source_type` and select source-code mode
     /// (C++ `SetSourceCode`).
-    pub fn set_source_code(&self, source: impl Into<String>, source_type: impl AsRef<str>) -> Result<usd::Attribute> {
+    pub fn set_source_code(&self, source: impl Into<String>, source_type: impl AsRef<str>) -> Result<()> {
         set_source_value(
             self,
             &SOURCE_CODE,
@@ -172,19 +168,20 @@ impl NodeDefAPI {
     /// `info:implementationSource` is written sparsely, as C++ writes it: an
     /// unauthored attribute whose fallback is already `id` gets no opinion,
     /// and an authored one is corrected.
-    pub fn set_shader_id(&self, id: impl Into<tf::Token>) -> Result<usd::Attribute> {
+    pub fn set_shader_id(&self, id: impl Into<tf::Token>) -> Result<()> {
         let source = self.implementation_source_attr();
         let id_mode = vt::Value::token(ImplementationSource::Id.as_token());
         let sparse = !source.has_authored_value()? && source.get::<vt::Value>()? == Some(id_mode);
-        Ok(self.stage().edit(|edit| {
+        self.stage().edit(|edit| {
             if !sparse {
                 self.implementation_source_attr_builder()
                     .set(ImplementationSource::Id)
                     .in_edit(edit)
                     .build()?;
             }
-            self.id_attr_builder().set(id.into()).in_edit(edit).build()
-        })?)
+            self.id_attr_builder().set(id.into()).in_edit(edit).build()?;
+            Ok(())
+        })
     }
 
     /// The source types declared for the active source-asset or source-code
@@ -243,7 +240,6 @@ impl Shader {
     /// this call does not name keep composing from wherever they are authored.
     pub fn set_sdr_metadata(&self, metadata: &SdrMetadata) -> Result<(), usd::StageAuthoringError> {
         self.prim()
-            .clone()
             .update_metadata(tokens::SDR_METADATA, |current| merge_metadata_map(current, metadata))?;
         Ok(())
     }
@@ -257,7 +253,6 @@ impl Shader {
     ) -> Result<(), usd::StageAuthoringError> {
         let entry = [(key.into(), value.into())];
         self.prim()
-            .clone()
             .update_metadata(tokens::SDR_METADATA, |current| merge_metadata(current, entry))?;
         Ok(())
     }
@@ -265,14 +260,14 @@ impl Shader {
     /// Drop the shader's whole `sdrMetadata` opinion on the edit-target layer
     /// (C++ `ClearSdrMetadata`).
     pub fn clear_sdr_metadata(&self) -> Result<(), usd::StageAuthoringError> {
-        self.prim().clone().clear_metadata(tokens::SDR_METADATA)?;
+        self.prim().clear_metadata(tokens::SDR_METADATA)?;
         Ok(())
     }
 
     /// Drop one `sdrMetadata` entry from the shader's opinion on the
     /// edit-target layer (C++ `ClearSdrMetadataByKey`).
     pub fn clear_sdr_metadata_by_key(&self, key: impl AsRef<str>) -> Result<(), usd::StageAuthoringError> {
-        self.prim().clone().update_metadata(tokens::SDR_METADATA, |current| {
+        self.prim().update_metadata(tokens::SDR_METADATA, |current| {
             remove_metadata_key(current, key.as_ref())
         })?;
         Ok(())
@@ -305,14 +300,9 @@ where
 ///
 /// Both properties are authored as one stage edit. The prim never composes
 /// with a source selected and no source to read.
-fn set_source_value(
-    node_def: &NodeDefAPI,
-    attr: &SourceAttr,
-    source_type: &str,
-    value: vt::Value,
-) -> Result<usd::Attribute> {
+fn set_source_value(node_def: &NodeDefAPI, attr: &SourceAttr, source_type: &str, value: vt::Value) -> Result<()> {
     let name = source_property_name(attr, source_type);
-    Ok(node_def.stage().edit(|edit| {
+    node_def.stage().edit(|edit| {
         node_def
             .implementation_source_attr_builder()
             .set(attr.implementation)
@@ -324,8 +314,9 @@ fn set_source_value(
             .variability(sdf::Variability::Uniform)
             .set(value)
             .in_edit(edit)
-            .build()
-    })?)
+            .build()?;
+        Ok(())
+    })
 }
 
 /// Builds a universal or source-type-specific `NodeDef` property name.
@@ -428,26 +419,26 @@ pub(super) fn attribute_has_sdr_metadata_by_key(attribute: &usd::Attribute, key:
 
 /// Merges `metadata` into a shading attribute's own `sdrMetadata` opinion.
 pub(super) fn set_attribute_sdr_metadata(
-    attribute: usd::Attribute,
+    attribute: &usd::Attribute,
     metadata: &SdrMetadata,
-) -> Result<usd::Attribute, usd::StageAuthoringError> {
+) -> Result<(), usd::StageAuthoringError> {
     attribute.update_metadata(tokens::SDR_METADATA, |current| merge_metadata_map(current, metadata))
 }
 
 /// Merges one entry into a shading attribute's own `sdrMetadata` opinion.
 pub(super) fn set_attribute_sdr_metadata_by_key(
-    attribute: usd::Attribute,
+    attribute: &usd::Attribute,
     key: String,
     value: String,
-) -> Result<usd::Attribute, usd::StageAuthoringError> {
+) -> Result<(), usd::StageAuthoringError> {
     attribute.update_metadata(tokens::SDR_METADATA, |current| merge_metadata(current, [(key, value)]))
 }
 
 /// Drops one entry from a shading attribute's own `sdrMetadata` opinion.
 pub(super) fn clear_attribute_sdr_metadata_by_key(
-    attribute: usd::Attribute,
+    attribute: &usd::Attribute,
     key: &str,
-) -> Result<usd::Attribute, usd::StageAuthoringError> {
+) -> Result<(), usd::StageAuthoringError> {
     attribute.update_metadata(tokens::SDR_METADATA, |current| remove_metadata_key(current, key))
 }
 
@@ -677,13 +668,11 @@ mod tests {
         strong_metadata.insert("count".to_string(), vt::Value::Int(7));
         shader
             .prim()
-            .clone()
             .set_metadata(tokens::SDR_METADATA, vt::Value::Dictionary(strong_metadata))?;
         let input = shader.create_input("value", "float")?;
         let output = shader.create_output("result", "float")?;
         output
-            .clone()
-            .into_attribute()
+            .attribute()
             .set_metadata(tokens::SDR_METADATA, dictionary(&[("role", "result")]))?;
 
         let metadata = shader.sdr_metadata()?;
@@ -730,7 +719,6 @@ mod tests {
         .collect();
         shader
             .prim()
-            .clone()
             .set_metadata(tokens::SDR_METADATA, vt::Value::Dictionary(entries))?;
 
         for (key, text) in [
@@ -788,9 +776,9 @@ mod tests {
         assert!(!shader.has_sdr_metadata()?);
 
         let input = shader.create_input("value", "float")?;
-        let input = input.set_sdr_metadata_by_key("widget", "slider")?;
+        input.set_sdr_metadata_by_key("widget", "slider")?;
         assert_eq!(input.sdr_metadata_by_key("widget")?.as_deref(), Some("slider"));
-        let input = input.clear_sdr_metadata_by_key("widget")?;
+        input.clear_sdr_metadata_by_key("widget")?;
         assert!(!input.has_sdr_metadata()?);
         Ok(())
     }

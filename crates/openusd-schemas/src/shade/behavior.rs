@@ -736,10 +736,8 @@ pub(crate) mod tests {
     #[test]
     fn authored_api_overrides() -> Result<(), SchemaError> {
         let stage = stage_with(FAMILY)?;
-        stage
-            .define_prim("/P")?
-            .set_type_name("TestTyped")?
-            .apply_api("TestApiA")?;
+        let prim = stage.define_typed_prim("/P", "TestTyped")?;
+        prim.apply_api("TestApiA")?;
         let registry = registry(&[("TestTyped", "typed"), ("TestApiA", "api")]);
         assert_eq!(named(&registry, &stage, "/P")?, name("api"));
         Ok(())
@@ -749,11 +747,9 @@ pub(crate) mod tests {
     #[test]
     fn authored_api_order() -> Result<(), SchemaError> {
         let stage = stage_with(FAMILY)?;
-        let prim = stage
-            .define_prim("/P")?
-            .set_type_name("TestTyped")?
-            .apply_api("TestApiB")?
-            .apply_api("TestApiA")?;
+        let prim = stage.define_typed_prim("/P", "TestTyped")?;
+        prim.apply_api("TestApiB")?;
+        prim.apply_api("TestApiA")?;
         let authored = prim.prim_type_info()?.id().applied_api_schemas().to_vec();
         assert_eq!(authored, ["TestApiB", "TestApiA"]);
         let registry = registry(&[("TestTyped", "typed"), ("TestApiA", "a"), ("TestApiB", "b")]);
@@ -793,10 +789,8 @@ pub(crate) mod tests {
     #[test]
     fn abstract_type_skipped() -> Result<(), SchemaError> {
         let stage = stage_with(FAMILY)?;
-        stage
-            .define_prim("/P")?
-            .set_type_name("TestAbstract")?
-            .apply_api("TestApiA")?;
+        let prim = stage.define_typed_prim("/P", "TestAbstract")?;
+        prim.apply_api("TestApiA")?;
         let registry = registry(&[("TestAbstract", "abstract"), ("TestApiA", "api")]);
         assert_eq!(named(&registry, &stage, "/P")?, name("api"));
         let registry = BehaviorRegistry::new();
@@ -844,10 +838,10 @@ pub(crate) mod tests {
         // A shader output routed out through the custom container's output.
         stage.define_prim("/Box")?.set_type_name("TestTyped")?;
         let inner = Shader::define(&stage, "/Box/Inner")?.create_output("out", "float")?;
-        let routed = Output::new(stage.prim("/Box")?.create_attribute("outputs:out", "float")?).connect_to(&inner)?;
-        let consumer = Shader::define(&stage, "/Consumer")?
-            .create_input("in", "float")?
-            .connect_to(&routed)?;
+        let routed = Output::new(stage.prim("/Box")?.create_attribute("outputs:out", "float")?);
+        routed.connect_to(&inner)?;
+        let consumer = Shader::define(&stage, "/Consumer")?.create_input("in", "float")?;
+        consumer.connect_to(&routed)?;
 
         let source = consumer.connected_sources()?.sources()[0].prim().clone();
         assert!(custom.is_container(&source)?);
@@ -864,8 +858,8 @@ pub(crate) mod tests {
         let graph = NodeGraph::define(&stage, "/Graph")?;
         let gain = graph.create_input("gain", "float")?;
         stage.define_prim("/Graph/Box")?.set_type_name("TestTyped")?;
-        let box_gain =
-            Input::new(stage.prim("/Graph/Box")?.create_attribute("inputs:gain", "float")?).connect_to(&gain)?;
+        let box_gain = Input::new(stage.prim("/Graph/Box")?.create_attribute("inputs:gain", "float")?);
+        box_gain.connect_to(&gain)?;
         assert_eq!(
             consumer_paths(&custom, &graph, &gain, false)?,
             [box_gain.path().clone()]
@@ -890,10 +884,11 @@ pub(crate) mod tests {
         let outer = NodeGraph::define(&stage, "/Outer")?;
         let x = outer.create_input("x", "float")?;
         let nested = NodeGraph::define(&stage, "/Outer/Nested")?;
-        let nested_x = nested.create_input("x", "float")?.connect_to(&x)?;
+        let nested_x = nested.create_input("x", "float")?;
+        nested_x.connect_to(&x)?;
         stage.define_prim("/Outer/Nested/Box")?.set_type_name("TestTyped")?;
-        let box_x = Input::new(stage.prim("/Outer/Nested/Box")?.create_attribute("inputs:x", "float")?)
-            .connect_to(&nested_x)?;
+        let box_x = Input::new(stage.prim("/Outer/Nested/Box")?.create_attribute("inputs:x", "float")?);
+        box_x.connect_to(&nested_x)?;
 
         assert_eq!(
             consumer_paths(&custom_context(false), &outer, &x, true)?,
@@ -1016,17 +1011,14 @@ pub(crate) mod tests {
         let container_rules = rules::input(&context, &sibling_in, nested_out.attribute(), NodeKind::Container, true)?;
         assert_eq!(container_rules, Err(Refusal::InputNotContainer));
 
-        let g_in = g_in.set_connectability(Connectability::InterfaceOnly)?;
+        g_in.set_connectability(Connectability::InterfaceOnly)?;
         assert_eq!(refused(&g_in, m_in.attribute())?, Some(Refusal::SourceNotInterfaceOnly));
         assert_eq!(refused(&g_in, sibling_out.attribute())?, Some(Refusal::SourceNotInput));
-        let bogus = Input::new(
-            sibling_in
-                .attribute()
-                .clone()
-                .set_metadata(tokens::CONNECTABILITY, tf::Token::from("bogus"))?,
-        );
+        sibling_in
+            .attribute()
+            .set_metadata(tokens::CONNECTABILITY, tf::Token::from("bogus"))?;
         assert_eq!(
-            refused(&bogus, sibling_out.attribute())?,
+            refused(&sibling_in, sibling_out.attribute())?,
             Some(Refusal::UnspecifiedConnectability)
         );
 
@@ -1065,22 +1057,21 @@ pub(crate) mod tests {
     fn interface_only_unencapsulated() -> Result<(), SchemaError> {
         let stage = stage_with(FAMILY)?;
         let interface_only = Connectability::InterfaceOnly;
-        let source = NodeGraph::define(&stage, "/A")?
-            .create_input("x", "float")?
-            .set_connectability(interface_only)?;
+        let source = NodeGraph::define(&stage, "/A")?.create_input("x", "float")?;
+        source.set_connectability(interface_only)?;
         NodeGraph::define(&stage, "/B")?;
         stage.define_prim("/B/Box")?.set_type_name("TestTyped")?;
-        let input = Input::new(stage.prim("/B/Box")?.create_attribute("inputs:x", "float")?)
-            .set_connectability(interface_only)?;
+        let input = Input::new(stage.prim("/B/Box")?.create_attribute("inputs:x", "float")?);
+        input.set_connectability(interface_only)?;
 
         assert_eq!(input_refusal(&custom_context(false), &input, source.attribute())?, None);
         assert_eq!(
             input_refusal(&custom_context(true), &input, source.attribute())?,
             Some(Refusal::SourceNotParent)
         );
-        let full = source.clear_connectability()?;
+        source.clear_connectability()?;
         assert_eq!(
-            input_refusal(&custom_context(false), &input, full.attribute())?,
+            input_refusal(&custom_context(false), &input, source.attribute())?,
             Some(Refusal::SourceNotInterfaceOnly)
         );
         Ok(())
@@ -1095,11 +1086,9 @@ pub(crate) mod tests {
         let gain = material.create_input("gain", "float")?;
         let input = Shader::define(&stage, "/M/S")?.create_input("gain", "float")?;
         assert!(input.can_connect(gain.attribute())?);
-        let input = Input::new(
-            input
-                .into_attribute()
-                .set_metadata(tokens::CONNECTABILITY, tf::Token::from("sometimes"))?,
-        );
+        input
+            .attribute()
+            .set_metadata(tokens::CONNECTABILITY, tf::Token::from("sometimes"))?;
         assert!(!input.can_connect(gain.attribute())?);
         Ok(())
     }
@@ -1112,7 +1101,7 @@ pub(crate) mod tests {
         let output = Shader::define(&stage, "/A")?.create_output("out", "float")?;
         let input = Shader::define(&stage, "/B")?.create_input("in", "float")?;
         assert!(!input.can_connect(output.attribute())?);
-        let input = input.connect_to(&output)?;
+        input.connect_to(&output)?;
         assert_eq!(input.attribute().connections()?, [output.path().clone()]);
         Ok(())
     }
@@ -1233,18 +1222,16 @@ pub(crate) mod tests {
         // The type has no behavior; the applied schema gives one, with the
         // default flags.
         assert!(!has_api(&stage, "UsdShadeTestTyped"));
-        let typed = stage.define_prim("/Typed")?.set_type_name("UsdShadeTestTyped")?;
+        let typed = stage.define_typed_prim("/Typed", "UsdShadeTestTyped")?;
         assert_eq!(flags(&stage, "/Typed")?, None);
         typed.apply_api("DefaultConnectableBehaviorAPI")?;
         assert_eq!(flags(&stage, "/Typed")?, Some((false, true)));
         assert!(!has_api(&stage, "UsdShadeTestTyped"));
 
         // Of two applied schemas, the first authored decides.
-        stage
-            .define_prim("/Both")?
-            .set_type_name("UsdShadeTestTyped")?
-            .apply_api("ModifiedDefaultConnectableBehaviorAPI")?
-            .apply_api("DefaultConnectableBehaviorAPI")?;
+        let prim = stage.define_typed_prim("/Both", "UsdShadeTestTyped")?;
+        prim.apply_api("ModifiedDefaultConnectableBehaviorAPI")?;
+        prim.apply_api("DefaultConnectableBehaviorAPI")?;
         assert_eq!(flags(&stage, "/Both")?, Some((true, false)));
 
         // An authored schema overrides a registered type's behavior.
@@ -1372,10 +1359,8 @@ pub(crate) mod tests {
     #[test]
     fn api_needs_plug_flag() -> Result<(), SchemaError> {
         let stage = stage_with(FAMILY)?;
-        stage
-            .define_prim("/Typed")?
-            .set_type_name("TestTyped")?
-            .apply_api("TestUnflaggedApi")?;
+        let prim = stage.define_typed_prim("/Typed", "TestTyped")?;
+        prim.apply_api("TestUnflaggedApi")?;
         stage.define_prim("/Typeless")?.apply_api("TestUnflaggedApi")?;
         let registry = registry(&[("TestTyped", "typed"), ("TestUnflaggedApi", "api")]);
         assert_eq!(named(&registry, &stage, "/Typed")?, name("typed"));

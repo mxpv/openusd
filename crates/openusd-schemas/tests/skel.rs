@@ -1031,8 +1031,8 @@ fn skeleton_query_poses() -> Result<(), SchemaError> {
             })
             .unzip();
         let time = TimeCode::new(f64::from(frame));
-        translations.clone().set_at(Value::Vec3fVec(t.clone()), time)?;
-        rotations.clone().set_at(Value::QuatfVec(r.clone()), time)?;
+        translations.set_at(Value::Vec3fVec(t.clone()), time)?;
+        rotations.set_at(Value::QuatfVec(r.clone()), time)?;
         anim_xforms.push(skinning::make_transforms(&t, &r, &[gf::vec3f(1.0, 1.0, 1.0); 4]).expect("one of each"));
     }
 
@@ -1414,7 +1414,6 @@ def SkelRoot "R" {
     query
         .skinning_method_attr()
         .expect("a bound method")
-        .clone()
         .set(Value::token("dualQuaternion"))?;
     assert_eq!(query.skinning_method()?, Some(SkinningMethod::DualQuaternion));
     Ok(())

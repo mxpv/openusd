@@ -236,9 +236,9 @@ def Mesh "TimeSampledAndDefaultVertexCounts"
     fn face_count_authored() -> Result<()> {
         let stage = crate::tests::stage("anon.usda")?;
         let mesh = Mesh::define(&stage, "/Mesh")?;
-        mesh.create_face_vertex_counts_attr()?
-            .set_at(vec![3, 3], TimeCode::new(1.0))?
-            .set_at(vec![4], TimeCode::new(2.0))?;
+        let attr = mesh.create_face_vertex_counts_attr()?;
+        attr.set_at(vec![3, 3], TimeCode::new(1.0))?;
+        attr.set_at(vec![4], TimeCode::new(2.0))?;
 
         assert_eq!(mesh.face_count(TimeCode::new(1.0))?, 2);
         assert_eq!(mesh.face_count(TimeCode::new(2.0))?, 1);

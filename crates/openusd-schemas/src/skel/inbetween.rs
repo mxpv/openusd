@@ -68,8 +68,7 @@ impl InbetweenShape {
 
     /// Author the inbetween's `weight` (C++ `SetWeight`).
     pub fn set_weight(&self, weight: f32) -> Result<(), StageAuthoringError> {
-        self.attribute.clone().set_weight(weight)?;
-        Ok(())
+        self.attribute.set_weight(weight)
     }
 
     /// Whether a layer authors the inbetween's `weight` (C++
@@ -87,7 +86,7 @@ impl InbetweenShape {
     /// Author the inbetween's point offsets at the default time (C++
     /// `SetOffsets`).
     pub fn set_offsets(&self, offsets: Vec<gf::Vec3f>) -> Result<(), StageAuthoringError> {
-        self.attribute.clone().set(Value::Vec3fVec(offsets))?;
+        self.attribute.set(Value::Vec3fVec(offsets))?;
         Ok(())
     }
 

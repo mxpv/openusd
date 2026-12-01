@@ -356,7 +356,7 @@ impl XformOp {
             Some(declared) => declared.coerce(value.into())?,
             None => value.into(),
         };
-        attr.clone().set_at(value, time).map_err(openusd::Error::from)?;
+        attr.set_at(value, time).map_err(openusd::Error::from)?;
         Ok(())
     }
 

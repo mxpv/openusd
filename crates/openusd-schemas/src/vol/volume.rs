@@ -33,7 +33,7 @@ impl Volume {
     /// to this volume, and need not exist; any other path is
     /// [`SchemaError::FieldTarget`]. A name with nothing after the namespace
     /// is [`SchemaError::EmptyFieldName`]. Neither error authors anything.
-    pub fn create_field_rel(self, name: &str, target: impl sdf::IntoPath) -> Result<Self, SchemaError> {
+    pub fn create_field_rel(&self, name: &str, target: impl sdf::IntoPath) -> Result<(), SchemaError> {
         let name = namespaced(FIELD_NAMESPACE, name);
         if name == FIELD_NAMESPACE {
             return Err(SchemaError::EmptyFieldName);
@@ -46,7 +46,7 @@ impl Volume {
             .custom(true)
             .set_targets([target])
             .build()?;
-        Ok(self)
+        Ok(())
     }
 
     /// `true` when a relationship binds field `name`, even one that is
@@ -110,9 +110,9 @@ mod tests {
     #[test]
     fn volume_fields_roundtrip() -> Result<(), SchemaError> {
         let stage = crate::tests::stage("anon.usda")?;
-        Volume::define(&stage, "/V")?
-            .create_field_rel("density", sdf::path("/V/density")?)?
-            .create_field_rel("temperature", sdf::path("/V/temperature")?)?;
+        let volume = Volume::define(&stage, "/V")?;
+        volume.create_field_rel("density", sdf::path("/V/density")?)?;
+        volume.create_field_rel("temperature", sdf::path("/V/temperature")?)?;
 
         let v = Volume::get(&stage, "/V")?.expect("Volume");
         assert!(v.has_field_rel("density")?);
@@ -131,7 +131,7 @@ mod tests {
         let stage = crate::tests::stage("anon.usda")?;
         let volume = Volume::define(&stage, "/V")?;
         for name in ["", FIELD_NAMESPACE] {
-            let result = volume.clone().create_field_rel(name, sdf::path("/V/density")?);
+            let result = volume.create_field_rel(name, sdf::path("/V/density")?);
             assert!(matches!(result, Err(SchemaError::EmptyFieldName)), "{name:?}");
         }
         Ok(())
@@ -140,7 +140,8 @@ mod tests {
     #[test]
     fn field_name_namespaced() -> Result<(), SchemaError> {
         let stage = crate::tests::stage("anon.usda")?;
-        let volume = Volume::define(&stage, "/V")?.create_field_rel("field:x", "/V/x")?;
+        let volume = Volume::define(&stage, "/V")?;
+        volume.create_field_rel("field:x", "/V/x")?;
         assert_eq!(volume.field_rel("x").path(), volume.field_rel("field:x").path());
         assert!(volume.has_field_rel("x")?);
         assert_eq!(volume.field_path("x")?, Some(sdf::path("/V/x")?));
@@ -150,7 +151,8 @@ mod tests {
     #[test]
     fn field_base_name_key() -> Result<(), SchemaError> {
         let stage = crate::tests::stage("anon.usda")?;
-        let volume = Volume::define(&stage, "/V")?.create_field_rel("a:b", "/V/b")?;
+        let volume = Volume::define(&stage, "/V")?;
+        volume.create_field_rel("a:b", "/V/b")?;
         assert_eq!(
             volume.field_paths()?,
             BTreeMap::from([("b".to_string(), sdf::path("/V/b")?)])
@@ -161,7 +163,8 @@ mod tests {
     #[test]
     fn field_multiple_targets() -> Result<(), SchemaError> {
         let stage = crate::tests::stage("anon.usda")?;
-        let volume = Volume::define(&stage, "/V")?.create_field_rel("density", "/V/a")?;
+        let volume = Volume::define(&stage, "/V")?;
+        volume.create_field_rel("density", "/V/a")?;
         volume.field_rel("density").add_target("/V/b")?;
         assert_eq!(volume.field_path("density")?, None);
         assert!(volume.field_paths()?.is_empty());

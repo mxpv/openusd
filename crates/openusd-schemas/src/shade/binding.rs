@@ -90,7 +90,7 @@ impl MaterialBindingAPI {
     /// Author an all-purpose direct binding (`material:binding`) targeting
     /// `material` at the fallback strength (C++
     /// `UsdShadeMaterialBindingAPI::Bind`).
-    pub fn bind(&self, material: impl sdf::IntoPath) -> Result<&Self> {
+    pub fn bind(&self, material: impl sdf::IntoPath) -> Result<()> {
         self.bind_for_purpose(ALL_PURPOSE, material, None)
     }
 
@@ -103,11 +103,11 @@ impl MaterialBindingAPI {
         purpose: &str,
         material: impl sdf::IntoPath,
         strength: Option<BindingStrength>,
-    ) -> Result<&Self> {
+    ) -> Result<()> {
         let rel =
             self.author_relationship_targets(&direct_binding_rel_name(purpose), [sdf::try_into_path(material)?])?;
-        set_binding_strength(rel, strength)?;
-        Ok(self)
+        set_binding_strength(&rel, strength)?;
+        Ok(())
     }
 
     /// Author a collection binding of `material` to `collection` for
@@ -126,7 +126,7 @@ impl MaterialBindingAPI {
         material: impl sdf::IntoPath,
         purpose: &str,
         strength: Option<BindingStrength>,
-    ) -> Result<&Self, SchemaError> {
+    ) -> Result<(), SchemaError> {
         if !binding_name.is_empty() && !sdf::Path::is_valid_identifier(binding_name) {
             return Err(SchemaError::InvalidBindingName {
                 name: binding_name.to_string(),
@@ -142,57 +142,52 @@ impl MaterialBindingAPI {
             &collection_binding_rel_name(binding_name, purpose),
             [collection.collection_path()?, sdf::try_into_path(material)?],
         )?;
-        set_binding_strength(rel, strength)?;
-        Ok(self)
+        set_binding_strength(&rel, strength)?;
+        Ok(())
     }
 
     /// Block the direct binding for `purpose` with an explicit empty target
     /// list on the edit target, which hides any binding a weaker layer authors
     /// (C++ `UnbindDirectBinding`). The schema stays applied.
-    pub fn unbind_direct(&self, purpose: &str) -> Result<&Self> {
+    pub fn unbind_direct(&self, purpose: &str) -> Result<()> {
         self.relationship_builder(direct_binding_rel_name(purpose))
             .custom(false)
             .block_targets()
             .build()?;
-        Ok(self)
+        Ok(())
     }
 
     /// Block the collection binding named `binding_name` for `purpose`, as
     /// [`unbind_direct`](Self::unbind_direct) blocks a direct one (C++
     /// `UnbindCollectionBinding`). A binding authored without a name is named
     /// after its collection.
-    pub fn unbind_collection(&self, binding_name: &str, purpose: &str) -> Result<&Self> {
+    pub fn unbind_collection(&self, binding_name: &str, purpose: &str) -> Result<()> {
         self.relationship_builder(collection_binding_rel_name(binding_name, purpose))
             .custom(false)
             .block_targets()
             .build()?;
-        Ok(self)
+        Ok(())
     }
 
     /// Block every direct and collection binding relationship on this prim
     /// (C++ `UnbindAllBindings`).
-    pub fn unbind_all(&self) -> Result<&Self> {
+    pub fn unbind_all(&self) -> Result<()> {
         for rel in self.relationships()? {
             if Self::owns_property(rel.name()) {
                 rel.block_targets()?;
             }
         }
-        Ok(self)
+        Ok(())
     }
 
     /// Include `prim` in the collection the binding named `binding_name` for
     /// `purpose` targets (C++ `AddPrimToBindingCollection`). Where no such
     /// binding names an applied collection, nothing changes.
-    pub fn add_to_binding_collection(
-        &self,
-        prim: impl sdf::IntoPath,
-        binding_name: &str,
-        purpose: &str,
-    ) -> Result<&Self> {
+    pub fn add_to_binding_collection(&self, prim: impl sdf::IntoPath, binding_name: &str, purpose: &str) -> Result<()> {
         if let Some(collection) = self.bound_collection(binding_name, purpose)? {
             collection.include_path(prim)?;
         }
-        Ok(self)
+        Ok(())
     }
 
     /// Exclude `prim` from the collection the binding named `binding_name` for
@@ -203,11 +198,11 @@ impl MaterialBindingAPI {
         prim: impl sdf::IntoPath,
         binding_name: &str,
         purpose: &str,
-    ) -> Result<&Self> {
+    ) -> Result<()> {
         if let Some(collection) = self.bound_collection(binding_name, purpose)? {
             collection.exclude_path(prim)?;
         }
-        Ok(self)
+        Ok(())
     }
 
     /// The binding that wins material resolution for `purpose` over this prim
@@ -361,14 +356,14 @@ impl MaterialBindingAPI {
     /// prim (C++ `SetMaterialBindSubsetsFamilyType`).
     /// [`FamilyType::Unrestricted`] is refused: one element in two subsets
     /// would be bound to two materials.
-    pub fn set_subset_family_type(&self, family_type: FamilyType) -> Result<&Self, SchemaError> {
+    pub fn set_subset_family_type(&self, family_type: FamilyType) -> Result<(), SchemaError> {
         if family_type == FamilyType::Unrestricted {
             return Err(SchemaError::UnrestrictedBindFamily {
                 prim: self.prim().path().clone(),
             });
         }
         Subset::set_family_type(&self.imageable(), MATERIAL_BIND, family_type)?;
-        Ok(self)
+        Ok(())
     }
 
     /// The applied collection the binding named `binding_name` for `purpose`
@@ -626,7 +621,7 @@ pub fn binding_strength(rel: &Relationship) -> Result<BindingStrength> {
 /// `SetMaterialBindingStrength`). `Some` authors the strength as given. `None`
 /// is the fallback (C++ `fallbackStrength`): `weakerThanDescendants` is then
 /// written only over an authored opinion that says otherwise.
-pub fn set_binding_strength(rel: Relationship, strength: Option<BindingStrength>) -> Result<Relationship> {
+pub fn set_binding_strength(rel: &Relationship, strength: Option<BindingStrength>) -> Result<()> {
     match strength {
         Some(strength) => Ok(rel.set_metadata(BIND_MATERIAL_AS, strength)?),
         None if rel
@@ -635,7 +630,7 @@ pub fn set_binding_strength(rel: Relationship, strength: Option<BindingStrength>
         {
             Ok(rel.set_metadata(BIND_MATERIAL_AS, BindingStrength::WeakerThanDescendants)?)
         }
-        None => Ok(rel),
+        None => Ok(()),
     }
 }
 
@@ -1207,7 +1202,7 @@ def Xform "scene" {
 
         let set = MaterialBindingAPI::get(&stage, "/Set")?.expect("MaterialBindingAPI");
         set_binding_strength(
-            set.collection_binding_rel("metalBits", ""),
+            &set.collection_binding_rel("metalBits", ""),
             Some(BindingStrength::StrongerThanDescendants),
         )?;
         assert_eq!(bound(&stage, "/Set/A", ""), Some("/MatMetal".to_string()));
@@ -1404,13 +1399,13 @@ def Xform "Set" (prepend apiSchemas = ["MaterialBindingAPI"]) {
         let mesh = stage.define_prim("/Mesh")?;
         let rel = mesh.author_relationship_targets("material:binding", ["/Mat"])?;
         assert_eq!(binding_strength(&rel)?, BindingStrength::WeakerThanDescendants);
-        let rel = rel.set_metadata(BIND_MATERIAL_AS, BindingStrength::StrongerThanDescendants)?;
+        rel.set_metadata(BIND_MATERIAL_AS, BindingStrength::StrongerThanDescendants)?;
         assert_eq!(binding_strength(&rel)?, BindingStrength::StrongerThanDescendants);
         // An unrecognized token reads as the fallback, and the fallback
         // request overwrites it.
-        let rel = rel.set_metadata(BIND_MATERIAL_AS, vt::Value::token("sideways"))?;
+        rel.set_metadata(BIND_MATERIAL_AS, vt::Value::token("sideways"))?;
         assert_eq!(binding_strength(&rel)?, BindingStrength::WeakerThanDescendants);
-        let rel = set_binding_strength(rel, None)?;
+        set_binding_strength(&rel, None)?;
         assert_eq!(rel.bind_material_as()?.as_deref(), Some(WEAKER_THAN_DESCENDANTS));
         Ok(())
     }

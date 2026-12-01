@@ -7,7 +7,7 @@ use super::{Attribute, Prim, Relationship, Stage, StageAuthoringError};
 /// A composed scene object, a prim or a property (C++ `UsdObject`). The
 /// fields its provided methods read answer as unauthored where the value
 /// held is of another type, as C++ answers with the field's fallback.
-pub trait Object: Sized {
+pub trait Object {
     /// The stage the object is on (C++ `UsdObject::GetStage`).
     fn stage(&self) -> &Stage;
 
@@ -23,19 +23,19 @@ pub trait Object: Sized {
 
     /// Author the metadata field `key` on the edit target (C++
     /// `UsdObject::SetMetadata`).
-    fn set_metadata(self, key: &'static str, value: impl Into<vt::Value>) -> Result<Self, StageAuthoringError>;
+    fn set_metadata(&self, key: &'static str, value: impl Into<vt::Value>) -> Result<(), StageAuthoringError>;
 
     /// Drop the edit target's opinion of the metadata field `key` (C++
     /// `UsdObject::ClearMetadata`).
-    fn clear_metadata(self, key: &'static str) -> Result<Self, StageAuthoringError>;
+    fn clear_metadata(&self, key: &'static str) -> Result<(), StageAuthoringError>;
 
     /// Rewrite with `f` the edit target's own opinion of the metadata field
     /// `key`: `f` sees the local value, and `None` from it erases the field.
     fn update_metadata(
-        self,
+        &self,
         key: &'static str,
         f: impl FnOnce(Option<vt::Value>) -> Option<vt::Value>,
-    ) -> Result<Self, StageAuthoringError>;
+    ) -> Result<(), StageAuthoringError>;
 
     /// The value the dictionary field `key` holds at `key_path`, as the
     /// layers compose it; the whole field for an empty path (C++
@@ -63,11 +63,11 @@ pub trait Object: Sized {
     /// author as they are; an empty path authors the whole field (C++
     /// `UsdObject::SetMetadataByDictKey`).
     fn set_metadata_by_key(
-        self,
+        &self,
         key: &'static str,
         key_path: &str,
         value: impl Into<vt::Value>,
-    ) -> Result<Self, StageAuthoringError> {
+    ) -> Result<(), StageAuthoringError> {
         if key_path.is_empty() {
             return self.set_metadata(key, value);
         }
@@ -83,7 +83,7 @@ pub trait Object: Sized {
     /// field `key`, the field itself where nothing is left in it or the path
     /// is empty; a field holding no dictionary stays as it is (C++
     /// `UsdObject::ClearMetadataByDictKey`).
-    fn clear_metadata_by_key(self, key: &'static str, key_path: &str) -> Result<Self, StageAuthoringError> {
+    fn clear_metadata_by_key(&self, key: &'static str, key_path: &str) -> Result<(), StageAuthoringError> {
         if key_path.is_empty() {
             return self.clear_metadata(key);
         }
@@ -130,12 +130,12 @@ pub trait Object: Sized {
     }
 
     /// Author the `doc` field (C++ `UsdObject::SetDocumentation`).
-    fn set_doc(self, doc: impl Into<String>) -> Result<Self, StageAuthoringError> {
+    fn set_doc(&self, doc: impl Into<String>) -> Result<(), StageAuthoringError> {
         self.set_metadata(sdf::FieldKey::Documentation.as_str(), vt::Value::String(doc.into()))
     }
 
     /// Drop the local `doc` opinion (C++ `UsdObject::ClearDocumentation`).
-    fn clear_doc(self) -> Result<Self, StageAuthoringError> {
+    fn clear_doc(&self) -> Result<(), StageAuthoringError> {
         self.clear_metadata(sdf::FieldKey::Documentation.as_str())
     }
 
@@ -152,13 +152,13 @@ pub trait Object: Sized {
     }
 
     /// Author the `displayName` (C++ `UsdObject::SetDisplayName`).
-    fn set_display_name(self, name: impl Into<String>) -> Result<Self, StageAuthoringError> {
+    fn set_display_name(&self, name: impl Into<String>) -> Result<(), StageAuthoringError> {
         self.set_metadata(sdf::FieldKey::DisplayName.as_str(), vt::Value::String(name.into()))
     }
 
     /// Drop the local `displayName` opinion (C++
     /// `UsdObject::ClearDisplayName`).
-    fn clear_display_name(self) -> Result<Self, StageAuthoringError> {
+    fn clear_display_name(&self) -> Result<(), StageAuthoringError> {
         self.clear_metadata(sdf::FieldKey::DisplayName.as_str())
     }
 
@@ -175,12 +175,12 @@ pub trait Object: Sized {
     }
 
     /// Author the `hidden` flag (C++ `UsdObject::SetHidden`).
-    fn set_hidden(self, hidden: bool) -> Result<Self, StageAuthoringError> {
+    fn set_hidden(&self, hidden: bool) -> Result<(), StageAuthoringError> {
         self.set_metadata(sdf::FieldKey::Hidden.as_str(), vt::Value::Bool(hidden))
     }
 
     /// Drop the local `hidden` opinion (C++ `UsdObject::ClearHidden`).
-    fn clear_hidden(self) -> Result<Self, StageAuthoringError> {
+    fn clear_hidden(&self) -> Result<(), StageAuthoringError> {
         self.clear_metadata(sdf::FieldKey::Hidden.as_str())
     }
 
@@ -198,13 +198,13 @@ pub trait Object: Sized {
     }
 
     /// Author the `customData` dictionary (C++ `UsdObject::SetCustomData`).
-    fn set_custom_data(self, data: vt::Dictionary) -> Result<Self, StageAuthoringError> {
+    fn set_custom_data(&self, data: vt::Dictionary) -> Result<(), StageAuthoringError> {
         self.set_metadata(sdf::FieldKey::CustomData.as_str(), vt::Value::Dictionary(data))
     }
 
     /// Drop the local `customData` opinion (C++
     /// `UsdObject::ClearCustomData`).
-    fn clear_custom_data(self) -> Result<Self, StageAuthoringError> {
+    fn clear_custom_data(&self) -> Result<(), StageAuthoringError> {
         self.clear_metadata(sdf::FieldKey::CustomData.as_str())
     }
 
@@ -217,13 +217,13 @@ pub trait Object: Sized {
 
     /// Author `value` at `key_path` in `customData` (C++
     /// `UsdObject::SetCustomDataByKey`).
-    fn set_custom_data_by_key(self, key_path: &str, value: impl Into<vt::Value>) -> Result<Self, StageAuthoringError> {
+    fn set_custom_data_by_key(&self, key_path: &str, value: impl Into<vt::Value>) -> Result<(), StageAuthoringError> {
         self.set_metadata_by_key(sdf::FieldKey::CustomData.as_str(), key_path, value)
     }
 
     /// Drop the local opinion at `key_path` in `customData` (C++
     /// `UsdObject::ClearCustomDataByKey`).
-    fn clear_custom_data_by_key(self, key_path: &str) -> Result<Self, StageAuthoringError> {
+    fn clear_custom_data_by_key(&self, key_path: &str) -> Result<(), StageAuthoringError> {
         self.clear_metadata_by_key(sdf::FieldKey::CustomData.as_str(), key_path)
     }
 
@@ -247,12 +247,12 @@ pub trait Object: Sized {
     }
 
     /// Author the `assetInfo` dictionary (C++ `UsdObject::SetAssetInfo`).
-    fn set_asset_info(self, info: vt::Dictionary) -> Result<Self, StageAuthoringError> {
+    fn set_asset_info(&self, info: vt::Dictionary) -> Result<(), StageAuthoringError> {
         self.set_metadata(sdf::FieldKey::AssetInfo.as_str(), vt::Value::Dictionary(info))
     }
 
     /// Drop the local `assetInfo` opinion (C++ `UsdObject::ClearAssetInfo`).
-    fn clear_asset_info(self) -> Result<Self, StageAuthoringError> {
+    fn clear_asset_info(&self) -> Result<(), StageAuthoringError> {
         self.clear_metadata(sdf::FieldKey::AssetInfo.as_str())
     }
 
@@ -265,13 +265,13 @@ pub trait Object: Sized {
 
     /// Author `value` at `key_path` in `assetInfo` (C++
     /// `UsdObject::SetAssetInfoByKey`).
-    fn set_asset_info_by_key(self, key_path: &str, value: impl Into<vt::Value>) -> Result<Self, StageAuthoringError> {
+    fn set_asset_info_by_key(&self, key_path: &str, value: impl Into<vt::Value>) -> Result<(), StageAuthoringError> {
         self.set_metadata_by_key(sdf::FieldKey::AssetInfo.as_str(), key_path, value)
     }
 
     /// Drop the local opinion at `key_path` in `assetInfo` (C++
     /// `UsdObject::ClearAssetInfoByKey`).
-    fn clear_asset_info_by_key(self, key_path: &str) -> Result<Self, StageAuthoringError> {
+    fn clear_asset_info_by_key(&self, key_path: &str) -> Result<(), StageAuthoringError> {
         self.clear_metadata_by_key(sdf::FieldKey::AssetInfo.as_str(), key_path)
     }
 
@@ -326,13 +326,13 @@ pub trait Property: Object {
     }
 
     /// Author the `displayGroup` (C++ `UsdProperty::SetDisplayGroup`).
-    fn set_display_group(self, group: impl Into<String>) -> Result<Self, StageAuthoringError> {
+    fn set_display_group(&self, group: impl Into<String>) -> Result<(), StageAuthoringError> {
         self.set_metadata(sdf::FieldKey::DisplayGroup.as_str(), vt::Value::String(group.into()))
     }
 
     /// Drop the local `displayGroup` opinion (C++
     /// `UsdProperty::ClearDisplayGroup`).
-    fn clear_display_group(self) -> Result<Self, StageAuthoringError> {
+    fn clear_display_group(&self) -> Result<(), StageAuthoringError> {
         self.clear_metadata(sdf::FieldKey::DisplayGroup.as_str())
     }
 
@@ -355,9 +355,9 @@ pub trait Property: Object {
     /// Author the `displayGroup` as `groups` nested outermost first, an
     /// empty name left out (C++ `UsdProperty::SetNestedDisplayGroups`).
     fn set_nested_display_groups(
-        self,
+        &self,
         groups: impl IntoIterator<Item: AsRef<str>>,
-    ) -> Result<Self, StageAuthoringError> {
+    ) -> Result<(), StageAuthoringError> {
         let groups: Vec<String> = groups
             .into_iter()
             .filter(|group| !group.as_ref().is_empty())
@@ -386,19 +386,19 @@ macro_rules! impl_object {
                 <$ty>::metadata(self, key)
             }
 
-            fn set_metadata(self, key: &'static str, value: impl Into<vt::Value>) -> Result<Self, StageAuthoringError> {
+            fn set_metadata(&self, key: &'static str, value: impl Into<vt::Value>) -> Result<(), StageAuthoringError> {
                 <$ty>::set_metadata(self, key, value)
             }
 
-            fn clear_metadata(self, key: &'static str) -> Result<Self, StageAuthoringError> {
+            fn clear_metadata(&self, key: &'static str) -> Result<(), StageAuthoringError> {
                 <$ty>::clear_metadata(self, key)
             }
 
             fn update_metadata(
-                self,
+                &self,
                 key: &'static str,
                 f: impl FnOnce(Option<vt::Value>) -> Option<vt::Value>,
-            ) -> Result<Self, StageAuthoringError> {
+            ) -> Result<(), StageAuthoringError> {
                 <$ty>::update_metadata(self, key, f)
             }
         }
@@ -428,7 +428,7 @@ fn at_key(value: Option<vt::Value>, key_path: &str) -> Option<vt::Value> {
 
 /// The composed field `key` of `object` as `decode` takes it out of the
 /// value held; `None` where the field is unauthored or holds another type.
-pub(super) fn field<O: Object, T>(
+pub(super) fn field<O: Object + ?Sized, T>(
     object: &O,
     key: sdf::FieldKey,
     decode: impl FnOnce(vt::Value) -> Option<T>,
@@ -450,24 +450,26 @@ mod tests {
         let stage = stage()?;
         let prim = stage.define_prim("/A")?;
         let info: vt::Dictionary = [("name".to_owned(), vt::Value::String("chair".into()))].into();
-        let prim = prim
-            .set_display_name("Chair")?
-            .set_hidden(true)?
-            .set_asset_info(info.clone())?
-            .set_custom_data(info.clone())?;
+        prim.set_display_name("Chair")?;
+        prim.set_hidden(true)?;
+        prim.set_asset_info(info.clone())?;
+        prim.set_custom_data(info.clone())?;
         assert_eq!(prim.display_name()?.as_deref(), Some("Chair"));
         assert!(prim.is_hidden()?);
         assert!(prim.has_authored_hidden()? && prim.has_authored_custom_data()?);
         assert!(!prim.has_authored_doc()?);
         assert_eq!(prim.asset_info()?, Some(info.clone()));
         assert_eq!(prim.custom_data()?, Some(info));
-        let prim = prim.clear_hidden()?.clear_display_name()?.clear_asset_info()?;
+        prim.clear_hidden()?;
+        prim.clear_display_name()?;
+        prim.clear_asset_info()?;
         assert!(!prim.is_hidden()? && !prim.has_authored_hidden()?);
         assert!(!prim.has_authored_display_name()? && !prim.has_authored_asset_info()?);
         assert_eq!(prim.display_name()?, None);
         assert_eq!(prim.asset_info()?, None);
 
-        let attr = prim.create_attribute("size", "double")?.set_hidden(true)?;
+        let attr = prim.create_attribute("size", "double")?;
+        attr.set_hidden(true)?;
         assert!(attr.is_hidden()?);
         Ok(())
     }
@@ -478,29 +480,26 @@ mod tests {
     #[test]
     fn dictionary_by_key() -> Result<()> {
         let stage = stage()?;
-        let prim = stage
-            .define_prim("/A")?
-            .set_custom_data_by_key("render:quality", vt::Value::Int(2))?
-            .set_custom_data_by_key("render:pass", vt::Value::String("beauty".into()))?
-            .set_asset_info_by_key("name", vt::Value::String("chair".into()))?;
+        let prim = stage.define_prim("/A")?;
+        prim.set_custom_data_by_key("render:quality", vt::Value::Int(2))?;
+        prim.set_custom_data_by_key("render:pass", vt::Value::String("beauty".into()))?;
+        prim.set_asset_info_by_key("name", vt::Value::String("chair".into()))?;
         assert_eq!(prim.custom_data_by_key("render:quality")?, Some(vt::Value::Int(2)));
         assert!(prim.has_authored_custom_data_key("render:pass")?);
         assert!(!prim.has_authored_custom_data_key("render:missing")?);
         assert_eq!(prim.asset_info_by_key("name")?, Some(vt::Value::String("chair".into())));
 
-        let prim = prim.clear_custom_data_by_key("render:quality")?;
+        prim.clear_custom_data_by_key("render:quality")?;
         assert_eq!(prim.custom_data_by_key("render:quality")?, None);
         assert!(prim.has_authored_custom_data_key("render:pass")?);
-        let prim = prim.clear_custom_data_by_key("render:pass")?;
+        prim.clear_custom_data_by_key("render:pass")?;
         assert!(!prim.has_authored_custom_data()?);
 
-        let attr = prim
-            .create_attribute("size", "double")?
-            .set_custom_data_by_key("a:b", 1.5)?;
+        let attr = prim.create_attribute("size", "double")?;
+        attr.set_custom_data_by_key("a:b", 1.5)?;
         assert_eq!(attr.custom_data_by_key("a:b")?, Some(vt::Value::Double(1.5)));
-        let rel = prim
-            .create_relationship("r")?
-            .set_asset_info_by_key("id", vt::Value::Int(7))?;
+        let rel = prim.create_relationship("r")?;
+        rel.set_asset_info_by_key("id", vt::Value::Int(7))?;
         assert!(rel.has_authored_asset_info_key("id")?);
         Ok(())
     }
@@ -511,17 +510,17 @@ mod tests {
     fn whole_field_by_key() -> Result<()> {
         let stage = stage()?;
         let whole: vt::Dictionary = [("k".to_owned(), vt::Value::Int(1))].into();
-        let prim = stage
-            .define_prim("/A")?
-            .set_custom_data_by_key("", vt::Value::Dictionary(whole.clone()))?;
+        let prim = stage.define_prim("/A")?;
+        prim.set_custom_data_by_key("", vt::Value::Dictionary(whole.clone()))?;
         assert_eq!(prim.custom_data()?, Some(whole.clone()));
         assert_eq!(prim.custom_data_by_key("")?, Some(vt::Value::Dictionary(whole)));
         assert!(prim.has_authored_custom_data_key("")?);
-        let prim = prim.clear_custom_data_by_key("")?;
+        prim.clear_custom_data_by_key("")?;
         assert!(!prim.has_authored_custom_data()?);
 
         let key = sdf::FieldKey::DisplayName.as_str();
-        let prim = prim.set_display_name("Chair")?.clear_metadata_by_key(key, "a:b")?;
+        prim.set_display_name("Chair")?;
+        prim.clear_metadata_by_key(key, "a:b")?;
         assert_eq!(prim.display_name()?.as_deref(), Some("Chair"));
         Ok(())
     }
@@ -532,9 +531,8 @@ mod tests {
     #[test]
     fn mistyped_field_unauthored() -> Result<()> {
         let stage = stage()?;
-        let prim = stage
-            .define_prim("/A")?
-            .set_metadata(sdf::FieldKey::CustomData.as_str(), vt::Value::String("oops".into()))?;
+        let prim = stage.define_prim("/A")?;
+        prim.set_metadata(sdf::FieldKey::CustomData.as_str(), vt::Value::String("oops".into()))?;
         assert_eq!(prim.custom_data()?, None);
 
         let root = stage.root_layer().identifier().to_owned();
@@ -548,7 +546,7 @@ mod tests {
         assert!(!prim.is_hidden()?);
 
         // Handing the mistyped opinion back unchanged writes nothing.
-        let prim = prim.update_metadata(sdf::FieldKey::Hidden.as_str(), |held| held)?;
+        prim.update_metadata(sdf::FieldKey::Hidden.as_str(), |held| held)?;
         let held = stage
             .root_layer()
             .try_borrow()?
@@ -565,14 +563,12 @@ mod tests {
     fn metadata_write_converts() -> Result<()> {
         let stage = stage()?;
         let hidden = sdf::FieldKey::Hidden.as_str();
-        let prim = stage.define_prim("/A")?.set_metadata(hidden, vt::Value::Int(1))?;
+        let prim = stage.define_prim("/A")?;
+        prim.set_metadata(hidden, vt::Value::Int(1))?;
         assert!(prim.is_hidden()?);
-        assert!(
-            prim.clone()
-                .set_metadata(hidden, vt::Value::String("oops".into()))
-                .is_err()
-        );
-        let attr = prim.create_attribute("tint", "color3f")?.set_metadata(
+        assert!(prim.set_metadata(hidden, vt::Value::String("oops".into())).is_err());
+        let attr = prim.create_attribute("tint", "color3f")?;
+        attr.set_metadata(
             sdf::FieldKey::ColorSpace.as_str(),
             vt::Value::String("lin_ap1_scene".into()),
         )?;
@@ -589,7 +585,7 @@ mod tests {
         let prim = stage.define_prim("/A")?;
         assert!(!prim.has_metadata(custom_data)?);
         assert!(!prim.has_metadata_key(custom_data, "render:pass")?);
-        let prim = prim.set_custom_data_by_key("render:pass", vt::Value::String("beauty".into()))?;
+        prim.set_custom_data_by_key("render:pass", vt::Value::String("beauty".into()))?;
         assert!(prim.has_metadata(custom_data)?);
         assert!(prim.has_metadata_key(custom_data, "render:pass")?);
         assert!(prim.has_metadata_key(custom_data, "render")?);
@@ -618,16 +614,15 @@ mod tests {
     #[test]
     fn nested_display_groups() -> Result<()> {
         let stage = stage()?;
-        let attr = stage
-            .define_prim("/A")?
-            .create_attribute("size", "double")?
-            .set_nested_display_groups(["Shape", "", "Size"])?;
+        let attr = stage.define_prim("/A")?.create_attribute("size", "double")?;
+        attr.set_nested_display_groups(["Shape", "", "Size"])?;
         assert_eq!(attr.display_group()?.as_deref(), Some("Shape:Size"));
         assert!(attr.has_authored_display_group()?);
         assert_eq!(attr.nested_display_groups()?, ["Shape", "Size"]);
-        let attr = attr.set_display_group(":Shape::Size:")?;
+        attr.set_display_group(":Shape::Size:")?;
         assert_eq!(attr.nested_display_groups()?, ["Shape", "Size"]);
-        assert!(attr.clear_display_group()?.nested_display_groups()?.is_empty());
+        attr.clear_display_group()?;
+        assert!(attr.nested_display_groups()?.is_empty());
         Ok(())
     }
 
@@ -673,7 +668,7 @@ class Marker "Marker" (
         /// `shared`, and checks both keys read the strongest opinion.
         fn shared_over_declared<O: Object>(object: O) -> Result<O> {
             let string = |s: &str| vt::Value::String(s.into());
-            let object = object.set_asset_info_by_key("shared", string("layer"))?;
+            object.set_asset_info_by_key("shared", string("layer"))?;
             assert_eq!(object.asset_info_by_key("declared")?, Some(string("schema")));
             assert_eq!(object.asset_info_by_key("shared")?, Some(string("layer")));
             Ok(object)
@@ -682,8 +677,9 @@ class Marker "Marker" (
         let stage = Stage::builder()
             .schema_registry(SchemaRegistry::test_family(MANIFEST, SCHEMATICS))
             .in_memory("anon.usda")?;
-        let prim = stage.define_prim("/M")?.set_type_name("Marker")?;
-        let prim = shared_over_declared(prim)?.set_asset_info_by_key("nested:y", vt::Value::Int(2))?;
+        let prim = stage.define_typed_prim("/M", "Marker")?;
+        let prim = shared_over_declared(prim)?;
+        prim.set_asset_info_by_key("nested:y", vt::Value::Int(2))?;
         assert_eq!(prim.asset_info_by_key("nested:x")?, Some(vt::Value::Int(1)));
         assert_eq!(prim.asset_info_by_key("nested:y")?, Some(vt::Value::Int(2)));
         shared_over_declared(stage.attribute("/M.size")?)?;

@@ -154,10 +154,9 @@ mod tests {
     #[test]
     fn motion_animated() -> Result<()> {
         let stage = stage()?;
-        MotionAPI::apply(Xform::define(&stage, "/root")?.prim())?
-            .create_motion_blur_scale_attr()?
-            .set_at(0.25_f32, TimeCode::new(1.0))?
-            .set_at(0.75_f32, TimeCode::new(2.0))?;
+        let attr = MotionAPI::apply(Xform::define(&stage, "/root")?.prim())?.create_motion_blur_scale_attr()?;
+        attr.set_at(0.25_f32, TimeCode::new(1.0))?;
+        attr.set_at(0.75_f32, TimeCode::new(2.0))?;
         let mesh = motion(&Mesh::define(&stage, "/root/mesh")?);
         assert_eq!(mesh.compute_motion_blur_scale(TimeCode::new(1.0))?, 0.25);
         assert_eq!(mesh.compute_motion_blur_scale(TimeCode::new(2.0))?, 0.75);
@@ -187,10 +186,10 @@ mod tests {
             .create_motion_blur_scale_attr()?
             .set(0.5_f32)?;
         let mesh = MotionAPI::apply(Mesh::define(&stage, "/root/mesh")?.prim())?;
-        mesh.create_motion_blur_scale_attr()?
-            .set_at(2.0_f32, TimeCode::new(1.0))?
-            .set_at(vt::Value::ValueBlock, TimeCode::new(2.0))?
-            .set_at(4.0_f32, TimeCode::new(3.0))?;
+        let attr = mesh.create_motion_blur_scale_attr()?;
+        attr.set_at(2.0_f32, TimeCode::new(1.0))?;
+        attr.set_at(vt::Value::ValueBlock, TimeCode::new(2.0))?;
+        attr.set_at(4.0_f32, TimeCode::new(3.0))?;
 
         assert_eq!(mesh.compute_motion_blur_scale(TimeCode::new(1.0))?, 2.0);
         assert_eq!(mesh.compute_motion_blur_scale(TimeCode::new(2.0))?, 0.5);

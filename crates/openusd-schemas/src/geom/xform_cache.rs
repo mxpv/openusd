@@ -404,7 +404,8 @@ def Xform "B" (
     #[test]
     fn clear_after_edit() -> Result<(), SchemaError> {
         let stage = crate::tests::stage("anon.usda")?;
-        let parent = Xform::define(&stage, "/P")?.set_translate(gf::vec3d(1.0, 0.0, 0.0))?;
+        let parent = Xform::define(&stage, "/P")?;
+        parent.set_translate(gf::vec3d(1.0, 0.0, 0.0))?;
         Xform::define(&stage, "/P/C")?.set_translate(gf::vec3d(0.0, 1.0, 0.0))?;
         let child = stage.prim("/P/C")?;
 
@@ -412,7 +413,7 @@ def Xform "B" (
         let before = gf::Mat4d::translation([1.0, 1.0, 0.0]);
         assert_eq!(cache.local_to_world_transform(&child)?, before);
 
-        let parent = parent.set_translate(gf::vec3d(5.0, 0.0, 0.0))?;
+        parent.set_translate(gf::vec3d(5.0, 0.0, 0.0))?;
         assert_eq!(
             cache.local_to_world_transform(&child)?,
             before,
@@ -471,10 +472,9 @@ def Xform "B" (
     fn set_time_keeps_queries() -> Result<(), SchemaError> {
         let stage = crate::tests::stage("anon.usda")?;
         Xform::define(&stage, "/P")?.set_translate(gf::vec3d(0.0, 0.0, 0.0))?;
-        stage
-            .attribute("/P.xformOp:translate")?
-            .set_at(gf::vec3d(1.0, 0.0, 0.0), usd::TimeCode::new(1.0))?
-            .set_at(gf::vec3d(2.0, 0.0, 0.0), usd::TimeCode::new(2.0))?;
+        let attr = stage.attribute("/P.xformOp:translate")?;
+        attr.set_at(gf::vec3d(1.0, 0.0, 0.0), usd::TimeCode::new(1.0))?;
+        attr.set_at(gf::vec3d(2.0, 0.0, 0.0), usd::TimeCode::new(2.0))?;
         let p = stage.prim("/P")?;
 
         let mut cache = XformCache::new(usd::TimeCode::new(1.0));

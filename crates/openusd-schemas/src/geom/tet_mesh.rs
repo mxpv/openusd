@@ -172,33 +172,33 @@ mod tests {
     fn two_tets(stage: &Stage, x: f32) -> Result<TetMesh> {
         let mesh = TetMesh::define(stage, "/tetMesh")?;
         let (start, end) = (TimeCode::new(0.0), TimeCode::new(10.0));
-        mesh.create_points_attr()?
-            .set_at(
-                points(&[
-                    [0.0, 0.0, 0.0],
-                    [x, 0.0, 0.0],
-                    [0.0, 2.0, 0.0],
-                    [0.0, 0.0, 2.0],
-                    [0.0, 0.0, -2.0],
-                ]),
-                start,
-            )?
-            .set_at(
-                points(&[
-                    [0.0, 0.0, 3.0],
-                    [x, 0.0, 3.0],
-                    [0.0, 2.0, 3.0],
-                    [0.0, 0.0, 5.0],
-                    [0.0, 0.0, -3.0],
-                    [x, 0.0, -3.0],
-                    [0.0, 2.0, -3.0],
-                    [0.0, 0.0, -5.0],
-                ]),
-                end,
-            )?;
-        mesh.create_tet_vertex_indices_attr()?
-            .set_at(tets(&[[0, 1, 2, 3], [0, 2, 1, 4]]), start)?
-            .set_at(tets(&[[0, 1, 2, 3], [4, 6, 5, 7]]), end)?;
+        let attr = mesh.create_points_attr()?;
+        attr.set_at(
+            points(&[
+                [0.0, 0.0, 0.0],
+                [x, 0.0, 0.0],
+                [0.0, 2.0, 0.0],
+                [0.0, 0.0, 2.0],
+                [0.0, 0.0, -2.0],
+            ]),
+            start,
+        )?;
+        attr.set_at(
+            points(&[
+                [0.0, 0.0, 3.0],
+                [x, 0.0, 3.0],
+                [0.0, 2.0, 3.0],
+                [0.0, 0.0, 5.0],
+                [0.0, 0.0, -3.0],
+                [x, 0.0, -3.0],
+                [0.0, 2.0, -3.0],
+                [0.0, 0.0, -5.0],
+            ]),
+            end,
+        )?;
+        let attr = mesh.create_tet_vertex_indices_attr()?;
+        attr.set_at(tets(&[[0, 1, 2, 3], [0, 2, 1, 4]]), start)?;
+        attr.set_at(tets(&[[0, 1, 2, 3], [4, 6, 5, 7]]), end)?;
         Ok(mesh)
     }
 
@@ -219,9 +219,9 @@ mod tests {
         let apart = mesh.surface_faces(end)?;
         assert_eq!(apart.len(), 8);
 
-        mesh.create_surface_face_vertex_indices_attr()?
-            .set_at(joined.clone(), start)?
-            .set_at(apart.clone(), end)?;
+        let attr = mesh.create_surface_face_vertex_indices_attr()?;
+        attr.set_at(joined.clone(), start)?;
+        attr.set_at(apart.clone(), end)?;
         assert_eq!(mesh.surface_face_vertex_indices_at(start)?, Some(joined));
         assert_eq!(mesh.surface_face_vertex_indices_at(end)?, Some(apart));
         Ok(())

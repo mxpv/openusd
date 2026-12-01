@@ -63,7 +63,7 @@ fn create_hello_world() -> Result<()> {
         // While the context is alive, edits land inside the selected variant,
         // at `/hello{shadingVariant=<name>}world`.
         let _context = stage.edit_context(shading.edit_target(None)?)?;
-        color.clone().set(vec![rgb])?;
+        color.set(vec![rgb])?;
     }
     shading.set_selection("green")?;
 

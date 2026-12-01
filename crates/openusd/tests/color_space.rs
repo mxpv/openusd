@@ -149,7 +149,8 @@ fn definitions_resolve() {
     let aces_def = define(&def_prim, aces, aces);
 
     let prim = assign(&stage, "/colorSpaceDef/noCS/defPrim", Some(aces));
-    let attr = color_attr(&prim).set_color_space(rec2020).expect("authors");
+    let attr = color_attr(&prim);
+    attr.set_color_space(rec2020).expect("authors");
     assert_eq!(attr_name_of(&attr, &mut cache), rec2020);
     let no_cs = stage.override_prim("/colorSpaceDef/noCS").expect("a prim");
     assert_eq!(name_of(&no_cs, &mut cache), "");
@@ -160,7 +161,7 @@ fn definitions_resolve() {
     assert_eq!(name_of(&child, &mut cache), aces);
     let child_attr = color_attr(&child);
     assert_eq!(attr_name_of(&child_attr, &mut cache), aces);
-    let child_attr = child_attr.set_color_space(rec2020).expect("authors");
+    child_attr.set_color_space(rec2020).expect("authors");
     assert_eq!(attr_name_of(&child_attr, &mut cache), rec2020);
     assert_eq!(name_of(&child, &mut cache), aces);
 
@@ -232,7 +233,8 @@ fn unknown_names() {
     );
 
     let prim = assign(&stage, "/Valid", Some(names::LINEAR_AP1));
-    let attr = color_attr(&prim).set_color_space("not_a_space").expect("authors");
+    let attr = color_attr(&prim);
+    attr.set_color_space("not_a_space").expect("authors");
     assert_eq!(
         usd::ColorSpaceAPI::compute_attribute_name(&attr, None)
             .expect("resolves")
@@ -465,7 +467,8 @@ fn layer_color_configuration() {
 fn attribute_own_edge_cases() {
     let stage = stage();
     let prim = assign(&stage, "/P", Some(names::LINEAR_AP1));
-    let empty = color_attr(&prim).set_color_space("").expect("authors");
+    let empty = color_attr(&prim);
+    empty.set_color_space("").expect("authors");
     assert_eq!(empty.color_space().expect("a read").as_deref(), Some(""));
     assert_eq!(
         usd::ColorSpaceAPI::compute_attribute_name(&empty, None).expect("resolves"),

@@ -40,22 +40,21 @@ impl AssetPreviewsAPI {
     /// `SetDefaultThumbnails`). The dictionary at `previews:thumbnails:default`
     /// in the edit target is replaced whole, keys beside `defaultImage`
     /// included. The prim need not have the API applied, as in C++.
-    pub fn set_default_thumbnails(self, thumbnails: &Thumbnails) -> Result<Self> {
+    pub fn set_default_thumbnails(&self, thumbnails: &Thumbnails) -> Result<()> {
         let dictionary = vt::Dictionary::from([(
             tokens::DEFAULT_IMAGE.to_string(),
             Value::AssetPath(thumbnails.default_image.clone()),
         )]);
-        let prim = self
-            .0
+        self.0
             .set_asset_info_by_key(tokens::PREVIEW_THUMBNAILS_DEFAULT, Value::Dictionary(dictionary))?;
-        Ok(Self(prim))
+        Ok(())
     }
 
     /// Drop the edit target's default thumbnails (C++
     /// `ClearDefaultThumbnails`).
-    pub fn clear_default_thumbnails(self) -> Result<Self> {
-        let prim = self.0.clear_asset_info_by_key(tokens::PREVIEW_THUMBNAILS_DEFAULT)?;
-        Ok(Self(prim))
+    pub fn clear_default_thumbnails(&self) -> Result<()> {
+        self.0.clear_asset_info_by_key(tokens::PREVIEW_THUMBNAILS_DEFAULT)?;
+        Ok(())
     }
 
     /// The previews of the asset at `layer_path`: the API on the default prim
@@ -163,9 +162,7 @@ mod tests {
 
     /// An `Xform` at `/Chair` on a stage of its own.
     fn chair() -> Result<usd::Prim> {
-        Ok(crate::tests::stage("anon.usda")?
-            .define_prim("/Chair")?
-            .set_type_name("Xform")?)
+        Ok(crate::tests::stage("anon.usda")?.define_typed_prim("/Chair", "Xform")?)
     }
 
     /// Thumbnails with `image` as their default image.
@@ -184,7 +181,7 @@ mod tests {
         let previews = AssetPreviewsAPI::from_prim_unchecked(chair.clone());
         assert_eq!(previews.default_thumbnails()?, None);
 
-        let previews = previews.set_default_thumbnails(&thumbnails("./chair_thumb.jpg"))?;
+        previews.set_default_thumbnails(&thumbnails("./chair_thumb.jpg"))?;
         assert_eq!(previews.default_thumbnails()?, None);
 
         let previews = AssetPreviewsAPI::apply(&chair)?;
@@ -198,7 +195,7 @@ mod tests {
         let chair = chair()?;
         AssetPreviewsAPI::apply(&chair)?;
         let key = format!("{}:{}", tokens::PREVIEW_THUMBNAILS_DEFAULT, tokens::DEFAULT_IMAGE);
-        let chair = chair.set_asset_info_by_key(&key, Value::String("./chair_thumb.jpg".into()))?;
+        chair.set_asset_info_by_key(&key, Value::String("./chair_thumb.jpg".into()))?;
         assert_eq!(AssetPreviewsAPI::from_prim_unchecked(chair).default_thumbnails()?, None);
         Ok(())
     }
@@ -208,8 +205,9 @@ mod tests {
     fn set_replaces_dictionary() -> Result<()> {
         let chair = chair()?;
         let sibling = format!("{}:sibling", tokens::PREVIEW_THUMBNAILS_DEFAULT);
-        let chair = chair.set_asset_info_by_key(&sibling, Value::Int(1))?;
-        let previews = AssetPreviewsAPI::apply(&chair)?.set_default_thumbnails(&thumbnails("./t.jpg"))?;
+        chair.set_asset_info_by_key(&sibling, Value::Int(1))?;
+        let previews = AssetPreviewsAPI::apply(&chair)?;
+        previews.set_default_thumbnails(&thumbnails("./t.jpg"))?;
         assert_eq!(previews.prim().asset_info_by_key(&sibling)?, None);
         assert_eq!(previews.default_thumbnails()?, Some(thumbnails("./t.jpg")));
         Ok(())
@@ -218,8 +216,10 @@ mod tests {
     /// The thumbnails leave the other `assetInfo` keys alone.
     #[test]
     fn set_keeps_other_asset_info() -> Result<()> {
-        let chair = chair()?.set_asset_info_by_key("name", Value::String("Chair".to_string()))?;
-        let previews = AssetPreviewsAPI::apply(&chair)?.set_default_thumbnails(&thumbnails("./t.jpg"))?;
+        let chair = chair()?;
+        chair.set_asset_info_by_key("name", Value::String("Chair".to_string()))?;
+        let previews = AssetPreviewsAPI::apply(&chair)?;
+        previews.set_default_thumbnails(&thumbnails("./t.jpg"))?;
         assert_eq!(
             previews.prim().asset_info_by_key("name")?,
             Some(Value::String("Chair".to_string()))
@@ -230,8 +230,9 @@ mod tests {
     #[test]
     fn clear_default_thumbnails() -> Result<()> {
         let chair = chair()?;
-        let previews = AssetPreviewsAPI::apply(&chair)?.set_default_thumbnails(&thumbnails("./t.jpg"))?;
-        let previews = previews.clear_default_thumbnails()?;
+        let previews = AssetPreviewsAPI::apply(&chair)?;
+        previews.set_default_thumbnails(&thumbnails("./t.jpg"))?;
+        previews.clear_default_thumbnails()?;
         assert_eq!(previews.default_thumbnails()?, None);
         assert_eq!(
             previews.prim().asset_info_by_key(tokens::PREVIEW_THUMBNAILS_DEFAULT)?,

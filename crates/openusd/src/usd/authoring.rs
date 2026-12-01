@@ -274,13 +274,13 @@ impl<'a> PrimEdit<'a> {
     /// must be one the stage holds once the batch's queued prims are written,
     /// and properties queued under it afterwards plan against the type. An
     /// empty name erases the edit target's `typeName`.
-    pub fn set_type_name(&self, name: impl Into<String>) -> Result<&Self, StageAuthoringError> {
+    pub fn set_type_name(&self, name: impl Into<String>) -> Result<(), StageAuthoringError> {
         let type_name = tf::Token::from(name.into());
         self.batch.admit(Operation::Prim {
             path: self.prim.path().clone(),
             op: PrimOp::SetType { type_name },
         })?;
-        Ok(self)
+        Ok(())
     }
 
     /// An attribute on the prim, queued rather than committed:
@@ -1071,6 +1071,12 @@ pub(super) fn update_metadata<P: PropertySpecKind>(
 /// The phase order lives here: the read that resolves where the spec comes
 /// from, then the transaction that stamps it and mutates it. A caller supplies
 /// the mutation alone, typed to the spec its kind opens.
+///
+/// When the edit target has no spec, one is stamped first from the
+/// declaration composition finds — the schema's, else the strongest authored
+/// spec's (C++ `UsdStage::_CreatePropertySpecForEditing`) — so a property that
+/// reads back a fallback can also be authored. A property nothing declares is
+/// [`InvalidPath`](sdf::AuthoringError::InvalidPath).
 pub(super) fn author<P: PropertySpecKind>(
     stage: &Stage,
     path: &sdf::Path,

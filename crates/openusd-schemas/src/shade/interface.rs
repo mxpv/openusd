@@ -303,14 +303,13 @@ mod tests {
         let graph = NodeGraph::define(&stage, "/Graph")?;
         let gain = graph.create_input("gain", "float")?;
         let nested = NodeGraph::define(&stage, "/Graph/Nested")?;
-        let first = nested
-            .create_input("first", "float")?
-            .set_connections([gain.path().clone(), gain.path().clone()])?;
-        let second = nested.create_input("second", "float")?.connect_to(&gain)?;
+        let first = nested.create_input("first", "float")?;
+        first.set_connections([gain.path().clone(), gain.path().clone()])?;
+        let second = nested.create_input("second", "float")?;
+        second.connect_to(&gain)?;
         let shader = Shader::define(&stage, "/Graph/Nested/Shader")?;
-        let shader_gain = shader
-            .create_input("gain", "float")?
-            .set_connections([first.path().clone(), second.path().clone()])?;
+        let shader_gain = shader.create_input("gain", "float")?;
+        shader_gain.set_connections([first.path().clone(), second.path().clone()])?;
 
         let direct = graph.interface_input_consumers(false)?;
         assert_eq!(
@@ -351,8 +350,10 @@ mod tests {
         let gain = graph.create_input("gain", "float")?;
         let spare = graph.create_input("spare", "float")?;
         let nested = NodeGraph::define(&stage, "/Graph/Nested")?;
-        let nested_gain = nested.create_input("gain", "float")?.connect_to(&gain)?;
-        let nested_spare = nested.create_input("spare", "float")?.connect_to(&spare)?;
+        let nested_gain = nested.create_input("gain", "float")?;
+        nested_gain.connect_to(&gain)?;
+        let nested_spare = nested.create_input("spare", "float")?;
+        nested_spare.connect_to(&spare)?;
         let shader = Shader::define(&stage, "/Graph/Nested/Shader")?;
         shader.create_input("gain", "float")?.connect_to(&nested_gain)?;
 
@@ -374,9 +375,11 @@ mod tests {
         let graph = NodeGraph::define(&stage, "/Graph")?;
         let gain = graph.create_input("gain", "float")?;
         let material = Material::define(&stage, "/Graph/Mat")?;
-        let material_gain = material.create_input("gain", "float")?.connect_to(&gain)?;
+        let material_gain = material.create_input("gain", "float")?;
+        material_gain.connect_to(&gain)?;
         let shader = Shader::define(&stage, "/Graph/Mat/Shader")?;
-        let shader_gain = shader.create_input("gain", "float")?.connect_to(&material_gain)?;
+        let shader_gain = shader.create_input("gain", "float")?;
+        shader_gain.connect_to(&material_gain)?;
 
         let direct = graph.interface_input_consumers(false)?;
         assert_eq!(
@@ -419,7 +422,7 @@ mod tests {
         let inactive = NodeGraph::define(&stage, "/Graph/Inactive")?;
         let inactive_shader = Shader::define(&stage, "/Graph/Inactive/Shader")?;
         inactive_shader.create_input("gain", "float")?.connect_to(&gain)?;
-        inactive.prim().clone().set_active(false)?;
+        inactive.prim().set_active(false)?;
 
         let undefined_shader = Shader::define(&stage, "/Graph/Undefined/Shader")?;
         undefined_shader.create_input("gain", "float")?.connect_to(&gain)?;
@@ -449,7 +452,7 @@ mod tests {
         let gain = graph.create_input("gain", "float")?;
         let shader = Shader::define(&stage, "/Graph/Shader")?;
         shader.create_input("gain", "float")?.connect_to(&gain)?;
-        let scope = stage.define_prim("/Graph/Scope")?.set_type_name("Scope")?;
+        let scope = stage.define_typed_prim("/Graph/Scope", "Scope")?;
         Input::new(scope.create_attribute("inputs:gain", "float")?).connect_to(&gain)?;
         let plain = stage.define_prim("/Graph/Plain")?;
         Input::new(plain.create_attribute("inputs:gain", "float")?).connect_to(&gain)?;
@@ -470,16 +473,15 @@ mod tests {
         let shader = Shader::define(&stage, "/Source/Shader")?;
         shader.create_input("gain", "float")?.connect_to(&gain)?;
 
-        stage
-            .define_prim("/Instance")?
-            .set_metadata(
-                sdf::FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    prim_path: sdf::path("/Source")?,
-                    ..Default::default()
-                }])),
-            )?
-            .set_instanceable(true)?;
+        let prim = stage.define_prim("/Instance")?;
+        prim.set_metadata(
+            sdf::FieldKey::References.as_str(),
+            vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
+                prim_path: sdf::path("/Source")?,
+                ..Default::default()
+            }])),
+        )?;
+        prim.set_instanceable(true)?;
         let instance = NodeGraph::get(&stage, "/Instance")?.expect("node graph instance");
         let instance_gain = instance.input("gain");
 

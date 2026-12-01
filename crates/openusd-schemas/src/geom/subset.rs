@@ -969,12 +969,12 @@ mod tests {
             let subset = Subset::define(geom.stage(), path)?;
             subset.create_element_type_attr()?.set(element_type)?;
             subset.create_family_name_attr()?.set(tf::Token::from(name))?;
-            let mut indices = subset.create_indices_attr()?;
+            let indices = subset.create_indices_attr()?;
             if let Some(default) = default {
-                indices = indices.set(default.to_vec())?;
+                indices.set(default.to_vec())?;
             }
             for (time, sample) in *samples {
-                indices = indices.set_at(sample.to_vec(), usd::TimeCode::new(*time))?;
+                indices.set_at(sample.to_vec(), usd::TimeCode::new(*time))?;
             }
         }
         Ok(())
@@ -1245,11 +1245,10 @@ mod tests {
 
         let stage = crate::tests::stage("anon.usda")?;
         let varying = Mesh::define(&stage, "/Varying")?;
-        varying
-            .create_face_vertex_counts_attr()?
-            .set_at(vec![3], usd::TimeCode::new(1.0))?
-            .set_at(vec![3, 3], usd::TimeCode::new(2.0))?
-            .set_at(vec![3, 3, 3], usd::TimeCode::new(3.0))?;
+        let attr = varying.create_face_vertex_counts_attr()?;
+        attr.set_at(vec![3], usd::TimeCode::new(1.0))?;
+        attr.set_at(vec![3, 3], usd::TimeCode::new(2.0))?;
+        attr.set_at(vec![3, 3, 3], usd::TimeCode::new(3.0))?;
         family(
             &varying,
             Face,
@@ -1567,11 +1566,10 @@ mod tests {
         }
 
         let varying = pinned_curves(&stage, "/Varying")?;
-        varying
-            .create_curve_vertex_counts_attr()?
-            .set_at(vec![5], usd::TimeCode::new(1.0))?
-            .set_at(vec![5, 4], usd::TimeCode::new(2.0))?
-            .set_at(vec![5, 4, 3], usd::TimeCode::new(3.0))?;
+        let attr = varying.create_curve_vertex_counts_attr()?;
+        attr.set_at(vec![5], usd::TimeCode::new(1.0))?;
+        attr.set_at(vec![5, 4], usd::TimeCode::new(2.0))?;
+        attr.set_at(vec![5, 4, 3], usd::TimeCode::new(3.0))?;
         let first: &[i32] = &[0, 0, 0, 1, 0, 2, 0, 3];
         let both: &[i32] = &[0, 0, 0, 1, 0, 2, 0, 3, 1, 0, 1, 1, 1, 2];
         family(

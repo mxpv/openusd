@@ -382,7 +382,8 @@ mod tests {
         assert_eq!(source.source_type(), AttributeType::Output);
         assert_eq!(source.type_name(), None, "the attribute does not exist yet");
 
-        let input = sink.create_input("in", "color3f")?.connect_to(&source.attribute())?;
+        let input = sink.create_input("in", "color3f")?;
+        input.connect_to(&source.attribute())?;
         let connected = input.connected_sources()?;
         let created = connected.sources().first().expect("the created source");
         assert_eq!(created.path().as_str(), "/Mat/Source.outputs:out");
@@ -424,7 +425,7 @@ mod tests {
         let valid = Shader::define(&stage, "/Mat/Valid")?;
         let valid_output = valid.create_output("result", "float")?;
         let missing_output = Shader::define(&stage, "/Mat/MissingOutput")?;
-        let plain = stage.define_prim("/Mat/Plain")?.set_type_name("Scope")?;
+        let plain = stage.define_typed_prim("/Mat/Plain", "Scope")?;
         plain.create_attribute("result", "float")?;
         let sink = Shader::define(&stage, "/Mat/Sink")?;
         sink.create_input("value", "float")?.set_connections([
