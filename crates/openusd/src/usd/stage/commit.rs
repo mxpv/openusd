@@ -430,6 +430,7 @@ impl Stage {
         let pending = PendingChange {
             layer_identifier: change.layer_identifier,
             base: change.base,
+            overlay: change.overlay,
             change_list: change.change_list,
             mapping,
             generation: change.generation,

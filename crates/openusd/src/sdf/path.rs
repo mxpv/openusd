@@ -605,6 +605,18 @@ impl Path {
         Path::try_from(out).ok()
     }
 
+    /// This path mapped by `map`, the target in each of its brackets mapped
+    /// the same way, a nested one included, and stripped of variant
+    /// selections, which a target path never carries; `None` when `map`
+    /// gives none for one of them.
+    pub(crate) fn map_with_targets(&self, map: &dyn Fn(&Path) -> Option<Path>) -> Option<Path> {
+        map(self)?.map_targets(&|target| {
+            target
+                .map_with_targets(map)
+                .map(|target| target.strip_variant_selections())
+        })
+    }
+
     /// This path with `old_prefix` replaced by `new_prefix`, in it and in
     /// the target in each of its brackets, a path outside `old_prefix` kept
     /// as it is: C++ `SdfPath::ReplacePrefix` with `fixTargetPaths`.
@@ -829,57 +841,6 @@ impl Path {
         Some((prim, suffix.strip_prefix('.')?))
     }
 
-    /// Returns the relationship/connection target path embedded in this path's
-    /// first `[..]` bracket, or `None` when there is none.
-    ///
-    /// ```text
-    /// "/A.rel[/T].attr" -> Some("/T")
-    /// "/A.attr[/T.x]"   -> Some("/T.x")
-    /// "/A/B"            -> None
-    /// ```
-    ///
-    /// The closing `]` is the one balanced with the first `[`, so a target that
-    /// itself carries relational-target syntax (`/A.rel[/B.rel2[/C]]`) is
-    /// extracted whole. A later, separate bracket pair (e.g. a connection
-    /// `.mapper[..]`) is left untouched.
-    pub fn embedded_target(&self) -> Option<Path> {
-        let (open, close) = self.target_brackets()?;
-        Some(Path::from_str_unchecked(&self.path[open + 1..close]))
-    }
-
-    /// Returns this path with the target path in its first `[..]` bracket
-    /// replaced by `new_target`, or `None` when there is no bracket. The
-    /// inverse of [`embedded_target`](Self::embedded_target).
-    pub fn replace_embedded_target(&self, new_target: &Path) -> Option<Path> {
-        let (open, close) = self.target_brackets()?;
-        let mut replaced = String::with_capacity(self.path.len() + new_target.as_str().len());
-        replaced.push_str(&self.path[..=open]);
-        replaced.push_str(new_target.as_str());
-        replaced.push_str(&self.path[close..]);
-        Some(Path::from_str_unchecked(&replaced))
-    }
-
-    /// Byte positions of the first `[` and the `]` balanced with it, or `None`
-    /// when there is no bracket or it is unclosed. Nested brackets are tracked by
-    /// depth so a target carrying its own `[..]` is matched whole.
-    fn target_brackets(&self) -> Option<(usize, usize)> {
-        let open = self.path.find('[')?;
-        let mut depth = 0u32;
-        for (i, byte) in self.path.bytes().enumerate().skip(open) {
-            match byte {
-                b'[' => depth += 1,
-                b']' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Some((open, i));
-                    }
-                }
-                _ => {}
-            }
-        }
-        None
-    }
-
     /// Returns the final namespace element of this path and its kind, or `None`
     /// for the pseudo-root `/`, the empty path and a bare relative anchor
     /// (`.`, `..`). The inverse of the `append_*` family: an element appended
@@ -940,6 +901,23 @@ impl Path {
     pub fn parent(&self) -> Option<Path> {
         let parent = self.split()?.parent?;
         Some(self.prefix(parent))
+    }
+
+    /// The number of [`parent`](Self::parent) steps from this path to the
+    /// absolute root, or to a relative path's first element: 0 for the
+    /// pseudo-root, 1 for `/A`, 2 for `/A{v=s}` and `/A.x`, 3 for
+    /// `/A.r[/T]`. Counted over the text, with no path built.
+    pub(crate) fn depth(&self) -> usize {
+        let mut text = self.as_str();
+        let mut depth = 0;
+        while let Some(len) = split_prim_name(text)
+            .or_else(|| split_text(text))
+            .and_then(|split| split.parent)
+        {
+            depth += 1;
+            text = &text[..len];
+        }
+        depth
     }
 
     /// [`parent`](Self::parent) and [`last_element`](Self::last_element)
@@ -2282,48 +2260,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn embedded_target_get() {
-        assert_eq!(
-            Path::new("/A.rel[/T].attr").unwrap().embedded_target(),
-            Some(Path::new("/T").unwrap())
-        );
-        assert_eq!(
-            Path::new("/A.attr[/T.x]").unwrap().embedded_target(),
-            Some(Path::new("/T.x").unwrap())
-        );
-        // A nested target bracket is matched whole, not truncated at the inner `]`.
-        assert_eq!(
-            Path::new("/A.rel[/B.rel2[/C]].attr").unwrap().embedded_target(),
-            Some(Path::new("/B.rel2[/C]").unwrap())
-        );
-        // An unclosed bracket has no balanced close.
-        assert_eq!(raw("/A.rel[/T").embedded_target(), None);
-        assert_eq!(Path::new("/A/B").unwrap().embedded_target(), None);
-    }
-
-    #[test]
-    fn embedded_target_replace() {
-        let t = Path::new("/Source/Child").unwrap();
-        assert_eq!(
-            Path::new("/A.rel[/T].attr")
-                .unwrap()
-                .replace_embedded_target(&t)
-                .unwrap()
-                .as_str(),
-            "/A.rel[/Source/Child].attr"
-        );
-        assert_eq!(
-            Path::new("/A.attr[/T.x]")
-                .unwrap()
-                .replace_embedded_target(&t)
-                .unwrap()
-                .as_str(),
-            "/A.attr[/Source/Child]"
-        );
-        assert!(Path::new("/A/B").unwrap().replace_embedded_target(&t).is_none());
-    }
-
-    #[test]
     fn test_append_property() {
         let base = Path::new("/foo").unwrap();
 
@@ -2677,6 +2613,26 @@ pub(crate) mod tests {
         assert_eq!(last("/A{bad"), None);
         assert_eq!(last("/A.rel[/T"), None);
         assert_eq!(last("/{x=y}"), None);
+    }
+
+    /// `depth` counts the parent steps to the absolute root.
+    #[test]
+    fn depth_counts_parents() -> Result<()> {
+        for (path, depth) in [
+            ("/", 0),
+            ("/A", 1),
+            ("/A{v=}", 2),
+            ("/A{v=s}", 2),
+            ("/A{v=s}B", 3),
+            ("/A.x", 2),
+            ("/A.r[/T]", 3),
+            ("/A.r[/T].w", 4),
+        ] {
+            let parents = Path::new(path)?.ancestors().count() - 1;
+            assert_eq!(Path::new(path)?.depth(), depth, "{path}");
+            assert_eq!(parents, depth, "{path}");
+        }
+        Ok(())
     }
 
     /// Each kind of last element, with its parent and its text, as C++

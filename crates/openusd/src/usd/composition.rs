@@ -2164,7 +2164,7 @@ impl StageComposition {
         // content as it was leaves the history.
         let reloaded: HashSet<pcp::LayerId> = edits
             .iter()
-            .filter(|edit| edit.changes.did_reload_content() && !edit.changes.entries().is_empty())
+            .filter(|edit| edit.changes.did_reload_content() && edit.changes.changes_content())
             .map(|edit| edit.layer)
             .collect();
         if !reloaded.is_empty() {

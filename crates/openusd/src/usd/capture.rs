@@ -24,7 +24,7 @@ use std::rc::Rc;
 use crate::Result;
 use crate::{pcp, sdf};
 
-use super::diff::{apply_edits_verbatim, forward_diff, inverse_diff};
+use super::diff::{apply_exact, forward_edits, inverse_diff};
 use super::sink::{CommittedChange, PendingChange, ReplayId, TxnObserver};
 use super::stage::{Stage, StageAuthoringError};
 use super::{Diff, Edit};
@@ -258,7 +258,7 @@ impl UndoStage {
                 .commit_layers_txn(&ids, transaction.mapping.as_ref(), Some(id), |realized, edits| {
                     for (edit, &id) in edits.iter_mut().zip(realized) {
                         if let Some(inverse) = transaction.layers.iter().find(|inverse| inverse.layer == id) {
-                            apply_edits_verbatim(edit, &inverse.edits).map_err(StageAuthoringError::from)?;
+                            apply_exact(edit, &inverse.edits).map_err(StageAuthoringError::from)?;
                         }
                     }
                     Ok(())
@@ -997,7 +997,10 @@ impl From<Stage> for ReplayStage {
     /// wrapper with [`into_inner`](Self::into_inner) to stop.
     fn from(stage: Stage) -> Self {
         Self {
-            capture: CaptureStage::new(stage, Vec::new(), |log| ReplayRecorder { log }),
+            capture: CaptureStage::new(stage, Vec::new(), |log| ReplayRecorder {
+                log,
+                pending: RefCell::default(),
+            }),
         }
     }
 }
@@ -1032,31 +1035,84 @@ impl Deref for ReplayStage {
     }
 }
 
-/// The observer a [`ReplayStage`] installs: it appends each committed edit's
-/// forward diff to the shared log as the edit reconciles, while the layers
-/// still hold its values.
+/// The observer a [`ReplayStage`] installs: it derives each layer's forward
+/// edits as the layer commits, while its pre-edit values are readable, and
+/// appends the transaction's diffs to the shared log once it lands.
 struct ReplayRecorder {
     log: Rc<RefCell<Vec<Diff>>>,
+    /// The transaction committing, with the forward edits of each layer it
+    /// edits.
+    pending: RefCell<Option<(u64, LayerEdits)>>,
 }
 
+/// The forward edits of each layer one transaction edits.
+type LayerEdits = Vec<(pcp::LayerId, Vec<Edit>)>;
+
 impl TxnObserver for ReplayRecorder {
+    fn capture(&self, _stage: &Stage, change: &PendingChange<'_>, layer: pcp::LayerId) {
+        // Only the stage's own edits are its to replay, as only they are its
+        // to undo.
+        if !change.is_own() {
+            return;
+        }
+        // An edit whose edits can't be derived (a field that fails to read)
+        // records nothing for the layer: the observer has no caller to
+        // report to.
+        let Ok(edits) = forward_edits(change) else {
+            return;
+        };
+        let mut pending = self.pending.borrow_mut();
+        let layers = match pending.as_mut() {
+            Some((generation, layers)) if *generation == change.generation => layers,
+            _ => &mut pending.insert((change.generation, Vec::new())).1,
+        };
+        layers.push((layer, edits));
+    }
+
+    fn aborted(&self, generation: u64) {
+        if self
+            .pending
+            .borrow()
+            .as_ref()
+            .is_some_and(|(held, _)| *held == generation)
+        {
+            self.pending.take();
+        }
+    }
+
     fn committed(
         &self,
         stage: &Stage,
         change: &CommittedChange<'_>,
         _footprints: &[(pcp::LayerId, Rc<sdf::Footprint>)],
     ) {
-        // Only the stage's own edits are its to replay, as only they are its
-        // to undo.
-        if !change.is_own() {
+        let Some((generation, mut captured)) = self.pending.take() else {
+            return;
+        };
+        if generation != change.generation || !change.is_own() {
             return;
         }
-        // One forward diff per edited layer, read from that layer's committed
-        // data. A layer that produced no operations (only child-name bookkeeping)
-        // contributes nothing; an edit whose diff can't be derived (a field that
-        // fails to read) is dropped: the observer has no caller to report to.
-        if let Ok(diffs) = forward_diff(stage, change) {
-            self.log.borrow_mut().extend(diffs);
+        // One diff per edited layer still in the stage, keyed by the layer
+        // the edit landed on. A layer whose edits are empty (only child-name
+        // bookkeeping it put back) contributes nothing.
+        let layers = stage.current_view();
+        let mapping = change.provenance.mapping();
+        let mut log = self.log.borrow_mut();
+        for (key, _) in change.layer_changes {
+            let Some(id) = layers.id_at(&key.location) else {
+                continue;
+            };
+            let Some(at) = captured.iter().position(|(layer, _)| *layer == id) else {
+                continue;
+            };
+            let (_, edits) = captured.swap_remove(at);
+            if !edits.is_empty() {
+                log.push(Diff {
+                    layer: key.clone(),
+                    edits,
+                    mapping: mapping.cloned(),
+                });
+            }
         }
     }
 }
@@ -1500,8 +1556,8 @@ mod tests {
         Ok(())
     }
 
-    /// A replayed creation lands after the children the destination holds,
-    /// whose order it keeps.
+    /// A creation replayed through the destination's edit target lands after
+    /// the children the destination holds, whose order it keeps.
     #[test]
     fn replay_create_keeps_order() -> Result<()> {
         let source = ReplayStage::from(in_memory_stage()?);
@@ -1513,9 +1569,8 @@ mod tests {
         }
         source.clear();
         source.define_prim("/W/d")?;
-        let root = destination.root_layer().identifier().to_string();
         for diff in source.diff() {
-            destination.apply_diff(&diff, ApplyMode::ExactLayer(&root))?;
+            destination.apply_diff(&diff, ApplyMode::CurrentEditTarget)?;
         }
         assert_eq!(destination.prim("/W")?.child_names()?, ["z", "y", "d"]);
 
@@ -1524,7 +1579,7 @@ mod tests {
         source.clear();
         source.define_prim("/V/e")?;
         for diff in source.diff() {
-            destination.apply_diff(&diff, ApplyMode::ExactLayer(&root))?;
+            destination.apply_diff(&diff, ApplyMode::CurrentEditTarget)?;
         }
         assert_eq!(destination.prim("/V")?.child_names()?, ["x", "e"]);
         Ok(())
@@ -2265,6 +2320,749 @@ mod tests {
         let diffs = source.diff();
         assert!(!diffs.is_empty());
         assert!(diffs.iter().all(|diff| diff.mapping.is_some()), "{diffs:?}");
+        Ok(())
+    }
+
+    /// A spec a layer holds: its path, its type, and each field with its
+    /// value.
+    type Held = (String, sdf::SpecType, Vec<(String, vt::Value)>);
+
+    /// Each spec whose path starts with the text of `path` in the stage's
+    /// root layer, in path order, with its type and every field it holds,
+    /// children fields among them.
+    fn subtree(stage: &Stage, path: &str) -> Result<Vec<Held>> {
+        let layer = stage.root_layer();
+        let layer = layer.borrow();
+        let data = layer.data();
+        let mut specs = Vec::new();
+        for spec in data
+            .spec_paths()
+            .into_iter()
+            .filter(|spec| spec.as_str().starts_with(path))
+        {
+            let spec_type = data.spec_type(&spec).expect("a spec the data lists");
+            let mut fields = Vec::new();
+            for field in data.list_fields(&spec).unwrap_or_default() {
+                let value = data.field(&spec, &field)?.into_owned();
+                fields.push((field, value));
+            }
+            fields.sort_by(|a, b| a.0.cmp(&b.0));
+            specs.push((spec.to_string(), spec_type, fields));
+        }
+        Ok(specs)
+    }
+
+    /// Author the relationship `/W.r` with a stored target spec for each of
+    /// `targets`, listed in that order, `/T` holding a field.
+    fn author_targets(layer: &mut sdf::LayerEdit<'_>, targets: &[&str]) -> Result<(), sdf::AuthoringError> {
+        let rel = sdf::path("/W.r")?;
+        sdf::RelationshipSpec::new(layer.data_mut(), rel.clone(), sdf::Variability::Uniform, false)?;
+        let data = layer.data_mut();
+        let mut listed = Vec::new();
+        for target in targets {
+            let target = sdf::path(target)?;
+            let spec = rel.append_target(&target)?;
+            data.create_spec(spec.clone(), sdf::SpecType::RelationshipTarget);
+            if target.as_str() == "/T" {
+                data.set_field(&spec, sdf::FieldKey::Documentation.as_str(), vt::Value::from("kept"));
+            }
+            listed.push(target);
+        }
+        data.set_field(
+            &rel,
+            sdf::ChildrenKey::RelationshipTargetChildren.as_str(),
+            vt::Value::PathVec(listed),
+        );
+        Ok(())
+    }
+
+    /// Undoing the removal of a relationship puts its stored target specs
+    /// back, with their type, their fields and their place in its
+    /// `targetChildren`, and replaying the recorded removal (a redo) takes
+    /// them away again.
+    #[test]
+    fn undo_redo_removed_targets() -> Result<()> {
+        let stage = UndoStage::from(in_memory_stage()?);
+        let replay = ReplayStage::from((*stage).clone());
+        let root = stage.root_layer().identifier().to_string();
+        stage.define_prim("/W")?;
+        stage.edit_layer(&root, |layer| author_targets(layer, &["/S", "/T", "/U"]))?;
+        let authored = subtree(&stage, "/W.r")?;
+        assert_eq!(authored.len(), 4);
+        replay.clear();
+        let rel = sdf::path("/W.r")?;
+        stage.edit_layer(&root, |layer| layer.remove_spec(&rel).map(|_| ()))?;
+        let removal = replay.diff();
+        assert!(subtree(&stage, "/W.r")?.is_empty());
+
+        assert!(stage.undo()?);
+        assert_eq!(subtree(&stage, "/W.r")?, authored);
+        for diff in &removal {
+            stage.apply_diff(diff, ApplyMode::SourceLayer)?;
+        }
+        assert!(subtree(&stage, "/W.r")?.is_empty());
+        Ok(())
+    }
+
+    /// Undoing the creation of a target spec between two others removes it
+    /// and its entry, and replaying the recorded creation (a redo) puts it
+    /// back with its field, in its place between them.
+    #[test]
+    fn undo_redo_created_target() -> Result<()> {
+        let stage = UndoStage::from(in_memory_stage()?);
+        let replay = ReplayStage::from((*stage).clone());
+        let root = stage.root_layer().identifier().to_string();
+        stage.define_prim("/W")?;
+        stage.edit_layer(&root, |layer| author_targets(layer, &["/S", "/U"]))?;
+        let before = subtree(&stage, "/W.r")?;
+        replay.clear();
+        stage.edit_layer(&root, |layer| {
+            let rel = sdf::path("/W.r")?;
+            let spec = rel.append_target(&sdf::path("/T")?)?;
+            let data = layer.data_mut();
+            data.create_spec(spec.clone(), sdf::SpecType::RelationshipTarget);
+            data.set_field(&spec, sdf::FieldKey::Documentation.as_str(), vt::Value::from("kept"));
+            let listed = ["/S", "/T", "/U"].map(|target| sdf::path(target).expect("a valid path"));
+            let key = sdf::ChildrenKey::RelationshipTargetChildren.as_str();
+            data.set_field(&rel, key, vt::Value::PathVec(listed.to_vec()));
+            Ok(())
+        })?;
+        let creation = replay.diff();
+        let after = subtree(&stage, "/W.r")?;
+
+        assert!(stage.undo()?);
+        assert_eq!(subtree(&stage, "/W.r")?, before);
+        for diff in &creation {
+            stage.apply_diff(diff, ApplyMode::SourceLayer)?;
+        }
+        assert_eq!(subtree(&stage, "/W.r")?, after);
+        Ok(())
+    }
+
+    /// An edit that only creates a spec holding no field, listed nowhere, is
+    /// recorded as a step, and undoing it removes the spec. Replaying the
+    /// creation (a redo) puts the spec back unlisted, and undoing a removal
+    /// of it does the same.
+    #[test]
+    fn undo_bare_spec() -> Result<()> {
+        let stage = UndoStage::from(in_memory_stage()?);
+        let replay = ReplayStage::from((*stage).clone());
+        let root = stage.root_layer().identifier().to_string();
+        stage.edit_layer(&root, |layer| author_targets(layer, &["/S"]))?;
+        let depth = stage.undo_depth();
+        let before = subtree(&stage, "/W.r")?;
+        replay.clear();
+        let bare = sdf::path("/W.r[/T]")?;
+        stage.edit_layer(&root, |layer| {
+            layer
+                .data_mut()
+                .create_spec(bare.clone(), sdf::SpecType::RelationshipTarget);
+            Ok(())
+        })?;
+        let creation = replay.diff();
+        let after = subtree(&stage, "/W.r")?;
+        assert_eq!(stage.undo_depth(), depth + 1);
+        assert!(stage.undo()?);
+        assert_eq!(subtree(&stage, "/W.r")?, before);
+        for diff in &creation {
+            stage.apply_diff(diff, ApplyMode::SourceLayer)?;
+        }
+        assert_eq!(subtree(&stage, "/W.r")?, after);
+
+        stage.edit_layer(&root, |layer| layer.remove_spec(&bare).map(|_| ()))?;
+        assert_eq!(subtree(&stage, "/W.r")?, before);
+        assert!(stage.undo()?);
+        assert_eq!(subtree(&stage, "/W.r")?, after);
+        Ok(())
+    }
+
+    /// Undoing the removal of a stored target from `targetChildren`, its spec
+    /// kept, lists it again, and replaying the removal (a redo) unlists it.
+    #[test]
+    fn undo_redo_target_membership() -> Result<()> {
+        let stage = UndoStage::from(in_memory_stage()?);
+        let replay = ReplayStage::from((*stage).clone());
+        let root = stage.root_layer().identifier().to_string();
+        stage.define_prim("/W")?;
+        stage.edit_layer(&root, |layer| author_targets(layer, &["/S", "/T"]))?;
+        let before = subtree(&stage, "/W.r")?;
+        replay.clear();
+        stage.edit_layer(&root, |layer| {
+            let key = sdf::ChildrenKey::RelationshipTargetChildren.as_str();
+            let listed = vt::Value::PathVec(vec![sdf::path("/S")?]);
+            layer.data_mut().set_field(&sdf::path("/W.r")?, key, listed);
+            Ok(())
+        })?;
+        let unlisting = replay.diff();
+        let after = subtree(&stage, "/W.r")?;
+        assert!(stage.undo()?);
+        assert_eq!(subtree(&stage, "/W.r")?, before);
+        for diff in &unlisting {
+            stage.apply_diff(diff, ApplyMode::SourceLayer)?;
+        }
+        assert_eq!(subtree(&stage, "/W.r")?, after);
+        Ok(())
+    }
+
+    /// Undoing a swap of two stored targets in `targetChildren` puts them back
+    /// in order, and replaying the swap (a redo) swaps them again.
+    #[test]
+    fn undo_redo_target_order() -> Result<()> {
+        let stage = UndoStage::from(in_memory_stage()?);
+        let replay = ReplayStage::from((*stage).clone());
+        let root = stage.root_layer().identifier().to_string();
+        stage.define_prim("/W")?;
+        stage.edit_layer(&root, |layer| author_targets(layer, &["/S", "/T"]))?;
+        let before = subtree(&stage, "/W.r")?;
+        replay.clear();
+        stage.edit_layer(&root, |layer| {
+            let listed = vec![sdf::path("/T")?, sdf::path("/S")?];
+            let key = sdf::ChildrenKey::RelationshipTargetChildren.as_str();
+            layer
+                .data_mut()
+                .set_field(&sdf::path("/W.r")?, key, vt::Value::PathVec(listed));
+            Ok(())
+        })?;
+        let swap = replay.diff();
+        let after = subtree(&stage, "/W.r")?;
+        assert_ne!(after, before);
+        assert!(stage.undo()?);
+        assert_eq!(subtree(&stage, "/W.r")?, before);
+        for diff in &swap {
+            stage.apply_diff(diff, ApplyMode::SourceLayer)?;
+        }
+        assert_eq!(subtree(&stage, "/W.r")?, after);
+        Ok(())
+    }
+
+    /// Undoing a prim authored inside a variant removes the variant set and
+    /// variant specs its walk created, which hold no field, and replaying the
+    /// recorded edit (a redo) puts all three back.
+    #[test]
+    fn undo_redo_variant_scaffolding() -> Result<()> {
+        let stage = UndoStage::from(in_memory_stage()?);
+        let replay = ReplayStage::from((*stage).clone());
+        let root = stage.root_layer().identifier().to_string();
+        stage.define_prim("/A")?;
+        let before = subtree(&stage, "/A")?;
+        replay.clear();
+        stage.edit_layer(&root, |layer| author_prim(layer, "/A{v=s}B"))?;
+        let authoring = replay.diff();
+        let after = subtree(&stage, "/A")?;
+        assert_eq!(after.len(), 4);
+
+        assert!(stage.undo()?);
+        assert_eq!(subtree(&stage, "/A")?, before);
+        for diff in &authoring {
+            stage.apply_diff(diff, ApplyMode::SourceLayer)?;
+        }
+        assert_eq!(subtree(&stage, "/A")?, after);
+        Ok(())
+    }
+
+    /// The field `field` of the spec at `path` in `stage`'s root layer.
+    fn layer_field(stage: &Stage, path: &str, field: &str) -> Result<Option<vt::Value>> {
+        let layer = stage.root_layer();
+        let layer = layer.borrow();
+        Ok(layer
+            .data()
+            .try_field(&sdf::path(path)?, field)?
+            .map(|value| value.into_owned()))
+    }
+
+    /// Undoing the replacement of a variant puts its old record back, its
+    /// children field included, and replaying the replacement (a redo) puts
+    /// the new record back.
+    #[test]
+    fn undo_redo_replaced_variant() -> Result<()> {
+        let stage = UndoStage::from(in_memory_stage()?);
+        let replay = ReplayStage::from((*stage).clone());
+        let root = stage.root_layer().identifier().to_string();
+        stage.define_prim("/A")?;
+        stage.edit_layer(&root, |layer| author_prim(layer, "/A{v=s}B"))?;
+        let variant = sdf::path("/A{v=s}")?;
+        let kind = sdf::FieldKey::Kind.as_str();
+        stage.edit_layer(&root, |layer| {
+            layer.data_mut().set_field(&variant, kind, vt::Value::token("group"));
+            Ok(())
+        })?;
+        let before = subtree(&stage, "/A")?;
+        replay.clear();
+        stage.edit_layer(&root, |layer| {
+            let data = layer.data_mut();
+            data.create_spec(variant.clone(), sdf::SpecType::Variant);
+            data.set_field(&variant, sdf::FieldKey::Documentation.as_str(), vt::Value::from("new"));
+            Ok(())
+        })?;
+        let replacement = replay.diff();
+        let after = subtree(&stage, "/A")?;
+        assert_ne!(after, before);
+
+        assert!(stage.undo()?);
+        assert_eq!(subtree(&stage, "/A")?, before);
+        for diff in &replacement {
+            stage.apply_diff(diff, ApplyMode::SourceLayer)?;
+        }
+        assert_eq!(subtree(&stage, "/A")?, after);
+        Ok(())
+    }
+
+    /// An exact replay of an edit that erased one spec record erases that
+    /// record alone, keeping the descendants the producer kept.
+    #[test]
+    fn replay_erase_keeps_descendants() -> Result<()> {
+        let source = ReplayStage::from(in_memory_stage()?);
+        let mirror = in_memory_stage()?;
+        for stage in [&*source, &mirror] {
+            stage.define_prim("/A/B")?;
+        }
+        source.clear();
+        let root = source.root_layer().identifier().to_string();
+        source.edit_layer(&root, |layer| {
+            layer.data_mut().erase_spec(&sdf::path("/A")?);
+            Ok(())
+        })?;
+        let mirror_root = mirror.root_layer().identifier().to_string();
+        for diff in source.diff() {
+            mirror.apply_diff(&diff, ApplyMode::ExactLayer(&mirror_root))?;
+        }
+        assert_eq!(subtree(&mirror, "/A")?, subtree(&source, "/A")?);
+        assert_eq!(subtree(&mirror, "/A")?.len(), 1);
+        Ok(())
+    }
+
+    /// Undoing the removal of a relationship whose `targetChildren` lists a
+    /// target with no spec restores the list as it was.
+    #[test]
+    fn undo_target_no_spec() -> Result<()> {
+        let stage = UndoStage::from(in_memory_stage()?);
+        let root = stage.root_layer().identifier().to_string();
+        stage.define_prim("/W")?;
+        stage.edit_layer(&root, |layer| {
+            let rel = sdf::path("/W.r")?;
+            sdf::RelationshipSpec::new(layer.data_mut(), rel.clone(), sdf::Variability::Uniform, false)?;
+            let key = sdf::ChildrenKey::RelationshipTargetChildren.as_str();
+            layer
+                .data_mut()
+                .set_field(&rel, key, vt::Value::PathVec(vec![sdf::path("/T")?]));
+            Ok(())
+        })?;
+        let before = subtree(&stage, "/W")?;
+        stage.edit_layer(&root, |layer| layer.remove_spec(&sdf::path("/W.r")?).map(|_| ()))?;
+        assert!(subtree(&stage, "/W.r")?.is_empty());
+        assert!(stage.undo()?);
+        assert_eq!(subtree(&stage, "/W")?, before);
+        Ok(())
+    }
+
+    /// Undoing the removal of an attribute that holds no `typeName` restores
+    /// it as it was.
+    #[test]
+    fn undo_untyped_attribute() -> Result<()> {
+        let stage = UndoStage::from(in_memory_stage()?);
+        let root = stage.root_layer().identifier().to_string();
+        stage.define_prim("/W")?;
+        stage.edit_layer(&root, |layer| {
+            let attr = sdf::path("/W.a")?;
+            let data = layer.data_mut();
+            data.create_spec(attr.clone(), sdf::SpecType::Attribute);
+            data.set_field(&attr, sdf::FieldKey::Documentation.as_str(), vt::Value::from("kept"));
+            data.set_field(
+                &sdf::path("/W")?,
+                sdf::ChildrenKey::PropertyChildren.as_str(),
+                vt::Value::token_vec(["a"]),
+            );
+            Ok(())
+        })?;
+        let before = subtree(&stage, "/W")?;
+        stage.edit_layer(&root, |layer| layer.remove_spec(&sdf::path("/W.a")?).map(|_| ()))?;
+        assert!(stage.undo()?);
+        assert_eq!(subtree(&stage, "/W")?, before);
+        Ok(())
+    }
+
+    /// A prim removal replayed through a variant edit target keeps the
+    /// variant and its children, and erases only the opinions the removed
+    /// prim held.
+    #[test]
+    fn replay_removal_onto_variant() -> Result<()> {
+        let source = ReplayStage::from(in_memory_stage()?);
+        source.define_prim("/A")?.set_kind("group")?;
+        source.clear();
+        source.remove_prim("/A")?;
+        let removal = source.diff();
+        let recorded = removal.iter().flat_map(|diff| &diff.edits).find_map(|edit| match edit {
+            Edit::RemoveSpec { path, fields, .. } if path.as_str() == "/A" => Some(fields.clone()),
+            _ => None,
+        });
+        let kind = sdf::FieldKey::Kind.as_str();
+        assert!(recorded.is_some_and(|fields| fields.iter().any(|field| field == kind)));
+
+        let destination = in_memory_stage()?;
+        destination.define_prim("/A")?;
+        let root = destination.root_layer().identifier().to_string();
+        let doc = sdf::FieldKey::Documentation.as_str();
+        destination.edit_layer(&root, |layer| {
+            author_prim(layer, "/A{v=s}C")?;
+            let variant = sdf::path("/A{v=s}")?;
+            layer.data_mut().set_field(&variant, kind, vt::Value::token("group"));
+            layer.data_mut().set_field(&variant, doc, vt::Value::from("kept"));
+            Ok(())
+        })?;
+        destination.set_edit_target(EditTarget::for_local_direct_variant(root, sdf::path("/A{v=s}")?)?)?;
+        for diff in &removal {
+            destination.apply_diff(diff, ApplyMode::CurrentEditTarget)?;
+        }
+        assert_eq!(layer_field(&destination, "/A{v=s}", kind)?, None);
+        assert_eq!(
+            layer_field(&destination, "/A{v=s}", doc)?,
+            Some(vt::Value::from("kept"))
+        );
+        assert!(layer_field(&destination, "/A{v=s}C", sdf::FieldKey::Specifier.as_str())?.is_some());
+        Ok(())
+    }
+
+    /// A variant's removal replayed onto another variant keeps that variant
+    /// and its children, and erases only the opinions the removal names.
+    #[test]
+    fn replay_variant_onto_variant() -> Result<()> {
+        let destination = in_memory_stage()?;
+        destination.define_prim("/A")?;
+        let root = destination.root_layer().identifier().to_string();
+        let (kind, doc) = (sdf::FieldKey::Kind.as_str(), sdf::FieldKey::Documentation.as_str());
+        destination.edit_layer(&root, |layer| {
+            author_prim(layer, "/A{w=t}C")?;
+            let variant = sdf::path("/A{w=t}")?;
+            layer.data_mut().set_field(&variant, kind, vt::Value::token("group"));
+            layer.data_mut().set_field(&variant, doc, vt::Value::from("kept"));
+            Ok(())
+        })?;
+        let producer = EditTarget::for_local_direct_variant(root.clone(), sdf::path("/A{v=s}")?)?;
+        let diff = Diff {
+            layer: sdf::LayerKey::default(),
+            edits: vec![Edit::RemoveSpec {
+                path: sdf::path("/A{v=s}")?,
+                spec_type: sdf::SpecType::Variant,
+                fields: vec![kind.into()],
+            }],
+            mapping: Some(producer.map_function().clone()),
+        };
+        destination.set_edit_target(EditTarget::for_local_direct_variant(root, sdf::path("/A{w=t}")?)?)?;
+        destination.apply_diff(&diff, ApplyMode::CurrentEditTarget)?;
+        assert_eq!(layer_field(&destination, "/A{w=t}", kind)?, None);
+        assert_eq!(
+            layer_field(&destination, "/A{w=t}", doc)?,
+            Some(vt::Value::from("kept"))
+        );
+        assert!(subtree(&destination, "/A{w=t}C")?.len() == 1);
+        Ok(())
+    }
+
+    /// A stored target spec replayed through a variant edit target lands at
+    /// the target's mapped path, listed in the mapped relationship.
+    #[test]
+    fn replay_target_through_variant() -> Result<()> {
+        let source = ReplayStage::from(in_memory_stage()?);
+        source.define_prim("/W/T")?;
+        let root = source.root_layer().identifier().to_string();
+        source.clear();
+        let doc = sdf::FieldKey::Documentation.as_str();
+        source.edit_layer(&root, |layer| {
+            author_targets(layer, &["/W/T"])?;
+            let spec = sdf::path("/W.r[/W/T]")?;
+            layer.data_mut().set_field(&spec, doc, vt::Value::from("kept"));
+            Ok(())
+        })?;
+        let creation = source.diff();
+
+        let destination = in_memory_stage()?;
+        destination.define_prim("/W/T")?;
+        let root = destination.root_layer().identifier().to_string();
+        destination.set_edit_target(EditTarget::for_local_direct_variant(root, sdf::path("/W{v=s}")?)?)?;
+        for diff in &creation {
+            destination.apply_diff(diff, ApplyMode::CurrentEditTarget)?;
+        }
+        assert_eq!(
+            layer_field(&destination, "/W{v=s}.r[/W/T]", doc)?,
+            Some(vt::Value::from("kept"))
+        );
+        let key = sdf::ChildrenKey::RelationshipTargetChildren.as_str();
+        let listed = vt::Value::PathVec(vec![sdf::path("/W/T")?]);
+        assert_eq!(layer_field(&destination, "/W{v=s}.r", key)?, Some(listed));
+        Ok(())
+    }
+
+    /// A reorder of children replays through the destination's edit target
+    /// as a reorder of the children the destination holds, prims and stored
+    /// targets alike, keeping the ones the source does not name.
+    #[test]
+    fn replay_pure_reorder() -> Result<()> {
+        let source = ReplayStage::from(in_memory_stage()?);
+        let destination = in_memory_stage()?;
+        for (stage, children, targets) in [
+            (&*source, &["/W/a", "/W/b", "/W/c"][..], &["/S", "/T"][..]),
+            (
+                &destination,
+                &["/W/a", "/W/b", "/W/c", "/W/x"][..],
+                &["/S", "/T", "/U"][..],
+            ),
+        ] {
+            for child in children {
+                stage.define_prim(*child)?;
+            }
+            let root = stage.root_layer().identifier().to_string();
+            stage.edit_layer(&root, |layer| author_targets(layer, targets))?;
+        }
+        source.clear();
+        let root = source.root_layer().identifier().to_string();
+        source.edit_layer(&root, |layer| {
+            let data = layer.data_mut();
+            let w = sdf::path("/W")?;
+            data.set_field(
+                &w,
+                sdf::ChildrenKey::PrimChildren.as_str(),
+                vt::Value::token_vec(["c", "b", "a"]),
+            );
+            let listed = vt::Value::PathVec(vec![sdf::path("/T")?, sdf::path("/S")?]);
+            data.set_field(
+                &sdf::path("/W.r")?,
+                sdf::ChildrenKey::RelationshipTargetChildren.as_str(),
+                listed,
+            );
+            Ok(())
+        })?;
+        for diff in source.diff() {
+            destination.apply_diff(&diff, ApplyMode::CurrentEditTarget)?;
+        }
+        assert_eq!(destination.prim("/W")?.child_names()?, ["c", "b", "a", "x"]);
+        let key = sdf::ChildrenKey::RelationshipTargetChildren.as_str();
+        let targets = ["/T", "/S", "/U"].map(|target| sdf::path(target).expect("a valid path"));
+        assert_eq!(
+            layer_field(&destination, "/W.r", key)?,
+            Some(vt::Value::PathVec(targets.to_vec()))
+        );
+        Ok(())
+    }
+
+    /// A stage with `/W` holding the relationship `r` and the attribute `a`,
+    /// each with a stored target or connection spec at `[/T]`.
+    fn kinds_stage(attribute: &str, relationship: &str) -> Result<Stage> {
+        let stage = in_memory_stage()?;
+        stage.define_prim("/W")?;
+        let root = stage.root_layer().identifier().to_string();
+        stage.edit_layer(&root, |layer| {
+            let rel = sdf::path(format!("/W.{relationship}"))?;
+            sdf::RelationshipSpec::new(layer.data_mut(), rel.clone(), sdf::Variability::Uniform, false)?;
+            let attr = sdf::path(format!("/W.{attribute}"))?;
+            sdf::AttributeSpec::new(
+                layer.data_mut(),
+                attr.clone(),
+                "double",
+                sdf::Variability::Varying,
+                false,
+            )?;
+            let target = sdf::path("/T")?;
+            for (owner, kind, key) in [
+                (
+                    &rel,
+                    sdf::SpecType::RelationshipTarget,
+                    sdf::ChildrenKey::RelationshipTargetChildren,
+                ),
+                (&attr, sdf::SpecType::Connection, sdf::ChildrenKey::ConnectionChildren),
+            ] {
+                let data = layer.data_mut();
+                data.create_spec(owner.append_target(&target)?, kind);
+                data.set_field(owner, key.as_str(), vt::Value::PathVec(vec![target.clone()]));
+            }
+            Ok(())
+        })?;
+        Ok(stage)
+    }
+
+    /// A removal replayed through the destination's edit target leaves a
+    /// spec of another kind at its path: an attribute's removal leaves a
+    /// relationship, and a target's removal a connection.
+    #[test]
+    fn replay_removal_other_kind() -> Result<()> {
+        let source = ReplayStage::from(kinds_stage("x", "r")?);
+        source.clear();
+        let root = source.root_layer().identifier().to_string();
+        source.edit_layer(&root, |layer| {
+            layer.remove_spec(&sdf::path("/W.x")?)?;
+            layer.remove_spec(&sdf::path("/W.r[/T]")?)?;
+            Ok(())
+        })?;
+        // The destination holds the other kind at each path.
+        let destination = kinds_stage("r", "x")?;
+        for diff in source.diff() {
+            destination.apply_diff(&diff, ApplyMode::CurrentEditTarget)?;
+        }
+        let layer = destination.root_layer();
+        let layer = layer.borrow();
+        assert_eq!(
+            layer.data().spec_type(&sdf::path("/W.x")?),
+            Some(sdf::SpecType::Relationship)
+        );
+        assert_eq!(
+            layer.data().spec_type(&sdf::path("/W.r[/T]")?),
+            Some(sdf::SpecType::Connection)
+        );
+        Ok(())
+    }
+
+    /// A property the source replaced with one of another kind replays as the
+    /// same replacement, in the replaced property's place; a kind conflict
+    /// the source never had is refused.
+    #[test]
+    fn replay_replaced_kind() -> Result<()> {
+        let source = ReplayStage::from(in_memory_stage()?);
+        let destination = in_memory_stage()?;
+        for stage in [&*source, &destination] {
+            stage.define_prim("/W")?;
+            for name in ["a", "x", "y"] {
+                stage.create_relationship(format!("/W.{name}").as_str())?;
+            }
+        }
+        source.clear();
+        let root = source.root_layer().identifier().to_string();
+        source.edit_layer(&root, |layer| {
+            let x = sdf::path("/W.x")?;
+            let data = layer.data_mut();
+            data.create_spec(x.clone(), sdf::SpecType::Attribute);
+            data.set_field(&x, sdf::FieldKey::TypeName.as_str(), vt::Value::token("double"));
+            Ok(())
+        })?;
+        for diff in source.diff() {
+            destination.apply_diff(&diff, ApplyMode::CurrentEditTarget)?;
+        }
+        let x = sdf::path("/W.x")?;
+        assert_eq!(
+            destination.root_layer().borrow().data().spec_type(&x),
+            Some(sdf::SpecType::Attribute)
+        );
+        assert_eq!(destination.prim("/W")?.property_names()?, ["a", "x", "y"]);
+
+        source.clear();
+        source.create_attribute("/W.z", "double")?;
+        destination.create_relationship("/W.z")?;
+        let refused = source
+            .diff()
+            .iter()
+            .try_for_each(|diff| destination.apply_diff(diff, ApplyMode::CurrentEditTarget));
+        assert!(refused.is_err());
+        Ok(())
+    }
+
+    /// A stored target the source unlisted, its spec kept, leaves the
+    /// destination's list, which keeps a target of its own.
+    #[test]
+    fn replay_target_unlisted() -> Result<()> {
+        let source = ReplayStage::from(in_memory_stage()?);
+        let destination = in_memory_stage()?;
+        for (stage, targets) in [(&*source, &["/S", "/T"][..]), (&destination, &["/S", "/T", "/U"][..])] {
+            stage.define_prim("/W")?;
+            let root = stage.root_layer().identifier().to_string();
+            stage.edit_layer(&root, |layer| author_targets(layer, targets))?;
+        }
+        source.clear();
+        let root = source.root_layer().identifier().to_string();
+        let key = sdf::ChildrenKey::RelationshipTargetChildren.as_str();
+        source.edit_layer(&root, |layer| {
+            let listed = vt::Value::PathVec(vec![sdf::path("/S")?]);
+            layer.data_mut().set_field(&sdf::path("/W.r")?, key, listed);
+            Ok(())
+        })?;
+        for diff in source.diff() {
+            destination.apply_diff(&diff, ApplyMode::CurrentEditTarget)?;
+        }
+        let listed = vt::Value::PathVec(vec![sdf::path("/S")?, sdf::path("/U")?]);
+        assert_eq!(layer_field(&destination, "/W.r", key)?, Some(listed));
+        Ok(())
+    }
+
+    /// A removed prim's recorded opinions are those its record held before
+    /// the edit: its `specifier`, and not a field the same edit set on it.
+    #[test]
+    fn replay_removal_names() -> Result<()> {
+        let source = ReplayStage::from(in_memory_stage()?);
+        source.define_prim("/A")?.set_kind("group")?;
+        source.clear();
+        let root = source.root_layer().identifier().to_string();
+        let doc = sdf::FieldKey::Documentation.as_str();
+        source.edit_layer(&root, |layer| {
+            let a = sdf::path("/A")?;
+            layer.data_mut().set_field(&a, doc, vt::Value::from("staged"));
+            layer.remove_spec(&a)?;
+            Ok(())
+        })?;
+        let recorded = source
+            .diff()
+            .iter()
+            .flat_map(|diff| diff.edits.clone())
+            .find_map(|edit| match edit {
+                Edit::RemoveSpec { path, fields, .. } if path.as_str() == "/A" => Some(fields),
+                _ => None,
+            })
+            .expect("the removal");
+        let names: Vec<&str> = recorded.iter().map(tf::Token::as_str).collect();
+        assert!(names.contains(&sdf::FieldKey::Specifier.as_str()), "{names:?}");
+        assert!(names.contains(&sdf::FieldKey::Kind.as_str()), "{names:?}");
+        assert!(!names.contains(&doc), "{names:?}");
+        Ok(())
+    }
+
+    /// A variant's removal that lands on the prim a stronger write of the
+    /// same diff authors leaves the field that write sets.
+    #[test]
+    fn replay_removal_keeps_write() -> Result<()> {
+        let destination = in_memory_stage()?;
+        destination.define_prim("/A")?;
+        let root = destination.root_layer().identifier().to_string();
+        let kind = sdf::FieldKey::Kind.as_str();
+        let producer = EditTarget::for_local_direct_variant(root, sdf::path("/A{v=s}")?)?;
+        let diff = Diff {
+            layer: sdf::LayerKey::default(),
+            edits: vec![
+                Edit::SetField {
+                    path: sdf::path("/A")?,
+                    spec_type: sdf::SpecType::Prim,
+                    field: kind.into(),
+                    value: vt::Value::token("group"),
+                },
+                Edit::RemoveSpec {
+                    path: sdf::path("/A{v=s}")?,
+                    spec_type: sdf::SpecType::Variant,
+                    fields: vec![kind.into()],
+                },
+            ],
+            mapping: Some(producer.map_function().clone()),
+        };
+        destination.apply_diff(&diff, ApplyMode::CurrentEditTarget)?;
+        assert_eq!(layer_field(&destination, "/A", kind)?, Some(vt::Value::token("group")));
+        Ok(())
+    }
+
+    /// Undoing an edit to a children field that lists a name twice, or an
+    /// authored empty list, restores the list as it was.
+    #[test]
+    fn undo_list_duplicates() -> Result<()> {
+        let stage = UndoStage::from(in_memory_stage()?);
+        let root = stage.root_layer().identifier().to_string();
+        stage.define_prim("/W/a")?;
+        let w = sdf::path("/W")?;
+        let key = sdf::ChildrenKey::PrimChildren.as_str();
+        for list in [vt::Value::token_vec(["a", "a"]), vt::Value::TokenVec(Vec::new())] {
+            stage.edit_layer(&root, |layer| {
+                layer.data_mut().set_field(&w, key, list.clone());
+                Ok(())
+            })?;
+            stage.edit_layer(&root, |layer| {
+                layer.data_mut().set_field(&w, key, vt::Value::token_vec(["a"]));
+                Ok(())
+            })?;
+            assert!(stage.undo()?);
+            assert_eq!(layer_field(&stage, "/W", key)?, Some(list));
+        }
         Ok(())
     }
 

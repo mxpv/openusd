@@ -19,6 +19,7 @@
 // would have no producer.
 
 use std::collections::{BTreeMap, HashSet};
+use std::hash::Hash;
 
 use bitflags::bitflags;
 
@@ -37,6 +38,9 @@ use crate::vt::Value;
 #[derive(Debug, Default, Clone)]
 pub struct ChangeList {
     entries: Vec<(Path, ChangeEntry)>,
+    /// Each spec the edit created, removed or replaced
+    /// ([`specs`](Self::specs)).
+    specs: Vec<(Path, SpecChange)>,
     /// Whether the edit reloaded the layer's content from its asset
     /// ([`did_reload_content`](Self::did_reload_content)).
     reloaded: bool,
@@ -94,6 +98,21 @@ pub enum FieldChange {
     /// the base held, or stays unauthored. C++ `SdfChangeList` keeps such a
     /// field among an entry's `infoChanged`, its old and new values equal.
     Restored,
+}
+
+/// What an edit did to the spec at a path as a whole, read from the staged
+/// overlay: the spec's own record, of every spec type alike, apart from the
+/// [`ChangeFlags`] that tell a consumer what composition must redo. A
+/// transaction's inverse and its replay re-create or remove each spec it
+/// names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpecChange {
+    /// The edit created the spec where the base held none.
+    Created,
+    /// The edit removed the spec the base held.
+    Removed,
+    /// The edit removed the spec the base held and created one in its place.
+    Replaced,
 }
 
 bitflags! {
@@ -252,10 +271,25 @@ impl ChangeList {
         Self::default()
     }
 
-    /// Returns `true` if no entries were recorded, the layer was not
-    /// reloaded, and no package it lies in changed.
+    /// Returns `true` if no entries were recorded, no spec was created,
+    /// removed or replaced, the layer was not reloaded, and no package it lies
+    /// in changed.
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty() && !self.reloaded && !self.package_changed
+        self.entries.is_empty() && self.specs.is_empty() && !self.reloaded && !self.package_changed
+    }
+
+    /// Whether the edit changed the layer's content: it recorded an entry,
+    /// or created, removed or replaced a spec.
+    pub fn changes_content(&self) -> bool {
+        !self.entries.is_empty() || !self.specs.is_empty()
+    }
+
+    /// Each spec the edit created, removed or replaced, with what it did:
+    /// every spec type alike, one holding no field among them, in no
+    /// particular order. A spec the edit created and removed again is not
+    /// listed.
+    pub fn specs(&self) -> &[(Path, SpecChange)] {
+        &self.specs
     }
 
     /// Whether the edit reloaded the layer's content from its asset (C++
@@ -305,10 +339,11 @@ impl ChangeList {
         &mut self.entries.last_mut().expect("just pushed").1
     }
 
-    /// Discard all recorded entries and the reload and package marks,
-    /// retaining the backing allocation.
+    /// Discard all recorded entries and spec changes and the reload and
+    /// package marks, retaining the backing allocation.
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.specs.clear();
         self.reloaded = false;
         self.package_changed = false;
     }
@@ -337,9 +372,19 @@ impl ChangeList {
     /// whose observers keep the record hands it on and starts the next anew.
     pub(crate) fn update<T: AbstractData>(&mut self, cow: &CowData<T>) {
         self.entries.clear();
+        self.specs.clear();
         let base = cow.base();
         for (path, patch) in cow.overlay() {
             let mut entry = ChangeEntry::default();
+            let spec = match patch {
+                Patch::Created { .. } if base.has_spec(path) => Some(SpecChange::Replaced),
+                Patch::Created { .. } => Some(SpecChange::Created),
+                Patch::Tombstone { .. } => Some(SpecChange::Removed),
+                Patch::Edited { .. } => None,
+            };
+            if let Some(spec) = spec {
+                self.specs.push((path.clone(), spec));
+            }
             match patch {
                 Patch::Created { spec, changed } => {
                     // A create over a pre-existing spec replaces it. Its removal
@@ -558,20 +603,27 @@ pub(super) fn permutes(field: &str, old: &Value, new: &Value) -> bool {
     same_length && !children_change(field, Some(old), new).1.is_empty()
 }
 
-/// How staging `new` over a different `old` in a `primChildren` or
-/// `propertyChildren` list orders it: whether the names both lists hold come in
-/// another order, whatever names were added or removed, and the reorder flag
-/// that raises. Only a list holding the same names in another order raises the
-/// flag (C++ `_IsOrderChangeOnly`); a child spec that comes or goes reports
-/// itself through its own entry.
+/// How staging `new` over a different `old` in a children field orders it:
+/// whether the entries both lists hold come in another order, whatever
+/// entries were added or removed, and the reorder flag that raises. Only a
+/// `primChildren` or `propertyChildren` list holding the same names in
+/// another order raises the flag (C++ `_IsOrderChangeOnly`); a child spec
+/// that comes or goes reports itself through its own entry.
 fn children_change(field: &str, old: Option<&Value>, new: &Value) -> (bool, ChangeFlags) {
-    let flag = children_flag(field);
-    if flag.is_empty() {
-        return (false, ChangeFlags::empty());
+    match (old, new) {
+        (Some(Value::TokenVec(old)), Value::TokenVec(new)) if ChildrenKey::from_name(field).is_some() => {
+            list_change(old, new, children_flag(field))
+        }
+        (Some(Value::PathVec(old)), Value::PathVec(new)) if ChildrenKey::from_name(field).is_some() => {
+            list_change(old, new, children_flag(field))
+        }
+        _ => (false, ChangeFlags::empty()),
     }
-    let (Some(Value::TokenVec(old)), Value::TokenVec(new)) = (old, new) else {
-        return (false, ChangeFlags::empty());
-    };
+}
+
+/// [`children_change`] over the entries of one list, raising `flag` for a
+/// permutation.
+fn list_change<T: Eq + Hash>(old: &[T], new: &[T], flag: ChangeFlags) -> (bool, ChangeFlags) {
     // A list that only grew at its end keeps its order. TODO(perf): every
     // other change hashes both lists.
     if new.starts_with(old) {
@@ -744,6 +796,39 @@ mod tests {
         let mut cow = CowData::new(base);
         author(&mut cow);
         ChangeList::from_overlay(&cow)
+    }
+
+    /// Each spec an edit creates, removes or replaces is recorded with what
+    /// happened to it, whatever its type, one holding no field included, so
+    /// an edit of such specs alone is no empty record.
+    #[test]
+    fn spec_lifecycle() {
+        let mut base = Data::rooted();
+        base.create_spec(p("/A.r[/Gone]"), SpecType::RelationshipTarget);
+        base.create_spec(p("/A.r[/Kept]"), SpecType::RelationshipTarget);
+        let changes = derive(base, |cow| {
+            cow.create_spec(p("/A.r[/New]"), SpecType::RelationshipTarget);
+            cow.erase_spec(&p("/A.r[/Gone]"));
+            cow.create_spec(p("/A.r[/Kept]"), SpecType::Connection);
+            cow.create_spec(p("/A.r[/Brief]"), SpecType::RelationshipTarget);
+            cow.erase_spec(&p("/A.r[/Brief]"));
+        });
+        assert!(changes.entries().is_empty());
+        assert!(!changes.is_empty() && changes.changes_content());
+        let mut specs: Vec<_> = changes
+            .specs()
+            .iter()
+            .map(|(path, change)| (path.as_str(), *change))
+            .collect();
+        specs.sort_by_key(|(path, _)| *path);
+        assert_eq!(
+            specs,
+            [
+                ("/A.r[/Gone]", SpecChange::Removed),
+                ("/A.r[/Kept]", SpecChange::Replaced),
+                ("/A.r[/New]", SpecChange::Created),
+            ]
+        );
     }
 
     /// A child list that gains or loses names does not only permute it, and

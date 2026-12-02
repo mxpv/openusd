@@ -179,35 +179,31 @@ impl EditTarget {
     /// outside the mapping's co-domain (C++ returns an empty `SdfPath`).
     ///
     /// Mirrors C++ `UsdEditTarget::MapToSpecPath`. First the path is mapped in
-    /// the target-to-source direction. Then any relationship/connection target
-    /// path embedded in a `[..]` bracket is re-mapped the same way, and the
-    /// whole result is rejected (`None`) when that embedded target falls outside
-    /// the co-domain — for a restricted arc mapping, a target naming a prim the
-    /// arc does not reach cannot be authored. The re-mapped target is stripped of
-    /// variant selections, which a target path never carries.
+    /// the target-to-source direction. Then every relationship/connection
+    /// target path embedded in a `[..]` bracket is re-mapped the same way, its
+    /// own nested targets included, and the whole result is rejected (`None`)
+    /// when one falls outside the co-domain — for a restricted arc mapping, a
+    /// target naming a prim the arc does not reach cannot be authored. A
+    /// re-mapped target is stripped of variant selections, which a target path
+    /// never carries.
     pub fn map_to_spec_path(&self, scene_path: &sdf::Path) -> Option<sdf::Path> {
-        let mapped = self.mapping.map_target_to_source(scene_path)?;
-        match scene_path.embedded_target() {
-            None => Some(mapped),
-            Some(target) => {
-                let mapped_target = self.map_to_spec_target_path(&target).ok()?;
-                mapped.replace_embedded_target(&mapped_target)
-            }
-        }
+        scene_path.map_with_targets(&|path| self.mapping.map_target_to_source(path))
     }
 
     /// Maps a target-valued path — a relationship target, attribute
     /// connection, inherit, or specialize — from scene namespace into this
-    /// target's layer namespace. Target paths never carry variant selections,
-    /// so the mapped result is stripped of them; under a variant target this
-    /// maps a path to itself. A path outside the mapping's co-domain is
+    /// target's layer namespace, the target in each of its brackets mapped
+    /// the same way. Target paths never carry variant selections, so the
+    /// mapped result is stripped of them; under a variant target this maps a
+    /// path to itself. A path outside the mapping's co-domain, or one with a
+    /// bracketed target outside it, is
     /// [`OutsideEditTarget`](StageAuthoringError::OutsideEditTarget).
     pub(in crate::usd) fn map_to_spec_target_path(
         &self,
         scene_path: &sdf::Path,
     ) -> Result<sdf::Path, StageAuthoringError> {
-        self.mapping
-            .map_target_to_source(scene_path)
+        scene_path
+            .map_with_targets(&|path| self.mapping.map_target_to_source(path))
             .map(|mapped| mapped.strip_variant_selections())
             .ok_or_else(|| StageAuthoringError::OutsideEditTarget {
                 path: scene_path.clone(),

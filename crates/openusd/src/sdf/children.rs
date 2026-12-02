@@ -225,6 +225,31 @@ impl sdf::ChildrenKey {
         }
     }
 
+    /// `entries` as a value of this field: a token list, or a path list for
+    /// a field that lists paths, keeping the entries of that kind.
+    pub(crate) fn list(self, entries: Vec<ChildEntry>) -> vt::Value {
+        let entries = entries.into_iter();
+        if self.lists_paths() {
+            vt::Value::PathVec(
+                entries
+                    .filter_map(|entry| match entry {
+                        ChildEntry::Path(path) => Some(path),
+                        ChildEntry::Name(_) => None,
+                    })
+                    .collect(),
+            )
+        } else {
+            vt::Value::TokenVec(
+                entries
+                    .filter_map(|entry| match entry {
+                        ChildEntry::Name(name) => Some(name),
+                        ChildEntry::Path(_) => None,
+                    })
+                    .collect(),
+            )
+        }
+    }
+
     /// Whether `list` is a list of this field's entries: a token list, or a
     /// path list for a field that lists paths.
     pub(crate) fn holds(self, list: &vt::Value) -> bool {

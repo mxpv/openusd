@@ -202,10 +202,15 @@ impl Stage {
     }
 
     /// Remove the prim spec at `path` (and its descendant specs) from the
-    /// current edit target's layer. Mirrors C++ `UsdStage::RemovePrim`.
+    /// current edit target's layer. Mirrors C++ `UsdStage::RemovePrim`: the
+    /// spec the target maps `path` to is removed as its real parent's name
+    /// child (`SdfPrimSpec::RemoveNameChild`), the child of that parent its
+    /// name names. Mapped to a variant (`/A{v=s}`), that is the parent's child
+    /// named after the selection (`/A/s`), removed when the parent lists it;
+    /// the variant itself stays.
     ///
     /// Returns `true` when a spec was present and removed, `false` when the
-    /// edit-target layer had nothing at `path`. The removal is authored on the
+    /// edit-target layer had nothing to remove. The removal is authored on the
     /// current [`EditTarget`](super::EditTarget), is delivered to sinks, and
     /// invalidates the affected composition subtree — a prim removed from the
     /// edit-target layer drops out of the composed stage when no weaker layer
@@ -219,7 +224,25 @@ impl Stage {
             }
             .into());
         }
-        self.remove_spec(&path)
+        let (layer, spec_path) = self.target_spec_path(&path)?;
+        self.edit_target_layer(layer, spec_path, |layer, layer_path| {
+            let data = layer.data();
+            let held = data
+                .spec_type(&layer_path)
+                .is_some_and(sdf::SpecType::is_prim_or_variant);
+            let name = match layer_path.last_element() {
+                Some(sdf::PathElement::Prim(name)) => Some(name),
+                Some(sdf::PathElement::Variant { set, selection }) => {
+                    Some(if selection.is_empty() { set } else { selection })
+                }
+                _ => None,
+            };
+            let (Some(parent), Some(name)) = (layer_path.parent(), name.filter(|_| held)) else {
+                return Ok(());
+            };
+            sdf::remove_name_child(layer.data_mut(), &parent, name)?;
+            Ok(())
+        })
     }
 
     /// Remove the property spec (attribute or relationship) at `path` from the
@@ -245,8 +268,8 @@ impl Stage {
     /// through [`with_target_layer_at`](Self::with_target_layer_at) so the edit
     /// target mapping, change recording, invalidation, and notice all run. The
     /// returned `bool` reflects whether the erase recorded any change, which is
-    /// exactly whether a spec was present. Shared by [`remove_prim`](Self::remove_prim)
-    /// and [`remove_property`](Self::remove_property).
+    /// exactly whether a spec was present. Used by
+    /// [`remove_property`](Self::remove_property).
     ///
     /// Runs without the instancing validation of `with_target_layer_at`, as
     /// C++ `_RemovePrim` / `_RemoveProperty` do: stripping a layer's stale
@@ -263,8 +286,8 @@ impl Stage {
 
 #[cfg(test)]
 mod tests {
-    use crate::pcp;
     use crate::usd::stage::tests::{MakeStage, edit_layer, payload_pair};
+    use crate::{pcp, vt};
 
     use super::*;
 
@@ -440,6 +463,43 @@ mod tests {
         assert!(!stage.is_indexed(&sdf::path("/P")?));
         assert!(!stage.is_indexed(&sdf::path("/P/C")?));
         assert_eq!(stage.layer_count(), layers - 1, "its payload layer left with the edit");
+        Ok(())
+    }
+
+    /// `remove_prim` through a variant edit target removes the real parent's
+    /// child the selection names when the parent lists it, as C++
+    /// `UsdStage::_RemovePrim` does, and leaves the variant in every case.
+    #[test]
+    fn remove_prim_variant_target() -> Result<()> {
+        // Each case: whether `/A/s` exists, whether `/A` lists it, and
+        // whether the removal takes it.
+        for (exists, listed, removed) in [(true, true, true), (true, false, false), (false, false, false)] {
+            let stage = Stage::builder().in_memory("anon.usda")?;
+            stage.define_prim("/A")?;
+            let root = stage.root_layer().identifier().to_string();
+            stage.edit_layer(&root, |layer| {
+                sdf::PrimSpec::new(layer.data_mut(), "/A{v=s}C", sdf::Specifier::Def, "")?;
+                let child = sdf::path("/A/s")?;
+                if exists {
+                    layer.data_mut().create_spec(child, sdf::SpecType::Prim);
+                }
+                if listed {
+                    let key = sdf::ChildrenKey::PrimChildren.as_str();
+                    layer
+                        .data_mut()
+                        .set_field(&sdf::path("/A")?, key, vt::Value::token_vec(["s"]));
+                }
+                Ok(())
+            })?;
+            let target = crate::usd::EditTarget::for_local_direct_variant(root, sdf::path("/A{v=s}")?)?;
+            stage.set_edit_target(target)?;
+            assert_eq!(stage.remove_prim("/A")?, removed);
+            let layer = stage.root_layer();
+            let layer = layer.borrow();
+            assert_eq!(layer.data().has_spec(&sdf::path("/A/s")?), exists && !removed);
+            assert!(layer.data().has_spec(&sdf::path("/A{v=s}")?));
+            assert!(layer.data().has_spec(&sdf::path("/A{v=s}C")?));
+        }
         Ok(())
     }
 

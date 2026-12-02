@@ -1828,7 +1828,7 @@ pub(crate) fn edit_layers<E: From<sink::Error>>(
     for TargetLayer { layer, .. } in guard.targets.iter_mut() {
         // A change of a package the layer lies in leaves its content as it
         // was.
-        layer.unsaved |= !layer.changes.entries().is_empty();
+        layer.unsaved |= layer.changes.changes_content();
         layer.package_changed = false;
         layer.content_mut().data.commit();
         // A reload leaves the layer as its asset holds it, so saved.

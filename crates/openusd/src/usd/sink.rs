@@ -711,6 +711,9 @@ pub struct PendingChange<'a> {
     /// base). Reading a field here yields its pre-edit value; a field or spec
     /// absent here was created by this edit.
     pub base: &'a dyn sdf::AbstractData,
+    /// The staged changes keyed by path — the new values, as
+    /// [`Patch`](sdf::Patch)es over [`base`](Self::base).
+    pub overlay: &'a sdf::PathMap<sdf::Patch>,
     /// The change index derived for this layer's staged edit, keyed in the
     /// layer's own namespace — which specs and fields the edit touched.
     pub change_list: &'a sdf::ChangeList,

@@ -1936,6 +1936,26 @@ pub(crate) fn remove_spec(data: &mut dyn sdf::AbstractData, path: &sdf::Path) ->
     Ok(true)
 }
 
+/// Remove the prim spec child of the spec at `parent` named `name`, with the
+/// specs beneath it, when `parent` lists it in its `primChildren` (C++
+/// `SdfPrimSpec::RemoveNameChild`). Returns whether it removed one.
+pub(crate) fn remove_name_child(
+    data: &mut dyn sdf::AbstractData,
+    parent: &sdf::Path,
+    name: &str,
+) -> Result<bool, sdf::AuthoringError> {
+    let Ok(child) = parent.append_child(name) else {
+        return Ok(false);
+    };
+    let Some(slot) = sdf::Slot::of(&child, sdf::SpecType::Prim) else {
+        return Ok(false);
+    };
+    if data.spec_type(&child) != Some(sdf::SpecType::Prim) || slot.index(data, &child)?.is_none() {
+        return Ok(false);
+    }
+    remove_spec(data, &child)
+}
+
 /// Remove the prim spec at `path`, then each ancestor in turn, while it is an
 /// inert `over`: one holding no field besides its specifier, so no children
 /// either, whose specifier is `over` or not authored (C++
