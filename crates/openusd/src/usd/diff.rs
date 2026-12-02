@@ -387,7 +387,7 @@ fn spec_create_edit(
 ) -> Result<Edit> {
     let mut fields = Vec::new();
     for field in data.list_fields(path).unwrap_or_default() {
-        if sdf::is_children_field(&field) {
+        if sdf::is_bookkeeping_field(&field) {
             continue;
         }
         if let Some(value) = data.try_field(path, &field)? {
@@ -704,7 +704,7 @@ fn apply_edit(
                 Some(existing) if authors_over(existing, *spec_type) => {
                     for field in layer.data().list_fields(dst).unwrap_or_default() {
                         let recorded = fields.iter().any(|f| f.field == field.as_str());
-                        if !recorded && !sdf::is_children_field(&field) {
+                        if !recorded && !sdf::is_bookkeeping_field(&field) {
                             layer.data_mut().erase_field(dst, &field);
                         }
                     }
@@ -770,7 +770,7 @@ fn remove_or_clear(layer: &mut sdf::LayerEdit<'_>, path: &sdf::Path) -> Result<(
         return Ok(());
     }
     for field in layer.data().list_fields(path).unwrap_or_default() {
-        if !sdf::is_children_field(&field) {
+        if !sdf::is_bookkeeping_field(&field) {
             layer.data_mut().erase_field(path, &field);
         }
     }

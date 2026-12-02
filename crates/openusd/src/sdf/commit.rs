@@ -31,7 +31,7 @@ use std::rc::Rc;
 
 use super::{
     ChangeList, CommittedLayerChange, FieldChange, LayerSink, Patch, Path, PathMap, PendingLayerChange,
-    is_children_field,
+    is_bookkeeping_field,
 };
 
 /// The id of one atomic transaction: shared by every layer it commits,
@@ -111,12 +111,12 @@ impl Footprint {
             specs.iter().any(|spec| {
                 fields
                     .iter()
-                    .any(|(path, field)| !is_children_field(field) && beneath(path, spec))
+                    .any(|(path, field)| !is_bookkeeping_field(field) && beneath(path, spec))
             })
         };
         self.fields
             .iter()
-            .any(|field| !is_children_field(&field.1) && other.fields.binary_search(field).is_ok())
+            .any(|field| !is_bookkeeping_field(&field.1) && other.fields.binary_search(field).is_ok())
             || self.specs.iter().any(|spec| {
                 other
                     .specs
@@ -307,5 +307,27 @@ pub(crate) struct StopRunning<'a>(pub(crate) &'a Cell<bool>);
 impl Drop for StopRunning<'_> {
     fn drop(&mut self) {
         self.0.set(false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sdf;
+
+    /// A footprint touching `field` of the spec at `path`.
+    fn touching(path: &str, field: &str) -> Footprint {
+        Footprint {
+            specs: Vec::new(),
+            fields: vec![(sdf::path(path).expect("a valid path"), field.to_owned())],
+        }
+    }
+
+    /// Two edits of one list of targets overlap, where two edits of one
+    /// list of prims, each adding or removing its own child, do not.
+    #[test]
+    fn target_lists_overlap() {
+        assert!(touching("/A.r", "targetChildren").overlaps(&touching("/A.r", "targetChildren")));
+        assert!(!touching("/A", "primChildren").overlaps(&touching("/A", "primChildren")));
     }
 }

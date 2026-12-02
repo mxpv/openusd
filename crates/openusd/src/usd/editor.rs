@@ -54,14 +54,13 @@
 //! namespace, follows the batch's moves, then maps it back into the target
 //! layer's namespace.
 
-use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 
 use super::composition::StackPin;
 use super::{EditTarget, Prim, Stage, StageAuthoringError};
-use crate::{Result, pcp, sdf, tf, vt};
+use crate::{Result, pcp, sdf, vt};
 
 /// Batches namespace edits — prim/property renames, reparents, and deletes —
 /// and applies them to a [`Stage`] with full target/connection/reference fixup.
@@ -1818,7 +1817,7 @@ fn move_spec(layer: &mut sdf::LayerEdit<'_>, src: &sdf::Path, dst: &sdf::Path) -
     if moved {
         layer.remove_spec(src)?;
         if let Some(slot) = slot {
-            slot.restore(layer.data_mut())?;
+            sdf::place_at(layer.data_mut(), dst, slot.spec_type, slot.index)?;
         }
         if let Some(parent) = src.parent()
             && Some(&parent) != dst.parent().as_ref()
@@ -1829,54 +1828,29 @@ fn move_spec(layer: &mut sdf::LayerEdit<'_>, src: &sdf::Path, dst: &sdf::Path) -
     Ok(moved)
 }
 
-/// The place a renamed spec holds in its owner's child list, which the spec
-/// keeps under its new name.
+/// The place a renamed spec holds in its owner's children field, which the
+/// spec keeps under its new entry.
 struct Slot {
-    owner: sdf::Path,
-    key: sdf::ChildrenKey,
+    /// The spec's type.
+    spec_type: sdf::SpecType,
+    /// Its index in the owner's field.
     index: usize,
-    name: tf::Token,
 }
 
 impl Slot {
     /// The place of `src` in this layer, when the move to `dst` is a rename:
     /// one that keeps the owner.
     fn of(data: &dyn sdf::AbstractData, src: &sdf::Path, dst: &sdf::Path) -> Result<Option<Self>, sdf::AuthoringError> {
-        let (Some((owner, key, old)), Some((dst_owner, _, new))) = (sdf::child_slot(src), sdf::child_slot(dst)) else {
+        let Some(spec_type) = data.spec_type(src) else {
             return Ok(None);
         };
-        if owner != dst_owner {
+        let (Some(from), Some(slot)) = (sdf::Slot::of(src, spec_type), sdf::Slot::of(dst, spec_type)) else {
+            return Ok(None);
+        };
+        if from.owner != slot.owner {
             return Ok(None);
         }
-        let names = data.try_field(&owner, key.as_str())?;
-        let Some(vt::Value::TokenVec(names)) = names.as_deref() else {
-            return Ok(None);
-        };
-        let Some(index) = names.iter().position(|n| n == old) else {
-            return Ok(None);
-        };
-        Ok(Some(Self {
-            owner,
-            key,
-            index,
-            name: tf::Token::from(new),
-        }))
-    }
-
-    /// Move the renamed spec's name back to this place in the owner's child
-    /// list.
-    fn restore(&self, data: &mut dyn sdf::AbstractData) -> Result<(), sdf::AuthoringError> {
-        let names = data.try_field(&self.owner, self.key.as_str())?.map(Cow::into_owned);
-        let Some(vt::Value::TokenVec(mut names)) = names else {
-            return Ok(());
-        };
-        let Some(at) = names.iter().position(|n| *n == self.name) else {
-            return Ok(());
-        };
-        let name = names.remove(at);
-        names.insert(self.index.min(names.len()), name);
-        data.set_field(&self.owner, self.key.as_str(), vt::Value::TokenVec(names));
-        Ok(())
+        Ok(from.index(data, src)?.map(|index| Self { spec_type, index }))
     }
 }
 

@@ -226,7 +226,7 @@ impl ChangeEntry {
     /// [`info_changed`](Self::info_changed) without the structural child-name
     /// lists.
     pub fn authored_fields(&self) -> impl Iterator<Item = &tf::Token> {
-        self.info_changed().filter(|f| !super::is_children_field(f.as_str()))
+        self.info_changed().filter(|f| !super::is_bookkeeping_field(f.as_str()))
     }
 
     /// The [`authored_fields`](Self::authored_fields) whose value the edit
@@ -234,7 +234,7 @@ impl ChangeEntry {
     /// ([`FieldChange::Restored`]).
     pub fn net_fields(&self) -> impl Iterator<Item = &tf::Token> {
         self.fields()
-            .filter(|(field, change)| *change != FieldChange::Restored && !super::is_children_field(field.as_str()))
+            .filter(|(field, change)| *change != FieldChange::Restored && !super::is_bookkeeping_field(field.as_str()))
             .map(|(field, _)| field)
     }
 
@@ -521,7 +521,7 @@ fn order_flag(field: &str) -> ChangeFlags {
 /// parent as it was.
 fn note_restored<'a>(entry: &mut ChangeEntry, changed: impl IntoIterator<Item = &'a String>) {
     for field in changed {
-        let internal = super::is_children_field(field) && field != ChildrenKey::VariantSetChildren.as_str();
+        let internal = super::is_bookkeeping_field(field) && field != ChildrenKey::VariantSetChildren.as_str();
         if internal || entry.changed(field) {
             continue;
         }
@@ -696,7 +696,9 @@ fn flag_for_field(field: &str) -> ChangeFlags {
 mod tests {
     use super::*;
     use crate::sdf::spec::remove_spec;
-    use crate::sdf::{AttributeSpec, ChildrenKey, Data, PathListOp, PrimSpec, ReferenceListOp, Variability};
+    use crate::sdf::{
+        AttributeSpec, ChildEntry, ChildrenKey, Data, PathListOp, PrimSpec, ReferenceListOp, Variability,
+    };
 
     fn p(s: &str) -> Path {
         Path::new(s).expect("valid path")
@@ -1310,7 +1312,7 @@ mod tests {
             ];
             for (path, list, name) in writes {
                 if push {
-                    cow.push_child(&p(path), children, tf::Token::from(name))
+                    cow.push_child(&p(path), children, ChildEntry::from(name))
                         .expect("pushes");
                 } else {
                     cow.set_field(&p(path), children, names(list));

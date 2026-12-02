@@ -328,7 +328,7 @@ where
 
         let fields = self.src.list_fields(src_path).unwrap_or_default();
         for field in &fields {
-            if is_children_field(field) {
+            if sdf::is_bookkeeping_field(field) {
                 continue;
             }
             let Some(value) = self.src.try_field(src_path, field)? else {
@@ -634,12 +634,6 @@ pub(crate) fn child_slot(path: &sdf::Path) -> Option<(sdf::Path, sdf::ChildrenKe
     }
 }
 
-/// Whether `field` is a `primChildren` or `propertyChildren` list, the lists
-/// whose order is the order of their prims and properties.
-pub(crate) fn is_ordered_children(field: &str) -> bool {
-    field == sdf::ChildrenKey::PrimChildren.as_str() || field == sdf::ChildrenKey::PropertyChildren.as_str()
-}
-
 /// Read a namespace-children field as its authored child-name list, or an empty
 /// list when the field is absent or not a `TokenVec`.
 fn read_child_names(
@@ -654,16 +648,6 @@ fn read_child_names(
         vt::Value::TokenVec(names) => names,
         _ => Vec::new(),
     })
-}
-
-/// `true` for the structural children fields the copy rebuilds, so the
-/// value policy never sees them. Also the crate's shared test for "is this
-/// field child-name bookkeeping rather than an authored opinion".
-pub(crate) fn is_children_field(field: &str) -> bool {
-    field == sdf::ChildrenKey::PrimChildren.as_str()
-        || field == sdf::ChildrenKey::PropertyChildren.as_str()
-        || field == sdf::ChildrenKey::VariantSetChildren.as_str()
-        || field == sdf::ChildrenKey::VariantChildren.as_str()
 }
 
 #[cfg(test)]

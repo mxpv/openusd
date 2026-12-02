@@ -18,6 +18,7 @@ use crate::vt::{Dictionary, Value};
 mod anchor;
 mod asset_path;
 mod change;
+mod children;
 mod commit;
 mod copy;
 mod data;
@@ -48,6 +49,8 @@ pub(crate) use asset_path::{
     resolve_asset_paths,
 };
 pub use change::{ChangeEntry, ChangeFlags, ChangeList, FieldChange};
+pub use children::ChildEntry;
+pub(crate) use children::{Slot, is_bookkeeping_field, is_children_field, is_ordered_children};
 pub(crate) use commit::{
     CommitRecord, Committed, EditorId, Footprint, PendingCommit, Prepared, StopRunning, Subscriber, TxnContext,
 };
@@ -55,7 +58,7 @@ pub use copy::{
     CopyChildren, CopyChildrenArgs, CopyValue, CopyValueArgs, copy_spec, copy_spec_with, copy_spec_within,
     should_copy_children, should_copy_value,
 };
-pub(crate) use copy::{author_spec, child_slot, is_children_field, is_ordered_children, join_child};
+pub(crate) use copy::{author_spec, child_slot, join_child};
 pub(crate) use data::mask_of;
 pub use data::{AbstractData, CowData, Data, DataError, Patch};
 pub(crate) use data::{field_kinds, field_sample, field_times};
@@ -91,7 +94,7 @@ pub use spec::{
     PropertySpecMut, PropertySpecRef, PseudoRootSpec, PseudoRootSpecMut, PseudoRootSpecRef, RelationshipSpec,
     RelationshipSpecMut, RelationshipSpecRef, Spec, SpecData, SpecError, SpecMut, SpecRef, SpecType,
 };
-pub(crate) use spec::{declare_prim, declare_property, holds_only_required, prim_chain, remove_inert};
+pub(crate) use spec::{declare_prim, declare_property, holds_only_required, place_at, prim_chain, remove_inert};
 pub use unit::{Unit, UnitCategory};
 pub use usd_format::UsdFileFormat;
 pub use value_type::{Dimensions, Role, ValueTypeError, ValueTypeName};

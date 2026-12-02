@@ -909,6 +909,13 @@ impl Path {
         Some(self.prefix(parent))
     }
 
+    /// [`parent`](Self::parent) and [`last_element`](Self::last_element)
+    /// together, from one scan of the text.
+    pub(crate) fn parent_and_element(&self) -> Option<(Option<Path>, PathElement<'_>)> {
+        let split = self.split()?;
+        Some((split.parent.map(|len| self.prefix(len)), split.element))
+    }
+
     /// Decomposes this path's text: [`split_prim_name`] reads a common path
     /// from its end, and [`split_text`] any other.
     fn split(&self) -> Option<Split<'_>> {

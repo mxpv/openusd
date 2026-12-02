@@ -1481,6 +1481,36 @@ pub(crate) fn create_property_spec(
     Ok(())
 }
 
+/// Move the entry naming the spec of `spec_type` at `path` to index `at` of
+/// its owner's children field, or to its end when the field holds fewer
+/// entries, every element kept as written. No-op when no entry names it.
+pub(crate) fn place_at(
+    data: &mut dyn sdf::AbstractData,
+    path: &sdf::Path,
+    spec_type: sdf::SpecType,
+    at: usize,
+) -> Result<(), sdf::AuthoringError> {
+    let Some(slot) = sdf::Slot::of(path, spec_type) else {
+        return Ok(());
+    };
+    let Some(list) = data.try_field(&slot.owner, slot.key.as_str())? else {
+        return Ok(());
+    };
+    let (Some(from), Some(mut entries)) = (slot.position(path, &list), slot.key.entries(&slot.owner, &list)) else {
+        return Ok(());
+    };
+    if from == at {
+        return Ok(());
+    }
+    let moved = entries.remove(from);
+    entries.insert(at.min(entries.len()), moved);
+    let Some(order) = slot.key.reordered(&slot.owner, &list, &entries) else {
+        return Ok(());
+    };
+    data.set_field(&slot.owner, slot.key.as_str(), order);
+    Ok(())
+}
+
 /// Creates the prim spec at `path`, or upgrades the one there, with
 /// `specifier` and `type_name`. An empty `type_name` leaves `typeName`
 /// unauthored. The parent's `primChildren` is left to the caller, which
@@ -1799,7 +1829,7 @@ fn add_to_token_vec(
         held.push(name.into());
         data.set_field(owner_path, key.as_str(), vt::Value::TokenVec(held));
     } else {
-        data.push_child(owner_path, key.as_str(), name.into())?;
+        data.push_child(owner_path, key.as_str(), sdf::ChildEntry::from(name))?;
     }
     Ok(())
 }

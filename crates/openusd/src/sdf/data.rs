@@ -181,21 +181,36 @@ pub trait AbstractData: Send + Sync {
     // backends agree and the typed-view mutators stop re-implementing the fold.
     fn set_field(&mut self, path: &Path, field: &str, value: Value);
 
-    /// Appends `name` to the token list `field` on the spec at `path`, as a
-    /// [`set_field`](Self::set_field) of the longer list would (C++
-    /// `SdfLayer::_PrimPushChild`). A field that is absent, or holds anything
-    /// but a token list, becomes the list of `name` alone. The spec must
-    /// already exist.
+    /// Appends `entry`, a name or a target path, to the token or path list
+    /// `field` on the spec at `path`, as a [`set_field`](Self::set_field) of
+    /// the longer list would (C++ `SdfLayer::_PrimPushChild`). A field that is
+    /// absent, or holds anything but a list of `entry`'s kind, becomes the
+    /// list of `entry` alone. The spec must already exist.
     ///
     /// The default reads the list, appends and writes it back. A backend that
     /// holds the list appends to it in place.
-    fn push_child(&mut self, path: &Path, field: &str, name: tf::Token) -> Result<(), DataError> {
-        let mut names = match self.try_field(path, field)?.map(Cow::into_owned) {
-            Some(Value::TokenVec(names)) => names,
-            _ => Vec::new(),
+    fn push_child(&mut self, path: &Path, field: &str, entry: sdf::ChildEntry) -> Result<(), DataError> {
+        let list = pushed(self.try_field(path, field)?.map(Cow::into_owned), entry);
+        self.set_field(path, field, list);
+        Ok(())
+    }
+
+    /// Removes the entry at index `at` of the token or path list `field` on
+    /// the spec at `path`, as a [`set_field`](Self::set_field) of the shorter
+    /// list would (C++ `Sdf_ChildrenUtils::RemoveChild`), and erases the field
+    /// once it holds none. No-op when the field holds no list that long.
+    ///
+    /// The default reads the list, removes the entry and writes it back. A
+    /// backend that holds the list removes it in place.
+    fn remove_child(&mut self, path: &Path, field: &str, at: usize) -> Result<(), DataError> {
+        let Some(mut list) = self.try_field(path, field)?.map(Cow::into_owned) else {
+            return Ok(());
         };
-        names.push(name);
-        self.set_field(path, field, Value::TokenVec(names));
+        match remove_entry(&mut list, at) {
+            Some(0) => self.erase_field(path, field),
+            Some(_) => self.set_field(path, field, list),
+            None => {}
+        }
         Ok(())
     }
 
@@ -400,10 +415,19 @@ impl AbstractData for Data {
         }
     }
 
-    fn push_child(&mut self, path: &Path, field: &str, name: tf::Token) -> Result<(), DataError> {
+    fn push_child(&mut self, path: &Path, field: &str, entry: sdf::ChildEntry) -> Result<(), DataError> {
         match self.specs.get_mut(path) {
-            Some(spec) => push_token(spec, field, name),
+            Some(spec) => push_entry(spec, field, entry),
             None => debug_assert!(false, "push_child on absent spec at {path}"),
+        }
+        Ok(())
+    }
+
+    fn remove_child(&mut self, path: &Path, field: &str, at: usize) -> Result<(), DataError> {
+        if let Some(spec) = self.specs.get_mut(path)
+            && spec.get_mut(field).and_then(|list| remove_entry(list, at)) == Some(0)
+        {
+            spec.remove(field);
         }
         Ok(())
     }
@@ -484,8 +508,12 @@ impl<T: AbstractData + ?Sized> AbstractData for Box<T> {
         (**self).set_field(path, field, value);
     }
 
-    fn push_child(&mut self, path: &Path, field: &str, name: tf::Token) -> Result<(), DataError> {
-        (**self).push_child(path, field, name)
+    fn push_child(&mut self, path: &Path, field: &str, entry: sdf::ChildEntry) -> Result<(), DataError> {
+        (**self).push_child(path, field, entry)
+    }
+
+    fn remove_child(&mut self, path: &Path, field: &str, at: usize) -> Result<(), DataError> {
+        (**self).remove_child(path, field, at)
     }
 
     fn erase_field(&mut self, path: &Path, field: &str) {
@@ -573,9 +601,16 @@ impl<T: AbstractData + Clone> AbstractData for Arc<T> {
         }
     }
 
-    fn push_child(&mut self, path: &Path, field: &str, name: tf::Token) -> Result<(), DataError> {
+    fn push_child(&mut self, path: &Path, field: &str, entry: sdf::ChildEntry) -> Result<(), DataError> {
         if self.has_spec(path) {
-            Arc::make_mut(self).push_child(path, field, name)?;
+            Arc::make_mut(self).push_child(path, field, entry)?;
+        }
+        Ok(())
+    }
+
+    fn remove_child(&mut self, path: &Path, field: &str, at: usize) -> Result<(), DataError> {
+        if self.has_field(path, field) {
+            Arc::make_mut(self).remove_child(path, field, at)?;
         }
         Ok(())
     }
@@ -691,6 +726,20 @@ impl Patch {
     }
 }
 
+impl Patch {
+    /// What this patch makes of `field`: `Some` of the value it stages, or of
+    /// `None` when it removes the field, and `None` when it leaves the field
+    /// to the base.
+    pub fn field(&self, field: &str) -> Option<Option<&Value>> {
+        match self {
+            Patch::Created { spec, .. } => Some(spec.get(field)),
+            Patch::Tombstone { .. } => Some(None),
+            Patch::Edited { erased, .. } if erased.contains(field) => Some(None),
+            Patch::Edited { set, .. } => set.iter().find(|(f, _)| f == field).map(|(_, value)| Some(value)),
+        }
+    }
+}
+
 impl<T: AbstractData> CowData<T> {
     /// Wrap `base` with an empty overlay.
     pub fn new(base: T) -> Self {
@@ -772,14 +821,9 @@ impl<T: AbstractData> CowData<T> {
         let Some(patch) = self.staged(path) else {
             return Staged::Base;
         };
-        match patch {
-            Patch::Created { spec, .. } => Staged::Overlay(spec.get(field)),
-            Patch::Tombstone { .. } => Staged::Overlay(None),
-            Patch::Edited { erased, .. } if erased.contains(field) => Staged::Overlay(None),
-            Patch::Edited { set, .. } => match set.iter().find(|(f, _)| f == field) {
-                Some((_, value)) => Staged::Overlay(Some(value)),
-                None => Staged::Base,
-            },
+        match patch.field(field) {
+            Some(value) => Staged::Overlay(value),
+            None => Staged::Base,
         }
     }
 
@@ -872,6 +916,14 @@ impl<T: AbstractData> AbstractData for CowData<T> {
         match self.staged_field(path, field) {
             Staged::Overlay(value) => Ok(value.map(vt::ValueKind::from)),
             Staged::Base => self.base.field_kind(path, field),
+        }
+    }
+
+    /// Asks the base in one query when the overlay stages nothing at `path`.
+    fn field_mask(&self, path: &Path, fields: &[&str]) -> u32 {
+        match self.staged(path) {
+            None => self.base.field_mask(path, fields),
+            Some(_) => mask_of(fields, |field| self.has_field(path, field)),
         }
     }
 
@@ -975,7 +1027,7 @@ impl<T: AbstractData> AbstractData for CowData<T> {
         // TODO(perf): each write of a child-name list that does not only
         // append hashes both lists until one write permutes it; a batch
         // adding many children one at a time pays it per child.
-        let permutes = sdf::is_children_field(field)
+        let permutes = sdf::is_ordered_children(field)
             && matches!(self.overlay.get(path), Some(Patch::Edited { reordered, .. }) if !reordered.contains(field))
             && matches!(self.try_field(path, field), Ok(Some(held)) if super::change::permutes(field, &held, &value));
         match self.overlay.get_mut(path).expect("entry ensured above") {
@@ -1012,7 +1064,7 @@ impl<T: AbstractData> AbstractData for CowData<T> {
     /// Appends in place to a list the overlay stages; a list the base holds is
     /// copied into the overlay once, on the first append. An append changes
     /// the list it extends, and never permutes it.
-    fn push_child(&mut self, path: &Path, field: &str, name: tf::Token) -> Result<(), DataError> {
+    fn push_child(&mut self, path: &Path, field: &str, entry: sdf::ChildEntry) -> Result<(), DataError> {
         if !self.overlay.contains_key(path) {
             if !self.base.has_spec(path) {
                 debug_assert!(false, "push_child on absent spec at {path}");
@@ -1020,13 +1072,9 @@ impl<T: AbstractData> AbstractData for CowData<T> {
             }
             // The base list is read before the patch is staged, so a list that
             // fails to decode leaves the overlay as it was.
-            let mut names = match self.base.try_field(path, field)?.map(Cow::into_owned) {
-                Some(Value::TokenVec(names)) => names,
-                _ => Vec::new(),
-            };
-            names.push(name);
+            let list = pushed(self.base.try_field(path, field)?.map(Cow::into_owned), entry);
             let patch = Patch::Edited {
-                set: vec![(field.to_owned(), Value::TokenVec(names))],
+                set: vec![(field.to_owned(), list)],
                 erased: HashSet::new(),
                 changed: HashSet::new(),
                 reordered: HashSet::new(),
@@ -1039,7 +1087,7 @@ impl<T: AbstractData> AbstractData for CowData<T> {
                 if !changed.contains(field) && spec.contains(field) {
                     changed.insert(field.to_owned());
                 }
-                push_token(spec, field, name);
+                push_entry(spec, field, entry);
             }
             Patch::Edited {
                 set, erased, changed, ..
@@ -1048,26 +1096,50 @@ impl<T: AbstractData> AbstractData for CowData<T> {
                     if !changed.contains(field) {
                         changed.insert(field.to_owned());
                     }
-                    if let Value::TokenVec(names) = value {
-                        names.push(name);
-                    } else {
-                        *value = Value::TokenVec(vec![name]);
-                    }
+                    push_into(value, entry);
                 } else {
                     let held = if erased.remove(field) {
                         None
                     } else {
                         self.base.try_field(path, field)?
                     };
-                    let mut names = match held.map(Cow::into_owned) {
-                        Some(Value::TokenVec(names)) => names,
-                        _ => Vec::new(),
-                    };
-                    names.push(name);
-                    set.push((field.to_owned(), Value::TokenVec(names)));
+                    set.push((field.to_owned(), pushed(held.map(Cow::into_owned), entry)));
                 }
             }
             Patch::Tombstone { .. } => debug_assert!(false, "push_child on erased spec at {path}"),
+        }
+        Ok(())
+    }
+
+    /// Removes in place from a list the overlay stages; a list the base holds
+    /// is copied into the overlay once, by the write of the shorter list.
+    fn remove_child(&mut self, path: &Path, field: &str, at: usize) -> Result<(), DataError> {
+        let staged = match self.overlay.get_mut(path) {
+            Some(Patch::Created { spec, changed }) => spec.get_mut(field).map(|list| (list, changed)),
+            Some(Patch::Edited { set, changed, .. }) => set
+                .iter_mut()
+                .find(|(f, _)| f == field)
+                .map(|(_, list)| (list, changed)),
+            Some(Patch::Tombstone { .. }) => return Ok(()),
+            None => None,
+        };
+        let Some((list, changed)) = staged else {
+            let Some(mut list) = self.try_field(path, field)?.map(Cow::into_owned) else {
+                return Ok(());
+            };
+            match remove_entry(&mut list, at) {
+                Some(0) => self.erase_field(path, field),
+                Some(_) => self.set_field(path, field, list),
+                None => {}
+            }
+            return Ok(());
+        };
+        let left = remove_entry(list, at);
+        if left.is_some() {
+            changed.insert(field.to_owned());
+        }
+        if left == Some(0) {
+            self.erase_field(path, field);
         }
         Ok(())
     }
@@ -1121,12 +1193,55 @@ enum Staged<'a> {
     Base,
 }
 
-/// Appends `name` to the token list `field` of `spec`, which becomes the list
-/// of `name` alone where it holds none.
-fn push_token(spec: &mut SpecData, field: &str, name: tf::Token) {
+/// Appends `entry` to the list `field` of `spec`, which becomes the list of
+/// `entry` alone where it holds none of its kind.
+fn push_entry(spec: &mut SpecData, field: &str, entry: sdf::ChildEntry) {
     match spec.get_mut(field) {
-        Some(Value::TokenVec(names)) => names.push(name),
-        _ => spec.add(field, Value::TokenVec(vec![name])),
+        Some(list) => push_into(list, entry),
+        None => spec.add(field, pushed(None, entry)),
+    }
+}
+
+/// Appends `entry` to `list` in place, or makes `list` the list of `entry`
+/// alone when it holds no list of `entry`'s kind.
+fn push_into(list: &mut Value, entry: sdf::ChildEntry) {
+    match (list, entry) {
+        (Value::TokenVec(names), sdf::ChildEntry::Name(name)) => names.push(name),
+        (Value::PathVec(targets), sdf::ChildEntry::Path(target)) => targets.push(target),
+        (list, entry) => *list = pushed(None, entry),
+    }
+}
+
+/// `list` with `entry` appended, the list of `entry` alone when `list` holds
+/// no list of `entry`'s kind.
+fn pushed(list: Option<Value>, entry: sdf::ChildEntry) -> Value {
+    match (list, entry) {
+        (Some(Value::TokenVec(mut names)), sdf::ChildEntry::Name(name)) => {
+            names.push(name);
+            Value::TokenVec(names)
+        }
+        (Some(Value::PathVec(mut targets)), sdf::ChildEntry::Path(target)) => {
+            targets.push(target);
+            Value::PathVec(targets)
+        }
+        (_, sdf::ChildEntry::Name(name)) => Value::TokenVec(vec![name]),
+        (_, sdf::ChildEntry::Path(target)) => Value::PathVec(vec![target]),
+    }
+}
+
+/// Removes the entry at `at` of the token or path list `list`, and answers
+/// how many entries are left, or `None` when `list` is no list that long.
+fn remove_entry(list: &mut Value, at: usize) -> Option<usize> {
+    match list {
+        Value::TokenVec(names) if at < names.len() => {
+            names.remove(at);
+            Some(names.len())
+        }
+        Value::PathVec(targets) if at < targets.len() => {
+            targets.remove(at);
+            Some(targets.len())
+        }
+        _ => None,
     }
 }
 
@@ -1183,6 +1298,32 @@ pub(crate) fn field_sample<'a, D: AbstractData + ?Sized>(
 mod tests {
     use super::*;
     use crate::sdf::path;
+
+    /// Removing a child entry drops it in place, erases the emptied list,
+    /// and stages over a base list once; a removal out of range does
+    /// nothing.
+    #[test]
+    fn remove_child_entries() -> Result<(), DataError> {
+        let owner = path("/A.r").unwrap();
+        let field = sdf::ChildrenKey::RelationshipTargetChildren.as_str();
+        let listed = Value::PathVec(["/S", "/T", "/U"].map(|p| path(p).unwrap()).to_vec());
+        let mut data = Data::rooted();
+        data.create_spec(owner.clone(), SpecType::Relationship);
+        data.set_field(&owner, field, listed);
+        let mut cow = CowData::new(data.clone());
+        for backend in [&mut data as &mut dyn AbstractData, &mut cow] {
+            backend.remove_child(&owner, field, 1)?;
+            let left = backend.field(&owner, field)?.into_owned();
+            assert_eq!(left, Value::PathVec(vec![path("/S").unwrap(), path("/U").unwrap()]));
+            backend.remove_child(&owner, field, 5)?;
+            backend.remove_child(&owner, field, 0)?;
+            backend.remove_child(&owner, field, 0)?;
+            assert!(!backend.has_field(&owner, field));
+        }
+        cow.commit();
+        assert!(!cow.base().has_field(&owner, field));
+        Ok(())
+    }
 
     #[test]
     fn sample_times_kinds() -> Result<(), DataError> {

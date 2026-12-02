@@ -848,25 +848,13 @@ impl SchemaRegistry {
             sdf::FieldKey::Variability,
             sdf::FieldKey::Custom,
         ];
-        // Every field naming a spec's children, which is the namespace holding
-        // a layer together rather than anything a schema declared.
-        // [`is_disallowed_field`](Self::is_disallowed_field) refuses the four
-        // naming a prim's own children, and these are the rest.
-        const CHILDREN: [sdf::ChildrenKey; 5] = [
-            sdf::ChildrenKey::ConnectionChildren,
-            sdf::ChildrenKey::ExpressionChildren,
-            sdf::ChildrenKey::MapperArgChildren,
-            sdf::ChildrenKey::MapperChildren,
-            sdf::ChildrenKey::RelationshipTargetChildren,
-        ];
-
         let declared: &[sdf::FieldKey] = match spec {
             sdf::SpecType::Prim => &CLASS,
             _ => &PROPERTY,
         };
-        declared.iter().any(|key| key.as_str() == field)
-            || CHILDREN.iter().any(|key| key.as_str() == field)
-            || Self::is_disallowed_field(field)
+        // `is_disallowed_field` refuses every children field, the namespace
+        // holding a layer together rather than anything a schema declared.
+        declared.iter().any(|key| key.as_str() == field) || Self::is_disallowed_field(field)
     }
 
     /// The definition of a prim with this type and these applied API schemas
