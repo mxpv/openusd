@@ -358,12 +358,17 @@ impl ChangeList {
                         entry.flags |= remove_flag(base, path, ty, &base_fields);
                     }
                     match spec.ty {
-                        SpecType::Prim | SpecType::Attribute | SpecType::Relationship => {
-                            // A created prim/property carries its shape in the add
-                            // flag; record every field except the auto-stamped
-                            // `specifier` (significant on every spec, and already
-                            // implied by the flag). Over a fresh path every field
-                            // is new, so only a replacement diffs against the base.
+                        SpecType::Prim
+                        | SpecType::Variant
+                        | SpecType::VariantSet
+                        | SpecType::Attribute
+                        | SpecType::Relationship => {
+                            // A created prim, variant or property carries its
+                            // shape in the add flag; record every field except the
+                            // auto-stamped `specifier` (significant on every spec,
+                            // and already implied by the flag). Over a fresh path
+                            // every field is new, so only a replacement diffs
+                            // against the base.
                             entry.flags |= add_flag(spec);
                             for (field, value) in &spec.fields {
                                 if field == FieldKey::Specifier.as_str() {
@@ -376,9 +381,10 @@ impl ChangeList {
                             }
                         }
                         _ => {
-                            // Scaffolding (pseudo-root, variant set/variant) gets
-                            // no add flag; record each authored field that differs
-                            // from the base — all of them on a fresh create.
+                            // The pseudo-root and the specs held beneath a
+                            // property get no add flag; record each authored
+                            // field that differs from the base — all of them on a
+                            // fresh create.
                             for (field, value) in &spec.fields {
                                 note_field_change(&mut entry, base, path, field, value);
                             }
@@ -546,8 +552,10 @@ fn children_flag(field: &str) -> ChangeFlags {
 
 /// Whether staging `new` over `old` in the child-name list `field` only
 /// permutes it: the same names in another order (C++ `_IsOrderChangeOnly`).
+/// Lists of different lengths are told apart without hashing either.
 pub(super) fn permutes(field: &str, old: &Value, new: &Value) -> bool {
-    !children_change(field, Some(old), new).1.is_empty()
+    let same_length = matches!((old, new), (Value::TokenVec(old), Value::TokenVec(new)) if old.len() == new.len());
+    same_length && !children_change(field, Some(old), new).1.is_empty()
 }
 
 /// How staging `new` over a different `old` in a `primChildren` or
@@ -583,14 +591,16 @@ fn children_change(field: &str, old: Option<&Value>, new: &Value) -> (bool, Chan
 /// see torn down, so a structural removal reaches it with the same `info_changed`
 /// signal the matching add carries.
 ///
-/// A prim removal surfaces every authored field (except the auto-stamped
-/// `specifier`) — an `over` that carried `references` / `active` must reach the
-/// significant-tier classifier. A property removal surfaces only a torn-down
-/// `targetPaths` / `connectionPaths`, which restales the composed targets a query
-/// memoized; an attribute's value fields are not info changes on removal, so
-/// surfacing them would misreport the removal as a changed-info edit on a property
-/// that no longer exists. Scaffolding specs (variant, pseudo-root) carry no removal
-/// flag and no fields.
+/// A prim, variant or variant set removal surfaces every authored field
+/// (except the auto-stamped `specifier`) — an `over` or a variant that
+/// carried `references` / `active` must reach the significant-tier
+/// classifier. A
+/// property removal surfaces only a torn-down `targetPaths` /
+/// `connectionPaths`, which restales the composed targets a query memoized; an
+/// attribute's value fields are not info changes on removal, so surfacing them
+/// would misreport the removal as a changed-info edit on a property that no
+/// longer exists. The pseudo-root and the specs held beneath a property carry
+/// no removal flag and no fields.
 //
 // TODO(perf): the prim path's `list_fields` allocates a `Vec<String>` and clones
 // every field name on the `Data` backend, and `note_field` re-interns each
@@ -598,7 +608,7 @@ fn children_change(field: &str, old: Option<&Value>, new: &Value) -> (bool, Chan
 // and the clones (the token intern stays, since the backend keys are `String`).
 fn note_removal(entry: &mut ChangeEntry, data: &dyn AbstractData, path: &Path) {
     match data.spec_type(path) {
-        Some(ty @ SpecType::Prim) => {
+        Some(ty @ (SpecType::Prim | SpecType::Variant | SpecType::VariantSet)) => {
             let fields = data.list_fields(path).unwrap_or_default();
             entry.flags |= remove_flag(data, path, ty, &fields);
             for field in fields.iter().filter(|field| *field != FieldKey::Specifier.as_str()) {
@@ -618,13 +628,14 @@ fn note_removal(entry: &mut ChangeEntry, data: &dyn AbstractData, path: &Path) {
 }
 
 /// The add flag a created `spec` implies, by its final type, specifier and
-/// type name: an untyped `over` prim is an inert add, any other prim a
-/// non-inert one (C++ `SdfPrimSpec::_New`), an attribute/relationship a
-/// property add. Scaffolding specs (pseudo-root, variant set/variant) imply no
-/// add flag.
+/// type name: an untyped `over` prim, variant or variant set is an inert add,
+/// any other a non-inert one (C++ `SdfPrimSpec::_New`, and
+/// `Sdf_ChangeManager::DidAddSpec`, which reports a variant selection path as
+/// a prim), an attribute/relationship a property add. The pseudo-root and the
+/// specs held beneath a property imply no add flag.
 fn add_flag(spec: &SpecData) -> ChangeFlags {
     match spec.ty {
-        SpecType::Prim => {
+        SpecType::Prim | SpecType::Variant | SpecType::VariantSet => {
             let over = !defining(spec.get(FieldKey::Specifier.as_str()));
             let typed = matches!(spec.get(FieldKey::TypeName.as_str()), Some(Value::Token(name)) if !name.is_empty());
             match over && !typed {
@@ -638,9 +649,11 @@ fn add_flag(spec: &SpecData) -> ChangeFlags {
 }
 
 /// The removal flag for the spec of type `ty` at `path`, holding `fields`. A
-/// prim removal is inert when the prim holds no field but its `specifier` and
-/// child names, and is not a `def` or `class` (C++ `SdfLayer::_IsInert`).
-/// Scaffolding specs (variant set/variant, pseudo-root) carry no removal flag.
+/// prim, variant or variant set removal is inert when the spec holds no field
+/// but its `specifier` and child names, and is not a `def` or `class` (C++
+/// `SdfLayer::_IsInert`; `Sdf_ChangeManager::DidRemoveSpec` reports a variant
+/// selection path as a prim). The pseudo-root and the specs held beneath a
+/// property carry no removal flag.
 //
 // TODO: C++ `SdfLayer::_DeleteSpec` weighs the whole subtree it removes
 // (`_IsInertSubtree`), so an inert `over` removed with a non-inert descendant
@@ -651,7 +664,7 @@ fn add_flag(spec: &SpecData) -> ChangeFlags {
 // specs one took together.
 fn remove_flag(data: &dyn AbstractData, path: &Path, ty: SpecType, fields: &[String]) -> ChangeFlags {
     match ty {
-        SpecType::Prim => {
+        SpecType::Prim | SpecType::Variant | SpecType::VariantSet => {
             let inert = super::holds_only_required(fields, true)
                 && !defining(
                     data.try_field(path, FieldKey::Specifier.as_str())
@@ -731,6 +744,18 @@ mod tests {
         let mut cow = CowData::new(base);
         author(&mut cow);
         ChangeList::from_overlay(&cow)
+    }
+
+    /// A child list that gains or loses names does not only permute it, and
+    /// says so before hashing either list.
+    #[test]
+    fn permutes_same_names() {
+        let names = |names: &[&str]| Value::TokenVec(names.iter().map(|&name| tf::Token::from(name)).collect());
+        let field = ChildrenKey::PrimChildren.as_str();
+        assert!(permutes(field, &names(&["a", "b"]), &names(&["b", "a"])));
+        assert!(!permutes(field, &names(&["a", "b", "c"]), &names(&["b", "a"])));
+        assert!(!permutes(field, &names(&["a", "b"]), &names(&["a", "b"])));
+        assert!(!permutes(field, &names(&["a", "b"]), &names(&["c", "a"])));
     }
 
     /// `presence_changed` separates a field appearing or disappearing from one

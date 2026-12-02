@@ -1524,9 +1524,11 @@ impl LayerEdit<'_> {
         self.layer.package_changed = true;
     }
 
-    /// Remove the spec at `path`. Removing a prim also erases its descendant specs
-    /// and drops the leaf name from the owning prim's child-name list. Returns
-    /// `Ok(true)` when a spec was present and removed.
+    /// Remove the spec at `path`, of any kind but the pseudo-root, with every
+    /// spec its children fields reach, and drop its entry from its owner's
+    /// children field (C++ `Sdf_ChildrenUtils::RemoveChild`). A spec beneath
+    /// it that no children field names stays, as in C++. Returns `Ok(true)`
+    /// when a spec was present and removed.
     pub fn remove_spec(&mut self, path: &Path) -> Result<bool, AuthoringError> {
         super::spec::remove_spec(self.data_mut(), path)
     }

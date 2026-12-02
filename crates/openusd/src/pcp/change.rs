@@ -585,7 +585,8 @@ impl Changes {
         // A variant set added or removed, whether it stays or the edit takes
         // it back, changes how the owner composes (C++
         // `DidChangePrimVariantSets` making `Pcp_EntryRequiresPrimIndexChange`
-        // answer true). The set's own spec reports nothing.
+        // answer true). The set's and its variants' own specs report their
+        // adds and removals through prim flags at their own paths.
         // A prim's removal lists its variant sets among what it tears down, and
         // reports itself through its removal flag.
         let removal =

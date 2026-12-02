@@ -50,7 +50,9 @@ pub(crate) use asset_path::{
 };
 pub use change::{ChangeEntry, ChangeFlags, ChangeList, FieldChange};
 pub use children::ChildEntry;
-pub(crate) use children::{Slot, is_bookkeeping_field, is_children_field, is_ordered_children};
+pub(crate) use children::{
+    Slot, children_fields, is_bookkeeping_field, is_children_field, is_ordered_children, traverse,
+};
 pub(crate) use commit::{
     CommitRecord, Committed, EditorId, Footprint, PendingCommit, Prepared, StopRunning, Subscriber, TxnContext,
 };

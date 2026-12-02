@@ -442,4 +442,32 @@ mod tests {
         assert_eq!(stage.layer_count(), layers - 1, "its payload layer left with the edit");
         Ok(())
     }
+
+    /// Removing the selected variant that references a prim, after the
+    /// owning prim composed, takes the referenced children away: the
+    /// variant's removal is a prim removal, as C++ `Sdf_ChangeManager::
+    /// DidRemoveSpec` reports it.
+    #[test]
+    fn remove_selected_variant() -> Result<()> {
+        let (_dir, stage) = crate::usd::stage::tests::scene(&[(
+            "root.usda",
+            r#"def "Ref" {
+    def "C" {}
+}
+def "A" (
+    variants = { string v = "s" }
+    prepend variantSets = "v"
+) {
+    variantSet "v" = {
+        "s" (references = </Ref>) {}
+    }
+}"#,
+        )])?;
+        assert_eq!(stage.prim("/A")?.child_names()?, ["C"]);
+        let root = stage.root_layer().identifier().to_string();
+        let variant = sdf::path("/A{v=s}")?;
+        stage.edit_layer(&root, |layer| layer.remove_spec(&variant).map(|_| ()))?;
+        assert!(stage.prim("/A")?.child_names()?.is_empty());
+        Ok(())
+    }
 }

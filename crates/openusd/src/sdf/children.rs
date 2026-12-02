@@ -5,9 +5,11 @@
 //! ([`sdf::ChildrenKey`]), by name (`primChildren`, `propertyChildren`, the
 //! variant fields, `mapperArgChildren`, `expressionChildren`) or by target path
 //! (`targetChildren`, `connectionChildren`, `mapperChildren`). Each field has a
-//! policy: [`ChildrenKey::target_child`](sdf::ChildrenKey::target_child)
-//! turns a target entry into the child's path, and [`Slot::of`] turns a
-//! child's path back into its owner, field and entry.
+//! policy: [`ChildrenKey::named_child`](sdf::ChildrenKey::named_child) and
+//! [`ChildrenKey::target_child`](sdf::ChildrenKey::target_child) turn an entry
+//! into the child's path, and [`Slot::of`] turns a child's path back into its
+//! owner, field and entry. [`traverse`] follows the fields a spec holds down to
+//! every spec they reach.
 
 use std::collections::HashMap;
 
@@ -54,7 +56,7 @@ pub(crate) enum Entry<'a> {
     Path(sdf::Path),
 }
 
-/// Every children field.
+/// Every children field, in the order [`traverse`] reads a spec's.
 const KEYS: [sdf::ChildrenKey; 9] = [
     sdf::ChildrenKey::PrimChildren,
     sdf::ChildrenKey::PropertyChildren,
@@ -65,6 +67,20 @@ const KEYS: [sdf::ChildrenKey; 9] = [
     sdf::ChildrenKey::MapperChildren,
     sdf::ChildrenKey::MapperArgChildren,
     sdf::ChildrenKey::ExpressionChildren,
+];
+
+/// The names of [`KEYS`], for one [`field_mask`](sdf::AbstractData::field_mask)
+/// query of which a spec holds.
+const NAMES: [&str; 9] = [
+    KEYS[0].as_str(),
+    KEYS[1].as_str(),
+    KEYS[2].as_str(),
+    KEYS[3].as_str(),
+    KEYS[4].as_str(),
+    KEYS[5].as_str(),
+    KEYS[6].as_str(),
+    KEYS[7].as_str(),
+    KEYS[8].as_str(),
 ];
 
 /// The suffix every children field's name ends in.
@@ -88,6 +104,35 @@ impl sdf::ChildrenKey {
                 | sdf::ChildrenKey::ConnectionChildren
                 | sdf::ChildrenKey::MapperChildren
         )
+    }
+
+    /// The path of the child `name` names in this field of the spec at
+    /// `parent` (C++ a token policy's `GetChildPath`), or `None` when the
+    /// field lists paths or the name makes no valid child path.
+    ///
+    /// A property of a target is a relational attribute. A variant is named
+    /// only by its variant set (`/A{v=}`), so the field on any other spec,
+    /// and an empty variant name, which would name the set itself, name
+    /// nothing. The expression field names its property's one expression
+    /// whatever the entry.
+    pub(crate) fn named_child(self, parent: &sdf::Path, name: &str) -> Option<sdf::Path> {
+        match self {
+            sdf::ChildrenKey::PrimChildren => parent.append_child(name).ok(),
+            sdf::ChildrenKey::PropertyChildren if parent.is_target() => parent.append_relational_attribute(name).ok(),
+            sdf::ChildrenKey::PropertyChildren => parent.append_property(name).ok(),
+            sdf::ChildrenKey::VariantSetChildren => parent.append_variant_selection(name, "").ok(),
+            sdf::ChildrenKey::VariantChildren => match parent.last_element()? {
+                sdf::PathElement::Variant { set, selection: "" } if !name.is_empty() => {
+                    parent.parent()?.append_variant_selection(set, name).ok()
+                }
+                _ => None,
+            },
+            sdf::ChildrenKey::MapperArgChildren => parent.append_mapper_arg(name).ok(),
+            sdf::ChildrenKey::ExpressionChildren => parent.append_expression().ok(),
+            sdf::ChildrenKey::RelationshipTargetChildren
+            | sdf::ChildrenKey::ConnectionChildren
+            | sdf::ChildrenKey::MapperChildren => None,
+        }
     }
 
     /// The path of the child `target` names in this field of the property at
@@ -253,6 +298,63 @@ impl<'a> Slot<'a> {
     }
 }
 
+/// Every spec the children fields reach from the spec at `root`, `root`
+/// among them, each after the specs beneath it (C++ `SdfLayer::Traverse`).
+///
+/// One [`field_mask`](sdf::AbstractData::field_mask) query finds which
+/// children fields a spec holds, and only those are read. A field holding a
+/// value of another kind than its entries names no child, as C++
+/// `SdfLayer::GetFieldAs` reads it; one that fails to decode is an error. A
+/// spec beneath `root` that no field names is not reached, and an entry
+/// listed twice is reached once. Every child path is longer than its
+/// parent's, and the walk ends.
+pub(crate) fn traverse(data: &dyn sdf::AbstractData, root: &sdf::Path) -> Result<Vec<sdf::Path>, sdf::DataError> {
+    let mut order = Vec::new();
+    // Each path, with whether its children are already on the stack.
+    let mut stack = vec![(root.clone(), false)];
+    let mut children = Vec::new();
+    // The children of one spec seen so far, kept across specs for its room.
+    let mut seen = sdf::PathSet::default();
+    while let Some((path, expanded)) = stack.pop() {
+        let held = if expanded { 0 } else { children_fields(data, &path) };
+        if held == 0 {
+            order.push(path);
+            continue;
+        }
+        for (bit, key) in KEYS.iter().enumerate() {
+            if held & (1 << bit) == 0 {
+                continue;
+            }
+            let Some(value) = data.try_field(&path, key.as_str())? else {
+                continue;
+            };
+            match &*value {
+                vt::Value::TokenVec(names) => {
+                    children.extend(names.iter().filter_map(|name| key.named_child(&path, name.as_str())));
+                }
+                vt::Value::PathVec(targets) => {
+                    children.extend(targets.iter().filter_map(|target| key.target_child(&path, target)));
+                }
+                _ => {}
+            }
+        }
+        if children.len() > 1 {
+            seen.clear();
+            children.retain(|child| seen.insert(child.clone()));
+        }
+        stack.push((path, true));
+        stack.extend(children.drain(..).rev().map(|child| (child, false)));
+    }
+    Ok(order)
+}
+
+/// Which children fields the spec at `path` holds, one bit each in the order
+/// [`traverse`] reads them, in one
+/// [`field_mask`](sdf::AbstractData::field_mask) query.
+pub(crate) fn children_fields(data: &dyn sdf::AbstractData, path: &sdf::Path) -> u32 {
+    data.field_mask(path, &NAMES)
+}
+
 /// Whether `field` is a children field, one that lists the specs beneath its
 /// spec rather than an opinion.
 pub(crate) fn is_children_field(field: &str) -> bool {
@@ -275,14 +377,27 @@ pub(crate) fn is_ordered_children(field: &str) -> bool {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::borrow::Cow;
+
     use super::*;
     use crate::Result;
+    use crate::sdf::AbstractData;
+
+    /// A list of `names` as a children field value.
+    fn tokens(names: &[&str]) -> vt::Value {
+        vt::Value::TokenVec(names.iter().map(|&name| tf::Token::from(name)).collect())
+    }
 
     /// A list of `targets` as a children field value.
     fn targets(targets: &[&str]) -> Result<vt::Value> {
         Ok(vt::Value::PathVec(
             targets.iter().map(sdf::path).collect::<Result<Vec<_>, _>>()?,
         ))
+    }
+
+    /// The paths of `order`, spelled out.
+    fn spelled(order: &[sdf::Path]) -> Vec<&str> {
+        order.iter().map(sdf::Path::as_str).collect()
     }
 
     /// A list reordered by its entries keeps each element as written: a
@@ -297,6 +412,121 @@ pub(crate) mod tests {
         ];
         let reordered = key.reordered(&attr, &targets(&["/B", ".in", "/C"])?, &order);
         assert_eq!(reordered, Some(targets(&[".in", "/B", "/C"])?));
+        Ok(())
+    }
+
+    /// An empty variant name, which would name the set itself, and a
+    /// `variantChildren` field on a spec that is no variant set name nothing.
+    #[test]
+    fn variant_names_nothing() -> Result<()> {
+        let key = sdf::ChildrenKey::VariantChildren;
+        assert_eq!(key.named_child(&sdf::path("/A{v=}")?, ""), None);
+        assert_eq!(key.named_child(&sdf::path("/A{v=s}B")?, "t"), None);
+        assert_eq!(key.named_child(&sdf::path("/A{v=s}")?, "t"), None);
+        Ok(())
+    }
+
+    /// The walk reaches each spec the fields name, children before parents,
+    /// leaves a spec no field names, reaches a twice-listed entry once, and
+    /// skips a field of the wrong kind.
+    #[test]
+    fn traverse_children_first() -> Result<()> {
+        let mut data = sdf::Data::rooted();
+        let specs = [
+            ("/A", sdf::SpecType::Prim),
+            ("/A/B", sdf::SpecType::Prim),
+            ("/A/Loose", sdf::SpecType::Prim),
+            ("/A.r", sdf::SpecType::Relationship),
+            ("/A.r[/T]", sdf::SpecType::RelationshipTarget),
+            ("/A.r[/T].w", sdf::SpecType::Attribute),
+            ("/A{v=}", sdf::SpecType::VariantSet),
+            ("/A{v=s}", sdf::SpecType::Variant),
+        ];
+        for (spec, spec_type) in specs {
+            data.create_spec(sdf::path(spec)?, spec_type);
+        }
+        let lists = [
+            ("/A", sdf::ChildrenKey::PrimChildren, tokens(&["B", "B"])),
+            ("/A", sdf::ChildrenKey::PropertyChildren, tokens(&["r"])),
+            ("/A", sdf::ChildrenKey::VariantSetChildren, tokens(&["v"])),
+            ("/A{v=}", sdf::ChildrenKey::VariantChildren, tokens(&["s", "", "s"])),
+            ("/A.r", sdf::ChildrenKey::RelationshipTargetChildren, targets(&["/T"])?),
+            ("/A.r[/T]", sdf::ChildrenKey::PropertyChildren, tokens(&["w"])),
+            ("/A/B", sdf::ChildrenKey::PrimChildren, vt::Value::token("C")),
+        ];
+        for (spec, key, value) in lists {
+            data.set_field(&sdf::path(spec)?, key.as_str(), value);
+        }
+        let order = traverse(&data, &sdf::path("/A")?)?;
+        assert_eq!(
+            spelled(&order),
+            ["/A/B", "/A.r[/T].w", "/A.r[/T]", "/A.r", "/A{v=s}", "/A{v=}", "/A"]
+        );
+        Ok(())
+    }
+
+    /// A [`sdf::Data`] whose `field` at `path` fails to decode, as a lazy
+    /// backend's corrupt value would.
+    pub(crate) struct Broken {
+        /// The data read through.
+        pub data: sdf::Data,
+        /// The spec whose field fails.
+        pub path: sdf::Path,
+        /// The field that fails.
+        pub field: &'static str,
+    }
+
+    impl AbstractData for Broken {
+        fn has_spec(&self, p: &sdf::Path) -> bool {
+            self.data.has_spec(p)
+        }
+        fn has_field(&self, p: &sdf::Path, field: &str) -> bool {
+            self.data.has_field(p, field)
+        }
+        fn spec_type(&self, p: &sdf::Path) -> Option<sdf::SpecType> {
+            self.data.spec_type(p)
+        }
+        fn try_field(&self, p: &sdf::Path, field: &str) -> Result<Option<Cow<'_, vt::Value>>, sdf::DataError> {
+            if *p == self.path && field == self.field {
+                return Err(sdf::DataError::Decode {
+                    path: p.clone(),
+                    field: field.to_owned(),
+                    source: "corrupt".into(),
+                });
+            }
+            self.data.try_field(p, field)
+        }
+        fn list_fields(&self, p: &sdf::Path) -> Option<Vec<String>> {
+            self.data.list_fields(p)
+        }
+        fn spec_paths(&self) -> Vec<sdf::Path> {
+            self.data.spec_paths()
+        }
+        fn create_spec(&mut self, p: sdf::Path, ty: sdf::SpecType) {
+            self.data.create_spec(p, ty);
+        }
+        fn erase_spec(&mut self, p: &sdf::Path) {
+            self.data.erase_spec(p);
+        }
+        fn set_field(&mut self, p: &sdf::Path, field: &str, value: vt::Value) {
+            self.data.set_field(p, field, value);
+        }
+        fn erase_field(&mut self, p: &sdf::Path, field: &str) {
+            self.data.erase_field(p, field);
+        }
+    }
+
+    /// A children field that fails to decode fails the walk.
+    #[test]
+    fn traverse_decode_error() -> Result<()> {
+        let mut data = sdf::Data::rooted();
+        sdf::PrimSpec::new(&mut data, "/A/B", sdf::Specifier::Def, "")?;
+        let broken = Broken {
+            data,
+            path: sdf::path("/A")?,
+            field: sdf::ChildrenKey::PrimChildren.as_str(),
+        };
+        assert!(traverse(&broken, &sdf::path("/A")?).is_err());
         Ok(())
     }
 }

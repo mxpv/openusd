@@ -19,6 +19,8 @@
 //!   with a layer of its own.
 //! - `define` defines 10,000 prims in one edit of the root layer
 //!   ([`Stage::edit_layer`]), reads each, then removes them in another.
+//! - `prune` removes the attribute of each of 10,000 prims in one edit of the
+//!   root layer.
 //!
 //! The change-notice scenarios time one authoring call each and print, apart,
 //! the time the call spent queueing its edit (`plan`), committing and
@@ -106,6 +108,9 @@ fn main() -> openusd::Result<()> {
     }
     if runs("define") {
         define()?;
+    }
+    if runs("prune") {
+        prune()?;
     }
     let scenarios: [(&str, Scenario); 9] = [
         ("field", field),
@@ -338,6 +343,30 @@ fn define() -> openusd::Result<()> {
         Ok(())
     })?;
     row(&format!("{PRIMS} prims: remove"), time, 1, tally, &stage);
+    Ok(())
+}
+
+/// Removes the attribute of each of 10,000 prims in one root-layer edit.
+fn prune() -> openusd::Result<()> {
+    const PRIMS: usize = 10_000;
+    println!("prune: remove the attribute of each of {PRIMS} prims in one root-layer edit");
+    let dir = tempfile::tempdir()?;
+    let stage = open(dir.path(), &prims_with_x(PRIMS))?;
+    read_x(&stage, PRIMS)?;
+    let root = stage.root_layer().identifier().to_owned();
+    let paths = (0..PRIMS)
+        .map(|i| sdf::path(format!("/P{i}.x")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let (time, tally) = timed(&stage, || {
+        stage.edit_layer(&root, |e| {
+            for path in &paths {
+                e.remove_spec(path)?;
+            }
+            Ok(())
+        })?;
+        Ok(())
+    })?;
+    row(&format!("{PRIMS} attributes: remove"), time, 1, tally, &stage);
     Ok(())
 }
 

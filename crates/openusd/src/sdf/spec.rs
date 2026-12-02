@@ -1476,7 +1476,10 @@ pub(crate) fn create_property_spec(
     }
     validate_token_vec(data, &prim_path, sdf::ChildrenKey::PropertyChildren)?;
     ensure_prim_chain(data, &prim_path)?;
-    add_to_token_vec(data, &prim_path, sdf::ChildrenKey::PropertyChildren, &property_name)?;
+    // The spec is new: its name is appended without a search, as C++
+    // `Sdf_ChildrenUtils::CreateSpec` appends it.
+    let entry = sdf::ChildEntry::from(property_name.as_str());
+    data.push_child(&prim_path, sdf::ChildrenKey::PropertyChildren.as_str(), entry)?;
     declare_property(data, path, spec_type, type_name, variability, custom);
     Ok(())
 }
@@ -1577,8 +1580,7 @@ fn set_or_erase(data: &mut dyn sdf::AbstractData, path: &sdf::Path, key: &str, v
 /// ones as `over` (C++ `Sdf_UncheckedCreatePrimInLayer`). The walk goes up
 /// from `target` to the first spec the data holds, then creates each missing
 /// spec root-most first, listing its name in its parent's child list. The
-/// spec the walk stops at and everything above it are left as they are: a
-/// held spec missing from its parent's child list stays missing from it, and
+/// spec the walk stops at and everything above it are left as they are, and
 /// a `target` that is held already writes nothing. Idempotent. `target` is an
 /// absolute, non-root prim path, or one whose leaf is a variant selection;
 /// the pseudo-root, a property path and a bare variant-set path
@@ -1588,7 +1590,9 @@ fn set_or_erase(data: &mut dyn sdf::AbstractData, path: &sdf::Path, key: &str, v
 /// first spec the walk finds is of another type than the path asks for, or
 /// the child list a new name goes into holds something other than a
 /// `TokenVec`: stamping `primChildren` onto an Attribute or Relationship spec
-/// would corrupt the layer.
+/// would corrupt the layer. A held spec its parent does not list, the walk's
+/// `target` or the spec it stops at, is taken as it is and stays unlisted, as
+/// C++ `Sdf_UncheckedCreatePrimInLayer` takes any held spec.
 ///
 /// Authoring a `target` that carries `{set=sel}` variant selections also
 /// materializes the variant-set / variant scaffolding along the way, which is
@@ -1620,7 +1624,6 @@ pub(crate) fn ensure_prim_chain(
     let Some(top) = missing.last() else {
         return Ok(());
     };
-
     // Every check comes before the first write. A spec already at the
     // pseudo-root must be a `PseudoRoot`, and the one list a new name joins on
     // a held spec must be a `TokenVec` (or absent); the other lists belong to
@@ -1638,7 +1641,10 @@ pub(crate) fn ensure_prim_chain(
     }
 
     for elem in missing.into_iter().rev() {
-        add_to_token_vec(data, &parent, elem.child_key, &elem.child_name)?;
+        // Each spec here is new: its name is appended without a search, as
+        // C++ `Sdf_ChildrenUtils::CreateSpec` appends it.
+        let entry = sdf::ChildEntry::from(elem.child_name.as_str());
+        data.push_child(&parent, elem.child_key.as_str(), entry)?;
         data.create_spec(elem.path.clone(), elem.spec_type);
         // Only prim specs carry a specifier; variant set / variant specs are
         // pure scaffolding.
@@ -1794,12 +1800,8 @@ fn chain_up(target: &sdf::Path) -> Result<impl Iterator<Item = ChainElement>, sd
 }
 
 /// Insert `name` into the `TokenVec` field at `key` on the spec at `owner_path`,
-/// creating the field if absent. No-op if the name is already present.
-///
-// TODO(perf): the duplicate check scans the list, so registering N siblings
-// one by one compares O(N^2) names. A per-parent name index in the backend
-// would make it O(1), as would C++'s blind append for a spec that did not
-// exist, once no edit leaves a listed name without its spec.
+/// creating the field if absent. No-op if the name is already present, as it
+/// is for a variant set that exists already.
 fn add_to_token_vec(
     data: &mut dyn sdf::AbstractData,
     owner_path: &sdf::Path,
@@ -1834,101 +1836,45 @@ fn add_to_token_vec(
     Ok(())
 }
 
-/// Remove `name` from the `TokenVec` field at `key` on the spec at `owner_path`,
-/// the inverse of [`add_to_token_vec`]. No-op when the field is absent, holds a
-/// non-`TokenVec` value, or does not contain `name`. Removing the last entry
-/// erases the field, so a spec whose children are all gone round-trips
-/// identically to one that never authored a child list.
+/// Remove the spec at `path`, with every spec its children fields reach
+/// ([`sdf::traverse`]), and drop its entry from its owner's children field
+/// (C++ `Sdf_ChildrenUtils::RemoveChild` with `SdfLayer::_DeleteSpec`): the
+/// structural inverse of the typed spec constructors. Returns `Ok(true)` when
+/// a spec was present and removed.
 ///
-/// A read failure on the child-list field surfaces as an [`sdf::AuthoringError`]
-/// rather than being mistaken for an absent list, matching [`add_to_token_vec`];
-/// otherwise a child whose list could not be decoded would be silently left in
-/// place after its spec is erased.
-fn remove_from_token_vec(
-    data: &mut dyn sdf::AbstractData,
-    owner_path: &sdf::Path,
-    key: sdf::ChildrenKey,
-    name: &str,
-) -> Result<(), sdf::AuthoringError> {
-    let Some(value) = try_child_field(data, owner_path, key)? else {
-        return Ok(());
-    };
-    let vt::Value::TokenVec(mut v) = value.into_owned() else {
-        return Ok(());
-    };
-    let Some(idx) = v.iter().position(|n| *n == name) else {
-        return Ok(());
-    };
-    v.remove(idx);
-    if v.is_empty() {
-        data.erase_field(owner_path, key.as_str());
-    } else {
-        data.set_field(owner_path, key.as_str(), vt::Value::TokenVec(v));
-    }
-    Ok(())
-}
-
-/// Remove the spec at `path` and reconcile the owning prim's child-name list,
-/// the structural inverse of the typed spec constructors. Returns `Ok(true)`
-/// when a spec was present and removed.
+/// Every spec but the pseudo-root is removable: a prim, a property, a variant
+/// set or variant, and a target, connection, mapper, mapper argument or
+/// expression. A spec beneath `path` that no children field names stays, as
+/// in C++. A spec its owner does not list is removed all the same, with no
+/// entry to drop. Dropping the last entry erases the field.
 ///
-/// [`sdf::AbstractData::erase_spec`] drops a single spec record, so removing a
-/// prim erases every descendant prim and property spec under `path` as well.
-/// Once the spec(s) are erased, the leaf name is dropped from the owning prim's
-/// `primChildren` (for a prim) or `propertyChildren` (for a property) list. The
-/// pseudo-root and variant scaffolding are not removable here and yield
-/// `Ok(false)`; a child-list read failure yields an [`sdf::AuthoringError`].
+/// The owner's field and the subtree are read before the first erase. One
+/// that fails to decode fails the removal with an [`sdf::AuthoringError`] and
+/// leaves the data as it was.
 ///
 /// Staged in the layer's overlay, each erase yields a `REMOVE_*` flag when the
 /// layer derives its change list at flush, so composition invalidates.
 pub(crate) fn remove_spec(data: &mut dyn sdf::AbstractData, path: &sdf::Path) -> Result<bool, sdf::AuthoringError> {
-    let (owner, name, child_key) = match data.spec_type(path) {
-        Some(sdf::SpecType::Prim) => {
-            // `erase_spec` removes only `path`, so erase the subtree's descendant
-            // prim and property specs explicitly before erasing `path` itself.
-            //
-            // TODO(perf): `spec_paths()` clones and sorts every path in the layer,
-            // so each prim removal scans the whole layer (O(n log n)); the sort is
-            // unused here. A prefix-subtree hook on `AbstractData` (default = this
-            // scan, overridden by `Data` via a `PathTable`-style child walk) would
-            // make this O(subtree size).
-            for descendant in data.spec_paths() {
-                if descendant != *path && descendant.has_prefix(path) {
-                    data.erase_spec(&descendant);
-                }
-            }
-            let Some(name) = path.name() else {
-                return Ok(false);
-            };
-            (
-                path.parent().unwrap_or_else(sdf::Path::abs_root),
-                name.to_owned(),
-                sdf::ChildrenKey::PrimChildren,
-            )
-        }
-        Some(sdf::SpecType::Attribute | sdf::SpecType::Relationship) => {
-            let Some((owner, name)) = path.split_property() else {
-                return Ok(false);
-            };
-            (owner, name.to_owned(), sdf::ChildrenKey::PropertyChildren)
-        }
-        _ => return Ok(false),
+    let Some(slot) = data
+        .spec_type(path)
+        .and_then(|spec_type| sdf::Slot::of(path, spec_type))
+    else {
+        return Ok(false);
     };
-    erase_child(data, path, &owner, child_key, &name)?;
+    let at = slot.index(data, path)?;
+    // A spec holding no children field, a property as a rule, is all there is.
+    let subtree = match sdf::children_fields(data, path) {
+        0 => None,
+        _ => Some(sdf::traverse(data, path)?),
+    };
+    if let Some(at) = at {
+        data.remove_child(&slot.owner, slot.key.as_str(), at)?;
+    }
+    match subtree {
+        None => data.erase_spec(path),
+        Some(subtree) => subtree.iter().for_each(|spec| data.erase_spec(spec)),
+    }
     Ok(true)
-}
-
-/// Erase the spec at `path` and drop `name` from its owner's `key` list, the
-/// last step of every removal.
-fn erase_child(
-    data: &mut dyn sdf::AbstractData,
-    path: &sdf::Path,
-    owner: &sdf::Path,
-    key: sdf::ChildrenKey,
-    name: &str,
-) -> Result<(), sdf::AuthoringError> {
-    data.erase_spec(path);
-    remove_from_token_vec(data, owner, key, name)
 }
 
 /// Remove the prim spec at `path`, then each ancestor in turn, while it is an
@@ -1939,15 +1885,18 @@ fn erase_child(
 pub(crate) fn remove_inert(data: &mut dyn sdf::AbstractData, path: &sdf::Path) -> Result<(), sdf::AuthoringError> {
     let mut path = path.clone();
     loop {
-        let (Some(parent), Some(name)) = (path.parent(), path.name()) else {
+        let Some(slot) = sdf::Slot::of(&path, sdf::SpecType::Prim) else {
             return Ok(());
         };
         if !is_inert_prim(data, &path)? {
             return Ok(());
         }
         // An inert prim holds no children to erase with it.
-        erase_child(data, &path, &parent, sdf::ChildrenKey::PrimChildren, name)?;
-        path = parent;
+        if let Some(at) = slot.index(data, &path)? {
+            data.remove_child(&slot.owner, slot.key.as_str(), at)?;
+        }
+        data.erase_spec(&path);
+        path = slot.owner;
     }
 }
 
@@ -2774,6 +2723,268 @@ pub(crate) mod tests {
         assert_eq!(names(&data, "/A{v=b}", sdf::ChildrenKey::PrimChildren), tokens(&["Q"]));
         assert_eq!(names(&data, "/A{v=b}Q", sdf::ChildrenKey::PrimChildren), tokens(&["R"]));
         assert_eq!(specifier(&data, "/A{v=b}Q"), Some(sdf::Specifier::Over));
+        Ok(())
+    }
+
+    /// The children fields of `spec` in `data`, each with its entries
+    /// spelled out, for comparing what a removal left.
+    fn children(data: &Data, spec: &str) -> Vec<(String, Vec<String>)> {
+        let spec = sdf::path(spec).expect("a valid path");
+        let mut fields: Vec<_> = data
+            .list_fields(&spec)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|field| sdf::is_children_field(field))
+            .map(|field| {
+                let entries = match data.field(&spec, &field).expect("a field it lists").as_ref() {
+                    vt::Value::TokenVec(names) => names.iter().map(|name| name.as_str().to_owned()).collect(),
+                    vt::Value::PathVec(targets) => targets.iter().map(ToString::to_string).collect(),
+                    other => vec![format!("{other:?}")],
+                };
+                (field, entries)
+            })
+            .collect();
+        fields.sort();
+        fields
+    }
+
+    /// A children field `key` holding `entries`, as [`children`] spells it.
+    fn field(key: sdf::ChildrenKey, entries: &[&str]) -> (String, Vec<String>) {
+        (
+            key.as_str().to_owned(),
+            entries.iter().map(|&entry| entry.to_owned()).collect(),
+        )
+    }
+
+    /// Lists `entries` as the `key` field of `spec`, paths when `key` lists
+    /// targets and names otherwise.
+    fn list(data: &mut Data, spec: &str, key: sdf::ChildrenKey, entries: &[&str]) {
+        let value = if key.lists_paths() {
+            vt::Value::PathVec(
+                entries
+                    .iter()
+                    .map(|entry| sdf::path(entry).expect("a valid path"))
+                    .collect(),
+            )
+        } else {
+            vt::Value::TokenVec(entries.iter().map(|&entry| tf::Token::from(entry)).collect())
+        };
+        data.set_field(&sdf::path(spec).expect("a valid path"), key.as_str(), value);
+    }
+
+    /// Creates a bare spec of `spec_type` at `path`.
+    fn bare(data: &mut Data, path: &str, spec_type: sdf::SpecType) {
+        data.create_spec(sdf::path(path).expect("a valid path"), spec_type);
+    }
+
+    /// Every spec path `data` holds, spelled out.
+    fn held(data: &Data) -> Vec<String> {
+        data.spec_paths().iter().map(ToString::to_string).collect()
+    }
+
+    /// Removing a prim erases the subtree its children fields reach, of
+    /// every kind: child prims, properties, variant sets and variants, and a
+    /// relationship's targets with what they hold. A spec no field names,
+    /// one a stray `variantChildren` on a prim would name, and a sibling that
+    /// shares the prim's name as a prefix all stay.
+    #[test]
+    fn remove_erases_subtree() -> Result<(), sdf::AuthoringError> {
+        let mut data = Data::rooted();
+        PrimSpecMut::new(&mut data, "/A/B", sdf::Specifier::Def, "")?;
+        PrimSpecMut::new(&mut data, "/AB", sdf::Specifier::Def, "")?;
+        PrimSpecMut::over(&mut data, "/A{v=s}C")?;
+        PrimSpecMut::over(&mut data, "/A{v=t}")?;
+        AttributeSpec::new(&mut data, "/A/B.x", "double", sdf::Variability::Varying, false)?;
+        RelationshipSpec::new(&mut data, "/A.r", sdf::Variability::Uniform, false)?;
+        bare(&mut data, "/A.r[/T]", sdf::SpecType::RelationshipTarget);
+        bare(&mut data, "/A.r[/T].w", sdf::SpecType::Attribute);
+        bare(&mut data, "/A.r[/T].w[/U]", sdf::SpecType::Connection);
+        list(
+            &mut data,
+            "/A.r",
+            sdf::ChildrenKey::RelationshipTargetChildren,
+            &["/T", "/T"],
+        );
+        list(&mut data, "/A.r[/T]", sdf::ChildrenKey::PropertyChildren, &["w"]);
+        list(&mut data, "/A.r[/T].w", sdf::ChildrenKey::ConnectionChildren, &["/U"]);
+        // Empty variant names, which would name the set itself, name nothing.
+        list(
+            &mut data,
+            "/A{v=}",
+            sdf::ChildrenKey::VariantChildren,
+            &["s", "", "t", ""],
+        );
+        // A spec no field names stays, as in C++.
+        bare(&mut data, "/A/Loose", sdf::SpecType::Prim);
+        // A stray `variantChildren` on a prim names no variant.
+        PrimSpecMut::over(&mut data, "/Q{w=u}")?;
+        list(&mut data, "/A/B", sdf::ChildrenKey::VariantChildren, &["u"]);
+        assert!(remove_spec(&mut data, &sdf::path("/A")?)?);
+        assert_eq!(held(&data), ["/", "/A/Loose", "/AB", "/Q", "/Q{w=u}", "/Q{w=}"]);
+        assert_eq!(
+            children(&data, "/"),
+            [field(sdf::ChildrenKey::PrimChildren, &["AB", "Q"])]
+        );
+        Ok(())
+    }
+
+    /// Removing a property erases what it holds: a relationship's targets,
+    /// and an attribute's connections, mappers with their arguments, and
+    /// expression. A relative mapper target on an attribute inside nested
+    /// variants names the mapper at the nearest prim.
+    #[test]
+    fn remove_property_subtree() -> Result<(), sdf::AuthoringError> {
+        let mut data = Data::rooted();
+        RelationshipSpec::new(&mut data, "/A.r", sdf::Variability::Uniform, false)?;
+        bare(&mut data, "/A.r[/T]", sdf::SpecType::RelationshipTarget);
+        list(&mut data, "/A.r", sdf::ChildrenKey::RelationshipTargetChildren, &["/T"]);
+        assert!(remove_spec(&mut data, &sdf::path("/A.r")?)?);
+        assert_eq!(held(&data), ["/", "/A"]);
+
+        PrimSpecMut::over(&mut data, "/B{v=s}{w=t}")?;
+        let attr = "/B{v=s}{w=t}.x";
+        AttributeSpec::new(&mut data, attr, "double", sdf::Variability::Varying, false)?;
+        bare(&mut data, "/B{v=s}{w=t}.x[/C.y]", sdf::SpecType::Connection);
+        bare(&mut data, "/B{v=s}{w=t}.x.mapper[/B.in]", sdf::SpecType::Mapper);
+        bare(&mut data, "/B{v=s}{w=t}.x.mapper[/B.in].k", sdf::SpecType::MapperArg);
+        bare(&mut data, "/B{v=s}{w=t}.x.expression", sdf::SpecType::Expression);
+        list(&mut data, attr, sdf::ChildrenKey::ConnectionChildren, &["/C.y"]);
+        list(&mut data, attr, sdf::ChildrenKey::MapperChildren, &[".in"]);
+        list(
+            &mut data,
+            "/B{v=s}{w=t}.x.mapper[/B.in]",
+            sdf::ChildrenKey::MapperArgChildren,
+            &["k"],
+        );
+        list(&mut data, attr, sdf::ChildrenKey::ExpressionChildren, &["expression"]);
+        let before = held(&data).len();
+        assert!(remove_spec(&mut data, &sdf::path(attr)?)?);
+        assert_eq!(held(&data).len(), before - 5);
+        assert!(held(&data).iter().all(|spec| !spec.contains(".x")));
+        assert!(children(&data, "/B{v=s}{w=t}").is_empty());
+        Ok(())
+    }
+
+    /// A variant, a variant set and a target leave their owner's children
+    /// field, which goes once it is empty; another entry keeps its place.
+    #[test]
+    fn remove_unlinks_owner() -> Result<(), sdf::AuthoringError> {
+        let mut data = Data::rooted();
+        PrimSpecMut::over(&mut data, "/A{v=s}")?;
+        PrimSpecMut::over(&mut data, "/A{v=t}")?;
+        PrimSpecMut::over(&mut data, "/A{w=u}")?;
+        assert!(remove_spec(&mut data, &sdf::path("/A{v=s}")?)?);
+        assert_eq!(
+            children(&data, "/A{v=}"),
+            [field(sdf::ChildrenKey::VariantChildren, &["t"])]
+        );
+        assert!(remove_spec(&mut data, &sdf::path("/A{v=}")?)?);
+        assert_eq!(held(&data), ["/", "/A", "/A{w=u}", "/A{w=}"]);
+        assert_eq!(
+            children(&data, "/A"),
+            [field(sdf::ChildrenKey::VariantSetChildren, &["w"])]
+        );
+
+        RelationshipSpec::new(&mut data, "/A.r", sdf::Variability::Uniform, false)?;
+        for target in ["/A.r[/S]", "/A.r[/T]", "/A.r[/U]"] {
+            bare(&mut data, target, sdf::SpecType::RelationshipTarget);
+        }
+        list(
+            &mut data,
+            "/A.r",
+            sdf::ChildrenKey::RelationshipTargetChildren,
+            &["/S", "/T", "/U"],
+        );
+        assert!(remove_spec(&mut data, &sdf::path("/A.r[/T]")?)?);
+        assert_eq!(
+            children(&data, "/A.r"),
+            [field(sdf::ChildrenKey::RelationshipTargetChildren, &["/S", "/U"])]
+        );
+        // The pseudo-root is not removable.
+        assert!(!remove_spec(&mut data, &sdf::Path::abs_root())?);
+        Ok(())
+    }
+
+    /// A spec its owner does not list is removed with what it holds, and the
+    /// owner's field stays as it was.
+    #[test]
+    fn remove_unlisted_spec() -> Result<(), sdf::AuthoringError> {
+        let mut data = Data::rooted();
+        PrimSpecMut::new(&mut data, "/A/B", sdf::Specifier::Def, "")?;
+        bare(&mut data, "/A/Loose", sdf::SpecType::Prim);
+        AttributeSpec::new(&mut data, "/A/Loose.x", "double", sdf::Variability::Varying, false)?;
+        let listed = children(&data, "/A");
+        assert!(remove_spec(&mut data, &sdf::path("/A/Loose")?)?);
+        assert_eq!(held(&data), ["/", "/A", "/A/B"]);
+        assert_eq!(children(&data, "/A"), listed);
+        Ok(())
+    }
+
+    /// A children field that fails to decode, the owner's or one in the
+    /// subtree, fails the removal before anything is erased.
+    #[test]
+    fn remove_decode_error() -> Result<(), sdf::AuthoringError> {
+        for (spec, field) in [("/", "primChildren"), ("/A/B", "propertyChildren")] {
+            let mut data = Data::rooted();
+            PrimSpecMut::new(&mut data, "/A/B", sdf::Specifier::Def, "")?;
+            AttributeSpec::new(&mut data, "/A/B.x", "double", sdf::Variability::Varying, false)?;
+            let before = held(&data);
+            let mut broken = sdf::children::tests::Broken {
+                data,
+                path: sdf::path(spec)?,
+                field,
+            };
+            assert!(remove_spec(&mut broken, &sdf::path("/A")?).is_err(), "{spec} {field}");
+            assert_eq!(held(&broken.data), before, "{spec} {field}");
+        }
+        Ok(())
+    }
+
+    /// The walk takes a held prim its parent does not list as it is, as C++
+    /// `Sdf_UncheckedCreatePrimInLayer` takes any held spec: it creates a
+    /// prim beneath it, and it stays unlisted.
+    #[test]
+    fn chain_disconnected_leaf() -> Result<(), sdf::AuthoringError> {
+        let mut data = Data::rooted();
+        PrimSpecMut::new(&mut data, "/A", sdf::Specifier::Def, "")?;
+        bare(&mut data, "/A/B", sdf::SpecType::Prim);
+        PrimSpecMut::new(&mut data, "/A/B/C", sdf::Specifier::Def, "")?;
+        assert!(children(&data, "/A").is_empty());
+        assert_eq!(children(&data, "/A/B"), [field(sdf::ChildrenKey::PrimChildren, &["C"])]);
+        // Authored again, the held prim stays unlisted.
+        PrimSpecMut::new(&mut data, "/A/B", sdf::Specifier::Def, "")?;
+        assert!(children(&data, "/A").is_empty());
+        Ok(())
+    }
+
+    /// A prim a removal of its parent left behind takes the prims the walk
+    /// creates beneath it, several levels deep, and its missing parent stays
+    /// missing.
+    #[test]
+    fn chain_disconnected_ancestor() -> Result<(), sdf::AuthoringError> {
+        let mut data = Data::rooted();
+        PrimSpecMut::new(&mut data, "/A/B", sdf::Specifier::Def, "")?;
+        bare(&mut data, "/A/Loose", sdf::SpecType::Prim);
+        remove_spec(&mut data, &sdf::path("/A")?)?;
+        assert_eq!(held(&data), ["/", "/A/Loose"]);
+        PrimSpecMut::new(&mut data, "/A/Loose/C/D", sdf::Specifier::Def, "")?;
+        assert_eq!(held(&data), ["/", "/A/Loose", "/A/Loose/C", "/A/Loose/C/D"]);
+        Ok(())
+    }
+
+    /// Removing a spec its owner lists twice, as a layer read from elsewhere
+    /// may, drops the first entry, as C++ `Sdf_ChildrenUtils::RemoveChild`
+    /// does.
+    #[test]
+    fn remove_twice_listed() -> Result<(), sdf::AuthoringError> {
+        let mut data = Data::rooted();
+        PrimSpecMut::new(&mut data, "/A/B", sdf::Specifier::Def, "")?;
+        list(&mut data, "/A", sdf::ChildrenKey::PrimChildren, &["B", "C", "B"]);
+        remove_spec(&mut data, &sdf::path("/A/B")?)?;
+        assert_eq!(
+            children(&data, "/A"),
+            [field(sdf::ChildrenKey::PrimChildren, &["C", "B"])]
+        );
         Ok(())
     }
 
