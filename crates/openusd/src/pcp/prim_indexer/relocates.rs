@@ -146,6 +146,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
             0,
             None,
             NodeFlags::RELOCATE_SOURCE,
+            false,
         ) else {
             return Ok(());
         };
@@ -248,7 +249,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
         desc.restriction_depth = 1;
         desc.has_specs = has_specs;
         desc.spec_from = first_spec.unwrap_or(0);
-        let new_node = self.output.add_child(gp, desc);
+        let new_node = self.add_arc(gp, desc);
         // Cascade: the placeholder is itself a relocate node, so the relocation
         // keeps propagating up the next ancestor arc (C++ `AddTasksForNode`
         // keeps `EvalImpliedRelocations` for a relocate arc; `_ScanArcs` strips

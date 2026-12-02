@@ -933,6 +933,50 @@ impl IndexStore {
         dedup_owned(self.translated_sites(graph, layer_id, site_path, Ancestry::AtOrAbove))
     }
 
+    /// The composed paths a change at `(layer_id, site_path)` is reported at
+    /// beside the path itself (C++ `_AddAffectedStagePaths`, which asks
+    /// `PcpCache::FindSiteDependencies` with `recurseOnSite`).
+    ///
+    /// A dependent counts through a registration a direct dependency of it
+    /// made ([`Dependencies::sites_on`]), at the site's prim or above it,
+    /// which names the changed path in the dependent's namespace, or, for a
+    /// prim site, beneath it, which names the registered site there
+    /// ([`PrimIndex::project_dependency`]). A property site reaches no prim
+    /// beneath its own.
+    ///
+    /// This is the report's narrower question: a dependent reading the site
+    /// only through its ancestors is reached through them, so invalidation
+    /// keeps to [`graph_ancestor_lookup`](Self::graph_ancestor_lookup) and
+    /// [`Dependencies::subtree_lookup`].
+    pub(super) fn affected_paths(&self, graph: &GraphState, layer_id: LayerId, site_path: &Path) -> Vec<Path> {
+        let mut out = Vec::new();
+        self.dependencies()
+            .sites_on(graph, layer_id, site_path, |stack, site, deps, changed| {
+                for dep in deps {
+                    self.dependent_index(dep)
+                        .project_dependency(stack, site, changed, &mut out);
+                }
+            });
+        dedup_owned(out)
+    }
+
+    /// The index cached at `dep`, a prim the dependency table names.
+    ///
+    /// A registration and its index are written and dropped together
+    /// (`insert` / `remove`).
+    ///
+    /// # Panics
+    ///
+    /// When `dep` has no cached index: a broken invariant that would leave a
+    /// read stale.
+    fn dependent_index(&self, dep: &Path) -> &PrimIndex {
+        &self
+            .entries
+            .get(dep)
+            .unwrap_or_else(|| panic!("dependency on {dep} has no cached index"))
+            .index
+    }
+
     /// The composed paths reached through a graph site *above* `site_path`,
     /// translated into each dependent's own namespace.
     ///
@@ -962,35 +1006,24 @@ impl IndexStore {
         // single node, and a fresh vector per pair would be the round's only
         // allocation that scales with the number of dependents.
         let mut nodes = Vec::new();
-        for (site, dep) in self.dependencies().ancestor_sites(graph, layer_id, site_path) {
-            if reach == Ancestry::StrictlyAbove && site == site_path {
-                continue;
-            }
-            // A registration and its index are written and dropped together
-            // (`insert` / `remove`), so a pair naming no entry is a broken
-            // invariant. Silently skipping it would turn that into a missed
-            // invalidation — a stale read — so it is loud instead.
-            let index = &self
-                .entries
-                .get(dep)
-                .unwrap_or_else(|| panic!("dependency on {dep} has no cached index"))
-                .index;
-            index.dependency_nodes_at(dep, layer_id, site, graph, &mut nodes);
-            out.extend(
-                nodes
-                    .iter()
-                    .filter_map(|&node| index.translate_dependency_path(node, site_path)),
-            );
-            // A culled node the index erased registered its site too, and
-            // translates through what it recorded.
-            out.extend(
-                index
-                    .culled_dependencies()
-                    .iter()
-                    .filter(|culled| culled.site == *site && graph.stack_contains(culled.layer_stack, layer_id))
-                    .filter_map(|culled| culled.translate(site_path)),
-            );
-        }
+        self.dependencies()
+            .ancestor_sites(graph, layer_id, site_path, |site, dep| {
+                if reach == Ancestry::StrictlyAbove && site == site_path {
+                    return;
+                }
+                let index = self.dependent_index(dep);
+                index.dependency_nodes_at(dep, layer_id, site, graph, &mut nodes);
+                out.extend(
+                    nodes
+                        .iter()
+                        .filter_map(|&node| index.translate_dependency_path(node, site_path)),
+                );
+                // A culled node the index erased registered its site too, and
+                // translates through what it recorded.
+                out.extend(index.translate_culled(site_path, |culled| {
+                    culled.site == *site && graph.stack_contains(culled.layer_stack, layer_id)
+                }));
+            });
         out
     }
 

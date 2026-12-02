@@ -45,6 +45,9 @@
 //!   generations deep.
 //! - `instanced` resyncs `/` (a `fallbackPrimTypes` edit) on a scene of
 //!   2,000 instances.
+//! - `pseudoroot` sets `documentation` on `/` of a layer 20 prims reference,
+//!   and on `/` of the root layer, on a stage that composes the 20,000 prims
+//!   below those references.
 //! - `completion` does the same after the last sink asking for complete
 //!   prototype notices ([`usd::Interests::PROTOTYPES`]) left.
 //!
@@ -112,7 +115,7 @@ fn main() -> openusd::Result<()> {
     if runs("prune") {
         prune()?;
     }
-    let scenarios: [(&str, Scenario); 9] = [
+    let scenarios: [(&str, Scenario); 10] = [
         ("field", field),
         ("metadata", metadata),
         ("properties", properties),
@@ -121,6 +124,7 @@ fn main() -> openusd::Result<()> {
         ("shared", shared),
         ("reentrant", reentrant),
         ("instanced", instanced),
+        ("pseudoroot", pseudoroot),
         ("completion", completion),
     ];
     for (name, scenario) in scenarios {
@@ -562,6 +566,43 @@ fn instanced(listeners: Listeners) -> openusd::Result<()> {
     measure("2000 instances", 1, &[&stage], &heard, |queued| {
         resync_root(&stage, "Scope", queued)
     })
+}
+
+/// Sets `documentation` on `/` of a layer that 20 prims reference, each
+/// composing the 1,000 prims below the reference, then on `/` of the root
+/// layer.
+fn pseudoroot(listeners: Listeners) -> openusd::Result<()> {
+    const MOUNTS: usize = 20;
+    const CHILDREN: usize = 500;
+    let dir = tempfile::tempdir()?;
+    let mut body = String::from("def \"R\" {\n");
+    for c in 0..CHILDREN {
+        writeln!(body, "    def \"C{c}\" {{\n        def \"G\" {{}}\n    }}").expect("a string takes text");
+    }
+    body.push_str("}\n");
+    write(dir.path(), "ref.usda", &body)?;
+    let stage = open(dir.path(), &mounting("ref.usda", MOUNTS))?;
+    for i in 0..MOUNTS {
+        for c in 0..CHILDREN {
+            stage.prim(format!("/P{i}/C{c}/G").as_str())?.is_valid()?;
+        }
+    }
+    let heard = Rc::new(Heard::default());
+    let _listening = Listening::install(&stage, listeners, &heard)?;
+    for (label, layer) in [
+        ("/ of ref.usda", identifier_by_leaf(&stage, "ref.usda")),
+        ("/ of the root layer", stage.root_layer().identifier().to_owned()),
+    ] {
+        measure(label, 1, &[&stage], &heard, |queued| {
+            stage.edit_layer(&layer, |e| {
+                e.pseudo_root_mut()?.set("documentation", "edited");
+                queued.mark();
+                Ok(())
+            })?;
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 /// Resyncs `/` on the scene [`instanced`] resyncs while a sink asks for

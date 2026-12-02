@@ -78,16 +78,17 @@
 //!
 //! Reporting is classified separately from invalidation ([`ReportedPaths`]): an
 //! entry that authored anything is projected onto the composed stage paths
-//! that read it whichever channel invalidates it, so a layer-stack or type
-//! edit still reports the metadata it moved. The edited path is one of them
-//! only for a layer of the root layer stack and a path with no variant
-//! selection; invalidation drops more, which the notice does not report. A
-//! prim C++ `UsdStage` recomposes for notification is reported as a resync
-//! of its subtree (C++ `recomposeChanges`): its children reordered, or its
-//! `typeName`, `apiSchemas`, `kind`, `specifier`, `active` or clip metadata
-//! edited, or the root's `fallbackPrimTypes` in the stage's root or session
-//! layer. A properties reorder is an info change. Collected only when a sink
-//! asks for the composed report.
+//! whose own arcs reach it (C++ `_AddAffectedStagePaths`), whichever channel
+//! invalidates it, so a layer-stack or type edit still reports the metadata it
+//! moved. The edited path is one of them only for a layer of the root layer
+//! stack and a path with no variant selection; invalidation drops more, which
+//! the notice does not report. A prim C++ `UsdStage` recomposes for
+//! notification is reported as a resync of its subtree (C++
+//! `recomposeChanges`): its children reordered, or its `typeName`,
+//! `apiSchemas`, `kind`, `specifier`, `active` or clip metadata edited, or the
+//! root's `fallbackPrimTypes` in the stage's root or session layer. A
+//! properties reorder is an info change. Collected only when a sink asks for
+//! the composed report.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::mem;
@@ -292,8 +293,8 @@ pub(crate) struct Projection {
 
 /// What a composed-change notice is built from, collected only when one is
 /// wanted: each entry's projections onto composed stage paths (C++
-/// `_AddAffectedStagePaths`), and the spec tier's sites that are stage paths
-/// themselves.
+/// `_AddAffectedStagePaths`), the spec tier's sites that are stage paths
+/// themselves, and the stage paths the significant tier restructures.
 #[derive(Debug, Default)]
 pub(crate) struct ReportedPaths {
     /// The entries' projections, in classification order.
@@ -304,6 +305,9 @@ pub(crate) struct ReportedPaths {
     /// decides each: a prim it refreshed in place changed info, any other
     /// gained or lost its spec.
     pub spec_sites: Vec<Path>,
+    /// The stage paths the significant tier restructures, whose subtrees
+    /// resync with no entry of their own.
+    pub restructured: Vec<Path>,
 }
 
 /// What one [`ChangeEntry`] invalidates.
@@ -824,23 +828,14 @@ impl Changes {
                 .or_default()
                 .insert(path.clone());
             let mut restructured = self.fanout_significant(cache, graph, layer, path);
-            // Each prim the entry restructures carries it once, a dependent
-            // reading a site beneath the edit (a mount of a removed
-            // ancestor) included: this is the entry's projection onto its
-            // dependents, a subtree resync that covers any other report. A
-            // dependent reading the site itself is found both ways. The
-            // literal edited path, a stage path the entry restructures too,
-            // is projected alike.
+            // The entry is projected onto its dependents as a subtree resync,
+            // the literal edited path included where it is a stage path, as
+            // any other entry is. Each prim it restructures is a subtree
+            // resync too, with no entry of its own (C++ `UsdStage` adding
+            // PCP's `didChangeSignificantly` beside `_AddAffectedStagePaths`).
             if self.report {
-                restructured.sort_unstable();
-                restructured.dedup();
-                let literal = (origin.literal && restructured.binary_search(path).is_err()).then(|| path.clone());
-                let projections = restructured.iter().cloned().chain(literal).map(|dependent| Projection {
-                    path: dependent,
-                    report: Report::Subtree,
-                    entry: origin.entry,
-                });
-                self.cache.reported.projections.extend(projections);
+                self.project(cache, graph, layer, path, origin, Report::Subtree);
+                self.cache.reported.restructured.extend(restructured.iter().cloned());
             }
             // The stripped spelling's dependents drop and retire their
             // prototypes, but are no report row: the spelling is the edited
@@ -884,24 +879,14 @@ impl Changes {
         // A significant entry projected its dependents and the literal path
         // above.
         if let Some(report) = effects.report.filter(|_| self.report && !effects.significant) {
-            // The dependency map carries a change in any layer to the prims
-            // that read its site or an ancestor of it, each translated through
-            // the arc that reads it. The whole path is translated, property
-            // suffix included, since a consumer is told which object moved
-            // rather than which prim owns it (C++ `_AddAffectedStagePaths`).
-            let reached = cache.store().graph_ancestor_lookup(graph, layer, path);
-            // A projected site gained or lost its spec as the literal one
-            // did, which the rescan decides alike.
+            // A dependent reading the site or an ancestor of it composes the
+            // site's spec there, so the rescan decides whether it gained or
+            // lost its spec as the literal one did.
             if effects.spec {
-                self.cache.reported.spec_sites.extend(reached.iter().cloned());
+                let reached = cache.store().graph_ancestor_lookup(graph, layer, path);
+                self.cache.reported.spec_sites.extend(reached);
             }
-            let literal = origin.literal.then(|| path.clone());
-            let projections = reached.into_iter().chain(literal).map(|path| Projection {
-                path,
-                report,
-                entry: origin.entry,
-            });
-            self.cache.reported.projections.extend(projections);
+            self.project(cache, graph, layer, path, origin, report);
         }
         if effects.default_prim {
             // Only a reference or payload naming no target prim resolves
@@ -911,6 +896,31 @@ impl Changes {
             // against what it now holds (`apply_default_prim_edits`).
             self.default_prim_edits.push((layer, edit.prior_default_prim.clone()));
         }
+    }
+
+    /// Records the entry `origin` names as reported at each stage path its
+    /// edit of `(layer, path)` reaches
+    /// ([`affected_paths`](super::index_store::IndexStore::affected_paths)), and
+    /// at `path` itself where it is a stage path. The whole path is
+    /// translated, property suffix included, since a consumer is told which
+    /// object moved rather than which prim owns it.
+    fn project(
+        &mut self,
+        cache: &IndexCache,
+        graph: &LayerGraph,
+        layer: LayerId,
+        path: &Path,
+        origin: Origin,
+        report: Report,
+    ) {
+        let reached = cache.store().affected_paths(graph, layer, path);
+        let literal = origin.literal.then(|| path.clone());
+        let projections = reached.into_iter().chain(literal).map(|path| Projection {
+            path,
+            report,
+            entry: origin.entry,
+        });
+        self.cache.reported.projections.extend(projections);
     }
 
     /// Records that the prims observing `(layer, prim)` may compose different

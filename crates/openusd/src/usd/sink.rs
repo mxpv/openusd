@@ -1072,14 +1072,14 @@ impl Payload {
     /// nothing at all (see [`pcp::Changes::apply`]).
     ///
     /// Each entry's projection is a row carrying the entry, a subtree resync
-    /// at each path the significant tier restructures, and the outcome's
-    /// resyncs are subtree rows with no entry of their own (C++ `UsdStage`
-    /// adding PCP's structural resyncs beside each entry's
-    /// `_AddAffectedStagePaths`). A spec site the rescan refreshed in place,
-    /// at its own path or at the prototype prim that answers for it, changed
-    /// info; any other gained or lost its spec. `found` is what resolving
-    /// the sublayers the recompose demanded discovered: it joins the subtree
-    /// resyncs.
+    /// where the entry is significant. The paths the significant tier
+    /// restructures and the outcome's resyncs are subtree rows with no entry
+    /// of their own (C++ `UsdStage` adding PCP's structural resyncs beside
+    /// each entry's `_AddAffectedStagePaths`). A spec site the rescan
+    /// refreshed in place, at its own path or at the prototype prim that
+    /// answers for it, changed info; any other gained or lost its spec.
+    /// `found` is what resolving the sublayers the recompose demanded
+    /// discovered: it joins the subtree resyncs.
     ///
     /// `remap` names each stage path as the notice reports it, or drops it
     /// ([`pcp::IndexCache::notice_path`]): a path beneath an instance in its
@@ -1149,6 +1149,7 @@ impl Payload {
                 .chain(
                     resynced
                         .into_iter()
+                        .chain(reported.restructured)
                         .chain(found)
                         .filter_map(with(ObjectCoverage::SubtreeResync)),
                 )
@@ -1425,7 +1426,7 @@ mod tests {
                     entry: (0, entry),
                 })
                 .collect(),
-            spec_sites: Vec::new(),
+            ..pcp::ReportedPaths::default()
         };
         Payload::finish(reported, outcome, Vec::new(), |path| Some(path.clone()), at_instances)
     }

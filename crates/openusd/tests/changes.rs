@@ -656,8 +656,18 @@ fn absent_default_notice() -> Result<()> {
     let notices = notices.borrow();
     assert_eq!(notices.resynced, paths(&["/Empty"]));
     // The edited layer is outside the root layer stack, so its pseudo-root is
-    // no stage path (C++ `_AddAffectedStagePaths`, stage.cpp:4295-4310).
-    assert!(notices.changed_info_only.is_empty(), "{:?}", notices.changed_info_only);
+    // no stage path (C++ `_AddAffectedStagePaths`, stage.cpp:4295-4310), but
+    // `/Explicit` reads a site below it.
+    //
+    // TODO: C++ 26.08 resyncs `/Empty` and `/Explicit`, fanning out from the
+    // pseudo-root site for a `defaultPrim` authored where there was none
+    // (`pcp/changes.cpp`); the `defaultPrim` retarget report needs that
+    // fanout to name `/Explicit` as a resync.
+    let explicit = sdf::path("/Explicit")?;
+    assert!(
+        notices.resynced.contains(&explicit) || notices.changed_info_only.contains(&explicit),
+        "{notices:?}"
+    );
     Ok(())
 }
 
@@ -804,7 +814,9 @@ fn unused_var_keeps_index() -> Result<()> {
             paths(&["/"]),
             "the root stack's composed variables moved, so any asset value may re-resolve"
         );
-        assert_eq!(notices.changed_info_only, paths(&["/"]));
+        // `/User` reads the root stack below `/` through its variant (C++
+        // 26.08 names `/` and `/User`).
+        assert_eq!(notices.changed_info_only, paths(&["/", "/User"]));
     }
     assert_eq!(
         revision(&stage, "/User"),
@@ -2385,5 +2397,354 @@ fn nested_prototype_named() -> Result<()> {
     ];
     expected.sort_by(|a, b| a.path.cmp(&b.path));
     assert_eq!(*heard.borrow(), [expected]);
+    Ok(())
+}
+
+/// Sets `documentation` on the spec at `path` in the layer `layer` names,
+/// its pseudo-root for `/`.
+fn set_doc(stage: &usd::Stage, layer: &str, path: &str) -> Result<()> {
+    stage.edit_layer(layer, |e| {
+        e.data_mut()
+            .set_field(&sdf::path(path)?, "documentation", vt::Value::String("q".into()));
+        Ok(())
+    })?;
+    Ok(())
+}
+
+/// Opens `root.usda` among `layers`, each written to a temporary directory
+/// as `(file name, body)`, and composes each of `prims`.
+fn open_layers(dir: &tempfile::TempDir, layers: &[(&str, &str)], prims: &[&str]) -> Result<usd::Stage> {
+    for (name, body) in layers {
+        fs::write(dir.path().join(name), format!("#usda 1.0\n{body}"))?;
+    }
+    let stage = usd::Stage::open(dir.path().join("root.usda").to_str().expect("utf-8 temp path"))?;
+    for path in prims {
+        assert!(stage.prim(*path)?.is_valid()?, "{path} composes");
+    }
+    Ok(stage)
+}
+
+/// `Info` rows at `paths`, sorted, each reached by `contributors` and naming
+/// `fields`.
+fn info_rows(paths: &[&str], contributors: &[(&str, &str)], fields: &[&str]) -> Vec<Row> {
+    let mut rows: Vec<Row> = paths
+        .iter()
+        .map(|path| row(path, Some(usd::ObjectCoverage::Info), contributors, fields))
+        .collect();
+    rows.sort_by(|a, b| a.path.cmp(&b.path));
+    rows
+}
+
+/// An info edit names the stage paths C++ `_AddAffectedStagePaths` gives
+/// (C++ 26.08, `FindSiteDependencies` with `recurseOnSite`): each dependent
+/// with a direct arc at or above the edited site, translated through every
+/// node of it whose site prefixes the registration, and each one below the
+/// site, translated from its own registration. A purely ancestral mount
+/// (`/Mount/Sub` for an edit of `/Parent`) is not named, nor is a prim
+/// below a property's owner.
+#[test]
+fn projection_probe_rows() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = open_layers(
+        &dir,
+        &[
+            (
+                "root.usda",
+                "def \"Parent\" (\n    doc = \"p\"\n) {\n    custom double x = 1\n    def \"Child\" {\n        \
+                 def \"Sub\" {}\n    }\n}\n\
+                 def \"Mount\" (\n    references = </Parent/Child>\n) {}\n\
+                 def \"Src\" {\n    def \"In\" (\n        references = </Parent/Child>\n    ) {}\n}\n\
+                 def \"I\" (\n    instanceable = true\n    references = </Src>\n) {}\n\
+                 def \"J\" (\n    instanceable = true\n    references = </Src>\n) {}\n\
+                 def \"R\" (\n    references = @./ext.usda@</E>\n) {}\n\
+                 def \"M1\" (\n    references = @./lib.usda@</L>\n) {}\n\
+                 def \"M2\" (\n    references = @./lib.usda@</L>\n) {}\n",
+            ),
+            (
+                "ext.usda",
+                "def \"E\" {\n    def \"Kid\" (\n        references = </Lib/X>\n    ) {}\n}\n\
+                 def \"Lib\" {\n    def \"X\" {\n        def \"Y\" {}\n    }\n}\n",
+            ),
+            ("lib.usda", "def \"L\" {\n    def \"Deep\" {}\n}\n"),
+        ],
+        &[
+            "/Parent/Child/Sub",
+            "/Mount/Sub",
+            "/Src/In/Sub",
+            "/I/In/Sub",
+            "/J/In/Sub",
+            "/R/Kid/Y",
+            "/M1/Deep",
+            "/M2/Deep",
+        ],
+    )?;
+    let prototype = stage.prim("/I")?.prototype()?.expect("an instance");
+    let proto_in = format!("{prototype}/In");
+    let proto_sub = format!("{prototype}/In/Sub");
+    let (heard, _sink) = capture_rows(&stage);
+    let root = stage.root_layer().identifier().to_owned();
+    let ext = identifier_by_leaf(&stage, "ext.usda");
+    let lib = identifier_by_leaf(&stage, "lib.usda");
+
+    set_doc(&stage, &root, "/Parent")?;
+    set_doc(&stage, &root, "/Parent/Child")?;
+    set_doc(&stage, &root, "/Parent/Child/Sub")?;
+    set_default(&stage, &root, "/Parent.x", 2.0)?;
+    set_doc(&stage, &root, "/Src")?;
+    set_doc(&stage, &root, "/")?;
+    set_doc(&stage, &ext, "/Lib")?;
+    set_doc(&stage, &ext, "/E")?;
+    set_doc(&stage, &ext, "/")?;
+    stage.edit_layer(&lib, |e| {
+        let data = vt::Dictionary::from([("k".to_string(), vt::Value::String("v".into()))]);
+        e.pseudo_root_mut()?.set("customLayerData", vt::Value::Dictionary(data));
+        Ok(())
+    })?;
+    set_doc(&stage, &lib, "/")?;
+
+    let doc = ["documentation"];
+    let expected = [
+        info_rows(
+            &["/Parent", "/Mount", "/Src/In", &proto_in],
+            &[("root.usda", "/Parent")],
+            &doc,
+        ),
+        info_rows(
+            &["/Parent/Child", "/Mount", "/Src/In", &proto_in],
+            &[("root.usda", "/Parent/Child")],
+            &doc,
+        ),
+        info_rows(
+            &["/Parent/Child/Sub", "/Mount/Sub", "/Src/In/Sub", &proto_sub],
+            &[("root.usda", "/Parent/Child/Sub")],
+            &doc,
+        ),
+        info_rows(&["/Parent.x"], &[("root.usda", "/Parent.x")], &["default"]),
+        info_rows(&["/Src", "/I", "/J"], &[("root.usda", "/Src")], &doc),
+        info_rows(
+            &["/", "/I", "/J", "/Mount", "/Src/In", &proto_in],
+            &[("root.usda", "/")],
+            &doc,
+        ),
+        info_rows(&["/R/Kid"], &[("ext.usda", "/Lib")], &doc),
+        info_rows(&["/R"], &[("ext.usda", "/E")], &doc),
+        info_rows(&["/R", "/R/Kid"], &[("ext.usda", "/")], &doc),
+        info_rows(&["/M1", "/M2"], &[("lib.usda", "/")], &["customLayerData"]),
+        info_rows(&["/M1", "/M2"], &[("lib.usda", "/")], &doc),
+    ];
+    let heard = heard.borrow();
+    assert_eq!(heard.len(), expected.len());
+    for (notice, expected) in heard.iter().zip(expected) {
+        assert_eq!(*notice, expected);
+    }
+    Ok(())
+}
+
+/// An opinion in a variant reaches a dependent through an ancestral node
+/// whose site prefixes the dependent's registration: `/M/N` registers
+/// `/Lib/N/Sub{v=x}`, and its node `/Lib/N`, from `/M`'s reference, carries
+/// the edit to `/M/N/Sub` (C++ 26.08).
+#[test]
+fn variant_projection_ancestral() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = open_layers(
+        &dir,
+        &[(
+            "root.usda",
+            "def \"Lib\" {\n    def \"N\" {\n        def \"Sub\" (\n            variantSets = \"v\"\n            \
+             variants = { string v = \"x\" }\n        ) {\n            variantSet \"v\" = {\n                \
+             \"x\" {\n                    def \"In\" {}\n                }\n                \
+             \"y\" {\n                    def \"In\" {}\n                }\n            }\n        }\n    }\n}\n\
+             def \"M\" (\n    references = </Lib>\n) {\n    def \"N\" (\n        references = </Lib/N/Sub>\n    ) {\n        \
+             over \"Sub\" (\n            variants = { string v = \"y\" }\n        ) {}\n    }\n}\n",
+        )],
+        &["/Lib/N/Sub/In", "/M/N/Sub/In", "/M/N/In"],
+    )?;
+    let (heard, _sink) = capture_rows(&stage);
+    let root = stage.root_layer().identifier().to_owned();
+
+    set_doc(&stage, &root, "/Lib/N/Sub{v=x}")?;
+    set_doc(&stage, &root, "/Lib/N/Sub{v=y}")?;
+
+    let doc = ["documentation"];
+    assert_eq!(
+        *heard.borrow(),
+        [
+            info_rows(
+                &["/Lib/N/Sub", "/M/N", "/M/N/Sub"],
+                &[("root.usda", "/Lib/N/Sub{v=x}")],
+                &doc
+            ),
+            info_rows(&["/M/N/Sub"], &[("root.usda", "/Lib/N/Sub{v=y}")], &doc),
+        ]
+    );
+    Ok(())
+}
+
+/// A registration below the edited site translates through every node of
+/// its dependent whose site prefixes it: `/M` registers `/Lib/Nested/Leaf`
+/// through its second reference, and its first, to `/Lib`, carries that
+/// registration to `/M/Nested/Leaf` (C++ 26.08).
+#[test]
+fn deeper_registration_projected() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = open_layers(
+        &dir,
+        &[(
+            "root.usda",
+            "def \"Lib\" {\n    def \"Nested\" {\n        def \"Leaf\" {}\n    }\n}\n\
+             def \"M\" (\n    references = [</Lib>, </Lib/Nested/Leaf>]\n) {}\n",
+        )],
+        &["/M/Nested/Leaf", "/Lib/Nested/Leaf"],
+    )?;
+    let (heard, _sink) = capture_rows(&stage);
+    let root = stage.root_layer().identifier().to_owned();
+
+    set_doc(&stage, &root, "/Lib/Nested")?;
+
+    assert_eq!(
+        *heard.borrow(),
+        [info_rows(
+            &["/Lib/Nested", "/M", "/M/Nested", "/M/Nested/Leaf"],
+            &[("root.usda", "/Lib/Nested")],
+            &["documentation"]
+        )]
+    );
+    Ok(())
+}
+
+/// A property edit names only the property under each dependent at or
+/// above its prim, never a dependent registered below the prim (C++
+/// `FindSiteDependencies`, cache.cpp:719); a prim edit names both. Two
+/// entries of one batch reaching one stage path both contribute to its row
+/// (C++ 26.08).
+#[test]
+fn property_projection_rows() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = open_layers(
+        &dir,
+        &[
+            (
+                "root.usda",
+                "def \"Mount\" (\n    references = @./lib.usda@</L>\n) {}\n\
+                 def \"Other\" (\n    references = @./lib.usda@</L/C>\n) {}\n",
+            ),
+            (
+                "lib.usda",
+                "def \"L\" {\n    double x = 1\n    def \"C\" {\n        double y = 1\n    }\n}\n",
+            ),
+        ],
+        &["/Mount/C", "/Other"],
+    )?;
+    stage.attribute("/Mount.x")?.get::<f64>()?;
+    let (heard, _sink) = capture_rows(&stage);
+    let lib = identifier_by_leaf(&stage, "lib.usda");
+
+    set_doc(&stage, &lib, "/L")?;
+    set_default(&stage, &lib, "/L.x", 2.0)?;
+    stage.edit_layer(&lib, |e| {
+        for (path, text) in [("/L", "a"), ("/L/C", "b")] {
+            e.prim_mut(path)?
+                .expect("a spec")
+                .set("documentation", text.to_string());
+        }
+        Ok(())
+    })?;
+
+    let doc = ["documentation"];
+    let l = ("lib.usda", "/L");
+    let c = ("lib.usda", "/L/C");
+    assert_eq!(
+        *heard.borrow(),
+        [
+            info_rows(&["/Mount", "/Other"], &[l], &doc),
+            info_rows(&["/Mount.x"], &[("lib.usda", "/L.x")], &["default"]),
+            vec![
+                row("/Mount", Some(usd::ObjectCoverage::Info), &[l], &doc),
+                row("/Mount/C", Some(usd::ObjectCoverage::Info), &[c], &doc),
+                row("/Other", Some(usd::ObjectCoverage::Info), &[c, l], &doc),
+            ],
+        ]
+    );
+    Ok(())
+}
+
+/// A specializes arc reached through an ancestral reference is direct, at
+/// its own node and at the copy propagated to the root (C++ 26.08).
+#[test]
+fn specializes_projection_rows() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = open_layers(
+        &dir,
+        &[
+            (
+                "root.usda",
+                "def \"Mount\" (\n    references = @./lib.usda@</L>\n) {}\n",
+            ),
+            (
+                "lib.usda",
+                "class \"S\" {\n    def \"K\" {}\n}\n\
+                 def \"L\" {\n    def \"C\" (\n        specializes = </S>\n    ) {}\n}\n",
+            ),
+        ],
+        &["/Mount/C/K"],
+    )?;
+    let (heard, _sink) = capture_rows(&stage);
+    let lib = identifier_by_leaf(&stage, "lib.usda");
+
+    set_doc(&stage, &lib, "/S")?;
+    set_doc(&stage, &lib, "/S/K")?;
+    set_doc(&stage, &lib, "/")?;
+
+    let doc = ["documentation"];
+    assert_eq!(
+        *heard.borrow(),
+        [
+            info_rows(&["/Mount/C"], &[("lib.usda", "/S")], &doc),
+            info_rows(&["/Mount/C/K"], &[("lib.usda", "/S/K")], &doc),
+            info_rows(&["/Mount", "/Mount/C"], &[("lib.usda", "/")], &doc),
+        ]
+    );
+    Ok(())
+}
+
+/// A relocated prim is named at its target for an edit at, above or below
+/// the relocation's source (C++ 26.08).
+#[test]
+fn relocate_projection_rows() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = open_layers(
+        &dir,
+        &[
+            (
+                "root.usda",
+                "(\n    relocates = {\n        </Mount/C>: </Mount/D>\n    }\n)\n\
+                 def \"Mount\" (\n    references = @./lib.usda@</L>\n) {}\n",
+            ),
+            (
+                "lib.usda",
+                "def \"L\" {\n    def \"C\" {\n        def \"G\" {}\n    }\n}\n",
+            ),
+        ],
+        &["/Mount/D/G"],
+    )?;
+    let (heard, _sink) = capture_rows(&stage);
+    let lib = identifier_by_leaf(&stage, "lib.usda");
+
+    set_doc(&stage, &lib, "/L/C")?;
+    set_doc(&stage, &lib, "/L")?;
+    set_doc(&stage, &lib, "/")?;
+    set_doc(&stage, &lib, "/L/C/G")?;
+
+    let doc = ["documentation"];
+    assert_eq!(
+        *heard.borrow(),
+        [
+            info_rows(&["/Mount/D"], &[("lib.usda", "/L/C")], &doc),
+            info_rows(&["/Mount", "/Mount/D"], &[("lib.usda", "/L")], &doc),
+            info_rows(&["/Mount", "/Mount/D"], &[("lib.usda", "/")], &doc),
+            info_rows(&["/Mount/D/G"], &[("lib.usda", "/L/C/G")], &doc),
+        ]
+    );
     Ok(())
 }

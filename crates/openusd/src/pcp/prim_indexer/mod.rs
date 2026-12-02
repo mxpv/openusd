@@ -811,6 +811,14 @@ impl<'a, 'f> Indexer<'a, 'f> {
         Ok(true)
     }
 
+    /// Adds the node `desc` describes under `parent` as a new arc of the prim,
+    /// a direct dependency of it
+    /// ([`TRANSITIVE_DIRECT`](NodeFlags::TRANSITIVE_DIRECT), C++ `_AddArc`).
+    fn add_arc(&mut self, parent: NodeId, mut desc: NodeDesc) -> NodeId {
+        desc.flags |= NodeFlags::TRANSITIVE_DIRECT;
+        self.output.add_child(parent, desc)
+    }
+
     /// Adds the prim's local site: a `Root` node over the full ambient layer
     /// stack. Its `has_specs` is computed with every other node's in
     /// `scan_and_enqueue`.
@@ -965,6 +973,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
         sibling: u16,
         depth: Option<u16>,
         flags: NodeFlags,
+        copies_origin: bool,
     ) -> BuildResult<GraftOutcome> {
         let out = self.compose_subindex(target, ambient, skip, true, arc)?;
         let hit_cycle = out.hit_cycle;
@@ -972,7 +981,8 @@ impl<'a, 'f> Indexer<'a, 'f> {
         let Some(sub) = self.merge_subindex(out) else {
             return Ok(GraftOutcome { node: None, hit_cycle });
         };
-        let Some(grafted) = self.graft_subindex(&sub, parent, arc, map, origin, sibling, depth, flags) else {
+        let Some(grafted) = self.graft_subindex(&sub, parent, arc, map, origin, sibling, depth, flags, copies_origin)
+        else {
             return Ok(GraftOutcome { node: None, hit_cycle });
         };
         // A payload the grafted target introduces is one this index has (C++
@@ -1021,6 +1031,13 @@ impl<'a, 'f> Indexer<'a, 'f> {
     /// this graph. Returns the grafted arc node, or `None` when the source has
     /// no single local root to graft (an extra root-level arc a later phase
     /// grafts individually).
+    ///
+    /// The arc node is [`TRANSITIVE_DIRECT`](NodeFlags::TRANSITIVE_DIRECT),
+    /// a new arc of the prim, or as direct as `origin` where it
+    /// `copies_origin`. At the top-level build every other grafted node is
+    /// too when the arc node is, and keeps its own bit otherwise; a nested
+    /// build leaves that to the top level, which grafts the nodes again (C++
+    /// `_AddArc` with `includeAncestralOpinions`).
     // One argument per property of the arc the grafted root takes.
     #[allow(clippy::too_many_arguments)]
     fn graft_subindex(
@@ -1033,6 +1050,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
         sibling: u16,
         depth: Option<u16>,
         root_flags: NodeFlags,
+        copies_origin: bool,
     ) -> Option<NodeId> {
         let local_root = source.local_root();
         if !local_root.is_valid() {
@@ -1053,6 +1071,8 @@ impl<'a, 'f> Indexer<'a, 'f> {
         // `HAS_SPECIALIZES`; the source composed it as an ordinary sub-index,
         // so its nodes do not carry the flag yet.
         let weak = arc == ArcType::Specialize;
+        let root_direct = !copies_origin || self.node(origin).is_transitive_direct();
+        let spread = root_direct && self.frame.is_none();
         let root_depth = depth.unwrap_or_else(|| self.node(parent).path().prim_element_count() as u16);
         let mut remap: Vec<Option<NodeId>> = vec![None; source.len()];
         let mut grafted_root = NodeId::INVALID;
@@ -1093,12 +1113,16 @@ impl<'a, 'f> Indexer<'a, 'f> {
             desc.has_specs = node.has_specs();
             desc.spec_from = node.spec_from();
             desc.flags = node.flags();
+            if spread {
+                desc.flags |= NodeFlags::TRANSITIVE_DIRECT;
+            }
             desc.restriction_depth = node.restriction_depth();
             if weak {
                 desc.flags |= NodeFlags::HAS_SPECIALIZES;
             }
             if sid == local_root.idx() {
                 desc.flags |= root_flags;
+                desc.flags.set(NodeFlags::TRANSITIVE_DIRECT, root_direct);
             }
             desc.sibling_num_at_origin = node_sibling;
             desc.namespace_depth = Some(node_depth);

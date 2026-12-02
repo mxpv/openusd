@@ -97,6 +97,10 @@ pub(crate) struct CulledDependency {
     /// How many of the kept nodes were stronger than this one: its place in
     /// the strength order, for a query about its site.
     pub(crate) rank: usize,
+    /// Whether the node was a direct dependency of the prim
+    /// ([`PrimIndex::direct_subtrees`]), which C++ records a culled
+    /// dependency for alone (`Pcp_AddCulledDependencies`).
+    pub(crate) direct: bool,
 }
 
 impl CulledDependency {
@@ -400,6 +404,7 @@ impl PrimIndex {
         if !erasable.contains(&true) {
             return 0;
         }
+        let direct = self.direct_subtrees();
         let mut rank = vec![0; erasable.len()];
         let mut kept = 0;
         for &id in self.graph.strength_order() {
@@ -427,6 +432,7 @@ impl PrimIndex {
                 anchor: anchor.path().clone(),
                 map_to_root: anchor.map_to_root().clone(),
                 rank: rank[node.id().idx()],
+                direct: direct[node.id().idx()],
             });
         }
         self.graph.erase(&erasable)
@@ -440,6 +446,57 @@ impl PrimIndex {
             rank[id.idx()] = at;
         }
         rank
+    }
+
+    /// Whether each node, by [`NodeId`], lies in the subtree of a non-root
+    /// node that tracks a dependency and is
+    /// [`TRANSITIVE_DIRECT`](NodeFlags::TRANSITIVE_DIRECT). A node that
+    /// tracks a dependency itself and lies there is a direct dependency of the
+    /// prim, where C++ stores a dependency on a node's site
+    /// (`Pcp_Dependencies::Add`, `_ShouldCheckSubtreeForDependencies`); a
+    /// node read only through the prim's ancestors is not one.
+    ///
+    /// One pass in arena order, which puts each node after its parent.
+    pub(crate) fn direct_subtrees(&self) -> Vec<bool> {
+        let mut under = vec![false; self.graph.len()];
+        for node in self.graph.nodes() {
+            let id = node.id().idx();
+            let parent = node.parent().is_some_and(|parent| {
+                debug_assert!(parent.idx() < id, "a node follows its parent in the arena");
+                under[parent.idx()]
+            });
+            under[id] =
+                parent || (node.arc() != ArcType::Root && node.is_transitive_direct() && tracks_dependency(node));
+        }
+        under
+    }
+
+    /// Appends to `out` the composed paths a change at `changed` reaches
+    /// through this index's direct registration of `site` in `stack` (C++
+    /// `Pcp_ForEachDependentNode` and `_ProcessDependentNode`): it translates
+    /// through every node of the stack whose path prefixes the site, an
+    /// ancestral one included, and every erased direct one.
+    pub(crate) fn project_dependency(&self, stack: LayerStackId, site: &Path, changed: &Path, out: &mut Vec<Path>) {
+        let nodes = self.dependency_nodes().filter(|node| {
+            node.arc() != ArcType::Root && node.layer_stack_id() == stack && site.has_prefix(node.path())
+        });
+        out.extend(nodes.filter_map(|node| self.translate_dependency_path(node.id(), changed)));
+        out.extend(self.translate_culled(changed, |culled| {
+            culled.direct && culled.layer_stack == stack && site.has_prefix(&culled.site)
+        }));
+    }
+
+    /// The composed paths a change at `changed` lands on through each erased
+    /// culled node `keep` accepts.
+    pub(crate) fn translate_culled<'a>(
+        &'a self,
+        changed: &'a Path,
+        keep: impl Fn(&CulledDependency) -> bool + 'a,
+    ) -> impl Iterator<Item = Path> + 'a {
+        self.culled
+            .iter()
+            .filter(move |culled| keep(culled))
+            .filter_map(|culled| culled.translate(changed))
     }
 
     /// The sites of the culled nodes erased from this index, which change
@@ -1124,8 +1181,11 @@ impl PrimIndex {
             {
                 let _ = write!(out, " origin={}", origin.0);
             }
-            if !node.flags().is_empty() {
-                let _ = write!(out, " {:?}", node.flags());
+            // Directness says how the prim's dependencies are reported, not
+            // how it composes, so the structural dump leaves it out.
+            let flags = node.flags() - NodeFlags::TRANSITIVE_DIRECT;
+            if !flags.is_empty() {
+                let _ = write!(out, " {flags:?}");
             }
             out.push('\n');
 
@@ -1757,6 +1817,46 @@ pub(crate) mod tests {
 
         assert!(index.nodes().any(|n| n.arc() == ArcType::Reference));
         Ok(())
+    }
+
+    /// A reference is a direct dependency of the prim authoring it and of no
+    /// namespace child, which reads it through its parent, but the child's
+    /// own arc beneath that reference is one of the child's, ancestral
+    /// subtree included (C++ `HasTransitiveDirectDependency`).
+    #[test]
+    fn direct_dependencies() {
+        let root = parse_usda(
+            "#usda 1.0
+def \"A\" ( references = </B> ) {}
+def \"B\" {
+  def \"C\" ( references = </D/E> ) {}
+}
+def \"D\" {
+  def \"E\" {}
+}
+",
+        );
+        let layers = vec![sdf::Layer::new("root.usd", root)];
+        let mut stack = LayerGraph::from_layers(layers, 0, sdf::LayerRegistry::default());
+        let direct = |index: &PrimIndex| -> Vec<(ArcType, String)> {
+            let under = index.direct_subtrees();
+            index
+                .dependency_nodes()
+                .filter(|node| under[node.id().idx()])
+                .map(|node| (node.arc(), node.path().to_string()))
+                .collect()
+        };
+
+        let parent = build(&mut stack, "/A");
+        assert_eq!(direct(&parent), [(ArcType::Reference, "/B".to_string())]);
+        let child = build(&mut stack, "/A/C");
+        assert_eq!(direct(&child), [(ArcType::Reference, "/D/E".to_string())]);
+        assert!(
+            child
+                .dependency_nodes()
+                .any(|node| node.path().as_str() == "/B/C" && !node.is_transitive_direct()),
+            "the parent's reference reaches the child ancestrally"
+        );
     }
 
     /// A site resolves to every arena node at its path: several for the prim

@@ -15,12 +15,13 @@
 //!
 //! This is C++ `Pcp_Dependencies`, which also keys sites by layer stack.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
 use std::mem;
 use std::slice;
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::sdf::{self, Path};
 use crate::tf::{self, par::*};
@@ -28,6 +29,19 @@ use crate::tf::{self, par::*};
 use super::prim_index::{PrimIndex, registers_site};
 use super::prim_indexer::ExprVarDeps;
 use super::{GraphState, LayerId, LayerStackId};
+
+/// Per layer stack, the prim indices registered at each site of it.
+type Tables = HashMap<LayerStackId, sdf::PathTable<Vec<Path>>>;
+
+/// One site a prim index registers: a path in a layer stack, and whether a
+/// direct dependency of the index reads it, which files it in
+/// [`Dependencies::direct`] too.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct Site {
+    stack: LayerStackId,
+    path: Path,
+    direct: bool,
+}
 
 #[derive(Debug, Default)]
 pub(super) struct Dependencies {
@@ -39,16 +53,30 @@ pub(super) struct Dependencies {
     /// The inner map is an [`sdf::PathTable`] so
     /// [`subtree_lookup`](Self::subtree_lookup) is a subtree walk rather than a
     /// full scan.
-    per_stack: HashMap<LayerStackId, sdf::PathTable<Vec<Path>>>,
-    /// Reverse map for cheap removal: `prim_index_path` → list of (stack, site)
-    /// it registered. Avoids re-walking the index when invalidating.
+    //
+    // TODO: C++ keeps only the direct registrations of
+    // [`direct`](Self::direct), and invalidation reaches a dependent that
+    // reads a site through its namespace ancestors by expanding each direct
+    // one over the cached subtree (`FindSiteDependencies` with
+    // `recurseOnIndex`). Invalidating through that expansion would retire
+    // these broad registrations and leave one table.
+    per_stack: Tables,
+    /// The registrations of [`per_stack`](Self::per_stack) a direct
+    /// dependency of the prim made, the only ones C++ stores
+    /// (`Pcp_Dependencies::Add`): the sites a composed-change notice projects
+    /// an edit through ([`sites_on`](Self::sites_on)). A prim reading a site
+    /// only through its namespace ancestors registers it in `per_stack`
+    /// alone, so this table stays as sparse as the arcs authored.
+    direct: Tables,
+    /// Reverse map for cheap removal: `prim_index_path` → the [`Site`]s it
+    /// registered. Avoids re-walking the index when invalidating.
     ///
     /// Its keys are also the layer-agnostic registrations of the prims, each
     /// observing exactly its own path: every registered prim has an entry,
     /// so an empty or cache-miss index stays findable when a spec is first
     /// authored at its path on a layer its graph does not yet touch; one
     /// entry per prim covers that prim on every layer.
-    by_prim: sdf::PathMap<Vec<(LayerStackId, Path)>>,
+    by_prim: sdf::PathMap<Vec<Site>>,
     /// Prim-index paths with a dependency node composing against the stage root
     /// layer stack, the self-Root edge included. A change to a layer of the
     /// root stack reaches these
@@ -125,12 +153,13 @@ impl Dependencies {
     pub(super) fn add(&mut self, prim_index_path: &Path, registration: Registration) {
         // Clear any previous registration before adding the new one.
         self.remove(prim_index_path);
-        for (stack, site) in &registration.sites {
-            self.per_stack
-                .entry(*stack)
-                .or_default()
-                .get_or_insert_default(site)
-                .push(prim_index_path.clone());
+        for site in &registration.sites {
+            file_dependent(
+                self.per_stack.entry(site.stack).or_default(),
+                site.direct.then(|| self.direct.entry(site.stack).or_default()),
+                &site.path,
+                prim_index_path,
+            );
         }
         let entry = [(prim_index_path.clone(), registration)];
         file_stacks(&mut self.by_stack, &entry);
@@ -186,6 +215,7 @@ impl Dependencies {
         }
         let Self {
             per_stack,
+            direct,
             by_prim,
             root_users,
             by_muted_canonical,
@@ -203,16 +233,16 @@ impl Dependencies {
             let grouped: Vec<_> = chunks
                 .maybe_into_par_iter()
                 .map(|chunk| {
-                    let mut sites: HashMap<LayerStackId, Vec<(Path, Path)>> = HashMap::new();
+                    let mut sites: HashMap<LayerStackId, Vec<(Site, Path)>> = HashMap::new();
                     for (prim, registration) in chunk {
-                        for (stack, site) in &registration.sites {
-                            sites.entry(*stack).or_default().push((site.clone(), prim.clone()));
+                        for site in &registration.sites {
+                            sites.entry(site.stack).or_default().push((site.clone(), prim.clone()));
                         }
                     }
                     sites
                 })
                 .collect();
-            let mut sites: HashMap<LayerStackId, Vec<Vec<(Path, Path)>>> = HashMap::new();
+            let mut sites: HashMap<LayerStackId, Vec<Vec<(Site, Path)>>> = HashMap::new();
             for (stack, pairs) in grouped.into_iter().flatten() {
                 sites.entry(stack).or_default().push(pairs);
             }
@@ -231,18 +261,29 @@ impl Dependencies {
         let tables = || {
             let filing: Vec<_> = sites
                 .into_iter()
-                .map(|(stack, sites)| (stack, per_stack.remove(&stack).unwrap_or_default(), sites))
+                .map(|(stack, sites)| {
+                    let taken = (
+                        per_stack.remove(&stack).unwrap_or_default(),
+                        direct.remove(&stack).unwrap_or_default(),
+                    );
+                    (stack, taken, sites)
+                })
                 .collect();
             let filed: Vec<_> = filing
                 .maybe_into_par_iter()
-                .map(|(stack, mut table, sites)| {
+                .map(|(stack, (mut broad, mut narrow), sites)| {
                     for (site, prim) in sites.into_iter().flatten() {
-                        table.get_or_insert_default(&site).push(prim);
+                        file_dependent(&mut broad, site.direct.then_some(&mut narrow), &site.path, &prim);
                     }
-                    (stack, table)
+                    (stack, broad, narrow)
                 })
                 .collect();
-            per_stack.extend(filed);
+            for (stack, broad, narrow) in filed {
+                per_stack.insert(stack, broad);
+                if !narrow.is_empty() {
+                    direct.insert(stack, narrow);
+                }
+            }
         };
         let owned = || {
             file_owned(
@@ -262,8 +303,8 @@ impl Dependencies {
         let Some(sites) = self.retract(prim_index_path) else {
             return;
         };
-        for (stack, site) in sites {
-            self.retain_dependents(stack, &site, |p| p != prim_index_path);
+        for site in &sites {
+            self.retain_dependents(site, |p| p != prim_index_path);
         }
     }
 
@@ -278,11 +319,23 @@ impl Dependencies {
         // The filtered sites that keep dependents outside `prims`. A site the
         // filter empties leaves the table, so a later prim finds nothing
         // there.
+        //
+        // A site several of `prims` register, directly or not, is filtered
+        // in the direct table the first time a direct registration reaches
+        // it, which may follow the broad table's filtering.
         let mut kept: FxHashSet<(LayerStackId, Path)> = FxHashSet::default();
+        let mut kept_direct: FxHashSet<(LayerStackId, Path)> = FxHashSet::default();
         for prim in prims {
             for site in self.retract(prim).into_iter().flatten() {
-                if !kept.contains(&site) && self.retain_dependents(site.0, &site.1, |p| !removed.contains(p)) {
-                    kept.insert(site);
+                let key = (site.stack, site.path);
+                if site.direct
+                    && !kept_direct.contains(&key)
+                    && retain_in(&mut self.direct, key.0, &key.1, |p| !removed.contains(p))
+                {
+                    kept_direct.insert(key.clone());
+                }
+                if !kept.contains(&key) && retain_in(&mut self.per_stack, key.0, &key.1, |p| !removed.contains(p)) {
+                    kept.insert(key);
                 }
             }
         }
@@ -291,7 +344,7 @@ impl Dependencies {
     /// Retracts every registration of `prim_index_path` except its entries in
     /// the per-site dependent lists, and returns the sites whose lists name
     /// it, or `None` for a prim with no registration.
-    fn retract(&mut self, prim_index_path: &Path) -> Option<Vec<(LayerStackId, Path)>> {
+    fn retract(&mut self, prim_index_path: &Path) -> Option<Vec<Site>> {
         // Every registered prim has a `by_prim` entry, empty or not
         // (`file_owned`), so a prim without one has nothing else to retract:
         // a first registration returns here. Removing it drops the prim's
@@ -328,28 +381,18 @@ impl Dependencies {
         Some(sites)
     }
 
-    /// Keeps the dependents of `(stack, site)` that `keep` accepts, dropping
-    /// the site, and then the stack's table, once empty. Returns whether the
-    /// site keeps a dependent.
-    fn retain_dependents(&mut self, stack: LayerStackId, site: &Path, keep: impl FnMut(&Path) -> bool) -> bool {
-        let Some(map) = self.per_stack.get_mut(&stack) else {
-            return false;
-        };
-        let Some(deps) = map.get_mut(site) else {
-            return false;
-        };
-        deps.retain(keep);
-        if !deps.is_empty() {
-            return true;
+    /// Keeps the dependents of `site` that `keep` accepts, in the broad table
+    /// and, for a direct site, the [`direct`](Self::direct) one, dropping the
+    /// site, and then the stack's table, once empty. Returns whether the site
+    /// keeps a dependent in the broad table, which holds every direct one too.
+    fn retain_dependents(&mut self, site: &Site, mut keep: impl FnMut(&Path) -> bool) -> bool {
+        if site.direct {
+            retain_in(&mut self.direct, site.stack, &site.path, &mut keep);
         }
-        map.remove(site);
-        if map.is_empty() {
-            self.per_stack.remove(&stack);
-        }
-        false
+        retain_in(&mut self.per_stack, site.stack, &site.path, keep)
     }
 
-    /// The registered `(site, dependent)` pairs a change at
+    /// Visits the registered `(site, dependent)` pairs a change at
     /// `(layer_id, site_path)` reaches — the site itself and every ancestor of
     /// it, each paired with a prim index that reads it. Untranslated: this
     /// table holds no composition graphs, so it cannot say what composed path a
@@ -363,15 +406,58 @@ impl Dependencies {
     ///
     /// A dependent reading the site through two stacks that both hold
     /// `layer_id` is paired with it once per stack.
-    pub(super) fn ancestor_sites<'a>(
-        &'a self,
-        graph: &'a GraphState,
+    pub(super) fn ancestor_sites(
+        &self,
+        graph: &GraphState,
         layer_id: LayerId,
-        site_path: &'a Path,
-    ) -> impl Iterator<Item = (&'a Path, &'a Path)> {
-        self.stack_tables(graph, layer_id)
-            .flat_map(move |map| ancestors_to_variant_boundary(site_path).filter_map(|p| map.get_key_value(&p)))
-            .flat_map(|(site, deps)| deps.iter().map(move |dep| (site, dep)))
+        site_path: &Path,
+        mut visit: impl FnMut(&Path, &Path),
+    ) {
+        // Built once, for the first stack with a table.
+        let mut ancestors: Option<Vec<Path>> = None;
+        for (_, map) in stack_tables(&self.per_stack, graph, layer_id) {
+            let ancestors = ancestors.get_or_insert_with(|| ancestors_to_variant_boundary(site_path).collect());
+            for (site, deps) in registered_at(map, ancestors) {
+                for dep in deps {
+                    visit(site, dep);
+                }
+            }
+        }
+    }
+
+    /// The direct registrations a change at `(layer_id, site_path)` selects
+    /// (C++ `ForEachDependencyOnSite` over what `Pcp_Dependencies::Add`
+    /// stores): each site above `site_path`, to the variant boundary, and for
+    /// a prim, prim variant or pseudo-root site, the site itself and each
+    /// beneath it, through every stack holding the layer. A property's site
+    /// starts at its prim, the first site above it, and reaches no prim
+    /// beneath (C++ `FindSiteDependencies`, cache.cpp:719).
+    ///
+    /// Each is visited as `(stack, site, dependents, changed)`, `changed` the
+    /// path a dependent translates: the registered site at or below
+    /// `site_path`, which names it in the dependent's namespace, and
+    /// `site_path` itself above it.
+    pub(super) fn sites_on(
+        &self,
+        graph: &GraphState,
+        layer_id: LayerId,
+        site_path: &Path,
+        mut visit: impl FnMut(LayerStackId, &Path, &[Path], &Path),
+    ) {
+        let below = !site_path.has_property_part();
+        // Built once, for the first stack with a table.
+        let mut ancestors: Option<Vec<Path>> = None;
+        for (stack, map) in stack_tables(&self.direct, graph, layer_id) {
+            let ancestors = ancestors.get_or_insert_with(|| ancestors_to_variant_boundary(site_path).skip(1).collect());
+            if below {
+                for (site, deps) in map.subtree(site_path) {
+                    visit(stack, site, deps, site);
+                }
+            }
+            for (site, deps) in registered_at(map, ancestors) {
+                visit(stack, site, deps, site_path);
+            }
+        }
     }
 
     /// Find prim indices whose graph reads exactly `(layer_id, site_path)`,
@@ -379,9 +465,8 @@ impl Dependencies {
     /// reach the nodes sitting at that precise site whose `has_specs` flag an
     /// inert spec add or remove can flip.
     pub(super) fn exact_lookup(&self, graph: &GraphState, layer_id: LayerId, site_path: &Path) -> Vec<Path> {
-        let per_stack = self
-            .stack_tables(graph, layer_id)
-            .filter_map(|map| map.get(site_path))
+        let per_stack = stack_tables(&self.per_stack, graph, layer_id)
+            .filter_map(|(_, map)| map.get(site_path))
             .map(Vec::as_slice);
         Self::dedup_paths(
             per_stack
@@ -393,8 +478,8 @@ impl Dependencies {
     /// Whether `prim`'s graph registers the site `(layer_id, site_path)`,
     /// leaving its layer-agnostic self-registration out.
     pub(super) fn registers(&self, graph: &GraphState, layer_id: LayerId, site_path: &Path, prim: &Path) -> bool {
-        self.stack_tables(graph, layer_id)
-            .any(|map| map.get(site_path).is_some_and(|deps| deps.contains(prim)))
+        stack_tables(&self.per_stack, graph, layer_id)
+            .any(|(_, map)| map.get(site_path).is_some_and(|deps| deps.contains(prim)))
     }
 
     /// Find prim indices whose graph-derived dependency site is at or below
@@ -414,20 +499,9 @@ impl Dependencies {
     /// caller's literal-path subtree drop already reaches it.
     pub(super) fn subtree_lookup(&self, graph: &GraphState, layer_id: LayerId, prefix: &Path) -> Vec<Path> {
         Self::dedup_paths(
-            self.stack_tables(graph, layer_id)
-                .flat_map(|map| map.subtree(prefix).flat_map(|(_, deps)| deps.as_slice())),
+            stack_tables(&self.per_stack, graph, layer_id)
+                .flat_map(|(_, map)| map.subtree(prefix).flat_map(|(_, deps)| deps.as_slice())),
         )
-    }
-
-    /// The site tables of the stacks holding `layer_id`.
-    fn stack_tables<'a>(
-        &'a self,
-        graph: &'a GraphState,
-        layer_id: LayerId,
-    ) -> impl Iterator<Item = &'a sdf::PathTable<Vec<Path>>> {
-        graph
-            .stacks_using(layer_id)
-            .filter_map(|stack| self.per_stack.get(&stack))
     }
 
     /// Prim indices to invalidate for a change to any layer in `affected`:
@@ -543,9 +617,10 @@ impl Dependencies {
 /// [`Dependencies::add`] only files it.
 #[derive(Debug, Default)]
 pub(super) struct Registration {
-    /// The `(layer stack, site path)` pairs the index's graph reads, each
-    /// once, in graph order.
-    sites: Vec<(LayerStackId, Path)>,
+    /// The sites the index's graph reads, each once, in graph order, each
+    /// direct when a direct dependency of the index reads it
+    /// ([`PrimIndex::direct_subtrees`], or a direct erased culled node).
+    sites: Vec<Site>,
     /// Whether a node composes against the root stack, the self-Root edge
     /// the site list skips included.
     root_user: bool,
@@ -581,8 +656,9 @@ impl Registration {
     ) -> Self {
         // `seen` provides O(1) dedup as we walk graph nodes; `sites` keeps
         // insertion order (irrelevant to lookups, but it helps debugging).
-        let mut seen: FxHashSet<(LayerStackId, Path)> = FxHashSet::default();
-        let mut sites: Vec<(LayerStackId, Path)> = Vec::new();
+        let mut seen: FxHashMap<(LayerStackId, Path), usize> = FxHashMap::default();
+        let mut sites: Vec<Site> = Vec::new();
+        let under = index.direct_subtrees();
         let mut root_user = false;
         let mut stacks: HashSet<LayerStackId> = HashSet::new();
         // Include the culled nodes the graph keeps and inert relocation-source
@@ -597,17 +673,16 @@ impl Registration {
             );
             // The site list skips the self-Root edge to stay compact;
             // `root_user` keeps it (the prim reads its own root stack).
-            (
-                node.layer_stack_id(),
-                node.path(),
-                registers_site(node, prim_index_path),
-            )
+            let registers = registers_site(node, prim_index_path);
+            let is_direct = registers && under[node.id().idx()];
+            (node.layer_stack_id(), node.path(), registers, is_direct)
         });
         let erased = index
             .culled_dependencies()
             .iter()
-            .map(|culled| (culled.layer_stack, &culled.site, true));
-        for (stack, path, registers) in live.chain(erased) {
+            .map(|culled| (culled.layer_stack, &culled.site, true, culled.direct));
+        // A site several nodes read is direct when any of them is.
+        for (stack, path, registers, is_direct) in live.chain(erased) {
             if stack == LayerStackId::ROOT {
                 root_user = true;
             } else {
@@ -616,9 +691,16 @@ impl Registration {
             if !registers {
                 continue;
             }
-            let key = (stack, path.clone());
-            if seen.insert(key.clone()) {
-                sites.push(key);
+            match seen.entry((stack, path.clone())) {
+                Entry::Occupied(at) => sites[*at.get()].direct |= is_direct,
+                Entry::Vacant(at) => {
+                    at.insert(sites.len());
+                    sites.push(Site {
+                        stack,
+                        path: path.clone(),
+                        direct: is_direct,
+                    });
+                }
             }
         }
         // Fold the variable-reading stacks into the same retraction set, the
@@ -701,7 +783,7 @@ fn file_keyed(
 /// expression-variable names per stack.
 fn file_owned(
     entries: impl IntoIterator<Item = (Path, Registration)>,
-    by_prim: &mut sdf::PathMap<Vec<(LayerStackId, Path)>>,
+    by_prim: &mut sdf::PathMap<Vec<Site>>,
     by_prim_stacks: &mut sdf::PathMap<HashSet<LayerStackId>>,
     by_prim_muted: &mut sdf::PathMap<HashSet<String>>,
     by_prim_default_prim: &mut sdf::PathMap<HashSet<LayerId>>,
@@ -743,6 +825,60 @@ fn file_owned(
         // prim keeps every layer covered.
         by_prim.insert(prim, sites);
     }
+}
+
+/// The tables of `tables` for the stacks holding `layer_id`.
+fn stack_tables<'a>(
+    tables: &'a Tables,
+    graph: &'a GraphState,
+    layer_id: LayerId,
+) -> impl Iterator<Item = (LayerStackId, &'a sdf::PathTable<Vec<Path>>)> {
+    graph
+        .stacks_using(layer_id)
+        .filter_map(|stack| Some((stack, tables.get(&stack)?)))
+}
+
+/// The registrations of `map` at each of `paths` that has one.
+fn registered_at<'a>(
+    map: &'a sdf::PathTable<Vec<Path>>,
+    paths: &'a [Path],
+) -> impl Iterator<Item = (&'a Path, &'a Vec<Path>)> {
+    paths.iter().filter_map(|path| map.get_key_value(path))
+}
+
+/// Files `prim` as a dependent of `site` in `table`, and in `direct` for a
+/// direct registration.
+fn file_dependent(
+    table: &mut sdf::PathTable<Vec<Path>>,
+    direct: Option<&mut sdf::PathTable<Vec<Path>>>,
+    site: &Path,
+    prim: &Path,
+) {
+    if let Some(direct) = direct {
+        direct.get_or_insert_default(site).push(prim.clone());
+    }
+    table.get_or_insert_default(site).push(prim.clone());
+}
+
+/// Keeps the dependents of `(stack, site)` in `tables` that `keep` accepts,
+/// dropping the site, and then the stack's table, once empty. Returns whether
+/// the site keeps a dependent.
+fn retain_in(tables: &mut Tables, stack: LayerStackId, site: &Path, keep: impl FnMut(&Path) -> bool) -> bool {
+    let Some(map) = tables.get_mut(&stack) else {
+        return false;
+    };
+    let Some(deps) = map.get_mut(site) else {
+        return false;
+    };
+    deps.retain(keep);
+    if !deps.is_empty() {
+        return true;
+    }
+    map.remove(site);
+    if map.is_empty() {
+        tables.remove(&stack);
+    }
+    false
 }
 
 /// `path` and its ancestors, stopping where a variant selection ends the
@@ -818,11 +954,11 @@ pub(super) mod tests {
     /// in first-seen order — what the table knows before any translation.
     fn dependents(deps: &Dependencies, graph: &GraphState, layer: LayerId, site: &Path) -> Vec<Path> {
         let mut out: Vec<Path> = Vec::new();
-        for (_, dep) in deps.ancestor_sites(graph, layer, site) {
+        deps.ancestor_sites(graph, layer, site, |_, dep| {
             if !out.contains(dep) {
                 out.push(dep.clone());
             }
-        }
+        });
         out
     }
 
@@ -1195,12 +1331,14 @@ pub(super) mod tests {
             }
         }
         let mut out = Vec::new();
-        for (stack, table) in &deps.per_stack {
-            out.extend(
-                table
-                    .iter()
-                    .map(|(site, dependents)| format!("site {stack:?} {site:?} {dependents:?}")),
-            );
+        for (name, tables) in [("site", &deps.per_stack), ("direct", &deps.direct)] {
+            for (stack, table) in tables {
+                out.extend(
+                    table
+                        .iter()
+                        .map(|(site, dependents)| format!("{name} {stack:?} {site:?} {dependents:?}")),
+                );
+            }
         }
         out.extend(
             deps.by_prim
@@ -1241,7 +1379,15 @@ pub(super) mod tests {
                 .chain([LayerStackId::ROOT])
                 .collect();
             Registration {
-                sites: sites.iter().map(|(stack, site)| (*stack, p(site))).collect(),
+                sites: sites
+                    .iter()
+                    .enumerate()
+                    .map(|(at, (stack, site))| Site {
+                        stack: *stack,
+                        path: p(site),
+                        direct: at % 2 == 0,
+                    })
+                    .collect(),
                 root_user: true,
                 stacks,
                 vars: vec![(LayerStackId::ROOT, HashSet::from([var.to_string()]))],
@@ -1280,5 +1426,23 @@ pub(super) mod tests {
             Some(&vec![p("/C"), p("/D")]),
             "a site's dependents keep their filed order"
         );
+        assert_eq!(
+            batched.direct[&s1].get(&p("/X")),
+            Some(&vec![p("/C"), p("/D")]),
+            "a direct registration is filed in the direct table too"
+        );
+        assert!(
+            batched.direct[&s2].get(&p("/Y/W")).is_none(),
+            "a registration no direct node made stays out of the direct table"
+        );
+        // Erasure, one prim at a time or all at once, leaves both tables.
+        let prims = [p("/A"), p("/B"), p("/C"), p("/D")];
+        batched.remove_all(&prims);
+        for prim in &prims {
+            serial.remove(prim);
+        }
+        for deps in [&batched, &serial] {
+            assert!(deps.per_stack.is_empty() && deps.direct.is_empty());
+        }
     }
 }

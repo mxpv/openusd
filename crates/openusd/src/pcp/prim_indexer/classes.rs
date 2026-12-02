@@ -157,7 +157,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
                 if implied {
                     desc.flags |= NodeFlags::IMPLIED_CLASS;
                 }
-                let placeholder = self.output.add_child(parent, desc);
+                let placeholder = self.add_arc(parent, desc);
                 // An implied placeholder still seeds the
                 // implied-class/specializes propagation its own arc triggers,
                 // the same way the contributing path below does through
@@ -215,6 +215,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
                     } else {
                         NodeFlags::empty()
                     },
+                    false,
                 )?
                 .node;
             return Ok(grafted);
@@ -238,7 +239,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
         if !direct_should {
             desc.flags |= NodeFlags::INERT;
         }
-        let new_node = self.output.add_child(parent, desc);
+        let new_node = self.add_arc(parent, desc);
         // A target authoring no spec is culled like an empty reference/payload
         // target, so a later inert spec at the site rebuilds rather than
         // flipping `has_specs` in place. The node still drives implied-class
@@ -545,6 +546,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
                     sibling,
                     None,
                     NodeFlags::empty(),
+                    true,
                 )?
                 .node);
         }
@@ -557,6 +559,10 @@ impl<'a, 'f> Indexer<'a, 'f> {
         desc.has_specs = has_specs;
         desc.spec_from = first_spec.unwrap_or(0);
         desc.flags = NodeFlags::HAS_SPECIALIZES;
+        // The copy is as direct as the node it copies (C++ `_AddArc` with
+        // `copyAncestorFlagFromOrigin`).
+        desc.flags
+            .set(NodeFlags::TRANSITIVE_DIRECT, self.node(src).is_transitive_direct());
         let new_node = self.output.add_child(root, desc);
         // An empty specialize target is culled like an empty reference/payload
         // target so a later inert spec at the site rebuilds the index.

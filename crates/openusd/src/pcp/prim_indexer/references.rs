@@ -273,6 +273,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
                 0,
                 None,
                 NodeFlags::empty(),
+                false,
             )?;
             // A grafted target is checked by the unresolved-prim-path task. One
             // whose own ancestral chain closed a cycle grafts no node to check,
@@ -288,9 +289,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
         // contributes no opinions to value resolution. The unresolved-prim-path
         // task reports it.
         let empty = !self.stack_has_spec(target_stack, &source);
-        let new_node = self
-            .output
-            .add_child(parent, NodeDesc::new(target_stack, rep, source, arc, map));
+        let new_node = self.add_arc(parent, NodeDesc::new(target_stack, rep, source, arc, map));
         self.enqueue_unresolved_checks(new_node);
         if empty {
             self.cull_empty(new_node);

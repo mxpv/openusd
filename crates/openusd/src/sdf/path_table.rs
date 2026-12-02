@@ -16,6 +16,7 @@
 //! [`remove_subtree`]: PathTable::remove_subtree
 
 use std::collections::BTreeSet;
+use std::iter;
 
 use crate::sdf::{Path, PathMap};
 
@@ -202,9 +203,22 @@ impl<V> PathTable<V> {
     ///
     /// Yields nothing if `prefix` names no node — value-bearing or intermediate.
     pub fn subtree<'a>(&'a self, prefix: &Path) -> impl Iterator<Item = (&'a Path, &'a V)> + use<'a, V> {
-        let mut out: Vec<(&'a Path, &'a V)> = Vec::new();
-        self.collect_subtree(prefix, &mut out);
-        out.into_iter()
+        // The walk keeps its own stack of the nodes still to visit.
+        let mut stack: Vec<(&'a Path, &'a Node<V>)> = self.nodes.get_key_value(prefix).into_iter().collect();
+        iter::from_fn(move || {
+            while let Some((path, node)) = stack.pop() {
+                stack.extend(
+                    node.children
+                        .iter()
+                        .rev()
+                        .filter_map(|child| self.nodes.get_key_value(child)),
+                );
+                if let Some(value) = &node.value {
+                    return Some((path, value));
+                }
+            }
+            None
+        })
     }
 
     /// Removes `prefix` and all of its namespace descendants, returning the
@@ -280,25 +294,6 @@ impl<V> PathTable<V> {
             }
             self.nodes.remove(&parent);
             child = parent;
-        }
-    }
-
-    /// Appends `(path, &value)` for `root` and its descendants, depth-first,
-    /// each node before its descendants.
-    ///
-    /// Path references are sourced from the map's own keys so they carry the
-    /// table's lifetime rather than the caller's `root` borrow. The walk
-    /// keeps its own stack, as deep as the namespace.
-    fn collect_subtree<'a>(&'a self, root: &Path, out: &mut Vec<(&'a Path, &'a V)>) {
-        let mut stack = vec![root];
-        while let Some(at) = stack.pop() {
-            let Some((path, node)) = self.nodes.get_key_value(at) else {
-                continue;
-            };
-            if let Some(value) = &node.value {
-                out.push((path, value));
-            }
-            stack.extend(node.children.iter().rev());
         }
     }
 }

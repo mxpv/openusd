@@ -401,7 +401,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
         desc.sibling_num_at_origin = vt.vset_num;
         desc.has_specs = has_specs;
         desc.spec_from = first_spec.unwrap_or(0);
-        let new_node = self.output.add_child(node, desc);
+        let new_node = self.add_arc(node, desc);
         // A selected variant whose `{vset=vsel}` site authors no spec is culled
         // like an empty reference/payload target so a later inert spec at the
         // site rebuilds the index.
@@ -463,6 +463,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
                 vt.vset_num,
                 Some(vt.vset_path.prim_element_count() as u16),
                 NodeFlags::empty(),
+                false,
             )?
             .node;
         if grafted.is_some() {

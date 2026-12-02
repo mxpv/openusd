@@ -390,7 +390,7 @@ impl Path {
     /// Whether this path carries a property tail (C++ `SdfPath`'s property
     /// part): a property, or a target, relational attribute or mapper path
     /// built on one. Such a path owns no prims or variant selections.
-    fn has_property_part(&self) -> bool {
+    pub(crate) fn has_property_part(&self) -> bool {
         self.is_property() || self.path.ends_with(']')
     }
 
