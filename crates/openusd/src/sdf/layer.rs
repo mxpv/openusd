@@ -609,6 +609,16 @@ impl Layer {
         (!self.is_anonymous()).then(|| self.real_path())
     }
 
+    /// Whether the asset the layer was read from still has the modification
+    /// time the layer last read or saved it at, as `resolver` reports it (C++
+    /// `_ModificationTimesEqual`). A layer read from no asset, or from one
+    /// with no reported time, is not current.
+    pub(crate) fn is_current(&self, resolver: &dyn ar::Resolver) -> bool {
+        self.resolved_path().is_some_and(|resolved| {
+            asset_time(resolver, self.identifier(), &ar::ResolvedPath::new(resolved)).same(self.modified)
+        })
+    }
+
     /// The resolver the layer reads and saves through, once a registry or an
     /// open gave it one.
     pub(crate) fn resolver(&self) -> Option<&Arc<dyn ar::Resolver>> {
