@@ -1778,8 +1778,8 @@ fn build_compressed_paths(
     // `_BuildDecompressedPathsImpl` does the same, dispatching each sibling
     // subtree to a `WorkDispatcher` task.
     //
-    // TODO(perf): the append_child / append_property / append_variant_segment
-    // calls below validate each element token; if the PATHS decode shows in
+    // TODO(perf): the append_property / append_element calls
+    // below validate each element token; if the PATHS decode shows in
     // large-scene profiles, add a pub(crate) unchecked single-element append
     // for machine-written crate files.
     //
@@ -1816,12 +1816,8 @@ fn build_compressed_paths(
                 checked_path_slot(paths, slot)?;
                 paths[slot] = if is_prim_property_path {
                     parent_path.append_property(element_token)?
-                } else if element_token.starts_with('{') {
-                    // Variant segments are appended directly without a separator
-                    // to produce canonical paths like /Prim{set=sel}.
-                    parent_path.append_variant_segment(element_token)?
                 } else {
-                    parent_path.append_child(element_token)?
+                    parent_path.append_element(element_token)?
                 };
             }
 

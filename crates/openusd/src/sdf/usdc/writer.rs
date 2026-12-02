@@ -1272,15 +1272,15 @@ fn kid_had_child(existing: &i32) -> bool {
 
 /// The path table stores each spec as `(parent, element-token, is-property)`.
 /// Returns the interned-token string for a path's final element and whether it
-/// is a property (the reader appends a property via `.`, encoded as a negative
-/// token index). Variant selections are stored with their braces so they
-/// round-trip verbatim.
+/// is a prim property, as C++ `CrateFile::_AddPath` writes them: a prim
+/// property's name, encoded as a negative token index that the reader appends
+/// as a property, and otherwise the element's text
+/// ([`Path::element_text`]), which the reader appends as C++
+/// `SdfPath::AppendElementToken` does.
 fn path_element_token(path: &Path) -> (String, bool) {
     match path.last_element() {
-        Some(PathElement::Prim(name)) => (name.to_owned(), false),
         Some(PathElement::Property(name)) => (name.to_owned(), true),
-        Some(PathElement::Variant { set, selection }) => (format!("{{{set}={selection}}}"), false),
-        None => (String::new(), false),
+        _ => (path.element_text().to_owned(), false),
     }
 }
 

@@ -239,30 +239,46 @@ impl Path {
         self.path.is_empty()
     }
 
+    /// Appends the property `property` to this prim, variant-selection or
+    /// target path (C++ `SdfPath::AppendProperty`, and
+    /// `SdfPath::AppendRelationalAttribute` on a target). `property` is a
+    /// namespaced name, which may hold dots (`foo.bar`) unless its last
+    /// segment is `expression`, which would name the expression of the
+    /// property before it. A property of the reflexive `.` is `.name`, and
+    /// one of a `..` anchor is `../.name`, as C++ builds them.
     pub fn append_property(&self, property: impl AsRef<str>) -> Result<Path, PathParseError> {
         let property = property.as_ref();
-        let fail = |offset, reason| PathParseError {
-            input: format!("{}.{property}", self.path),
-            offset,
-            reason,
+        let text = match self.as_str() {
+            "." => [".", property].concat(),
+            anchor if anchor.ends_with("..") => [anchor, "/.", property].concat(),
+            owner => [owner, ".", property].concat(),
+        };
+        let name = text.len() - property.len();
+        let fail = |offset, reason| {
+            Err(PathParseError {
+                input: text.clone(),
+                offset,
+                reason,
+            })
         };
         if self.is_property() {
-            return Err(fail(0, "cannot append a property to a property path"));
+            return fail(0, "cannot append a property to a property path");
         }
-        // The pseudo-root, the empty path, and the `.`/`..` relative anchors
-        // cannot own properties; appending to them would build an unparseable
-        // path like `/.foo`.
-        if self.is_empty() || self.is_abs_root() || self.as_str() == "." || self.path.ends_with("..") {
-            return Err(fail(0, "path cannot own properties"));
+        // The pseudo-root and the empty path cannot own properties;
+        // appending to them would build an unparseable path like `/.foo`.
+        if self.is_empty() || self.is_abs_root() {
+            return fail(0, "path cannot own properties");
         }
         if !Path::is_valid_namespace_identifier(property) {
-            return Err(fail(
-                self.path.len() + 1,
-                "property name is not a valid namespaced identifier",
-            ));
+            return fail(name, "property name is not a valid namespaced identifier");
         }
-
-        Ok(Path::from_text([self.as_str(), ".", property].concat()))
+        if let Some((_, "expression")) = property.rsplit_once('.') {
+            return fail(
+                text.len() - "expression".len(),
+                "a dotted property name ending in `expression` names an expression",
+            );
+        }
+        Ok(Path::from_text(text))
     }
 
     /// Appends the prim `name` under this path (C++ `SdfPath::AppendChild`):
@@ -452,14 +468,178 @@ impl Path {
     }
 
     /// Returns `true` if this path names a property directly on a prim (C++
-    /// `SdfPath::IsPrimPropertyPath`): `/A.attr`, `/A{v=s}.attr` or the
-    /// relative `.attr`. A target path (`/A.rel[/T]`) and a relational
-    /// attribute (`/A.rel[/T].attr`) are not.
+    /// `SdfPath::IsPrimPropertyPath`): `/A.attr`, `/A{v=s}.attr`, or the
+    /// relative `.attr` and `../.attr`. A target path (`/A.rel[/T]`) and a
+    /// relational attribute (`/A.rel[/T].attr`) are not.
     pub fn is_prim_property(&self) -> bool {
-        // The owner of `.attr` is the empty reflexive anchor.
-        self.split_property().is_some_and(|(owner, name)| {
-            is_property_name(name) && (owner.is_empty() || owner.is_prim() || owner.is_variant_selection())
-        })
+        matches!(self.last_element(), Some(PathElement::Property(_)))
+    }
+
+    /// Whether this path names a relationship target or an attribute
+    /// connection (`/A.rel[/T]`, C++ `SdfPath::IsTargetPath`).
+    pub fn is_target(&self) -> bool {
+        matches!(self.last_element(), Some(PathElement::Target(_)))
+    }
+
+    /// Whether this path names an attribute on a relationship target
+    /// (`/A.rel[/T].w`, C++ `SdfPath::IsRelationalAttributePath`).
+    pub fn is_relational_attribute(&self) -> bool {
+        matches!(self.last_element(), Some(PathElement::RelationalAttribute(_)))
+    }
+
+    /// Whether this path names a connection mapper (`/A.attr.mapper[/T]`,
+    /// C++ `SdfPath::IsMapperPath`). `/A.mapper[/T]` is a target of the
+    /// property `mapper`.
+    pub fn is_mapper(&self) -> bool {
+        matches!(self.last_element(), Some(PathElement::Mapper(_)))
+    }
+
+    /// Whether this path names a mapper argument (`/A.attr.mapper[/T].k`,
+    /// C++ `SdfPath::IsMapperArgPath`).
+    pub fn is_mapper_arg(&self) -> bool {
+        matches!(self.last_element(), Some(PathElement::MapperArg(_)))
+    }
+
+    /// Whether this path names a property's expression (`/A.attr.expression`,
+    /// C++ `SdfPath::IsExpressionPath`).
+    pub fn is_expression(&self) -> bool {
+        matches!(self.last_element(), Some(PathElement::Expression))
+    }
+
+    /// Appends `[target]` to this property path, naming the relationship
+    /// target or attribute connection for `target` (C++
+    /// `SdfPath::AppendTarget`). This path must be a prim property or a
+    /// relational attribute, and `target` must not be empty.
+    pub fn append_target(&self, target: &Path) -> Result<Path, PathParseError> {
+        if target.is_empty() {
+            return Err(self.refused("a target cannot be the empty path"));
+        }
+        self.append_to_property(&["[", target.as_str(), "]"])
+    }
+
+    /// Appends `.mapper[target]` to this property path, naming the connection
+    /// mapper for `target` (C++ `SdfPath::AppendMapper`). This path must be a
+    /// prim property or a relational attribute, and `target` must not be
+    /// empty.
+    pub fn append_mapper(&self, target: &Path) -> Result<Path, PathParseError> {
+        if target.is_empty() {
+            return Err(self.refused("a mapper target cannot be the empty path"));
+        }
+        self.append_to_property(&[".mapper[", target.as_str(), "]"])
+    }
+
+    /// Appends `.expression` to this property path, naming its expression
+    /// (C++ `SdfPath::AppendExpression`). This path must be a prim property
+    /// or a relational attribute.
+    pub fn append_expression(&self) -> Result<Path, PathParseError> {
+        self.append_to_property(&[".expression"])
+    }
+
+    /// Appends the attribute `name` to this target path, naming a relational
+    /// attribute (C++ `SdfPath::AppendRelationalAttribute`): `/A.rel[/T]`
+    /// becomes `/A.rel[/T].name`. `name` is a property name, `:`-namespaced
+    /// identifiers with no `.`.
+    pub fn append_relational_attribute(&self, name: impl AsRef<str>) -> Result<Path, PathParseError> {
+        let name = name.as_ref();
+        if !self.is_target() {
+            return Err(self.refused("only a target path takes a relational attribute"));
+        }
+        self.append_name(name, validate_property_name)
+    }
+
+    /// Appends the argument `name` to this mapper path (C++
+    /// `SdfPath::AppendMapperArg`): `/A.attr.mapper[/T]` becomes
+    /// `/A.attr.mapper[/T].name`. `name` is an identifier.
+    pub fn append_mapper_arg(&self, name: impl AsRef<str>) -> Result<Path, PathParseError> {
+        let name = name.as_ref();
+        if !self.is_mapper() {
+            return Err(self.refused("only a mapper path takes an argument"));
+        }
+        self.append_name(name, validate_identifier)
+    }
+
+    /// Appends the element text `element` [`element_text`](Self::element_text)
+    /// gives (`Name`, `.name`, `{set=sel}`, `[target]`, `.mapper[target]`,
+    /// `.expression`) to this path, as C++ `SdfPath::AppendElementToken`
+    /// does. A property tail element is appended as written and the result
+    /// validated, so it reads as [`last_element`](Self::last_element) reads
+    /// it: a `.name` is a mapper argument on a mapper, a relational attribute
+    /// on a target and a property anywhere else, dots and all. The result
+    /// must have this path as its parent.
+    pub(crate) fn append_element(&self, element: &str) -> Result<Path, PathParseError> {
+        if element.starts_with('{') {
+            return self.append_variant_segment(element);
+        }
+        if !element.starts_with(['.', '[']) {
+            return self.append_child(element);
+        }
+        let path = Path::try_from([self.as_str(), element].concat())?;
+        if path.split().and_then(|split| split.parent) != Some(self.path.len()) {
+            return Err(PathParseError {
+                input: path.as_str().to_owned(),
+                offset: self.path.len(),
+                reason: "the appended element reads as another element of the path",
+            });
+        }
+        Ok(path)
+    }
+
+    /// Appends the pieces of `suffix` to this path, which must be a prim
+    /// property or a relational attribute, and validates the result: the
+    /// shared tail of the builders of what a property holds.
+    fn append_to_property(&self, suffix: &[&str]) -> Result<Path, PathParseError> {
+        if !self.ends_in_property() {
+            return Err(self.refused("only a property path holds targets, mappers and expressions"));
+        }
+        let path = Path::try_from(
+            iter::once(self.as_str())
+                .chain(suffix.iter().copied())
+                .collect::<String>(),
+        )?;
+        // A dotted property name can make the appended text read as another
+        // element: `/A.foo.mapper` with a target appended is a mapper of
+        // `/A.foo`.
+        if path.split().and_then(|split| split.parent) != Some(self.path.len()) {
+            return Err(PathParseError {
+                input: path.as_str().to_owned(),
+                offset: self.path.len(),
+                reason: "the appended element reads as another element of the path",
+            });
+        }
+        Ok(path)
+    }
+
+    /// Whether this path ends in a prim property or a relational attribute
+    /// (C++ `SdfPath::IsPropertyPath`), what targets, mappers and expressions
+    /// belong to.
+    fn ends_in_property(&self) -> bool {
+        matches!(
+            self.last_element(),
+            Some(PathElement::Property(_) | PathElement::RelationalAttribute(_))
+        )
+    }
+
+    /// Appends `.name` to this path once `validate` accepts `name`, reporting
+    /// a refused name in the path the append would have built.
+    fn append_name(&self, name: &str, validate: fn(&str, &str) -> Result<(), Invalid>) -> Result<Path, PathParseError> {
+        let text = [self.as_str(), ".", name].concat();
+        if let Err((offset, reason)) = validate(&text, &text[text.len() - name.len()..]) {
+            return Err(PathParseError {
+                input: text,
+                offset,
+                reason,
+            });
+        }
+        Ok(Path::from_text(text))
+    }
+
+    /// The error refusing to append to this path, reported alone.
+    fn refused(&self, reason: &'static str) -> PathParseError {
+        PathParseError {
+            input: self.as_str().to_owned(),
+            offset: 0,
+            reason,
+        }
     }
 
     /// Returns the variant set name of the deepest `{set=sel}` (or `{set=}`)
@@ -668,100 +848,72 @@ impl Path {
     }
 
     /// Returns the final namespace element of this path and its kind, or `None`
-    /// for the pseudo-root `/` and empty paths. The inverse of the
-    /// `append_property` / `append_variant_selection` / child-`append_path`
-    /// family: an element appended to [`parent`](Self::parent) reconstructs the
-    /// path.
+    /// for the pseudo-root `/`, the empty path and a bare relative anchor
+    /// (`.`, `..`). The inverse of the `append_*` family: an element appended
+    /// to [`parent`](Self::parent) reconstructs the path.
     ///
     /// ```text
-    /// "/A/B"          -> Some(Prim("B"))
-    /// "/A.points"     -> Some(Property("points"))
-    /// "/A{set=sel}"   -> Some(Variant { set: "set", selection: "sel" })
+    /// "/A/B"              -> Some(Prim("B"))
+    /// "/A.points"         -> Some(Property("points"))
+    /// "/A{set=sel}"       -> Some(Variant { set: "set", selection: "sel" })
+    /// "/A.rel[/T]"        -> Some(Target("/T"))
+    /// "/A.rel[/T].w"      -> Some(RelationalAttribute("w"))
+    /// "/A.x.mapper[/T]"   -> Some(Mapper("/T"))
+    /// "/A.x.mapper[/T].k" -> Some(MapperArg("k"))
+    /// "/A.x.expression"   -> Some(Expression)
     /// ```
+    ///
+    /// A property tail reads as C++ reads it: after a property, `.mapper[…]`
+    /// is its mapper and a closing `.expression` its expression; a name after
+    /// a target is a relational attribute, and one after a mapper is an
+    /// argument. Some tails C++ rejects parse here, and read as follows. A
+    /// further dotted name after a property, a relational attribute or a
+    /// mapper argument continues that name: `/A.foo.bar` is the property
+    /// `foo.bar`, the inverse of `append_property("foo.bar")`. A bracket after
+    /// anything but a property is a further target: `/A.r[/T].w[/U].x` ends
+    /// in the relational attribute `x` of the target `/U`.
     pub fn last_element(&self) -> Option<PathElement<'_>> {
-        if self.path.is_empty() || self.as_str() == "/" {
-            return None;
-        }
-        // A property's element is the whole property name (everything after
-        // the owning prim's `.`), matching `parent()`/`split_property()` so an
-        // element appended to `parent()` reconstructs the path — including
-        // names that themselves contain dots, e.g. `append_property("foo.bar")`.
-        if let Some((_, name)) = self.split_property() {
-            return Some(PathElement::Property(name));
-        }
-        // For a prim or variant path the last element is the last component;
-        // reuse the single variant-grammar definition in `components`. A
-        // non-empty remainder means the path has an unparsed tail (malformed,
-        // or syntax this method doesn't model), so there is no clean final
-        // element.
-        let mut components = self.components();
-        let last = components.by_ref().last();
-        if !components.remainder().is_empty() {
-            return None;
-        }
-        last.map(|c| match c {
-            PathComponent::Prim(name) => PathElement::Prim(name),
-            PathComponent::Variant { set, selection } => PathElement::Variant { set, selection },
-        })
+        self.split().map(|split| split.element)
     }
 
-    /// Returns the parent path, or `None` for the pseudo-root `/` and empty
-    /// paths. Mirrors C++ `SdfPath::GetParentPath`: a property's parent is its
-    /// owning prim, a variant selection's parent is the prim (or enclosing
-    /// variant) it qualifies, and a prim's parent is its namespace parent.
+    /// The text of this path's last element (C++ `SdfPath::GetElementString`):
+    /// a prim's name, `.name` for a property, a relational attribute or a
+    /// mapper argument, `{set=sel}`, `[target]`, `.mapper[target]` or
+    /// `.expression`. Empty where [`last_element`](Self::last_element) is
+    /// `None`. [`parent`](Self::parent) with this text appended, as C++
+    /// `SdfPath::AppendElementString` appends it, is this path.
+    pub fn element_text(&self) -> &str {
+        self.split().map_or("", |split| &self.path[split.start..])
+    }
+
+    /// Returns the parent path, or `None` for the pseudo-root `/`, the empty
+    /// path, a bare relative anchor (`.`, `..`) and the first element of a
+    /// relative path (`Foo`). Mirrors C++ `SdfPath::GetParentPath`: a
+    /// property's parent is its owning prim, a target's or a mapper's is its
+    /// property, a relational attribute's is its target, a mapper argument's
+    /// is its mapper, a variant selection's is the prim (or enclosing variant)
+    /// it qualifies, and a prim's is its namespace parent.
     ///
     /// ```text
-    /// "/A/B/C"      -> Some("/A/B")
-    /// "/A"          -> Some("/")
-    /// "/A.attr"     -> Some("/A")
-    /// "/A{x=y}"     -> Some("/A")
-    /// "/A{x=y}{p=q}"-> Some("/A{x=y}")
-    /// "/"           -> None
-    /// ""            -> None
+    /// "/A/B/C"        -> Some("/A/B")
+    /// "/A"            -> Some("/")
+    /// "/A.attr"       -> Some("/A")
+    /// "/A{x=y}"       -> Some("/A")
+    /// "/A{x=y}{p=q}"  -> Some("/A{x=y}")
+    /// "/A.rel[/T].w"  -> Some("/A.rel[/T]")
+    /// "/"             -> None
+    /// ""              -> None
     /// ```
     pub fn parent(&self) -> Option<Path> {
-        if self.path.is_empty() || self.as_str() == "/" {
-            return None;
-        }
-        // Drop a trailing `{set=sel}` variant selection.
-        if self.is_variant_selection()
-            && let Some(open) = self.path.rfind('{')
-        {
-            return Some(Path::from_str_unchecked(&self.path[..open]));
-        }
-        // A relationship/connection target path (`/A.rel[/T]`): its parent is
-        // the property owning the bracket, as in C++ `SdfPath::GetParentPath`.
-        if self.path.ends_with(']') {
-            let mut nesting = 0usize;
-            for (i, byte) in self.path.bytes().enumerate().rev() {
-                match byte {
-                    b']' => nesting += 1,
-                    b'[' => {
-                        nesting -= 1;
-                        if nesting == 0 {
-                            return Some(Path::from_str_unchecked(&self.path[..i]));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            // No `[` balances the trailing `]`; the path is malformed.
-            return None;
-        }
-        if self.is_property() {
-            return Some(self.prim_path());
-        }
-        // Prim path: drop the final prim name. It is introduced either by a `/`
-        // (a child of another prim) or directly by a `}` (a child of a variant
-        // selection, `/A{v=s}B`), whichever is rightmost.
-        match self.path.rfind(['/', '}']) {
-            // Child of a variant selection: keep up to and including the `}`.
-            Some(i) if self.path.as_bytes()[i] == b'}' => Some(Path::from_str_unchecked(&self.path[..i + 1])),
-            Some(0) => Some(Path::abs_root()),
-            // Child of another prim: drop the `/` and the name.
-            Some(i) => Some(Path::from_str_unchecked(&self.path[..i])),
-            None => None,
-        }
+        let parent = self.split()?.parent?;
+        Some(self.prefix(parent))
+    }
+
+    /// Decomposes this path's text: [`split_prim_name`] reads a common path
+    /// from its end, and [`split_text`] any other.
+    fn split(&self) -> Option<Split<'_>> {
+        let text = self.as_str();
+        split_prim_name(text).or_else(|| split_text(text))
     }
 
     /// Iterates `self` followed by each strict ancestor, ending with the
@@ -1163,8 +1315,10 @@ impl Path {
 
     /// Resolve a relative path against this path as anchor.
     ///
-    /// Absolute paths are returned as-is, and the empty path stays empty.
-    /// Relative segments (`..`) walk up from the anchor's prim path.
+    /// The empty path stays empty. Relative segments (`..`) walk up from the
+    /// anchor's prim path. The target of the last target or mapper element is
+    /// then made absolute at the result's nearest prim, an absolute path's
+    /// included.
     ///
     /// Equivalent to C++ `SdfPath::MakeAbsolutePath`. When the combination
     /// is not a representable path (e.g. a property-relative step anchored at
@@ -1172,14 +1326,18 @@ impl Path {
     /// C++'s empty-path failure mode.
     ///
     /// ```text
-    /// "/A/B".make_absolute("../C")   -> "/A/C"
-    /// "/A/B".make_absolute("C/D")    -> "/A/B/C/D"
-    /// "/A".make_absolute("/X")       -> "/X"
+    /// "/A/B".make_absolute("../C")        -> "/A/C"
+    /// "/A/B".make_absolute("C/D")         -> "/A/B/C/D"
+    /// "/A".make_absolute("/X")            -> "/X"
+    /// "/X".make_absolute("/A.r[../B]")    -> "/A.r[/B]"
     /// ```
     pub fn make_absolute(&self, target: &Path) -> Path {
         let s = target.as_str();
-        if s.is_empty() || s.starts_with('/') {
+        if s.is_empty() {
             return target.clone();
+        }
+        if s.starts_with('/') {
+            return target.anchor_target();
         }
 
         // Walk up from the anchor prim for each leading `..`, using `parent` so
@@ -1207,10 +1365,31 @@ impl Path {
         } else {
             anchor.join(rest)
         };
-        if Path::validate(&combined).is_err() {
-            return Path::default();
+        match Path::try_from(combined) {
+            Ok(path) => path.anchor_target(),
+            Err(_) => Path::default(),
         }
-        Path::from_str_unchecked(&combined)
+    }
+
+    /// This absolute path with the target of its last target or mapper
+    /// element made absolute at its nearest prim, as C++
+    /// `SdfPath::MakeAbsolutePath` anchors it: `/A.r[../B].w[C]` becomes
+    /// `/A.r[../B].w[/A/C]`. A target is a path of its own, anchored the same
+    /// way. The call recurses once per nested target, at most as deep as the
+    /// path grammar nests them.
+    fn anchor_target(&self) -> Path {
+        if !self.path.contains('[') {
+            return self.clone();
+        }
+        let Some((open, close)) = self.split().and_then(|split| split.target) else {
+            return self.clone();
+        };
+        let target = Path::from_str_unchecked(&self.path[open + 1..close]);
+        let anchored = self.nearest_prim_path().make_absolute(&target);
+        if anchored.is_empty() || anchored == target {
+            return self.clone();
+        }
+        Path::from_string_unchecked([&self.path[..=open], anchored.as_str(), &self.path[close..]].concat())
     }
 
     #[inline]
@@ -1272,12 +1451,14 @@ pub enum PathComponent<'a> {
 }
 
 /// The final namespace element of a [`Path`], returned by
-/// [`Path::last_element`].
+/// [`Path::last_element`]: the kind of the C++ `Sdf_PathNode` that ends the
+/// path, with the text it holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathElement<'a> {
     /// A prim name.
     Prim(&'a str),
-    /// A property name (the segment after the final `.`).
+    /// The name of a property on a prim (`points` in `/A.points`), dots and
+    /// all for a name holding them (`foo.bar` in `/A.foo.bar`).
     Property(&'a str),
     /// A `{set=sel}` variant selection.
     Variant {
@@ -1286,6 +1467,57 @@ pub enum PathElement<'a> {
         /// The selected variant.
         selection: &'a str,
     },
+    /// The bracketed target of a relationship target or an attribute
+    /// connection (`/T` in `/A.rel[/T]`), as written.
+    Target(&'a str),
+    /// The name of an attribute on a relationship target (`w` in
+    /// `/A.rel[/T].w`).
+    RelationalAttribute(&'a str),
+    /// The target of a connection mapper (`/T` in `/A.attr.mapper[/T]`), as
+    /// written.
+    Mapper(&'a str),
+    /// The name of a mapper argument (`k` in `/A.attr.mapper[/T].k`).
+    MapperArg(&'a str),
+    /// The `.expression` of a property.
+    Expression,
+}
+
+/// What [`Path::split`] finds at the end of a path's text: the last element,
+/// where the parent's text ends, and the brackets of the target or mapper
+/// element nearest the end.
+#[derive(Debug, PartialEq, Eq)]
+struct Split<'a> {
+    /// The last element.
+    element: PathElement<'a>,
+    /// The byte position where the last element's text starts: its name for
+    /// a prim, its `{` for a variant selection, and its `.` or `[` for an
+    /// element of the property tail.
+    start: usize,
+    /// The byte length of the parent's text, or `None` for a relative path's
+    /// first element.
+    parent: Option<usize>,
+    /// The byte positions of the `[` and `]` of the last target or mapper
+    /// element (C++ `SdfPath::GetTargetPath`), if the path holds one.
+    target: Option<(usize, usize)>,
+}
+
+/// The kind of the last element of a property tail [`Path::split`] has
+/// scanned so far, and where it starts.
+#[derive(Clone, Copy)]
+enum Tail {
+    /// The prim part, before any property element.
+    Prim,
+    /// A prim property or a relational attribute: a property, which a target,
+    /// a mapper or an expression may follow.
+    Property,
+    /// A target, which a relational attribute may follow.
+    Target,
+    /// A mapper, which an argument may follow.
+    Mapper,
+    /// A mapper argument.
+    MapperArg,
+    /// An expression.
+    Expression,
 }
 
 /// Iterator over the prim-namespace components of a [`Path`]. See
@@ -1374,6 +1606,10 @@ impl<'a> Iterator for PathComponents<'a> {
     }
 }
 
+/// What a grammar check refuses: the byte offset of the problem in the full
+/// text, and the rule it breaks.
+type Invalid = (usize, &'static str);
+
 /// Maximum `[…]` target-path nesting depth [`Path::validate`] accepts,
 /// guarding its recursion against pathological input.
 const MAX_TARGET_NESTING: u8 = 64;
@@ -1422,6 +1658,203 @@ fn rsplit_outside_targets(text: &str) -> Option<(&str, &str)> {
         }
     }
     last.map(|i| (&text[..i], &text[i + 1..]))
+}
+
+/// Decomposes the path text `text` in one scan from the front: the prim chain
+/// through [`PathComponents`], then the property tail element by element
+/// at bracket depth 0, reading each element's kind from the one before it
+/// as [`Path::last_element`] describes. `None` where `last_element` has
+/// none, and for text the path grammar does not take.
+fn split_text(text: &str) -> Option<Split<'_>> {
+    // The anchor: `/`, or a run of `..` steps.
+    let mut start = 0;
+    if text.starts_with('/') {
+        start = 1;
+    } else {
+        while let Some(rest) = text[start..].strip_prefix("..") {
+            if !rest.starts_with('/') {
+                start += 2;
+                break;
+            }
+            start += 3;
+        }
+    }
+    let mut components = PathComponents::over(&text[start..]);
+    let last = components.by_ref().last();
+    let tail = components.remainder();
+    let prim = match last {
+        Some(PathComponent::Prim(name)) => {
+            let at = offset_in(text, name);
+            // A prim follows a `/`, the pseudo-root's for a root prim, or
+            // directly a variant selection; a relative path's first prim
+            // follows nothing.
+            let parent = match text[..at].bytes().last() {
+                Some(b'/') if at == 1 => Some(1),
+                Some(b'/') => Some(at - 1),
+                Some(_) => Some(at),
+                None => None,
+            };
+            Some(Split {
+                element: PathElement::Prim(name),
+                start: at,
+                parent,
+                target: None,
+            })
+        }
+        Some(PathComponent::Variant { set, selection }) => {
+            // The `{` opening the selection.
+            let open = offset_in(text, set) - 1;
+            Some(Split {
+                element: PathElement::Variant { set, selection },
+                start: open,
+                parent: Some(open),
+                target: None,
+            })
+        }
+        None => None,
+    };
+    if tail.is_empty() {
+        return prim;
+    }
+    let bytes = text.as_bytes();
+    let mut at = offset_in(text, tail);
+    let mut kind = Tail::Prim;
+    let mut element = None;
+    // Where the last element starts, and where its name starts.
+    let (mut element_start, mut name_start) = (at, at);
+    let mut target = None;
+    while at < text.len() {
+        match bytes[at] {
+            b'[' => {
+                let close = closing_bracket(text, at)?;
+                element = Some(PathElement::Target(&text[at + 1..close]));
+                target = Some((at, close));
+                (element_start, kind) = (at, Tail::Target);
+                at = close + 1;
+            }
+            b'.' => {
+                let end = text[at + 1..].find(['.', '[']).map_or(text.len(), |end| at + 1 + end);
+                let name = &text[at + 1..end];
+                if name.is_empty() {
+                    return None;
+                }
+                match kind {
+                    Tail::Property if name == "mapper" && bytes.get(end) == Some(&b'[') => {
+                        let close = closing_bracket(text, end)?;
+                        element = Some(PathElement::Mapper(&text[end + 1..close]));
+                        target = Some((end, close));
+                        (element_start, kind) = (at, Tail::Mapper);
+                        at = close + 1;
+                        continue;
+                    }
+                    Tail::Property if name == "expression" && end == text.len() => {
+                        element = Some(PathElement::Expression);
+                        (element_start, kind) = (at, Tail::Expression);
+                    }
+                    // A dotted name goes on with the one before it.
+                    Tail::Property | Tail::MapperArg => {
+                        let name = &text[name_start..end];
+                        element = Some(match element {
+                            Some(PathElement::RelationalAttribute(_)) => PathElement::RelationalAttribute(name),
+                            Some(PathElement::MapperArg(_)) => PathElement::MapperArg(name),
+                            _ => PathElement::Property(name),
+                        });
+                    }
+                    Tail::Prim | Tail::Target | Tail::Mapper => {
+                        let (next, next_kind) = match kind {
+                            Tail::Prim => (PathElement::Property(name), Tail::Property),
+                            Tail::Target => (PathElement::RelationalAttribute(name), Tail::Property),
+                            _ => (PathElement::MapperArg(name), Tail::MapperArg),
+                        };
+                        (element, kind) = (Some(next), next_kind);
+                        (element_start, name_start) = (at, at + 1);
+                    }
+                    Tail::Expression => return None,
+                }
+                at = end;
+            }
+            _ => return None,
+        }
+    }
+    // The parent of a property on a `../` anchor is the anchor, without
+    // its `/`.
+    let parent = match text[..element_start].strip_suffix('/') {
+        Some(anchor) if !anchor.is_empty() => anchor.len(),
+        _ => element_start,
+    };
+    Some(Split {
+        element: element?,
+        start: element_start,
+        parent: Some(parent),
+        target,
+    })
+}
+
+/// The [`Split`] of `text` when it is an absolute path with no target,
+/// ending in a prim name, a variant selection or a property with no dot in
+/// its name: the common paths, read from the last `/` or `}` on. `None` for
+/// any other text, which [`Path::split`] reads whole.
+fn split_prim_name(text: &str) -> Option<Split<'_>> {
+    if !text.starts_with('/') || text.contains('[') {
+        return None;
+    }
+    if let Some(body) = text.strip_suffix('}') {
+        let open = body.rfind('{')?;
+        let (set, selection) = body[open + 1..].split_once('=')?;
+        if open < 2 || text.as_bytes()[open - 1] == b'/' || set.is_empty() {
+            return None;
+        }
+        return Some(Split {
+            element: PathElement::Variant { set, selection },
+            start: open,
+            parent: Some(open),
+            target: None,
+        });
+    }
+    let at = text.rfind(['/', '}'])?;
+    // A prim after a `/` or directly after a variant selection, and a
+    // property on either.
+    let tail = at + 1;
+    let prim_parent = if text.as_bytes()[at] == b'/' { at.max(1) } else { tail };
+    let (element, start, parent) = match text[tail..].find('.') {
+        Some(dot) => {
+            let dot = tail + dot;
+            let name = &text[dot + 1..];
+            if name.is_empty() || name.contains('.') || (dot == tail && text.as_bytes()[at] == b'/') {
+                return None;
+            }
+            (PathElement::Property(name), dot, dot)
+        }
+        None if tail < text.len() && !text[tail..].contains('{') => {
+            (PathElement::Prim(&text[tail..]), tail, prim_parent)
+        }
+        None => return None,
+    };
+    Some(Split {
+        element,
+        start,
+        parent: Some(parent),
+        target: None,
+    })
+}
+
+/// The byte position of the `]` that closes the `[` at `open` in `text`,
+/// with any brackets nested between, or `None` when nothing closes it.
+fn closing_bracket(text: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, byte) in text.bytes().enumerate().skip(open) {
+        match byte {
+            b'[' => depth += 1,
+            b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Byte position of the first `.` in `segment` outside `{…}` variant
@@ -2179,6 +2612,11 @@ pub(crate) mod tests {
                 PathElement::Prim(name) => name.to_owned(),
                 PathElement::Property(name) => format!(".{name}"),
                 PathElement::Variant { set, selection } => format!("{{{set}={selection}}}"),
+                PathElement::Target(target) => format!("[{target}]"),
+                PathElement::RelationalAttribute(name) => format!("rel .{name}"),
+                PathElement::Mapper(target) => format!(".mapper[{target}]"),
+                PathElement::MapperArg(name) => format!("arg .{name}"),
+                PathElement::Expression => ".expression".to_owned(),
             })
         };
 
@@ -2193,11 +2631,183 @@ pub(crate) mod tests {
         assert_eq!(last("/A{x=y}{p=q}").as_deref(), Some("{p=q}"));
         assert_eq!(last("/"), None);
         assert_eq!(last(""), None);
-        // An unparsed tail (malformed, or target syntax this method doesn't
-        // model) has no clean final element — None, not the last parsed prim.
+        assert_eq!(last("/A.rel[/Target]").as_deref(), Some("[/Target]"));
+        // A malformed tail has no clean final element — None, not the last
+        // parsed prim.
         assert_eq!(last("/A{bad"), None);
-        assert_eq!(last("/A.rel[/Target]"), None);
+        assert_eq!(last("/A.rel[/T"), None);
         assert_eq!(last("/{x=y}"), None);
+    }
+
+    /// Each kind of last element, with its parent and its text, as C++
+    /// `SdfPath` classifies the path (probed against OpenUSD 26.08): which
+    /// element a `.mapper[…]` or `.expression` is depends on the one before
+    /// it, and `../` anchors a property.
+    #[test]
+    fn element_kinds() -> Result<()> {
+        use PathElement::*;
+        #[rustfmt::skip]
+        let cases: &[(&str, PathElement<'_>, Option<&str>, &str)] = &[
+            ("/A/B", Prim("B"), Some("/A"), "B"),
+            ("/A{v=s}B", Prim("B"), Some("/A{v=s}"), "B"),
+            ("../A", Prim("A"), Some(".."), "A"),
+            ("/A{v=s}", Variant { set: "v", selection: "s" }, Some("/A"), "{v=s}"),
+            ("/A.x", Property("x"), Some("/A"), ".x"),
+            ("/A{v=s}.x", Property("x"), Some("/A{v=s}"), ".x"),
+            (".x", Property("x"), Some(""), ".x"),
+            ("../.attr", Property("attr"), Some(".."), ".attr"),
+            ("/A.mapper", Property("mapper"), Some("/A"), ".mapper"),
+            ("/A.expression", Property("expression"), Some("/A"), ".expression"),
+            ("/A.foo.bar", Property("foo.bar"), Some("/A"), ".foo.bar"),
+            ("/A.r[/T]", Target("/T"), Some("/A.r"), "[/T]"),
+            ("/A.mapper[/T]", Target("/T"), Some("/A.mapper"), "[/T]"),
+            ("../.mapper[/T]", Target("/T"), Some("../.mapper"), "[/T]"),
+            ("/A.x[../B.y]", Target("../B.y"), Some("/A.x"), "[../B.y]"),
+            ("/A.r[/B.s[/C]]", Target("/B.s[/C]"), Some("/A.r"), "[/B.s[/C]]"),
+            ("/A.r[/T].w", RelationalAttribute("w"), Some("/A.r[/T]"), ".w"),
+            ("/A.r[/T].w:ns", RelationalAttribute("w:ns"), Some("/A.r[/T]"), ".w:ns"),
+            ("/A.r[/T].expression", RelationalAttribute("expression"), Some("/A.r[/T]"), ".expression"),
+            ("/A.r[/T].w[/U]", Target("/U"), Some("/A.r[/T].w"), "[/U]"),
+            ("/A.x[/T].mapper[/U]", Target("/U"), Some("/A.x[/T].mapper"), "[/U]"),
+            ("/A.x.mapper[/T]", Mapper("/T"), Some("/A.x"), ".mapper[/T]"),
+            ("/A.r[/T].w.mapper[/U]", Mapper("/U"), Some("/A.r[/T].w"), ".mapper[/U]"),
+            ("/A.x.mapper[/T].k", MapperArg("k"), Some("/A.x.mapper[/T]"), ".k"),
+            ("/A.x.mapper[.y].k", MapperArg("k"), Some("/A.x.mapper[.y]"), ".k"),
+            ("/A.x.mapper[/T].expression", MapperArg("expression"), Some("/A.x.mapper[/T]"), ".expression"),
+            ("/A.x.expression", Expression, Some("/A.x"), ".expression"),
+            ("/A.r[/T].w.expression", Expression, Some("/A.r[/T].w"), ".expression"),
+            // Tails C++ rejects: a further dotted name continues the one
+            // before it, and a bracket is one more target.
+            ("/A.x.mapper[/T].k.z", MapperArg("k.z"), Some("/A.x.mapper[/T]"), ".k.z"),
+            ("/A.x[/T][/U]", Target("/U"), Some("/A.x[/T]"), "[/U]"),
+            ("/A.r[/T].w[/U].x", RelationalAttribute("x"), Some("/A.r[/T].w[/U]"), ".x"),
+            ("/A.foo.expression.bar", Property("foo.expression.bar"), Some("/A"), ".foo.expression.bar"),
+        ];
+        for &(text, element, parent, element_text) in cases {
+            let path = Path::new(text)?;
+            assert_eq!(path.last_element(), Some(element), "element of {text}");
+            assert_eq!(path.parent().as_ref().map(Path::as_str), parent, "parent of {text}");
+            assert_eq!(path.element_text(), element_text, "element text of {text}");
+            // The element appended to the parent is the path again, except
+            // for a dotted mapper argument and a target on a target, which no
+            // builder makes.
+            let built = !matches!(text, "/A.x.mapper[/T].k.z" | "/A.x[/T][/U]");
+            if let Some(parent) = path.parent().filter(|parent| built && !parent.is_empty()) {
+                let appended = match element {
+                    Property(name) => parent.append_property(name)?,
+                    _ => parent.append_element(element_text)?,
+                };
+                assert_eq!(appended, path, "{element_text} appended to the parent of {text}");
+            }
+        }
+        // The predicates name one kind each.
+        let rel = Path::new("/A.r[/T].w")?;
+        assert!(rel.is_relational_attribute() && !rel.is_prim_property() && !rel.is_target());
+        assert!(Path::new("/A.mapper[/T]")?.is_target() && !Path::new("/A.mapper[/T]")?.is_mapper());
+        assert!(Path::new("../.mapper[/T]")?.is_target());
+        assert!(Path::new("/A.x.mapper[/T]")?.is_mapper());
+        assert!(Path::new("/A.x.mapper[/T].k")?.is_mapper_arg());
+        assert!(Path::new("/A.x.expression")?.is_expression());
+        assert!(Path::new("../.attr")?.is_prim_property());
+        Ok(())
+    }
+
+    /// A common path read from its end splits as the whole text does.
+    #[test]
+    fn split_from_end() {
+        for text in [
+            "/A",
+            "/A/B",
+            "/A.x",
+            "/A/B.ns:x",
+            "/A{v=s}",
+            "/A{v=1.5}",
+            "/A{x=y}{p=q}",
+            "/A{v=s}B",
+            "/A{v=1.5}B/C",
+            "/A{v=s}.x",
+            "/A{v=}",
+        ] {
+            assert_eq!(split_prim_name(text), split_text(text), "{text}");
+            assert!(split_prim_name(text).is_some(), "{text}");
+        }
+        for text in ["/", "/A.x.y", "/A.r[/T]", "../A", "A/B", "/{x=y}", "/A{bad", ".x"] {
+            assert!(split_prim_name(text).is_none(), "{text}");
+        }
+    }
+
+    /// A chain of successive targets and relational attributes far longer
+    /// than any recursion could follow classifies in one scan.
+    #[test]
+    fn element_long_chain() -> Result<()> {
+        let path = Path::new(&["/A.r", &"[/T].w".repeat(50_000)].concat())?;
+        assert!(path.is_relational_attribute());
+        assert!(path.parent().is_some_and(|parent| parent.is_target()));
+        Ok(())
+    }
+
+    /// A property takes a target, a mapper and an expression, a target a
+    /// relational attribute, and a mapper an argument; anything else is
+    /// refused, as is a name of the wrong shape.
+    #[test]
+    fn append_property_specs() -> Result<()> {
+        let (attr, target) = (Path::new("/A.x")?, Path::new("/T.y")?);
+        assert_eq!(attr.append_target(&target)?.as_str(), "/A.x[/T.y]");
+        let mapper = attr.append_mapper(&target)?;
+        assert_eq!(mapper.as_str(), "/A.x.mapper[/T.y]");
+        assert_eq!(mapper.append_mapper_arg("k")?.as_str(), "/A.x.mapper[/T.y].k");
+        assert_eq!(attr.append_expression()?.as_str(), "/A.x.expression");
+        let relational = Path::new("/A.r")?
+            .append_target(&target)?
+            .append_relational_attribute("w")?;
+        assert_eq!(relational.as_str(), "/A.r[/T.y].w");
+        assert!(relational.append_mapper(&target)?.is_mapper());
+        assert!(relational.append_expression()?.is_expression());
+        assert!(Path::new("../.attr")?.append_target(&target)?.is_target());
+        let prim = Path::new("/A")?;
+        assert!(prim.append_target(&target).is_err());
+        assert!(prim.append_mapper(&target).is_err());
+        assert!(prim.append_expression().is_err());
+        assert!(attr.append_target(&Path::default()).is_err());
+        assert!(attr.append_mapper_arg("k").is_err());
+        assert!(attr.append_relational_attribute("w").is_err());
+        assert!(mapper.append_mapper_arg("1k").is_err());
+        assert!(mapper.append_relational_attribute("w").is_err());
+        assert!(attr.append_expression()?.append_target(&target).is_err());
+        // A property named `mapper` takes targets, not arguments.
+        let named = Path::new("/A.mapper")?.append_target(&target)?;
+        assert!(named.append_mapper_arg("k").is_err());
+        // A target on the dotted property `foo.mapper` would read as a
+        // mapper of `/A.foo`.
+        assert!(Path::new("/A.foo.mapper")?.append_target(&target).is_err());
+        // A dotted relational attribute name would read as something else.
+        let target_path = attr.append_target(&target)?;
+        let err = target_path.append_relational_attribute("w.expression").unwrap_err();
+        assert_eq!(err.input, "/A.x[/T.y].w.expression");
+        assert_eq!(&err.input[err.offset..], ".expression");
+        // So would a dotted property name ending in `expression`.
+        assert!(prim.append_property("x.expression").is_err());
+        Ok(())
+    }
+
+    /// `make_absolute` anchors the target of the last target or mapper
+    /// element at the result's nearest prim, an absolute path's included, as
+    /// C++ `SdfPath::MakeAbsolutePath` does (probed against OpenUSD 26.08).
+    #[test]
+    fn make_absolute_targets() -> Result<()> {
+        let abs = |anchor: &str, path: &str| -> Result<String> {
+            Ok(Path::new(anchor)?.make_absolute(&Path::new(path)?).as_str().to_owned())
+        };
+        assert_eq!(abs("/X", "/A.r[../B].w[C]")?, "/A.r[../B].w[/A/C]");
+        assert_eq!(abs("/X", "/A.r[../B]")?, "/A.r[/B]");
+        assert_eq!(abs("/X/Y", ".r[../B].w[C]")?, "/X/Y.r[../B].w[/X/Y/C]");
+        assert_eq!(abs("/", "/A{v=s}.r[B]")?, "/A{v=s}.r[/A/B]");
+        assert_eq!(abs("/X", "/T.r[Child].w")?, "/T.r[/T/Child].w");
+        assert_eq!(abs("/X", "/A.x.mapper[.y].k")?, "/A.x.mapper[/A.y].k");
+        // A nested target is a path of its own, anchored at its own prim.
+        assert_eq!(abs("/X", "/A.r[/B.s[C]]")?, "/A.r[/B.s[/B/C]]");
+        assert_eq!(abs("/X", "/A.r[/B]")?, "/A.r[/B]");
+        Ok(())
     }
 
     #[test]
@@ -2655,8 +3265,13 @@ pub(crate) mod tests {
         // unparseable path.
         assert!(Path::abs_root().append_property("y").is_err());
         assert!(raw("").append_property("y").is_err());
-        assert!(Path::new("..").unwrap().append_property("y").is_err());
-        assert!(Path::new(".").unwrap().append_property("y").is_err());
+        // A relative anchor owns properties, as in C++.
+        assert_eq!(Path::new("..").unwrap().append_property("y").unwrap().as_str(), "../.y");
+        assert_eq!(
+            Path::new("../..").unwrap().append_property("y").unwrap().as_str(),
+            "../../.y"
+        );
+        assert_eq!(Path::new(".").unwrap().append_property("y").unwrap().as_str(), ".y");
         // A relational-attribute target still owns properties.
         assert!(Path::new("/A.rel[/T]").unwrap().append_property("x").is_ok());
     }

@@ -603,6 +603,81 @@ mod tests {
     use crate::sdf::{AbstractData, FileFormat};
     use crate::ts;
 
+    /// Specs at every kind of path element, and a value listing such paths,
+    /// read back as written: the path table stores each element's text as
+    /// C++ `CrateFile` does.
+    #[test]
+    fn element_paths_round_trip() -> Result<()> {
+        let specs = [
+            ("/", sdf::SpecType::PseudoRoot),
+            ("/A", sdf::SpecType::Prim),
+            ("/A{v=s}", sdf::SpecType::Variant),
+            ("/A{v=s}.x", sdf::SpecType::Attribute),
+            ("/A.r", sdf::SpecType::Relationship),
+            ("/A.r[/T.y]", sdf::SpecType::RelationshipTarget),
+            ("/A.r[/T.y].w", sdf::SpecType::Attribute),
+            ("/A.r[/T.y].w[../B.z]", sdf::SpecType::Connection),
+            ("/A.x", sdf::SpecType::Attribute),
+            ("/A.x.mapper[/T.y]", sdf::SpecType::Mapper),
+            ("/A.x.mapper[/T.y].k", sdf::SpecType::MapperArg),
+            ("/A.x.expression", sdf::SpecType::Expression),
+            ("/A.mapper", sdf::SpecType::Relationship),
+            ("/A.mapper[/T]", sdf::SpecType::RelationshipTarget),
+        ];
+        let mut layer = sdf::Data::new();
+        for (spec, spec_type) in specs {
+            layer.create_spec(sdf::path(spec)?, spec_type);
+        }
+        let listed = vt::Value::PathVec(vec![
+            sdf::path("/A.r[/T.y].w")?,
+            sdf::path("/A.x.mapper[/T.y].k")?,
+            sdf::path("/A.r[/B.s[/C]]")?,
+        ]);
+        layer.set_field(&sdf::path("/A.x")?, "connectionPaths", listed.clone());
+        let mut bytes = io::Cursor::new(Vec::new());
+        CrateWriter::write(&layer, &mut bytes)?;
+        let data = CrateData::open(bytes.into_inner(), true)?;
+        assert_eq!(data.spec_paths(), layer.spec_paths());
+        for (spec, spec_type) in specs {
+            assert_eq!(data.spec_type(&sdf::path(spec)?), Some(spec_type), "{spec}");
+        }
+        let read = data.try_field(&sdf::path("/A.x")?, "connectionPaths")?;
+        assert_eq!(read.as_deref(), Some(&listed));
+        Ok(())
+    }
+
+    /// Paths C++ rejects and `Path::new` accepts, a dotted name after a
+    /// property, a relational attribute or a mapper argument and a bracket
+    /// after a target, read back as written.
+    #[test]
+    fn lenient_paths_round_trip() -> Result<()> {
+        let mut layer = sdf::Data::new();
+        layer.create_spec(sdf::Path::abs_root(), sdf::SpecType::PseudoRoot);
+        layer.create_spec(sdf::path("/A.x")?, sdf::SpecType::Attribute);
+        let listed = vt::Value::PathVec(
+            [
+                "/A.foo.bar",
+                "/A.r[/T].foo.bar",
+                "/A.x.mapper[/T].k.z",
+                "/A.x[/T][/U]",
+                "/A.r[/T].w[/U].x",
+                "/A.foo.expression.bar",
+            ]
+            .into_iter()
+            .map(sdf::path)
+            .collect::<Result<Vec<_>, _>>()?,
+        );
+        layer.set_field(&sdf::path("/A.x")?, "connectionPaths", listed.clone());
+        let mut bytes = io::Cursor::new(Vec::new());
+        CrateWriter::write(&layer, &mut bytes)?;
+        let data = CrateData::open(bytes.into_inner(), true)?;
+        assert_eq!(
+            data.try_field(&sdf::path("/A.x")?, "connectionPaths")?.as_deref(),
+            Some(&listed)
+        );
+        Ok(())
+    }
+
     /// A crate's samples read one by one agree with its field read whole, at
     /// every kind of time, and an edit made after load is read as authored.
     #[test]
