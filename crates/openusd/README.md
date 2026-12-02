@@ -29,7 +29,7 @@ physics, rendering, and more.
   scene-graph [instancing](https://openusd.org/release/glossary.html#usdglossary-instancing),
   [relocates](https://openusd.org/release/glossary.html#usdglossary-relocates), and
   [variable expressions](https://openusd.org/dev/user_guides/variable_expressions.html).
-- Query a composed [`Stage`](https://github.com/mxpv/openusd/blob/main/crates/openusd/src/usd/stage.rs)
+- Query a composed [`Stage`](https://github.com/mxpv/openusd/blob/main/crates/openusd/src/usd/stage/mod.rs)
   through [prim, attribute, and relationship handles](https://github.com/mxpv/openusd/blob/main/crates/openusd/src/usd/prim.rs).
   Composition is cached per prim, with traversal predicates, population masks,
   and payload loading controls.

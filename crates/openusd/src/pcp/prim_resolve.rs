@@ -614,7 +614,7 @@ fn close_value(value: Value) -> Value {
     }
 }
 
-/// A live contributing spec site: a [`SpecSite`](super::prim_graph::SpecSite)
+/// A live contributing spec site: a [`SpecSite`]
 /// whose node still contributes opinions (inert and culled nodes filtered out),
 /// paired with the path to query in the contributing layer. The shared output
 /// of [`PrimIndex::contributing_sites`], so [`opinions`](PrimIndex::opinions)

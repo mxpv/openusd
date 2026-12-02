@@ -148,7 +148,7 @@ source of truth for specifics.
   the layer graph, index cache, and pending-edit queue, and the operations over
   them — reconciliation, the composed-query/load fixpoint, demand loading,
   interning, muting, load rules, construction — calling back to `Stage` through
-  `CompositionHooks`). Start at `usd/stage.rs`. Public users import modules
+  `CompositionHooks`). Start at `usd/stage/mod.rs`. Public users import modules
   (`use openusd::{sdf, usd};`); the only root-level re-exports are
   `openusd::Error` and `openusd::Result` (`src/error.rs`), the crate-wide error
   enum every module error nests into. A `#[macro_export]` macro necessarily
