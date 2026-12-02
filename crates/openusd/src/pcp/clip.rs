@@ -1543,9 +1543,6 @@ impl ClipCache {
     /// holds the layer it names, as C++ `Usd_Clip` keeps the layer it first
     /// opened; any other path is anchored afresh, so a clip that has yet to
     /// open or resolve is looked for again on each read.
-    // TODO(perf): a clip found through the in-memory fallback, or one the
-    // graph does not hold yet, is still anchored through the resolver on
-    // each read.
     fn identifier(&mut self, graph: &LayerView<'_>, asset_path: &str, anchor_layer: LayerId) -> String {
         if let Some(anchored) = self.anchored.get(&anchor_layer).and_then(|paths| paths.get(asset_path))
             && graph.id_of(anchored).is_some()

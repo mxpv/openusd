@@ -36,8 +36,6 @@ use super::{Attribute, ColorSpaceAPI, ColorSpaceDefinitionAPI, Prim, Stage};
 ///
 /// The cache holds a handle to each stage it has resolved on, which keeps
 /// that stage open while the cache lives.
-// TODO(rayon): each prim's walk is independent of every other's. A cache
-// shared across threads would need its own locking.
 #[derive(Debug, Default)]
 pub struct ColorSpaceCache {
     /// Each stage's own path map, since a path names a prim on every stage.
