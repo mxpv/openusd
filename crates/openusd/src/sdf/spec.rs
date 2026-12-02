@@ -1484,6 +1484,65 @@ pub(crate) fn create_property_spec(
     Ok(())
 }
 
+/// Create the spec of `spec_type` at `path`, replacing one of another type
+/// there with what it holds, and append it to its owner's children field
+/// (C++ `SdfLayer::_CreateSpec` with `Sdf_ChildrenUtils::CreateSpec`): the
+/// constructor of the specs no typed constructor makes, a relationship
+/// target, connection, mapper, mapper argument, expression or relational
+/// attribute. A spec of `spec_type` already there is left as it is. The
+/// checks of [`listed_slot`] come before the first write.
+pub(crate) fn create_listed_spec(
+    data: &mut dyn sdf::AbstractData,
+    path: &sdf::Path,
+    spec_type: sdf::SpecType,
+) -> Result<(), sdf::AuthoringError> {
+    let slot = listed_slot(data, path, spec_type)?;
+    match data.spec_type(path) {
+        Some(held) if held == spec_type => return Ok(()),
+        Some(_) => {
+            remove_spec(data, path)?;
+        }
+        None => {}
+    }
+    // The spec is new: its entry is appended without a search, as C++
+    // `Sdf_ChildrenUtils::CreateSpec` appends it.
+    data.create_spec(path.clone(), spec_type);
+    data.push_child(&slot.owner, slot.key.as_str(), slot.entry.owned())?;
+    Ok(())
+}
+
+/// Where [`create_listed_spec`] lists a spec of `spec_type` at `path`, once
+/// it has checked that it can: the path's last element is one a spec of that
+/// type has, and is the path its entry names, a mapper's target made
+/// absolute (C++ `Sdf_MapperChildPolicy`); the owner exists, of a type that
+/// holds the field ([`sdf::ChildrenKey::takes`]); and the field holds a list
+/// of its entries or nothing. Errors with
+/// [`sdf::AuthoringError::InvalidPath`] otherwise.
+pub(crate) fn listed_slot<'a>(
+    data: &dyn sdf::AbstractData,
+    path: &'a sdf::Path,
+    spec_type: sdf::SpecType,
+) -> Result<sdf::Slot<'a>, sdf::AuthoringError> {
+    let invalid = |reason| sdf::AuthoringError::InvalidPath {
+        path: path.clone(),
+        reason,
+    };
+    let slot = sdf::Slot::of(path, spec_type).ok_or_else(|| invalid("the path names no spec of this type"))?;
+    if slot.key.child(&slot.owner, &slot.entry.owned()).as_ref() != Some(path) {
+        return Err(invalid("the path is not the one its owner's entry names"));
+    }
+    match data.spec_type(&slot.owner) {
+        None => return Err(invalid("the spec's owner does not exist")),
+        Some(owner) if !slot.key.takes(owner) => return Err(invalid("the spec's owner does not hold its kind")),
+        Some(_) => {}
+    }
+    let list = data.try_field(&slot.owner, slot.key.as_str())?;
+    if list.is_some_and(|list| !slot.key.holds(&list)) {
+        return Err(invalid("children field holds a value of another kind"));
+    }
+    Ok(slot)
+}
+
 /// Move the entry naming the spec of `spec_type` at `path` to index `at` of
 /// its owner's children field, or to its end when the field holds fewer
 /// entries, every element kept as written. No-op when no entry names it.
@@ -2984,6 +3043,48 @@ pub(crate) mod tests {
         assert_eq!(
             children(&data, "/A"),
             [field(sdf::ChildrenKey::PrimChildren, &["C", "B"])]
+        );
+        Ok(())
+    }
+
+    /// Creating a listed spec over one of another type removes the old one
+    /// with what it holds, and a relationship cannot be a relational
+    /// attribute.
+    #[test]
+    fn listed_spec_replaces() -> Result<(), sdf::AuthoringError> {
+        let mut data = Data::rooted();
+        RelationshipSpec::new(&mut data, "/A.r", sdf::Variability::Uniform, false)?;
+        let target = sdf::path("/A.r[/T]")?;
+        create_listed_spec(&mut data, &target, sdf::SpecType::RelationshipTarget)?;
+        let attr = sdf::path("/A.r[/T].w")?;
+        create_listed_spec(&mut data, &attr, sdf::SpecType::Attribute)?;
+        bare(&mut data, "/A.r[/T].w[/U]", sdf::SpecType::Connection);
+        list(&mut data, "/A.r[/T].w", sdf::ChildrenKey::ConnectionChildren, &["/U"]);
+        assert!(create_listed_spec(&mut data, &sdf::path("/A.r[/T].v")?, sdf::SpecType::Relationship).is_err());
+        data.erase_spec(&target);
+        data.create_spec(target.clone(), sdf::SpecType::Connection);
+        list(&mut data, "/A.r[/T]", sdf::ChildrenKey::PropertyChildren, &["w"]);
+        create_listed_spec(&mut data, &target, sdf::SpecType::RelationshipTarget)?;
+        assert_eq!(data.spec_type(&target), Some(sdf::SpecType::RelationshipTarget));
+        assert!(held(&data).iter().all(|spec| !spec.contains(".w")));
+        Ok(())
+    }
+
+    /// A spec held beneath a property is created only in an owner of the
+    /// type that holds its kind: a relationship target in a relationship, not
+    /// in an attribute.
+    #[test]
+    fn listed_spec_owner_type() -> Result<(), sdf::AuthoringError> {
+        let mut data = Data::rooted();
+        AttributeSpec::new(&mut data, "/A.x", "double", sdf::Variability::Varying, false)?;
+        let before = held(&data);
+        let target = sdf::path("/A.x[/T]")?;
+        assert!(create_listed_spec(&mut data, &target, sdf::SpecType::RelationshipTarget).is_err());
+        assert_eq!(held(&data), before);
+        create_listed_spec(&mut data, &target, sdf::SpecType::Connection)?;
+        assert_eq!(
+            children(&data, "/A.x"),
+            [field(sdf::ChildrenKey::ConnectionChildren, &["/T"])]
         );
         Ok(())
     }

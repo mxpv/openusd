@@ -521,6 +521,90 @@ impl<T: AbstractData + ?Sized> AbstractData for Box<T> {
     }
 }
 
+/// A backend borrowed for writing, which a [`CowData`] stages its writes
+/// over until it commits them.
+impl<T: AbstractData + ?Sized> AbstractData for &mut T {
+    fn has_spec(&self, path: &Path) -> bool {
+        (**self).has_spec(path)
+    }
+
+    fn has_field(&self, path: &Path, field: &str) -> bool {
+        (**self).has_field(path, field)
+    }
+
+    fn spec_type(&self, path: &Path) -> Option<SpecType> {
+        (**self).spec_type(path)
+    }
+
+    fn try_field(&self, path: &Path, field: &str) -> Result<Option<Cow<'_, Value>>, DataError> {
+        (**self).try_field(path, field)
+    }
+
+    fn sample_times(&self, path: &Path) -> Result<Vec<f64>, DataError> {
+        (**self).sample_times(path)
+    }
+
+    fn bracketing_time_samples(&self, path: &Path, time: f64) -> Result<Option<(f64, f64)>, DataError> {
+        (**self).bracketing_time_samples(path, time)
+    }
+
+    fn query_time_sample(&self, path: &Path, time: f64) -> Result<Option<Cow<'_, Value>>, DataError> {
+        (**self).query_time_sample(path, time)
+    }
+
+    fn time_sample_kind(&self, path: &Path, time: f64) -> Result<Option<vt::ValueKind>, DataError> {
+        (**self).time_sample_kind(path, time)
+    }
+
+    fn sample_kinds(&self, path: &Path) -> Result<Vec<vt::ValueKind>, DataError> {
+        (**self).sample_kinds(path)
+    }
+
+    fn bracketing_samples(&self, path: &Path, time: f64) -> Result<Option<Cow<'_, Value>>, DataError> {
+        (**self).bracketing_samples(path, time)
+    }
+
+    fn field_kind(&self, path: &Path, field: &str) -> Result<Option<vt::ValueKind>, DataError> {
+        (**self).field_kind(path, field)
+    }
+
+    fn list_fields(&self, path: &Path) -> Option<Vec<String>> {
+        (**self).list_fields(path)
+    }
+
+    fn field_mask(&self, path: &Path, fields: &[&str]) -> u32 {
+        (**self).field_mask(path, fields)
+    }
+
+    fn spec_paths(&self) -> Vec<Path> {
+        (**self).spec_paths()
+    }
+
+    fn create_spec(&mut self, path: Path, ty: SpecType) {
+        (**self).create_spec(path, ty);
+    }
+
+    fn erase_spec(&mut self, path: &Path) {
+        (**self).erase_spec(path);
+    }
+
+    fn set_field(&mut self, path: &Path, field: &str, value: Value) {
+        (**self).set_field(path, field, value);
+    }
+
+    fn push_child(&mut self, path: &Path, field: &str, entry: sdf::ChildEntry) -> Result<(), DataError> {
+        (**self).push_child(path, field, entry)
+    }
+
+    fn remove_child(&mut self, path: &Path, field: &str, at: usize) -> Result<(), DataError> {
+        (**self).remove_child(path, field, at)
+    }
+
+    fn erase_field(&mut self, path: &Path, field: &str) {
+        (**self).erase_field(path, field);
+    }
+}
+
 /// Data shared by everyone holding it, which a write copies first: each
 /// mutator goes through [`Arc::make_mut`], so the others keep the data as it
 /// was. A write that changes nothing copies nothing.

@@ -1813,7 +1813,7 @@ fn move_spec(layer: &mut sdf::LayerEdit<'_>, src: &sdf::Path, dst: &sdf::Path) -
         return Ok(false);
     }
     let slot = Slot::of(layer.data(), src, dst)?;
-    let moved = sdf::copy_spec_within(layer.data_mut(), src, dst)?;
+    let moved = sdf::copy_spec_within_unstaged(layer.data_mut(), src, dst)?;
     if moved {
         layer.remove_spec(src)?;
         if let Some(slot) = slot {

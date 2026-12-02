@@ -56,6 +56,16 @@ pub(crate) enum Entry<'a> {
     Path(sdf::Path),
 }
 
+impl Entry<'_> {
+    /// This entry as a [`ChildEntry`] of its own.
+    pub(crate) fn owned(&self) -> ChildEntry {
+        match self {
+            Entry::Name(name) => ChildEntry::from(*name),
+            Entry::Path(target) => ChildEntry::Path(target.clone()),
+        }
+    }
+}
+
 /// Every children field, in the order [`traverse`] reads a spec's.
 const KEYS: [sdf::ChildrenKey; 9] = [
     sdf::ChildrenKey::PrimChildren,
@@ -95,6 +105,12 @@ impl sdf::ChildrenKey {
         KEYS.into_iter().find(|key| key.as_str() == field)
     }
 
+    /// The first field of `keys`, a set of [`children_fields`] bits, in the
+    /// order [`traverse`] reads them, or `None` for none.
+    pub(crate) fn first(keys: u32) -> Option<Self> {
+        KEYS.get(keys.trailing_zeros() as usize).copied()
+    }
+
     /// Whether this field lists target paths (`targetChildren`,
     /// `connectionChildren`, `mapperChildren`) rather than names.
     pub(crate) fn lists_paths(self) -> bool {
@@ -104,6 +120,34 @@ impl sdf::ChildrenKey {
                 | sdf::ChildrenKey::ConnectionChildren
                 | sdf::ChildrenKey::MapperChildren
         )
+    }
+
+    /// Whether a spec of type `owner` holds this field: C++ `SdfSchema`
+    /// registers prim and property children on the pseudo-root, prims and
+    /// variants, variant sets on prims and variants, variants on variant
+    /// sets, targets on relationships and connections on attributes. The
+    /// fields it registers on no spec type take the owner their policy builds
+    /// a child path on: a property of a target is a relational attribute, a
+    /// mapper and an expression belong to an attribute, and a mapper argument
+    /// to a mapper.
+    pub(crate) fn takes(self, owner: sdf::SpecType) -> bool {
+        match self {
+            sdf::ChildrenKey::PrimChildren => matches!(
+                owner,
+                sdf::SpecType::PseudoRoot | sdf::SpecType::Prim | sdf::SpecType::Variant
+            ),
+            sdf::ChildrenKey::PropertyChildren => matches!(
+                owner,
+                sdf::SpecType::Prim | sdf::SpecType::Variant | sdf::SpecType::RelationshipTarget
+            ),
+            sdf::ChildrenKey::VariantSetChildren => owner.is_prim_or_variant(),
+            sdf::ChildrenKey::VariantChildren => owner == sdf::SpecType::VariantSet,
+            sdf::ChildrenKey::RelationshipTargetChildren => owner == sdf::SpecType::Relationship,
+            sdf::ChildrenKey::ConnectionChildren
+            | sdf::ChildrenKey::MapperChildren
+            | sdf::ChildrenKey::ExpressionChildren => owner == sdf::SpecType::Attribute,
+            sdf::ChildrenKey::MapperArgChildren => owner == sdf::SpecType::Mapper,
+        }
     }
 
     /// The path of the child `name` names in this field of the spec at
@@ -151,6 +195,16 @@ impl sdf::ChildrenKey {
         }
     }
 
+    /// The path of the child `entry` names in this field of the spec at
+    /// `parent`: [`named_child`](Self::named_child) or
+    /// [`target_child`](Self::target_child), by the entry's kind.
+    pub(crate) fn child(self, parent: &sdf::Path, entry: &ChildEntry) -> Option<sdf::Path> {
+        match entry {
+            ChildEntry::Name(name) => self.named_child(parent, name.as_str()),
+            ChildEntry::Path(target) => self.target_child(parent, target),
+        }
+    }
+
     /// The entries of `list`, a value of this field on the spec at `owner`,
     /// each as the [`Slot`] of the spec it names gives it: a mapper's target
     /// made absolute at the owner's nearest prim, any other entry as it is.
@@ -168,6 +222,16 @@ impl sdf::ChildrenKey {
                     .collect(),
             ),
             _ => None,
+        }
+    }
+
+    /// Whether `list` is a list of this field's entries: a token list, or a
+    /// path list for a field that lists paths.
+    pub(crate) fn holds(self, list: &vt::Value) -> bool {
+        match list {
+            vt::Value::TokenVec(_) => !self.lists_paths(),
+            vt::Value::PathVec(_) => self.lists_paths(),
+            _ => false,
         }
     }
 
@@ -349,8 +413,9 @@ pub(crate) fn traverse(data: &dyn sdf::AbstractData, root: &sdf::Path) -> Result
 }
 
 /// Which children fields the spec at `path` holds, one bit each in the order
-/// [`traverse`] reads them, in one
-/// [`field_mask`](sdf::AbstractData::field_mask) query.
+/// [`traverse`] reads them ([`ChildrenKey::first`](sdf::ChildrenKey::first)
+/// names the first), in one [`field_mask`](sdf::AbstractData::field_mask)
+/// query.
 pub(crate) fn children_fields(data: &dyn sdf::AbstractData, path: &sdf::Path) -> u32 {
     data.field_mask(path, &NAMES)
 }
@@ -398,6 +463,69 @@ pub(crate) mod tests {
     /// The paths of `order`, spelled out.
     fn spelled(order: &[sdf::Path]) -> Vec<&str> {
         order.iter().map(sdf::Path::as_str).collect()
+    }
+
+    /// Each field's entry becomes the child path its policy builds, and the
+    /// child's slot gives back the owner, the field and the entry.
+    #[test]
+    fn policy_round_trips() -> Result<()> {
+        let name = |n: &str| ChildEntry::from(n);
+        let target = |t: &str| -> Result<ChildEntry> { Ok(ChildEntry::Path(sdf::path(t)?)) };
+        #[rustfmt::skip]
+        let cases = [
+            ("/", sdf::ChildrenKey::PrimChildren, name("A"), "/A", sdf::SpecType::Prim),
+            ("/A{v=s}", sdf::ChildrenKey::PrimChildren, name("B"), "/A{v=s}B", sdf::SpecType::Prim),
+            ("/A", sdf::ChildrenKey::PropertyChildren, name("x"), "/A.x", sdf::SpecType::Attribute),
+            ("/A.r[/T]", sdf::ChildrenKey::PropertyChildren, name("w"), "/A.r[/T].w", sdf::SpecType::Attribute),
+            ("/A", sdf::ChildrenKey::VariantSetChildren, name("v"), "/A{v=}", sdf::SpecType::VariantSet),
+            ("/A{v=}", sdf::ChildrenKey::VariantChildren, name("s"), "/A{v=s}", sdf::SpecType::Variant),
+            (
+                "/A.r", sdf::ChildrenKey::RelationshipTargetChildren, target("/T")?, "/A.r[/T]",
+                sdf::SpecType::RelationshipTarget,
+            ),
+            ("/A.x", sdf::ChildrenKey::ConnectionChildren, target("/T.y")?, "/A.x[/T.y]", sdf::SpecType::Connection),
+            ("/A.x", sdf::ChildrenKey::MapperChildren, target("/T.y")?, "/A.x.mapper[/T.y]", sdf::SpecType::Mapper),
+            (
+                "/A.x.mapper[/T]", sdf::ChildrenKey::MapperArgChildren, name("k"), "/A.x.mapper[/T].k",
+                sdf::SpecType::MapperArg,
+            ),
+            (
+                "/A.x", sdf::ChildrenKey::ExpressionChildren, name("expression"), "/A.x.expression",
+                sdf::SpecType::Expression,
+            ),
+        ];
+        for (parent, key, entry, child, spec_type) in cases {
+            let (parent, child) = (sdf::path(parent)?, sdf::path(child)?);
+            assert_eq!(key.child(&parent, &entry).as_ref(), Some(&child), "{key:?} of {parent}");
+            let slot = Slot::of(&child, spec_type).expect("a listed spec has a slot");
+            assert_eq!((slot.owner, slot.key, slot.entry.owned()), (parent, key, entry));
+        }
+        // The spec type tells a connection from a relationship target.
+        let at = sdf::path("/A.p[/T]")?;
+        let connection = Slot::of(&at, sdf::SpecType::Connection).expect("a connection slot");
+        assert_eq!(connection.key, sdf::ChildrenKey::ConnectionChildren);
+        assert!(Slot::of(&at, sdf::SpecType::Prim).is_none());
+        assert!(Slot::of(&sdf::Path::abs_root(), sdf::SpecType::PseudoRoot).is_none());
+        Ok(())
+    }
+
+    /// A relative mapper target names the mapper made absolute at the
+    /// property's nearest prim, past the variant selections it sits in, and
+    /// the mapper's slot finds its entry in either form.
+    #[test]
+    fn mapper_relative_target() -> Result<()> {
+        let attr = sdf::path("/A{v=s}{w=t}.x")?;
+        let relative = sdf::path(".input")?;
+        let child = sdf::ChildrenKey::MapperChildren.target_child(&attr, &relative);
+        assert_eq!(
+            child.as_ref().map(sdf::Path::as_str),
+            Some("/A{v=s}{w=t}.x.mapper[/A.input]")
+        );
+        let child = child.expect("a mapper path");
+        let slot = Slot::of(&child, sdf::SpecType::Mapper).expect("a mapper slot");
+        assert_eq!(slot.entry.owned(), ChildEntry::Path(sdf::path("/A.input")?));
+        assert_eq!(slot.position(&child, &targets(&["/B", ".input"])?), Some(1));
+        Ok(())
     }
 
     /// A list reordered by its entries keeps each element as written: a

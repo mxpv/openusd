@@ -584,6 +584,39 @@ impl Path {
         Ok(path)
     }
 
+    /// This path with the target in each of its brackets replaced by what
+    /// `map` gives for it, or `None` when `map` gives none for one. A nested
+    /// target is the bracketed target's own, which `map` handles.
+    pub(crate) fn map_targets(&self, map: &dyn Fn(&Path) -> Option<Path>) -> Option<Path> {
+        let text = self.as_str();
+        if !text.contains('[') {
+            return Some(self.clone());
+        }
+        let mut out = String::with_capacity(text.len());
+        let (mut copied, mut at) = (0, 0);
+        while let Some(open) = text[at..].find('[').map(|open| at + open) {
+            let close = closing_bracket(text, open)?;
+            let target = map(&Path::from_str_unchecked(&text[open + 1..close]))?;
+            out.push_str(&text[copied..=open]);
+            out.push_str(target.as_str());
+            (copied, at) = (close, close + 1);
+        }
+        out.push_str(&text[copied..]);
+        Path::try_from(out).ok()
+    }
+
+    /// This path with `old_prefix` replaced by `new_prefix`, in it and in
+    /// the target in each of its brackets, a path outside `old_prefix` kept
+    /// as it is: C++ `SdfPath::ReplacePrefix` with `fixTargetPaths`.
+    pub(crate) fn reroot(&self, old_prefix: &Path, new_prefix: &Path) -> Path {
+        let outer = self
+            .replace_prefix(old_prefix, new_prefix)
+            .unwrap_or_else(|| self.clone());
+        outer
+            .map_targets(&|target| Some(target.reroot(old_prefix, new_prefix)))
+            .unwrap_or(outer)
+    }
+
     /// Appends the pieces of `suffix` to this path, which must be a prim
     /// property or a relational attribute, and validates the result: the
     /// shared tail of the builders of what a property holds.
@@ -1175,9 +1208,9 @@ impl Path {
     /// ```
     // TODO: a target path embedded in brackets (`/Ref.rel[/Ref/T].attr`) keeps
     // the old prefix. C++ `SdfPath::ReplacePrefix` rewrites those too by
-    // default (`fixTargetPaths`); every caller here, composition's mappings
-    // and flattening's prototype remap among them, would take the target-aware
-    // replacement.
+    // default (`fixTargetPaths`), as `reroot` does; every caller here,
+    // composition's mappings and flattening's prototype remap among them,
+    // would take the target-aware replacement.
     pub fn replace_prefix(&self, old_prefix: &Path, new_prefix: &Path) -> Option<Path> {
         let old = old_prefix.as_str();
         let me = self.as_str();

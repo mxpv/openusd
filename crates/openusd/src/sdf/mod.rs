@@ -60,7 +60,7 @@ pub use copy::{
     CopyChildren, CopyChildrenArgs, CopyValue, CopyValueArgs, copy_spec, copy_spec_with, copy_spec_within,
     should_copy_children, should_copy_value,
 };
-pub(crate) use copy::{author_spec, child_slot, join_child};
+pub(crate) use copy::{author_spec, child_slot, copy_spec_within_unstaged, join_child};
 pub(crate) use data::mask_of;
 pub use data::{AbstractData, CowData, Data, DataError, Patch};
 pub(crate) use data::{field_kinds, field_sample, field_times};
