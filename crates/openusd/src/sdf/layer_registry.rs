@@ -1741,8 +1741,6 @@ impl AheadSource {
         context: &ar::ResolverContext,
         crowded: bool,
     ) -> Opened {
-        // TODO(perf): the load that takes the layer resolves its identifier
-        // again; the entry could carry the resolution for it.
         let Ok(Located::Closed { identifier, resolved }) = registry.locate(identifier.to_owned(), context) else {
             return Opened::Unread;
         };
