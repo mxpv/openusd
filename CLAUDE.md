@@ -475,7 +475,9 @@ and `testUsdValueClips` cases, and cases of its own, into the text C++ wrote
 for them, and `spline_eval.rs` evaluates the splines of the C++
 `testTsSplineSampling` baseline at the points C++ sampled on them. The
 `openusd-build` goldens under its `tests/` regenerate with
-`UPDATE_EXPECTED=1`.
+`UPDATE_EXPECTED=1`. `openusd-imaging`'s integration tests are one binary,
+`tests/imaging/main.rs` with a module per file: each binary links the whole
+stack, which on Windows costs minutes of CI per file.
 
 Prefer using USD assets from `vendor/usd-wg-assets/` for test fixtures when a
 suitable file exists. Only add new files to a crate's `fixtures/` when vendor
