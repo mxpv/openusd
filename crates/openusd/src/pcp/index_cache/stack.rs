@@ -14,7 +14,7 @@ use crate::pcp::index_store::PrimRevision;
 use crate::pcp::layer_graph::{LayerGraph, LayerView};
 use crate::pcp::layer_stack::LayerStackId;
 use crate::pcp::prim_index::{CompositionContext, PrimEntry, PrimIndex, Seeds, SiteScope};
-use crate::pcp::prim_resolve::{AnyCustom, FieldFold, VariabilityRule};
+use crate::pcp::prim_resolve::{FieldFold, RequiredRule};
 use crate::pcp::value_resolve::{ClipProbe, OpinionResolver, OpinionSite, ResolveMode, Step, Withheld};
 use crate::pcp::{CompositionDiagnostic, LayerId, QueryError};
 
@@ -99,7 +99,8 @@ impl IndexCache {
     ///
     /// The walk is the property stack's, and reports the same conflicts.
     /// `variability` composes by the rule of the strongest spec's kind
-    /// ([`VariabilityRule::of`]).
+    /// and `custom` as its metadata composes, the weakest spec's
+    /// ([`RequiredRule::of`]).
     pub(crate) fn property_outline(
         &mut self,
         graph: &LayerView<'_>,
@@ -116,8 +117,8 @@ impl IndexCache {
             fields: BTreeSet::new(),
             authored: OutlinedFields::default(),
             type_name: OutlineFold::new(folds),
-            variability: OutlineVariability::new(folds),
-            custom: OutlineFold::new(folds),
+            variability: OutlineRequired::new(sdf::FieldKey::Variability, folds),
+            custom: OutlineRequired::new(sdf::FieldKey::Custom, folds),
             conflicts: Diagnostics::default(),
             defining: DefiningKind::default(),
         };
@@ -140,8 +141,8 @@ impl IndexCache {
             fields,
             authored,
             type_name: type_name.finish(),
-            variability: variability.finish(),
-            custom: custom.finish(),
+            variability: variability.finish(graph),
+            custom: custom.finish(graph),
         })
     }
 
@@ -436,13 +437,14 @@ pub(crate) struct PropertyOutline {
     /// failure to read one. `None` where the outline was not asked to fold
     /// it.
     pub(crate) type_name: Result<Option<Value>, QueryError>,
-    /// The composed `variability` ([`VariabilityRule`]), or the failure to
+    /// The composed `variability` ([`RequiredRule::of`]), or the failure to
     /// read the spec that answers it. `None` where the outline was not asked
     /// to fold it, or no spec of the property exists.
     pub(crate) variability: Result<Option<Value>, QueryError>,
-    /// The composed `custom`, as a field read composes it ([`AnyCustom`]),
-    /// or the failure to read an opinion. `None` where the outline was not
-    /// asked to fold it.
+    /// The composed `custom` metadata, the weakest spec's
+    /// ([`RequiredRule::Weakest`]), or the failure to read the spec that
+    /// answers it. `None` where the outline was not asked to fold it, or no
+    /// spec of the property exists.
     pub(crate) custom: Result<Option<Value>, QueryError>,
 }
 
@@ -517,8 +519,8 @@ struct OutlineResolver<'a> {
     fields: BTreeSet<String>,
     authored: OutlinedFields,
     type_name: OutlineFold<StrongestTypeName>,
-    variability: OutlineVariability,
-    custom: OutlineFold<AnyCustom>,
+    variability: OutlineRequired,
+    custom: OutlineRequired,
     conflicts: Diagnostics,
     defining: DefiningKind,
 }
@@ -552,8 +554,9 @@ impl OpinionResolver for OutlineResolver<'_> {
         };
         self.authored.0 |= outlined.0;
         self.type_name.offer(data, &site.query_path, outlined);
-        self.variability.offer(data, &site.query_path, spec_type, outlined);
-        self.custom.offer(data, &site.query_path, outlined);
+        self.variability
+            .offer(site.layer, &site.query_path, spec_type, outlined);
+        self.custom.offer(site.layer, &site.query_path, spec_type, outlined);
         Step::Continue
     }
 
@@ -619,49 +622,57 @@ impl<F: FieldFold> OutlineFold<F> {
     }
 }
 
-/// The `variability` an outline composes over the specs it walks, strongest
-/// first, by the rule of the strongest spec's kind.
-struct OutlineVariability {
+/// A field every property spec requires ([`RequiredRule`]), composed by an
+/// outline over the specs it walks, strongest first. The walk only finds the
+/// spec that answers, and [`finish`](Self::finish) reads the field there.
+struct OutlineRequired {
+    /// The field.
+    key: sdf::FieldKey,
     /// The rule, once the strongest spec is met.
-    rule: Option<VariabilityRule>,
+    rule: Option<RequiredRule>,
     /// Whether the fold takes no more specs: it was not asked for, or the
     /// strongest spec answered.
     closed: bool,
-    /// The read of the spec that answers so far. Under
-    /// [`VariabilityRule::Weakest`] each weaker spec replaces it, its failed
-    /// read included, so only the answering spec's failure is reported.
-    answer: Option<Result<Option<Value>, QueryError>>,
+    /// The spec that answers so far, with whether it stores the field.
+    /// Under [`RequiredRule::Weakest`] each weaker spec replaces it.
+    answering: Option<(LayerId, Path, bool)>,
 }
 
-impl OutlineVariability {
-    /// A fold of `variability`, which stays closed unless `folds` names the
-    /// field.
-    fn new(folds: OutlinedFields) -> Self {
+impl OutlineRequired {
+    /// A fold of `key` by the rule of the strongest spec's kind, which stays
+    /// closed unless `folds` names the field.
+    fn new(key: sdf::FieldKey, folds: OutlinedFields) -> Self {
         Self {
+            key,
             rule: None,
-            closed: !folds.has(sdf::FieldKey::Variability),
-            answer: None,
+            closed: !folds.has(key),
+            answering: None,
         }
     }
 
-    /// Takes the spec of `spec_type` at `path` in `data`, where `outlined`
+    /// Takes the spec of `spec_type` at `path` in `layer`, where `outlined`
     /// says which fields it stores.
-    fn offer(&mut self, data: &dyn sdf::AbstractData, path: &Path, spec_type: SpecType, outlined: OutlinedFields) {
+    fn offer(&mut self, layer: LayerId, path: &Path, spec_type: SpecType, outlined: OutlinedFields) {
         if self.closed {
             return;
         }
-        let rule = *self.rule.get_or_insert_with(|| VariabilityRule::of(spec_type));
-        let stored = match outlined.has(sdf::FieldKey::Variability) {
-            true => data.try_field(path, sdf::FieldKey::Variability.as_str()),
-            false => Ok(None),
-        };
-        self.answer = Some(stored.map(|stored| rule.answer(stored)).map_err(Into::into));
-        self.closed = rule == VariabilityRule::Strongest;
+        let rule = *self.rule.get_or_insert_with(|| RequiredRule::of(self.key, spec_type));
+        self.answering = Some((layer, path.clone(), outlined.has(self.key)));
+        self.closed = rule == RequiredRule::Strongest;
     }
 
-    /// The composed value, or the failure to read the spec that answers it.
-    fn finish(self) -> Result<Option<Value>, QueryError> {
-        self.answer.unwrap_or(Ok(None))
+    /// The composed value, read from the spec that answers in `graph`, or
+    /// the failure to read it.
+    fn finish(self, graph: &LayerView<'_>) -> Result<Option<Value>, QueryError> {
+        let (Some(rule), Some((layer, path, stores))) = (self.rule, self.answering) else {
+            return Ok(None);
+        };
+        let field = self.key.as_str();
+        let stored = match stores {
+            true => graph.layer(layer).data().try_field(&path, field)?,
+            false => None,
+        };
+        Ok(rule.answer(field, stored))
     }
 }
 
@@ -908,8 +919,9 @@ mod tests {
     use crate::pcp::index_cache::tests::{CONFLICT_ROOT, conflict_count, two_layer_stack};
 
     /// An outline composes the declaration fields over every spec, the one
-    /// whose kind conflicts with the strongest included, as a field read
-    /// composes them.
+    /// whose kind conflicts with the strongest included: `typeName` and
+    /// `variability` as a field read composes them, and `custom` from the
+    /// weakest spec, the relationship that stores `true`.
     #[test]
     fn outline_declaration_composed() -> Result<()> {
         let (graph, mut cache) = two_layer_stack(CONFLICT_ROOT, "#usda 1.0\ndef \"R\" {\n    custom rel x\n}\n");
@@ -931,9 +943,7 @@ mod tests {
         let variability = outline.variability?;
         assert_eq!(variability, Some(Value::Variability(sdf::Variability::Uniform)));
         assert_eq!(variability, field(&mut cache, sdf::FieldKey::Variability)?);
-        let custom = outline.custom?;
-        assert_eq!(custom, Some(Value::Bool(true)));
-        assert_eq!(custom, field(&mut cache, sdf::FieldKey::Custom)?);
+        assert_eq!(outline.custom?, Some(Value::Bool(true)));
         Ok(())
     }
 }

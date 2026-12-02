@@ -201,22 +201,6 @@ impl Relationship {
         })
     }
 
-    /// `true` when this relationship is composed as `custom`. Mirrors C++
-    /// `UsdProperty::IsCustom`; an unauthored `custom` field resolves to
-    /// `false`.
-    pub fn is_custom(&self) -> Result<bool> {
-        // A property a schema declares is never custom — that is what `custom`
-        // means — so an authored opinion on one is ignored, exactly as for an
-        // attribute (C++ `UsdStage::_GetPropCustomImpl` covers both).
-        if self.schema_declared()? {
-            return Ok(false);
-        }
-        Ok(self
-            .stage
-            .field::<bool>(&self.path, sdf::FieldKey::Custom)?
-            .unwrap_or(false))
-    }
-
     /// `true` when a relationship is composed at this path — an authored spec,
     /// or a declaration from the owning prim's schema. Mirrors C++
     /// `UsdRelationship::IsDefined`.
@@ -280,14 +264,19 @@ impl Relationship {
 
     /// Composed value of a generic metadata field on the relationship decoded
     /// to `T`, falling back to what the relationship's schema declares; a
-    /// declared dictionary composes under an authored one. Mirrors C++
-    /// `UsdObject::GetMetadata(name, &value)`; the read counterpart of
-    /// [`set_metadata`](Self::set_metadata).
+    /// declared dictionary composes under an authored one. `custom` is the
+    /// weakest spec's, or `false` where a schema declares the property, of
+    /// either kind. Mirrors C++ `UsdObject::GetMetadata(name, &value)`; the
+    /// read counterpart of [`set_metadata`](Self::set_metadata).
     pub fn metadata<T>(&self, key: &str) -> Result<Option<T>>
     where
         T: TryFrom<vt::Value>,
         T::Error: Into<crate::Error>,
     {
+        // `custom` resolves by its own rule (C++ `_GetPropCustomImpl`).
+        if key == sdf::FieldKey::Custom.as_str() {
+            return Ok(authoring::custom(&self.stage, &self.path)?.and_then(|custom| T::try_from(custom).ok()));
+        }
         authoring::metadata(&self.stage, &self.path, key)
     }
 

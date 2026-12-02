@@ -10,7 +10,7 @@ use std::ops::Deref;
 
 use openusd::sdf;
 use openusd::tf;
-use openusd::usd::{self, CollectionAPI, SchemaBase, Stage};
+use openusd::usd::{self, CollectionAPI, Property, SchemaBase, Stage};
 use openusd::{Result, vt};
 use openusd_schemas::SchemaError;
 use openusd_schemas::geom::{self, XformableExt, XformableSchema};

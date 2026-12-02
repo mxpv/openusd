@@ -6,7 +6,6 @@
 //! setters borrow the handle, as C++ `UsdAttribute`'s are `const`.
 
 use std::cell::RefCell;
-use std::sync::Arc;
 
 use super::stage::Pin;
 use super::{
@@ -725,7 +724,9 @@ impl Attribute {
         if let Some(declared) = self.declared_variability()? {
             return Ok(Some(declared));
         }
-        let typed = self.stage.variability(&self.path, pcp::VariabilityRule::WeakestTyped)?;
+        let typed =
+            self.stage
+                .required_field(&self.path, sdf::FieldKey::Variability, pcp::RequiredRule::WeakestTyped)?;
         Ok(super::decode_value::<_, pcp::QueryError>(typed)?)
     }
 
@@ -735,29 +736,13 @@ impl Attribute {
     /// A schema that omits the field declares the default, so this is a
     /// property of the declaration existing — not of the field being authored.
     fn declared_variability(&self) -> Result<Option<sdf::Variability>, pcp::QueryError> {
-        let Some((info, name)) = self.declaring_property()? else {
+        let Some((info, name)) = authoring::declaring_schema(&self.stage, &self.path)? else {
             return Ok(None);
         };
         Ok(info
             .prim_definition()
             .property(&name)
             .map(|property| property.variability()))
-    }
-
-    /// `true` when this attribute is composed as `custom` (spec 12.2.4: true if
-    /// *any* opinion in the stack is true). Mirrors C++ `UsdProperty::IsCustom`;
-    /// an unauthored `custom` field resolves to `false`.
-    ///
-    /// A property a schema declares is never custom — that is what `custom`
-    /// means — so an authored `custom` opinion on one is ignored.
-    pub fn is_custom(&self) -> Result<bool> {
-        if self.declaring_property()?.is_some() {
-            return Ok(false);
-        }
-        Ok(self
-            .stage
-            .field::<bool>(&self.path, sdf::FieldKey::Custom)?
-            .unwrap_or(false))
     }
 
     /// `true` when an attribute is composed at this path — an authored spec,
@@ -1033,15 +1018,6 @@ impl Attribute {
             .map(|property| property.spec_type()))
     }
 
-    /// The schema of the prim this attribute hangs off, with the attribute's
-    /// own name, but `None` unless a schema actually declares this property.
-    fn declaring_property(&self) -> Result<Option<(Arc<PrimTypeInfo>, tf::Token)>, pcp::QueryError> {
-        let Some((info, name)) = authoring::schema_definition(&self.stage, &self.path)? else {
-            return Ok(None);
-        };
-        Ok(info.prim_definition().has_property(&name).then_some((info, name)))
-    }
-
     /// `true` when a layer authors a value for this attribute, as a `default`,
     /// time samples or value clips (C++ `UsdAttribute::HasAuthoredValue`). A
     /// block is not a value, and neither is the schema fallback.
@@ -1236,9 +1212,10 @@ impl Attribute {
         T::Error: Into<crate::Error>,
     {
         // `typeName`, `variability` and `custom` each resolve by their own rule
-        // rather than plain strongest-opinion composition, and reading them
-        // generically has to give the same answer as the accessor that owns the
-        // rule (C++ `_GetSpecialPropMetadataImpl`).
+        // (C++ `_GetSpecialPropMetadataImpl`).
+        if key == sdf::FieldKey::Custom.as_str() {
+            return Ok(authoring::custom(&self.stage, &self.path)?.and_then(|custom| T::try_from(custom).ok()));
+        }
         if let Some(special) = self.special_metadata(key)? {
             return Ok(T::try_from(special).ok());
         }
@@ -1254,13 +1231,13 @@ impl Attribute {
         if key == sdf::FieldKey::Variability.as_str() {
             // The weakest spec's value as it stores it, a block included (C++
             // `_GetAttrVariabilityImpl`), unless a schema declares it.
-            return match self.declared_variability()? {
-                Some(declared) => Ok(Some(vt::Value::Variability(declared))),
-                None => Ok(self.stage.variability(&self.path, pcp::VariabilityRule::Weakest)?),
-            };
-        }
-        if key == sdf::FieldKey::Custom.as_str() {
-            return Ok(Some(vt::Value::Bool(self.is_custom()?)));
+            if let Some(declared) = self.declared_variability()? {
+                return Ok(Some(vt::Value::Variability(declared)));
+            }
+            let rule = pcp::RequiredRule::of(sdf::FieldKey::Variability, sdf::SpecType::Attribute);
+            return Ok(self
+                .stage
+                .required_field(&self.path, sdf::FieldKey::Variability, rule)?);
         }
         Ok(None)
     }
@@ -2536,8 +2513,8 @@ class Marker "Marker"
         stage.define_prim("/Sun")?.set_type_name("DistantLight")?;
         stage.create_attribute("/Sun.collection:lightLink:expansionRule", "double")?;
 
-        // Reading these generically has to give what the accessor that owns the
-        // rule gives, not the raw composed opinion.
+        // Reading these generically on a declared attribute gives what the
+        // accessor that owns the rule gives, not the raw composed opinion.
         let rule = stage.attribute("/Sun.collection:lightLink:expansionRule")?;
         assert_eq!(
             rule.metadata::<sdf::Variability>(sdf::FieldKey::Variability.as_str())?,
@@ -3351,6 +3328,38 @@ class Marker "Marker"
             assert!(stage.attribute("/P.x")?.has_authored_metadata(key)?, "{key}");
             assert!(stage.relationship("/P.r")?.has_authored_metadata(key)?, "{key}");
             assert!(!stage.attribute("/P.y")?.has_authored_metadata(key)?, "{key}");
+        }
+        Ok(())
+    }
+
+    /// A property a schema declares, of either kind, is not custom, an
+    /// authored `custom = true` on it included: `is_custom`, the `custom`
+    /// metadata and the flattened spec all say so (C++ `_IsCustom` and
+    /// `_GetPropCustomImpl`, which answer from `_GetSchemaProperty`).
+    #[test]
+    fn declared_never_custom() -> Result<()> {
+        let stage = schema_stage()?;
+        stage.define_prim("/Sun")?.set_type_name("DistantLight")?;
+        let attr = "/Sun.inputs:intensity";
+        let rel = "/Sun.collection:lightLink:includes";
+        root_edit(&stage, |edit| {
+            let data = edit.data_mut();
+            sdf::AttributeSpec::new(data, attr, sdf::ValueTypeName::FLOAT, sdf::Variability::Varying, true)?;
+            sdf::RelationshipSpec::new(data, rel, sdf::Variability::Varying, true)?;
+            Ok(())
+        })?;
+        let custom = sdf::FieldKey::Custom.as_str();
+        let attribute = stage.attribute(attr)?;
+        let relationship = stage.relationship(rel)?;
+        assert!(!attribute.is_custom()?);
+        assert!(!relationship.is_custom()?);
+        assert_eq!(attribute.metadata::<bool>(custom)?, Some(false));
+        assert_eq!(relationship.metadata::<bool>(custom)?, Some(false));
+
+        let flattened = stage.flatten()?;
+        for path in [attr, rel] {
+            let stored = flattened.data().try_field(&sdf::path(path)?, custom)?;
+            assert_ne!(stored.as_deref(), Some(&vt::Value::Bool(true)), "{path}");
         }
         Ok(())
     }

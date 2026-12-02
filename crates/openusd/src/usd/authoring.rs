@@ -1272,6 +1272,34 @@ pub(super) fn schema_definition(
     Ok(Some((stage.prim_type_info_composed(prim)?, tf::Token::from(name))))
 }
 
+/// [`schema_definition`] of the property at `path`, `None` unless that
+/// schema declares the property, of either kind (C++
+/// `UsdStage::_GetSchemaProperty`).
+pub(super) fn declaring_schema(
+    stage: &Stage,
+    path: &sdf::Path,
+) -> Result<Option<(Arc<PrimTypeInfo>, tf::Token)>, pcp::QueryError> {
+    let Some((info, name)) = schema_definition(stage, path)? else {
+        return Ok(None);
+    };
+    Ok(info.prim_definition().has_property(&name).then_some((info, name)))
+}
+
+/// The `custom` metadata of the property at `path` (C++
+/// `UsdStage::_GetPropCustomImpl`): `false` where a schema declares the
+/// property, of either kind, and otherwise the weakest spec's, its stored
+/// value or `false` where it stores none ([`pcp::RequiredRule::of`]).
+/// A block the weakest spec stores is answered as stored, as is a value of
+/// another type, which the Sdf schema's `bool` field never holds. `None`
+/// where no spec of the property exists.
+pub(super) fn custom(stage: &Stage, path: &sdf::Path) -> Result<Option<vt::Value>, pcp::QueryError> {
+    if declaring_schema(stage, path)?.is_some() {
+        return Ok(Some(vt::Value::Bool(false)));
+    }
+    let rule = pcp::RequiredRule::of(sdf::FieldKey::Custom, sdf::SpecType::Attribute);
+    stage.required_field(path, sdf::FieldKey::Custom, rule)
+}
+
 /// Whether a layer authors the metadata field `key` on the object at `path`,
 /// a property of `kind` or, for `None`, a prim (C++
 /// `UsdObject::HasAuthoredMetadata`, which asks whether metadata
@@ -1584,7 +1612,7 @@ pub(super) fn missing_spec(path: &sdf::Path, kind: sdf::SpecType) -> StageAuthor
 #[cfg(test)]
 mod tests {
     use crate::usd::stage::tests::{authored, scene, stage};
-    use crate::usd::{EditTarget, Stage, StageAuthoringError, TimeCode, UndoStage};
+    use crate::usd::{EditTarget, Property, Stage, StageAuthoringError, TimeCode, UndoStage};
     use crate::vt;
     use crate::{Result, sdf, tf};
 

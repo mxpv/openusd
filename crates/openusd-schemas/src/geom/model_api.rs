@@ -277,7 +277,7 @@ fn decided_draw_mode(prim: &usd::Prim) -> Result<Option<DrawMode>> {
 
 #[cfg(test)]
 mod tests {
-    use openusd::usd::{self, SchemaBase};
+    use openusd::usd::{self, Property, SchemaBase};
     use openusd::{gf, sdf};
 
     use crate::SchemaError;

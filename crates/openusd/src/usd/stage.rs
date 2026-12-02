@@ -4370,20 +4370,22 @@ impl Stage {
         super::decode_value(raw)
     }
 
-    /// The `variability` of the property at `path` that `rule` reads
-    /// ([`pcp::VariabilityRule`]), or `None` where no spec of the property
-    /// exists. The property's own accessors choose the rule by its kind.
-    pub(crate) fn variability(
+    /// The `field` of the property at `path` that `rule` reads, a field
+    /// every property spec requires ([`pcp::RequiredRule`]), or `None` where
+    /// no spec of the property exists. The property's own accessors choose
+    /// the rule.
+    pub(crate) fn required_field(
         &self,
         path: &sdf::Path,
-        rule: pcp::VariabilityRule,
+        field: sdf::FieldKey,
+        rule: pcp::RequiredRule,
     ) -> Result<Option<vt::Value>, pcp::QueryError> {
         self.settle()?;
         let prim = path.prim_path();
         let suffix = path.property_suffix();
         self.masked_opinions(path, |g, c| {
             let indexed = c.composing_prim(g, &prim)?;
-            c.variability_in(g, &indexed, suffix, rule)
+            c.required_in(g, &indexed, suffix, field.as_str(), rule)
         })
     }
 

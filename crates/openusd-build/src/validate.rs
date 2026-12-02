@@ -1155,37 +1155,40 @@ class "Derived" (
         assert_eq!(ours.type_name, Some(tf::Token::new("double")));
     }
 
-    /// Spelling `uniform` on a property the base left varying composes to
-    /// varying, since an attribute's variability is its weakest spec's, as
-    /// C++ `usdGenSchema` reads it from the flattened layer, and is accepted.
-    #[test]
-    fn redeclared_adds_uniform() {
+    /// The shape the property `plain` composes to on the class `Derived`,
+    /// which redeclares as `derived` what its base declares as `base`.
+    fn redeclared(base: &str, derived: &str) -> Shape {
         let dir = tempfile::tempdir().expect("tempdir");
-        let library = read_source(
-            dir.path(),
-            &redeclaring(r#"token plain = "a""#, r#"uniform token plain = "b""#),
-        )
-        .expect("the base's varying composes");
-
+        let library = read_source(dir.path(), &redeclaring(base, derived)).expect("the redeclaration is accepted");
         let derived = library
             .classes
             .iter()
             .find(|class| class.identifier.as_str() == "Derived")
             .expect("the derived class");
-        let plain = derived
+        derived
             .local_properties()
             .find(|property| property.name.as_str() == "plain")
-            .expect("the redeclared property");
-        assert_eq!(plain.shape.variability, sdf::Variability::Varying);
+            .expect("the redeclared property")
+            .shape
+            .clone()
     }
 
-    /// Making an inherited property `custom` changes what composes, and so is
-    /// refused.
+    /// Spelling `uniform` on a property the base left varying composes to
+    /// varying, since an attribute's variability is its weakest spec's, as
+    /// C++ `usdGenSchema` reads it from the flattened layer, and is accepted.
+    #[test]
+    fn redeclared_adds_uniform() {
+        let shape = redeclared(r#"token plain = "a""#, r#"uniform token plain = "b""#);
+        assert_eq!(shape.variability, sdf::Variability::Varying);
+    }
+
+    /// Spelling `custom` on a property the base did not make custom composes
+    /// to not custom, since a property's `custom` metadata is its weakest
+    /// spec's, as C++ `usdGenSchema` reads it from the flattened layer, and
+    /// is accepted.
     #[test]
     fn redeclared_adds_custom() {
-        let (_, theirs, ours) = incompatible("int plain = 1", "custom int plain = 2");
-        assert!(!theirs.custom);
-        assert!(ours.custom);
+        assert!(!redeclared("int plain = 1", "custom int plain = 2").custom);
     }
 
     /// The diagnostic spells the first thing the two shapes disagree on, this

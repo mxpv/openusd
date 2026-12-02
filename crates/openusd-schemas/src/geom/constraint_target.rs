@@ -157,7 +157,7 @@ pub(super) fn holds_matrix(type_name: &sdf::ValueTypeName) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use openusd::usd::{self, SchemaBase};
+    use openusd::usd::{self, Property, SchemaBase};
     use openusd::{gf, sdf, tf};
 
     use super::ConstraintTarget;

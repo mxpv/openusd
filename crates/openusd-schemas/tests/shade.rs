@@ -5,6 +5,7 @@
 use std::fs;
 
 use openusd::Result;
+use openusd::usd::Property;
 use openusd::{sdf, tf, usd, vt};
 use openusd_schemas::SchemaError;
 use openusd_schemas::geom::{self, FamilyType};

@@ -19,7 +19,7 @@ use openusd::ar::Resolver as _;
 use openusd::sdf::usdz::ArchiveWriter;
 use openusd::usd::{
     CommittedChange, EditTarget, EditTargetArc, InitialLoadSet, LoadPolicy, ObjectsChanged, PrimPredicate, PrimStatus,
-    Stage, StageAuthoringError, StagePopulationMask, StageSink,
+    Property, Stage, StageAuthoringError, StagePopulationMask, StageSink,
 };
 use openusd::{ar, gf, kind, pcp, sdf, tf, usd, vt};
 

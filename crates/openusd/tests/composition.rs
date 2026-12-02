@@ -9,7 +9,7 @@
 
 use std::path::Path;
 
-use openusd::usd::Object;
+use openusd::usd::{Object, Property};
 use openusd::{pcp, usd};
 #[cfg(feature = "rayon")]
 use rayon::ThreadPoolBuilder;

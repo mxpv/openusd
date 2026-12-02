@@ -1952,6 +1952,7 @@ mod tests {
 
     use crate::sdf;
     use crate::tf::Token;
+    use crate::usd::Property;
     use crate::usd::stage::tests::stage;
     use crate::usd::{
         ApplyApiError, Attribute, Object, PrimPredicate, PrimRange, PrimStatus, Relationship, SchemaRegistry, Stage,

@@ -315,6 +315,20 @@ pub trait Property: Object {
         name.split(':').collect()
     }
 
+    /// Whether the property is custom: one no schema of its prim declares,
+    /// of either kind, that any spec states `custom = true` for (spec
+    /// 12.2.4, C++ `UsdProperty::IsCustom`). A spec storing a block or
+    /// another type than a bool states nothing.
+    fn is_custom(&self) -> Result<bool> {
+        if authoring::declaring_schema(self.stage(), self.path())?.is_some() {
+            return Ok(false);
+        }
+        Ok(self
+            .stage()
+            .field::<bool>(self.path(), sdf::FieldKey::Custom)?
+            .unwrap_or(false))
+    }
+
     /// The composed `displayGroup`, `None` where none is authored or
     /// declared (C++ `UsdProperty::GetDisplayGroup`). Nested groups are
     /// `:`-joined.

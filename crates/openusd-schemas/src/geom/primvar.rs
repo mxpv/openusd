@@ -582,6 +582,7 @@ fn element_start(index: i32, stride: usize, len: usize) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    use openusd::usd::Property;
     use openusd::vt;
     use std::fs;
     use std::num::NonZeroUsize;

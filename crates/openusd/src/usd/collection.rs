@@ -713,7 +713,7 @@ mod tests {
     use crate::Result;
     use crate::sdf;
     use crate::sdf::Variability;
-    use crate::usd::SchemaRegistry;
+    use crate::usd::{Property, SchemaRegistry};
 
     fn query(entries: &[(&str, PathRule)]) -> MembershipQuery {
         let map = entries.iter().map(|(p, r)| (sdf::path(p).unwrap(), *r)).collect();

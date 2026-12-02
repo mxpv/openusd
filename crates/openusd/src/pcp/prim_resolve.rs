@@ -7,6 +7,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::mem;
 
 use rustc_hash::FxHashSet;
 
@@ -242,52 +243,64 @@ pub(crate) trait FieldFold: Default {
     fn finish(self) -> Option<Value>;
 }
 
-/// Which of a property's specs answers its `variability`, and how a spec's
-/// value is read.
+/// Which of a property's specs answers a field every property spec
+/// requires, `variability` or `custom` ([`sdf::property_fallback`]), and how
+/// a spec's value is read.
 ///
-/// Every property spec states a variability: the one it stores, or
-/// `varying` where it stores none ([`sdf::property_fallback`]). A spec of
-/// either kind at the property's path answers, as C++ walks every spec
-/// there. The kind of the property chooses the rule: an attribute's is the
-/// weakest spec's (spec 12.2.3, C++ `_GetAttrVariabilityImpl`), and a
-/// relationship's the strongest spec's, as for any other metadata field
-/// (C++ `_GetGeneralMetadataImpl`).
+/// Every property spec states such a field: the value it stores, or the
+/// fallback where it stores none (`SdfLayer::HasField`). A spec of either
+/// kind at the property's path answers, as C++ walks every spec there.
+/// An attribute's `variability` is the weakest spec's (spec 12.2.3, C++
+/// `_GetAttrVariabilityImpl`) and a relationship's the strongest spec's, as
+/// for any other metadata field (C++ `_GetGeneralMetadataImpl`)
+/// ([`of`](Self::of)). A property's `custom` metadata is the weakest spec's
+/// (C++ `_GetPropCustomImpl`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum VariabilityRule {
+pub(crate) enum RequiredRule {
     /// The strongest spec's value, as stored: generic metadata composition,
-    /// and so a relationship's.
+    /// and so a relationship's `variability`.
     Strongest,
     /// The weakest spec's value, as stored, a [`Value::ValueBlock`]
-    /// included: an attribute's metadata (C++ `GetMetadata`).
+    /// included: C++ `GetMetadata` of an attribute's `variability` and of a
+    /// property's `custom`.
     Weakest,
-    /// The weakest spec's value read as a variability (C++
+    /// The weakest spec's value read as the field's type (C++
     /// `UsdAttribute::GetVariability`, which reads through
     /// `HasField<SdfVariability>`): a spec that stores a block does not
-    /// answer, one that stores another type answers `varying`, and a
-    /// property whose every spec stores a block is `varying`. The other
-    /// rules answer any stored value as stored.
+    /// answer, one that stores another type answers the fallback, and a
+    /// property whose every spec stores a block answers the fallback. The
+    /// other rules answer any stored value as stored.
     WeakestTyped,
 }
 
-impl VariabilityRule {
-    /// The rule a property of kind `spec_type` composes its metadata by.
-    pub(crate) fn of(spec_type: sdf::SpecType) -> Self {
-        match spec_type {
-            sdf::SpecType::Relationship => Self::Strongest,
+impl RequiredRule {
+    /// The rule a property of kind `spec_type` composes its `field`
+    /// metadata by: the strongest spec's for a relationship's `variability`,
+    /// and the weakest spec's otherwise.
+    pub(crate) fn of(field: FieldKey, spec_type: sdf::SpecType) -> Self {
+        match (field, spec_type) {
+            (FieldKey::Variability, sdf::SpecType::Relationship) => Self::Strongest,
             _ => Self::Weakest,
         }
     }
 
-    /// The answer a spec that stores `stored` gives, or `None` where it does
-    /// not answer.
-    pub(crate) fn answer(self, stored: Option<Cow<'_, Value>>) -> Option<Value> {
+    /// The answer to `field` a spec that stores `stored` gives, or `None`
+    /// where it does not answer.
+    pub(crate) fn answer(self, field: &str, stored: Option<Cow<'_, Value>>) -> Option<Value> {
         let Some(stored) = stored else {
-            return sdf::property_fallback(FieldKey::Variability.as_str());
+            return sdf::property_fallback(field);
         };
         match (self, stored.as_ref()) {
             (Self::WeakestTyped, Value::ValueBlock) => None,
-            (Self::WeakestTyped, value) if !matches!(value, Value::Variability(_)) => {
-                sdf::property_fallback(FieldKey::Variability.as_str())
+            (Self::WeakestTyped, value) => {
+                let fallback = sdf::property_fallback(field);
+                match fallback
+                    .as_ref()
+                    .is_some_and(|f| mem::discriminant(f) == mem::discriminant(value))
+                {
+                    true => Some(stored.into_owned()),
+                    false => fallback,
+                }
             }
             _ => Some(stored.into_owned()),
         }
@@ -670,7 +683,7 @@ impl PrimIndex {
     ///   handling
     /// - `variability`: by the rule of the strongest spec's kind, the weakest
     ///   spec's for an attribute and the strongest spec's for a relationship
-    ///   ([`VariabilityRule::of`])
+    ///   ([`RequiredRule::of`])
     /// - `custom`: any-true (logical OR across all authored opinions,
     ///   [`AnyCustom`])
     /// - dictionaries: recursive merge of stronger and weaker dictionary
@@ -745,10 +758,10 @@ impl PrimIndex {
             });
             return match strongest {
                 None => Ok(None),
-                Some((sdf::SpecType::Relationship, data, path)) => {
-                    Ok(VariabilityRule::Strongest.answer(data.try_field(&path, field)?))
-                }
-                Some(_) => self.variability(layers, prop_suffix, VariabilityRule::Weakest),
+                Some((kind, data, path)) => match RequiredRule::of(FieldKey::Variability, kind) {
+                    RequiredRule::Strongest => Ok(RequiredRule::Strongest.answer(field, data.try_field(&path, field)?)),
+                    rule => self.required_field(layers, prop_suffix, field, rule),
+                },
             };
         }
         if field == FieldKey::Custom.as_str() {
@@ -1522,19 +1535,20 @@ impl PrimIndex {
         Ok(fold.finish())
     }
 
-    /// The `variability` of the property at `prop_suffix` that `rule` reads
-    /// ([`VariabilityRule`]), or `None` where no spec of the property exists.
+    /// The `field` of the property at `prop_suffix` that `rule` reads, a
+    /// field every property spec requires ([`RequiredRule`]), or `None`
+    /// where no spec of the property exists.
     ///
     /// The walk runs in the rule's order and ends at the spec that answers,
     /// so a field no answering spec stores is never read.
-    pub(crate) fn variability(
+    pub(crate) fn required_field(
         &self,
         layers: LayerRead<'_>,
         prop_suffix: Option<&str>,
-        rule: VariabilityRule,
+        field: &str,
+        rule: RequiredRule,
     ) -> Result<Option<Value>, QueryError> {
         let walk = |sites: &mut dyn Iterator<Item = (&SpecSite, Node<'_>)>| {
-            let field = FieldKey::Variability.as_str();
             let mut found = false;
             for (site, node) in sites {
                 let path = Self::query_path(node, prop_suffix);
@@ -1546,7 +1560,7 @@ impl PrimIndex {
                     continue;
                 }
                 found = true;
-                if let Some(answer) = rule.answer(stored) {
+                if let Some(answer) = rule.answer(field, stored) {
                     return Ok(Some(answer));
                 }
             }
@@ -1555,8 +1569,8 @@ impl PrimIndex {
             Ok(found.then(|| sdf::property_fallback(field)).flatten())
         };
         match rule {
-            VariabilityRule::Strongest => walk(&mut self.live_spec_sites()),
-            VariabilityRule::Weakest | VariabilityRule::WeakestTyped => walk(&mut self.live_spec_sites().rev()),
+            RequiredRule::Strongest => walk(&mut self.live_spec_sites()),
+            RequiredRule::Weakest | RequiredRule::WeakestTyped => walk(&mut self.live_spec_sites().rev()),
         }
     }
 

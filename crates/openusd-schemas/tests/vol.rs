@@ -7,6 +7,7 @@ use openusd::{Result, vt};
 use openusd::gf;
 use openusd::sdf;
 use openusd::tf::Token;
+use openusd::usd::Property;
 use openusd::usd::{self, Stage};
 use openusd_schemas::SchemaError;
 use openusd_schemas::geom;

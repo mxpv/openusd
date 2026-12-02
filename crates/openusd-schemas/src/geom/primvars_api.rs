@@ -610,6 +610,7 @@ fn inherit(prim: &usd::Prim, inherited: &[Primvar], accept_all: bool) -> Result<
 
 #[cfg(test)]
 mod tests {
+    use openusd::usd::Property;
     use openusd::vt;
     use std::fs;
 

@@ -935,7 +935,7 @@ fn time_label(time: Option<usd::TimeCode>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use openusd::usd::{self, SchemaBase};
+    use openusd::usd::{self, Property, SchemaBase};
     use openusd::{gf, sdf, tf};
 
     use super::FamilyType;
