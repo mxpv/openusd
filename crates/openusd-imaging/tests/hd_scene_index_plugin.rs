@@ -3,12 +3,12 @@
 mod common;
 
 use std::cell::{OnceCell, RefCell};
+use std::ptr;
 use std::rc::Rc;
 
 use common::{Notice, RecordingObserver, stage};
 use openusd::sdf;
-use openusd::usd::TimeCode;
-use openusd::vt::Value;
+use openusd::{usd, vt};
 use openusd_imaging::hd::data_source::locate;
 use openusd_imaging::hd::locator::{Locator, LocatorSet};
 use openusd_imaging::hd::scene_index::{Dirtied, RetainedSceneIndex, SceneIndexHandle};
@@ -104,7 +104,7 @@ fn scene_globals_for_host() {
         })],
         &[
             RendererFilter::new(4, InsertionOrder::AtStart, move |input: SceneIndexHandle| {
-                *seen.borrow_mut() = Some(input.clone());
+                seen.replace(Some(input.clone()));
                 let index: SceneIndexHandle = LightLinkingSceneIndex::new(input);
                 index
             }),
@@ -114,11 +114,11 @@ fn scene_globals_for_host() {
     let globals = held.get().unwrap();
     // Light linking's input is the scene globals index, at phase 0.
     let input = below_light_linking.borrow().clone().unwrap();
-    assert!(std::ptr::addr_eq(Rc::as_ptr(&input), Rc::as_ptr(globals)));
+    assert!(ptr::addr_eq(Rc::as_ptr(&input), Rc::as_ptr(globals)));
 
     // The host drives it; the terminal reads and notifies it.
     let recorder = RecordingObserver::on(terminal.as_ref());
-    let time = TimeCode::new(1001.0);
+    let time = usd::TimeCode::new(1001.0);
     stage_index.set_time(time);
     globals.set_current_frame(time.value());
     assert!(recorder.take().contains(&Notice::Dirtied(Dirtied {
@@ -128,6 +128,6 @@ fn scene_globals_for_host() {
     let root = terminal.prim(&sdf::Path::abs_root()).data.unwrap();
     assert_eq!(
         locate(&root, &Locator::parse("sceneGlobals/currentFrame")).and_then(|d| d.value()),
-        Some(Value::Double(1001.0))
+        Some(vt::Value::Double(1001.0))
     );
 }

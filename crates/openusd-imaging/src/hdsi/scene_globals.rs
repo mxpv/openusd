@@ -68,6 +68,7 @@ use crate::hd::scene_index::{
     Added, Dirtied, Observer, Observers, Prim, Removed, Renamed, SceneIndex, SceneIndexHandle,
     renamed_as_removed_and_added,
 };
+use crate::hd::scene_index_plugin::{InsertionOrder, RendererFilter};
 use crate::hd::tokens::scene_globals as t;
 
 /// The fields a host has set; `None` until set.
@@ -98,26 +99,6 @@ pub struct SceneGlobalsSceneIndex {
     /// The root's `sceneGlobals` container, reading `fields` live.
     root: ContainerHandle,
     observers: Observers,
-}
-
-impl crate::hd::scene_index_plugin::RendererFilter {
-    /// The scene globals a host sets ([`SceneGlobalsSceneIndex`]) at phase 0,
-    /// `AtStart`, as `UsdImagingGLEngine` registers it for every renderer
-    /// ("insert earlier so downstream scene indices can query and be
-    /// notified of changes"). `on_built` receives the built index, for the
-    /// host to drive, as the engine keeps it.
-    pub fn scene_globals(on_built: impl Fn(Rc<SceneGlobalsSceneIndex>) + 'static) -> Self {
-        Self::new(
-            0,
-            crate::hd::scene_index_plugin::InsertionOrder::AtStart,
-            move |input| {
-                let index = SceneGlobalsSceneIndex::new(input);
-                on_built(index.clone());
-                let index: SceneIndexHandle = index;
-                index
-            },
-        )
-    }
 }
 
 impl SceneGlobalsSceneIndex {
@@ -265,6 +246,22 @@ impl Observer for SceneGlobalsSceneIndex {
 
     fn renamed(&self, sender: &dyn SceneIndex, entries: &[Renamed]) {
         renamed_as_removed_and_added(self, sender, entries);
+    }
+}
+
+impl RendererFilter {
+    /// The scene globals a host sets ([`SceneGlobalsSceneIndex`]) at phase 0,
+    /// `AtStart`, as `UsdImagingGLEngine` registers it for every renderer
+    /// ("insert earlier so downstream scene indices can query and be
+    /// notified of changes"). `on_built` receives the built index, for the
+    /// host to drive, as the engine keeps it. `on_built` runs whenever the
+    /// filter is built, before the plugin creates its renderer or declines.
+    pub fn scene_globals(on_built: impl Fn(Rc<SceneGlobalsSceneIndex>) + 'static) -> Self {
+        Self::new(0, InsertionOrder::AtStart, move |input| {
+            let index = SceneGlobalsSceneIndex::new(input);
+            on_built(index.clone());
+            index as SceneIndexHandle
+        })
     }
 }
 

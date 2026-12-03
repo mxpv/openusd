@@ -11,10 +11,10 @@
 //! This is what a Hydra 2.0 render delegate observes its terminal scene
 //! index with (hdPrman's `renderDelegate.cpp` and `rileyPrimFactory.cpp`):
 //! its managed prims create, update and release the renderer's objects.
-//! [`PrimManagingRenderer`] puts the two together as hdPrman does. C++ may
-//! dirty prims in parallel; the scene indices here stay on one thread, and
-//! so does the observer.
+//! [`PrimManagingRenderer`] puts the two together as hdPrman does. The scene
+//! indices here stay on one thread, and so does the observer.
 
+use std::any::Any;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
@@ -23,13 +23,17 @@ use openusd::sdf;
 
 use crate::hd::renderer::Renderer;
 use crate::hd::scene_index::{
-    Added, Dirtied, Observer, Removed, Renamed, SceneIndex, SceneIndexHandle, prim_view, renamed_as_removed_and_added,
+    Added, Dirtied, Observer, Removed, Renamed, SceneIndex, SceneIndexHandle, paths_under, prim_view,
+    renamed_as_removed_and_added,
 };
 use crate::hdsi::prim_type_notice_batching::{PrimTypeNoticeBatchingSceneIndex, PrimTypePriority};
 
 /// A prim the observer manages (`PrimBase`). Releasing it (dropping the last
 /// handle) is how it learns it was removed.
-pub trait ManagedPrim {
+///
+/// A managed prim is [`Any`]: a consumer recovers its own prim type through
+/// [`PrimManagingObserver::typed_prim`].
+pub trait ManagedPrim: Any {
     /// The prim's data changed at `entry.locators` (`Dirty`).
     fn dirty(&self, entry: &Dirtied, observer: &PrimManagingObserver);
 }
@@ -42,10 +46,13 @@ pub trait PrimFactory {
 }
 
 /// An observer turning a scene index's prims into managed prims.
+///
+/// The prims are declared first. Dropping the observer releases them while
+/// their factory and scene index are still alive, as C++ destroys them.
 pub struct PrimManagingObserver {
-    index: SceneIndexHandle,
-    factory: Option<Rc<dyn PrimFactory>>,
     prims: RefCell<BTreeMap<sdf::Path, Rc<dyn ManagedPrim>>>,
+    factory: Option<Rc<dyn PrimFactory>>,
+    index: SceneIndexHandle,
 }
 
 impl PrimManagingObserver {
@@ -60,11 +67,14 @@ impl PrimManagingObserver {
         });
         let weak: Weak<dyn Observer> = Rc::downgrade(&(observer.clone() as Rc<dyn Observer>));
         index.add_observer(weak);
-        if let Some(factory) = observer.factory.clone() {
+        if let Some(factory) = &observer.factory {
             for path in prim_view(index.as_ref(), &sdf::Path::abs_root()) {
                 let ty = index.prim(&path).ty;
                 if let Some(prim) = factory.create_prim(&Added { path: path.clone(), ty }, &observer) {
-                    observer.prims.borrow_mut().insert(path, prim);
+                    let replaced = observer.prims.borrow_mut().insert(path, prim);
+                    // A prim the factory's own notices made is released
+                    // here, outside the borrow.
+                    drop(replaced);
                 }
             }
         }
@@ -82,7 +92,14 @@ impl PrimManagingObserver {
         self.prims.borrow().get(path).cloned()
     }
 
-    /// The paths of every managed prim, in path order.
+    /// The managed prim at `path` as a `T`, `None` when there is none or it
+    /// is of another type (`GetTypedPrim`).
+    pub fn typed_prim<T: ManagedPrim>(&self, path: &sdf::Path) -> Option<Rc<T>> {
+        let prim: Rc<dyn Any> = self.prim(path)?;
+        prim.downcast().ok()
+    }
+
+    /// The paths of every managed prim, ordered by their text.
     pub fn paths(&self) -> Vec<sdf::Path> {
         self.prims.borrow().keys().cloned().collect()
     }
@@ -90,7 +107,7 @@ impl PrimManagingObserver {
 
 impl Observer for PrimManagingObserver {
     fn added(&self, _: &dyn SceneIndex, entries: &[Added]) {
-        let Some(factory) = self.factory.clone() else {
+        let Some(factory) = &self.factory else {
             return;
         };
         for entry in entries {
@@ -109,14 +126,7 @@ impl Observer for PrimManagingObserver {
         {
             let mut prims = self.prims.borrow_mut();
             for entry in entries {
-                let paths: Vec<sdf::Path> = prims
-                    .range(entry.path.clone()..)
-                    .map(|(path, _)| path)
-                    .take_while(|path| path.as_str().starts_with(entry.path.as_str()))
-                    .filter(|path| path.has_prefix(&entry.path))
-                    .cloned()
-                    .collect();
-                for path in paths {
+                for path in paths_under(prims.range(entry.path.clone()..).map(|(path, _)| path), &entry.path) {
                     released.extend(prims.remove(&path));
                 }
             }
@@ -174,11 +184,6 @@ impl PrimManagingRenderer {
     /// The observer holding the managed prims.
     pub fn observer(&self) -> &Rc<PrimManagingObserver> {
         &self.observer
-    }
-
-    /// The managed prim at `path`, if any.
-    pub fn prim(&self, path: &sdf::Path) -> Option<Rc<dyn ManagedPrim>> {
-        self.observer.prim(path)
     }
 }
 

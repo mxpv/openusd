@@ -6,20 +6,16 @@
 //! (`InsertionPhase`, `InsertionOrder`) and builds a scene index over its
 //! input (`AppendSceneIndex`). The host's filters apply to every renderer;
 //! a renderer plugin gives its own ([`RendererPlugin::renderer_filters`]).
-//! There is no registry and nothing loads at run time: the host passes its
-//! filters, and the plugin names its own.
+//! The host passes its filters, and the plugin names its own.
 //!
 //! The order is `HdSceneIndexPluginRegistry`'s default
 //! (`CppRegistrationOnly`): the host's filters and the renderer's are each
 //! sorted by phase, then order (`AtStart` before `AtEnd`), then position in
 //! their list (where C++ sorts by plugin id), and the two lists are merged
 //! by phase, the host's first at an equal phase whatever their orders.
-//! The ordering by tags of plugin metadata (`JsonMetadataOnly`, `Hybrid`)
-//! has nothing to read here.
 //!
 //! [`RendererPlugin::renderer_filters`]: crate::hd::renderer::RendererPlugin::renderer_filters
 
-use crate::hd::dependency_forwarding::DependencyForwardingSceneIndex;
 use crate::hd::scene_index::SceneIndexHandle;
 
 /// Where a filter goes among those of its phase
@@ -38,7 +34,9 @@ pub struct RendererFilter {
     /// The insertion phase (`InsertionPhase`): lower phases are applied
     /// first, nearer the input.
     pub phase: i32,
+    /// Where it goes among its phase's filters.
     pub order: InsertionOrder,
+    /// Builds the filter's scene index over its input.
     pub build: Box<dyn Fn(SceneIndexHandle) -> SceneIndexHandle>,
 }
 
@@ -54,15 +52,6 @@ impl RendererFilter {
             order,
             build: Box::new(build),
         }
-    }
-
-    /// Dependency forwarding ([`DependencyForwardingSceneIndex`]) at phase
-    /// 1000, `AtEnd`, as arnold-usd registers it.
-    pub fn dependency_forwarding() -> Self {
-        Self::new(1000, InsertionOrder::AtEnd, |input| {
-            let index: SceneIndexHandle = DependencyForwardingSceneIndex::new(input);
-            index
-        })
     }
 }
 

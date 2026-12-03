@@ -11,7 +11,7 @@ use std::rc::Rc;
 use common::{Notice, RecordingObserver};
 use common::{p, stage};
 use openusd::gf;
-use openusd::tf::Token;
+use openusd::tf;
 use openusd_imaging::hd::locator::{Locator, LocatorSet};
 use openusd_imaging::hd::scene_index::{Added, Dirtied, SceneIndexHandle};
 use openusd_imaging::hd::scene_index_plugin::{RendererFilter, renderer_filters};
@@ -115,7 +115,7 @@ fn light_lights_everything() {
         recorder.take(),
         [Notice::Added(Added {
             path: p("/lights/key"),
-            ty: Token::from("sphereLight"),
+            ty: tf::Token::from("sphereLight"),
         })]
     );
 }
@@ -140,7 +140,7 @@ fn light_linked_once() {
         [
             Notice::Added(Added {
                 path: p("/lights/key"),
-                ty: Token::from("sphereLight"),
+                ty: tf::Token::from("sphereLight"),
             }),
             Notice::Dirtied(Dirtied {
                 path: p("/world/a"),

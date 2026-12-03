@@ -29,6 +29,13 @@ impl ManagedPrim for Recorded {
     }
 }
 
+/// A managed prim type the factory never makes.
+struct Unmade;
+
+impl ManagedPrim for Unmade {
+    fn dirty(&self, _: &Dirtied, _: &PrimManagingObserver) {}
+}
+
 impl PrimFactory for Recording {
     fn create_prim(&self, entry: &Added, _: &PrimManagingObserver) -> Option<Rc<dyn ManagedPrim>> {
         self.created.borrow_mut().push(entry.path.as_str().to_owned());
@@ -50,7 +57,8 @@ fn added_dirtied_removed() {
 
     input.add_prims([(p("/world/geo"), mesh())]);
     assert_eq!(*factory.created.borrow(), ["/", "/world/geo"]);
-    assert!(observer.prim(&p("/world/geo")).is_some());
+    assert!(observer.typed_prim::<Recorded>(&p("/world/geo")).is_some());
+    assert!(observer.typed_prim::<Unmade>(&p("/world/geo")).is_none());
 
     let points = LocatorSet::from(Locator::parse("primvars/points"));
     input.dirty_prims([(p("/world/geo"), points.clone())]);
