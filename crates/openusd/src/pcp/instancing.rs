@@ -678,6 +678,12 @@ impl IndexCache {
     /// (stage.cpp:2873-2885). The root is named as well when its canonical
     /// instance lies in another prototype, as C++ names each prototype an
     /// index beneath an instance serves (instanceCache.cpp:559-637).
+    //
+    // TODO: a root the round retired has no canonical instance left, so its
+    // entries stay with it; C++ names a retired root with none of its own.
+    // Telling a retired root apart from a prim spelled like one, or a root
+    // retired only for a moment, needs the round's retirements carried to the
+    // notice.
     pub(crate) fn names_at_instances(&self, path: &Path) -> bool {
         if !is_prototype_namespace(path) || path.prim_element_count() != 1 {
             return false;

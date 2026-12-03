@@ -643,8 +643,7 @@ fn collect_stack_maps(
             .map(|node| (node.arc(), node.layer_stack_id(), node.map_to_root()));
         let erased = cached_index
             .index
-            .culled_dependencies()
-            .iter()
+            .erased_nodes()
             .map(|culled| (culled.arc, culled.layer_stack, culled.map_to_root()));
         for (arc, stack, map) in live.chain(erased) {
             if arc == ArcType::Relocate {

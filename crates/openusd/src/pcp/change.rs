@@ -48,10 +48,9 @@
 //! - `subLayers`, `subLayerOffsets`, `layerRelocates`, `timeCodesPerSecond` /
 //!   `framesPerSecond`, `expressionVariables` on the root → layer-stack tier.
 //! - `defaultPrim` on the root → its own channel: the prims whose builds
-//!   recorded consulting the field are evicted, and the dependents of the prim
-//!   path it used to name are reported (`apply_default_prim_edits`). Neither
-//!   half is the layer-stack tier, and the report is not C++-identical — see
-//!   the parity notes in the module docs.
+//!   recorded consulting the field are evicted, and the C++ significant set at
+//!   the prim path it used to name, or at `/`, is reported
+//!   (`apply_default_prim_edits`). Neither half is the layer-stack tier.
 //! - `fallbackPrimTypes` on the root of the stage's root or session layer →
 //!   type.
 //! - `clips` / `clipSets` appearing or disappearing → significant, because a
@@ -105,7 +104,7 @@ use super::index_cache::Rescanned;
 use super::index_store::{ScopedInvalidation, ValueScope};
 use super::layer_graph::{LayerGraph, LayerView};
 use super::layer_stack::StackVarsDelta;
-use super::prim_index::{PropertyTargetKind, TargetMemoKey};
+use super::prim_index::{PropertyTargetKind, TargetMemoKey, stack_has_spec};
 use super::{IndexCache, LayerId, LayerStackId};
 
 /// Plan + apply object for one author round.
@@ -1196,9 +1195,14 @@ impl Changes {
         // is settled.
         let view = graph.read_view();
         // `defaultPrim` edits: each evicts the prims that recorded consulting
-        // the field and reports the dependents of the prim path it used to
-        // name.
-        resynced.extend(apply_default_prim_edits(cache, &view, &self.default_prim_edits));
+        // the field and reports the C++ significant set at the prim path it
+        // used to name, or at `/`.
+        resynced.extend(apply_default_prim_edits(
+            cache,
+            &view,
+            &self.default_prim_edits,
+            self.report,
+        ));
 
         // A prim-tier index invalidation can change which prims are instances
         // or how they compose, so affected entries in the shared-prototype
@@ -1375,28 +1379,13 @@ fn asset_path_report(cache: &IndexCache, stacks: &[LayerStackId]) -> Vec<Path> {
 /// Applies this round's `defaultPrim` edits, returning the composed prim paths
 /// to report as resynced.
 ///
-/// Two different sets, deliberately. The eviction is exactly the prims whose
-/// builds recorded consulting the field
-/// ([`prims_using_default_prim`](super::dependencies::Dependencies::prims_using_default_prim)),
-/// since nothing else composes differently. The report follows C++
-/// `PcpChanges`, which fans out from the prim path the field used to name
-/// (`changes.cpp`): that also reaches prims referencing the old path
-/// explicitly, which do not need recomposing but which C++ resyncs.
-///
-/// It reaches them through graph sites only, so it stops one short of C++ in a
-/// case C++ answers through `PcpDependencyTypeRoot`: the prim *at* the old
-/// default path does not register its own site
-/// ([`Dependencies::add`](super::dependencies::Dependencies::add) skips the
-/// self-Root edge), so an edit on the layer that owns it leaves it unreported.
-/// Its composition is unaffected either way — this is the over-report
-/// shrinking, not a missed recompose.
-///
-/// With no prior prim path the report is the recorded consumers instead. C++
-/// fans out from the pseudo-root site on the layer there, reaching the
-/// placeholder arcs it grafts for an unresolved default; this port grafts none
-/// and records the dependency directly, so the record names exactly what those
-/// placeholders stand for, without the collateral a `/`-site subtree walk would
-/// sweep in.
+/// It evicts the prims whose builds recorded consulting the field
+/// ([`prims_using_default_prim`](super::dependencies::Dependencies::prims_using_default_prim))
+/// and reports the C++ `PcpChanges` set, a significant change at the prim
+/// path the field used to name, or at `/` when it named none
+/// (`changes.cpp`), as the [`pcp`](super) module's `defaultPrim` parity
+/// section describes.
+/// The fanout is walked only when `report` asks for the notice's paths.
 ///
 /// Both sets are gathered before the drop, which retires the registrations they
 /// read.
@@ -1404,6 +1393,7 @@ fn apply_default_prim_edits(
     cache: &mut IndexCache,
     graph: &LayerView<'_>,
     edits: &[(LayerId, Option<tf::Token>)],
+    report: bool,
 ) -> Vec<Path> {
     let mut reported: BTreeSet<Path> = BTreeSet::new();
     let mut victims: BTreeSet<Path> = BTreeSet::new();
@@ -1417,13 +1407,31 @@ fn apply_default_prim_edits(
         if old == current {
             continue;
         }
-        // With a prior prim path, C++ fans out from its site; the consumers
-        // this evicts are a subset of that, so they need no separate mention.
-        if let Some(path) = &old {
-            reported.extend(cache.store().graph_ancestor_lookup(graph, *layer, path));
-            reported.extend(cache.store().dependencies().subtree_lookup(graph, *layer, path));
-        }
         victims.extend(cache.store().dependencies().prims_using_default_prim(*layer));
+        if !report {
+            continue;
+        }
+        // The fanout from the old site, or from `/`, where an unresolved
+        // default left its placeholder, reaches every consumer this evicts.
+        let site = old.unwrap_or_else(Path::abs_root);
+        let root_stack = graph.in_root_stack(*layer);
+        // On the root stack the root dependency of `/` resyncs it, and C++
+        // then names `/` alone (stage.cpp:4834).
+        if !(root_stack && site.is_abs_root()) {
+            reported.extend(cache.store().affected_paths(graph, *layer, &site));
+        }
+        // The root dependency of the prim at the site, which C++ names where
+        // a prim is there, its stage populated at open, and the site names no
+        // variant selection. A lazy stage may not have composed it yet, so a
+        // spec in the root stack stands for one as well as a cached index.
+        if root_stack
+            && !site.has_variant_selection()
+            && (site.is_abs_root()
+                || cache.store().is_indexed(&site)
+                || stack_has_spec(graph.shared(), LayerStackId::ROOT, &site))
+        {
+            reported.insert(site);
+        }
     }
     // One drop for the round, as the expression-variable path batches for the
     // same reason: each pays a prototype scan per victim. It hands back the

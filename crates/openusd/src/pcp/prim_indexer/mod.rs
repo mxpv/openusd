@@ -1313,9 +1313,12 @@ impl<'a, 'f> Indexer<'a, 'f> {
     /// Reports `node`, a reference or payload node, as an unresolved prim path
     /// when no node in its subtree has a prim spec at the level the arc was
     /// introduced (C++ `_EvalUnresolvedPrimPathError` and
-    /// `_PrimSpecExistsUnderNodeAtIntroduction`).
+    /// `_PrimSpecExistsUnderNodeAtIntroduction`). The pseudo-root a
+    /// `defaultPrim` placeholder targets exists in every layer.
     fn eval_unresolved_prim_path(&mut self, node: NodeId) {
-        let exists = if self.output.depth_below_introduction(node) == 0 {
+        let exists = if self.node(node).is_default_placeholder() {
+            true
+        } else if self.output.depth_below_introduction(node) == 0 {
             self.subtree_has_specs(node)
         } else {
             self.subtree_nodes(node)

@@ -947,6 +947,12 @@ impl Row {
             contributors: Contributors::None,
         }
     }
+
+    /// Whether the change resyncs the object at the row
+    /// ([`ObjectCoverage::is_resync`]).
+    fn resyncs(&self) -> bool {
+        self.object.is_some_and(ObjectCoverage::is_resync)
+    }
 }
 
 /// The entries that reached one row, sorted and each once, with no heap
@@ -1087,10 +1093,10 @@ impl Payload {
     ///
     /// `at_instances` names the prototype roots whose changes the instances
     /// sharing them report ([`pcp::IndexCache::names_at_instances`]). Such a
-    /// root holds no asset value of its own, so no asset row names it: C++
-    /// remaps only the paths strictly beneath an instance. Its info and
-    /// property rows are left to the instances as [`Self::leave_to_instances`]
-    /// decides.
+    /// root holds no asset value of its own, so no asset row names it, and no
+    /// entry reaches it: C++ remaps only the paths strictly beneath an
+    /// instance. Its info and property rows are left to the instances as
+    /// [`Self::leave_to_instances`] decides.
     pub(super) fn finish(
         reported: pcp::ReportedPaths,
         outcome: pcp::ApplyOutcome,
@@ -1236,7 +1242,7 @@ impl Payload {
                     .collect()
             };
             Derived {
-                resynced: paths(|row| row.object.is_some_and(ObjectCoverage::is_resync)),
+                resynced: paths(Row::resyncs),
                 changed_info_only: paths(|row| row.object == Some(ObjectCoverage::Info)),
                 asset_paths_resynced: paths(|row| row.asset_subtree),
             }
@@ -1261,6 +1267,23 @@ impl Payload {
         // The rows of one path merge to the same row in any order: the
         // strongest coverage, either asset bit, the contributors sorted.
         self.rows.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        // Once `/` resyncs, C++ drops every info entry (stage.cpp:4831): a
+        // row at `/` that does not resync itself names no entry, and an info
+        // row elsewhere, in a prototype's namespace too, is no change.
+        let root_rows = self.rows.partition_point(|row| row.path.is_abs_root());
+        let (at_root, rest) = self.rows.split_at_mut(root_rows);
+        if at_root
+            .iter()
+            .any(|row| row.object == Some(ObjectCoverage::SubtreeResync))
+        {
+            for row in at_root.iter_mut().filter(|row| !row.resyncs()) {
+                row.contributors = Contributors::None;
+            }
+            for row in rest.iter_mut().filter(|row| row.object == Some(ObjectCoverage::Info)) {
+                row.object = None;
+                row.contributors = Contributors::None;
+            }
+        }
         self.rows.dedup_by(|row, last| {
             if row.path != last.path {
                 return false;
@@ -1368,14 +1391,18 @@ impl Payload {
     /// Leaves a change of a prototype root's info or properties, at the rows
     /// `at_instances` names, to the instances that share the root, whose own
     /// rows name it ([`pcp::IndexCache::names_at_instances`]). The reduced
-    /// coverage decides: a root the change recomposes keeps its row and the
-    /// entries that reached it.
+    /// coverage decides: a root the change recomposes keeps its row, and the
+    /// entries that reached it are the instances', as C++ remaps only the
+    /// paths strictly beneath an instance.
     fn leave_to_instances(&mut self, at_instances: impl Fn(&sdf::Path) -> bool) {
         let rows = self.rows.len();
-        self.rows.retain(|row| {
+        self.rows.retain_mut(|row| {
+            if !at_instances(&row.path) {
+                return true;
+            }
+            row.contributors = Contributors::None;
             row.object
                 .is_none_or(|coverage| coverage >= ObjectCoverage::ExactPrimRefresh)
-                || !at_instances(&row.path)
         });
         if self.rows.len() != rows {
             self.derived.take();
@@ -1499,9 +1526,9 @@ mod tests {
     }
 
     /// The reduced coverage decides what a prototype root leaves to its
-    /// instances: an info projection at a root the change refreshes stays,
-    /// with its entry, while one at a root it does not, and a property of
-    /// either, goes.
+    /// instances: a root the change refreshes stays, its entry left to the
+    /// instances, while an info projection at a root it does not, and a
+    /// property of either, goes.
     #[test]
     fn root_left_to_instances() {
         let outcome = pcp::ApplyOutcome {
@@ -1527,10 +1554,7 @@ mod tests {
                 ("/__Prototype_2/C.y".into(), Some(ObjectCoverage::Info), false),
             ]
         );
-        assert_eq!(
-            payload.rows[0].contributors.as_slice(),
-            [EntryId { record: 0, entry: 0 }]
-        );
+        assert!(payload.rows[0].contributors.as_slice().is_empty());
         assert_eq!(payload.derived().changed_info_only, paths(&["/__Prototype_2/C.y"]));
     }
 

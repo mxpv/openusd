@@ -898,10 +898,9 @@ mod tests {
         Ok(())
     }
 
-    /// The reverse, and the case C++ reaches only through the placeholder arc
-    /// it grafts: with no default the arc grafts no node at all, so the
-    /// recorded consultation is the only trace that authoring the field must
-    /// recompose.
+    /// The reverse: with no default the arc lands on the placeholder, and the
+    /// recorded consultation recomposes the index once the field is
+    /// authored.
     #[test]
     fn absent_default_authored() -> Result<()> {
         let (mut graph, mut cache, target) = default_prim_stack("#usda 1.0\ndef \"Source\" { custom double y = 1 }\n");

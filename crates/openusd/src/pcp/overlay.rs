@@ -130,8 +130,7 @@ impl PrimIndex {
         self.all_nodes()
             .any(|node| node.is_culled() && !revivable(node) && created(node.layer_stack_id(), node.path()))
             || self
-                .culled_dependencies()
-                .iter()
+                .erased_nodes()
                 .any(|culled| created(culled.layer_stack, &culled.site))
     }
 

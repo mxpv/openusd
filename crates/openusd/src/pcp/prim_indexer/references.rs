@@ -10,7 +10,7 @@ use crate::pcp::layer_graph::{ExternalStack, LoadFailure};
 use crate::pcp::layer_stack::LayerStackId;
 use crate::pcp::mapping::MapFunction;
 use crate::pcp::prim_graph::{ArcType, NodeDesc, NodeFlags, NodeId};
-use crate::pcp::prim_index::Demand;
+use crate::pcp::prim_index::{Demand, first_spec_layer};
 use crate::pcp::{CompositionDiagnostic, LayerId};
 
 use super::{BuildResult, Indexer};
@@ -177,26 +177,30 @@ impl<'a, 'f> Indexer<'a, 'f> {
 
         // Resolve the source prim path, falling back to the target layer's
         // `defaultPrim` when the arc names no prim (C++ `_GetDefaultPrimPath`).
-        let source = if prim_path.is_empty() {
+        let (source, placeholder) = if prim_path.is_empty() {
             // Record the consultation before resolving it: whether or not the
             // layer names a prim, editing its `defaultPrim` must recompose this
-            // index, and an unresolved default grafts no node to find it by.
+            // index.
             if target_root.is_valid() {
                 self.output.non_site_deps_mut().default_prim.push(target_root);
             }
-            let Some(p) = self.resolve_default_prim(target_root)? else {
-                // An unusable target `defaultPrim` is recoverable: record it
-                // and skip the arc; the prim's other opinions still compose.
+            if let Some(p) = self.resolve_default_prim(target_root)? {
+                (p, false)
+            } else {
+                // An unusable target `defaultPrim` is recoverable: record it,
+                // and keep the arc as a placeholder on the target's
+                // pseudo-root that composes nothing (C++
+                // `_EvalRefOrPayloadArcs`), whose dependency names this prim
+                // to an edit anywhere in the target stack.
                 self.errors.report(CompositionDiagnostic::UnresolvedDefaultPrim {
                     layer_id: self.inputs.stack.layer(target_root).identifier().to_owned(),
                     arc,
-                    site_path: parent_path,
+                    site_path: parent_path.clone(),
                 });
-                return Ok(());
-            };
-            p
+                (Path::abs_root(), true)
+            }
         } else {
-            prim_path.clone()
+            (prim_path.clone(), false)
         };
 
         // A duplicate site reached inside a skip sub-build is skipped, keeping
@@ -254,6 +258,22 @@ impl<'a, 'f> Indexer<'a, 'f> {
             // Internal references keep full namespace visibility outside the
             // source and target (C++ `mapExpr.AddRootIdentity()`).
             map = map.with_root_identity();
+        }
+
+        // The placeholder for an unresolved `defaultPrim` composes nothing
+        // (C++ `_AddArc` making a node at the pseudo-root inert), and its arcs
+        // are never evaluated. It is culled, so the prim's index erases it and
+        // keeps only its dependency
+        // ([`PrimIndex::culled_dependencies`](crate::pcp::PrimIndex)), which
+        // no child seeds. Its diagnostic is recorded above.
+        if placeholder {
+            let first_spec = first_spec_layer(self.inputs.stack, target_stack, &source);
+            let mut desc = NodeDesc::new(target_stack, rep, source, arc, map);
+            desc.flags = NodeFlags::INERT | NodeFlags::CULLED | NodeFlags::DEFAULT_PLACEHOLDER;
+            desc.has_specs = first_spec.is_some();
+            desc.spec_from = first_spec.unwrap_or(0);
+            self.add_arc(parent, desc);
+            return Ok(());
         }
 
         // A sub-root target needs the opinions above it: compose it as its own

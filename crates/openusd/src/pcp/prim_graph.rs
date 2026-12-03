@@ -107,6 +107,12 @@ bitflags! {
         /// (C++ `HasTransitiveDirectDependency`), rather than only arcs its
         /// graph was seeded with from its parent's.
         const TRANSITIVE_DIRECT = 1 << 2;
+        /// A reference or payload arc to the pseudo-root of a layer stack
+        /// whose root layer names no usable `defaultPrim` (C++
+        /// `_EvalRefOrPayloadArcs`'s dependency placeholder): inert and
+        /// culled, and erased by the prim's index, which keeps the
+        /// dependency it records.
+        const DEFAULT_PLACEHOLDER = 1 << 3;
         /// Children are prohibited (e.g. an unloaded payload).
         const PROHIBITED_CHILDREN = 1 << 5;
         /// Added by implied inherit/specialize propagation.
@@ -292,6 +298,14 @@ impl<'a> Node<'a> {
     /// an edit there recomposes the relocated prim.
     pub(crate) fn is_relocate_source(self) -> bool {
         self.data().flags.contains(NodeFlags::RELOCATE_SOURCE)
+    }
+
+    /// True when this node is an unresolved `defaultPrim` target
+    /// ([`DEFAULT_PLACEHOLDER`](NodeFlags::DEFAULT_PLACEHOLDER)). It is inert,
+    /// but its site is a dependency, so an edit in the target layer stack
+    /// reaches the prim.
+    pub(crate) fn is_default_placeholder(self) -> bool {
+        self.data().flags.contains(NodeFlags::DEFAULT_PLACEHOLDER)
     }
 
     /// Which of the two relocate shapes this node is, or `None` when it is not
@@ -624,9 +638,9 @@ pub(crate) struct NonSiteDeps {
     /// Layers whose `defaultPrim` a reference or payload consulted because the
     /// arc named no target prim.
     ///
-    /// Recorded whether or not a default was found: when there is none the arc
-    /// grafts no node at all, so this is the only trace that authoring the
-    /// field later must recompose this prim. Held as a layer id because that is
+    /// Recorded whether or not a default was found: an edit of the field must
+    /// recompose this prim and its namespace descendants, wherever the default
+    /// led. Held as a layer id because that is
     /// what the field is keyed by: the ancestral seed deepens every node path
     /// ([`append_child_name_to_all_sites`](PrimIndexGraph::append_child_name_to_all_sites)),
     /// which a site-shaped record would not survive.
@@ -1586,13 +1600,18 @@ impl PrimIndexGraph {
     ///   instance key);
     /// - the parent of any node that stays: the indexer can compose a node
     ///   under a culled one, where C++ culls only whole subtrees.
+    ///
+    /// A [`DEFAULT_PLACEHOLDER`](NodeFlags::DEFAULT_PLACEHOLDER) is erased
+    /// wherever it sits and whatever specs its site holds: it composes
+    /// nothing, so only its dependency is kept.
     pub(crate) fn erasable(&self) -> Vec<bool> {
         let mut erasable: Vec<bool> = (0..self.len())
             .map(|i| {
                 let site = &self.sites[i];
+                let id = NodeId(i as u32);
                 site.flags.contains(NodeFlags::CULLED)
-                    && !site.has_specs
-                    && self.depth_below_introduction(NodeId(i as u32)) != 0
+                    && (self.node(id).is_default_placeholder()
+                        || (!site.has_specs && self.depth_below_introduction(id) != 0))
             })
             .collect();
         if !erasable.contains(&true) {

@@ -103,10 +103,9 @@ pub(super) struct Dependencies {
     by_prim_muted: sdf::PathMap<HashSet<String>>,
     /// Reverse `layer → prim-index-paths` map for `defaultPrim` consultation:
     /// which indices resolved a reference or payload target through this
-    /// layer's default because the arc named no prim. Registered whether or not
-    /// the layer named one — an unresolved default grafts no node, so no site
-    /// records it — and read by
-    /// [`prims_using_default_prim`](Self::prims_using_default_prim) to evict
+    /// layer's default because the arc named no prim, whether or not the layer
+    /// named one. The field is layer metadata, so the map is keyed by layer,
+    /// and [`prims_using_default_prim`](Self::prims_using_default_prim) evicts
     /// exactly those indices when the field is edited.
     by_default_prim: HashMap<LayerId, sdf::PathSet>,
     /// The layers `prim_index_path` registered under in `by_default_prim`, for

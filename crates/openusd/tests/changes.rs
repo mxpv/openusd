@@ -631,10 +631,9 @@ fn default_prim_resync_notice() -> Result<()> {
     Ok(())
 }
 
-/// Authoring a `defaultPrim` where there was none reports the prims that
-/// recorded consulting the field. C++ reaches them by fanning out from the
-/// pseudo-root site on the layer, which also sweeps in every other dependent of
-/// it; the record names exactly the consumers, so `/Explicit` stays out.
+/// Authoring a `defaultPrim` where there was none resyncs every dependent of
+/// the layer, as C++ fans out from its pseudo-root site, reaching the prim
+/// whose unresolved arc left a placeholder there and `/Explicit` beside it.
 #[test]
 fn absent_default_notice() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -654,26 +653,17 @@ fn absent_default_notice() -> Result<()> {
         "the arc that had no default recomposes"
     );
     let notices = notices.borrow();
-    assert_eq!(notices.resynced, paths(&["/Empty"]));
+    assert_eq!(notices.resynced, paths(&["/Empty", "/Explicit"]));
     // The edited layer is outside the root layer stack, so its pseudo-root is
-    // no stage path (C++ `_AddAffectedStagePaths`, stage.cpp:4295-4310), but
-    // `/Explicit` reads a site below it.
-    //
-    // TODO: C++ 26.08 resyncs `/Empty` and `/Explicit`, fanning out from the
-    // pseudo-root site for a `defaultPrim` authored where there was none
-    // (`pcp/changes.cpp`); the `defaultPrim` retarget report needs that
-    // fanout to name `/Explicit` as a resync.
-    let explicit = sdf::path("/Explicit")?;
-    assert!(
-        notices.resynced.contains(&explicit) || notices.changed_info_only.contains(&explicit),
-        "{notices:?}"
-    );
+    // no stage path (C++ `_AddAffectedStagePaths`, stage.cpp:4295-4310).
+    assert!(notices.changed_info_only.is_empty(), "{:?}", notices.changed_info_only);
     Ok(())
 }
 
-/// The same edit on the stage's own root layer — what `Stage::set_default_prim`
-/// always writes — reports only the internal reference that consults it, not
-/// every prim reading the root layer.
+/// The same edit on the stage's own root layer, what `Stage::set_default_prim`
+/// always writes, resyncs the whole stage, as C++ does: the fanout from the
+/// pseudo-root reaches the root dependency of `/`. Only the internal reference
+/// that consults the field recomposes.
 #[test]
 fn root_layer_default_notice() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -703,24 +693,25 @@ def "Other" {
     assert_eq!(stage.attribute("/Other.o")?.get::<f64>()?, Some(3.0));
     let (notices, _sink) = capture_notices(&stage);
 
+    let builds = stage.tally().builds;
+
     stage.set_default_prim("Source")?;
 
-    assert_eq!(
-        notices.borrow().resynced,
-        paths(&["/Empty"]),
-        "only the internal reference consults the field, though every prim reads this layer"
-    );
+    assert_eq!(notices.borrow().resynced, paths(&["/"]));
+    assert!(notices.borrow().changed_info_only.is_empty());
     assert_eq!(
         stage.attribute("/Empty.y")?.get::<f64>()?,
         Some(1.0),
         "and it recomposes against the new default"
     );
+    assert_eq!(stage.attribute("/Other.o")?.get::<f64>()?, Some(3.0));
+    assert_eq!(stage.tally().builds - builds, 1, "only `/Empty` is rebuilt");
     Ok(())
 }
 
 /// Re-spelling the same prim leaves the composed default where it was, so
-/// nothing resyncs and nothing is evicted. The authored token did change, but
-/// the referenced layer's pseudo-root is no stage path.
+/// nothing resyncs and nothing is evicted. The authored token did change, so
+/// the mounts reading the referenced layer's `/` change info.
 #[test]
 fn respelling_info_only_notice() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -739,15 +730,7 @@ fn respelling_info_only_notice() -> Result<()> {
     assert!(notices.resynced.is_empty(), "nothing resyncs: {:?}", notices.resynced);
     // C++ `_AddAffectedStagePaths` reports no stage `/` for a layer outside
     // the root layer stack (stage.cpp:4295-4310).
-    // TODO: project a referenced layer's pseudo-root metadata: C++ also
-    // names `/Empty` and `/Explicit` here, the mounts reading the layer's
-    // `/`, by recursing below the site (`FindSiteDependencies` with
-    // `recurseOnSite`), and a `defaultPrim` retarget runs the significant
-    // query from the old target (pcp/changes.cpp:916). It is the
-    // `defaultPrim` retarget the README's "Change notification" row lists
-    // as remaining, and needs the dependency map to tell the arcs that
-    // introduce a dependency from the nodes they deepen.
-    assert!(!notices.changed_info_only.contains(&sdf::Path::abs_root()));
+    assert_eq!(notices.changed_info_only, paths(&["/Empty", "/Explicit"]));
     Ok(())
 }
 
@@ -1903,6 +1886,9 @@ def \"Inst\" (
     // C++ `PcpChanges::DidChangeSpecs` resyncs the instance significantly
     // (pcp/changes.cpp:2001-2002), and the prototype it composed goes with
     // its namespace.
+    //
+    // TODO: C++ gives the retired prototype no entry; ours keeps it until a
+    // notice can tell a retired root apart (`names_at_instances`).
     let source = [("t.usda", "/B")];
     assert_eq!(
         *heard.borrow(),
@@ -2704,6 +2690,340 @@ fn specializes_projection_rows() -> Result<()> {
             info_rows(&["/Mount/C/K"], &[("lib.usda", "/S/K")], &doc),
             info_rows(&["/Mount", "/Mount/C"], &[("lib.usda", "/")], &doc),
         ]
+    );
+    Ok(())
+}
+
+/// A reference whose target layer has no `defaultPrim` lands on the layer
+/// stack's pseudo-root as a placeholder, which names the referrer for an edit
+/// anywhere in the stack, translated through the arc, but not its namespace
+/// child. An internal reference with no default would land on an ancestor of
+/// its own prim, so it leaves no placeholder (C++ 26.08).
+#[test]
+fn placeholder_projection_rows() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = open_layers(
+        &dir,
+        &[
+            (
+                "root.usda",
+                "def \"Empty\" (\n    references = @./t.usda@\n) {\n    def \"Child\" {}\n}\n\
+                 def \"Loop\" (\n    references = <>\n) {}\n",
+            ),
+            ("t.usda", "(\n    subLayers = [@./sub.usda@]\n)\ndef \"X\" {}\n"),
+            ("sub.usda", "def \"Y\" {}\n"),
+        ],
+        &["/Empty/Child", "/Loop"],
+    )?;
+    let (heard, _sink) = capture_rows(&stage);
+    let root = identifier_by_leaf(&stage, "root.usda");
+    let t = identifier_by_leaf(&stage, "t.usda");
+    let sub = identifier_by_leaf(&stage, "sub.usda");
+
+    set_doc(&stage, &t, "/X")?;
+    set_doc(&stage, &t, "/")?;
+    set_doc(&stage, &sub, "/")?;
+    set_doc(&stage, &root, "/")?;
+
+    let doc = ["documentation"];
+    assert_eq!(
+        *heard.borrow(),
+        [
+            info_rows(&["/Empty/X"], &[("t.usda", "/X")], &doc),
+            info_rows(&["/Empty"], &[("t.usda", "/")], &doc),
+            info_rows(&["/Empty"], &[("sub.usda", "/")], &doc),
+            info_rows(&["/"], &[("root.usda", "/")], &doc),
+        ]
+    );
+    Ok(())
+}
+
+/// The placeholder a reference with no `defaultPrim` lands on composes
+/// nothing: the referrer gains no child from the target layer, even where
+/// value clips keep its seeded copy, and a batch defining such a child still
+/// authors it.
+#[test]
+fn placeholder_composes_nothing() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = open_layers(
+        &dir,
+        &[
+            (
+                "root.usda",
+                "def \"Empty\" (\n    references = @./t.usda@\n) {}\n\
+                 def \"E\" (\n    clips = {}\n    references = @./t.usda@\n) {}\n",
+            ),
+            ("t.usda", "def \"X\" {\n    double v = 1\n}\n"),
+        ],
+        &["/Empty", "/E"],
+    )?;
+    assert!(stage.prim("/Empty")?.children()?.is_empty());
+    assert!(!stage.prim("/Empty/X")?.is_valid()?);
+
+    stage.edit(|edit| {
+        edit.define_prim("/Scratch")?;
+        edit.define_prim("/E/X")?;
+        Ok::<_, openusd::Error>(())
+    })?;
+    assert!(stage.prim("/E/X")?.is_defined()?, "the batch authors the child");
+    assert_eq!(stage.attribute("/E/X.v")?.get::<f64>()?, None);
+    Ok(())
+}
+
+/// A root-layer `defaultPrim` edit names the prim at the old path before any
+/// read composed it, and a first default resyncs `/` alone, dropping an info
+/// change batched with it inside a prototype (C++ 26.08).
+#[test]
+fn root_default_rows() -> Result<()> {
+    use usd::ObjectCoverage::{Info, SubtreeResync};
+    let dir = tempfile::tempdir()?;
+    let stage = open_layers(
+        &dir,
+        &[(
+            "root.usda",
+            "(\n    defaultPrim = \"A\"\n)\ndef \"A\" {}\ndef \"B\" {}\n",
+        )],
+        &[],
+    )?;
+    let (heard, _sink) = capture_rows(&stage);
+    stage.set_default_prim("B")?;
+    assert_eq!(
+        *heard.borrow(),
+        [vec![
+            row("/", Some(Info), &[("root.usda", "/")], &["defaultPrim"]),
+            row("/A", Some(SubtreeResync), &[], &[]),
+        ]]
+    );
+
+    // An old default through a variant selection is named in stage
+    // namespace, at the prim the selection composes.
+    let dir = tempfile::tempdir()?;
+    let stage = open_layers(
+        &dir,
+        &[(
+            "root.usda",
+            "(\n    defaultPrim = \"A{v=x}Child\"\n)\n\
+             def \"A\" (\n    variants = { string v = \"x\" }\n    prepend variantSets = \"v\"\n) {\n    \
+             variantSet \"v\" = {\n        \"x\" {\n            def \"Child\" {}\n        }\n    }\n}\n",
+        )],
+        &["/A/Child"],
+    )?;
+    let (heard, _sink) = capture_rows(&stage);
+    stage.set_default_prim("A")?;
+    let resynced: Vec<String> = heard.borrow()[0]
+        .iter()
+        .filter(|row| row.coverage == Some(SubtreeResync))
+        .map(|row| row.path.clone())
+        .collect();
+    assert_eq!(resynced, ["/A/Child"]);
+
+    // An old default naming no prim names nothing at its path.
+    let dir = tempfile::tempdir()?;
+    let stage = open_layers(
+        &dir,
+        &[("root.usda", "(\n    defaultPrim = \"Missing\"\n)\ndef \"A\" {}\n")],
+        &[],
+    )?;
+    let (heard, _sink) = capture_rows(&stage);
+    stage.set_default_prim("A")?;
+    assert_eq!(
+        *heard.borrow(),
+        [vec![row("/", Some(Info), &[("root.usda", "/")], &["defaultPrim"])]]
+    );
+
+    let dir = tempfile::tempdir()?;
+    let stage = open_layers(
+        &dir,
+        &[
+            (
+                "root.usda",
+                "def \"I\" (\n    instanceable = true\n    references = @./m.usda@</Model>\n) {}\n",
+            ),
+            ("m.usda", "def \"Model\" {\n    def \"Kid\" {}\n}\n"),
+        ],
+        &["/I"],
+    )?;
+    stage.traverse(usd::PrimPredicate::ALL, |_| {})?;
+    let (heard, _sink) = capture_rows(&stage);
+    let root = identifier_by_leaf(&stage, "root.usda");
+    let model = identifier_by_leaf(&stage, "m.usda");
+    stage.batch_edit(&[&root, &model], |edits| {
+        edits[0].set_default_prim("I")?;
+        edits[1]
+            .prim_mut("/Model/Kid")?
+            .expect("a spec of /Model/Kid")
+            .set("documentation", "q".to_string());
+        Ok(())
+    })?;
+    assert_eq!(*heard.borrow(), [vec![row("/", Some(SubtreeResync), &[], &[])]]);
+    Ok(())
+}
+
+/// A significant edit anywhere in a target layer with no `defaultPrim`
+/// resyncs the referrer's path for it, through the placeholder (C++ 26.08).
+#[test]
+fn placeholder_significant_notice() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = open_layers(
+        &dir,
+        &[
+            (
+                "root.usda",
+                "def \"Empty\" (\n    references = @./t.usda@\n) {}\ndef \"Plain\" {}\n",
+            ),
+            ("t.usda", "def \"X\" {}\n"),
+        ],
+        &["/Empty", "/Plain"],
+    )?;
+    let (notices, _sink) = capture_notices(&stage);
+    let t = identifier_by_leaf(&stage, "t.usda");
+
+    stage.edit_layer(&t, |e| {
+        sdf::PrimSpec::new(e.data_mut(), "/Z", sdf::Specifier::Def, "")?;
+        Ok(())
+    })?;
+    stage.edit_layer(&t, |e| {
+        e.data_mut()
+            .set_field(&sdf::path("/X")?, "kind", vt::Value::Token("group".into()));
+        Ok(())
+    })?;
+
+    assert_eq!(notices.borrow().resynced, paths(&["/Empty/Z", "/Empty/X"]));
+    Ok(())
+}
+
+/// A `defaultPrim` edit names the C++ 26.08 set: a significant change at the
+/// prim path the field used to name, or at `/` when it named none, beside
+/// the field's own info rows. On the root layer stack that reaches the prim
+/// at the old path, through its root dependency, and with no old path the
+/// whole stage, which keeps no entry. An instance names the field, and its
+/// prototype only that it recomposed.
+#[test]
+fn default_prim_rows() -> Result<()> {
+    use usd::ObjectCoverage::{Info, SubtreeResync};
+    let field = [("root.usda", "/")];
+    let dp = ["defaultPrim"];
+
+    let dir = tempfile::tempdir()?;
+    let stage = open_layers(
+        &dir,
+        &[(
+            "root.usda",
+            "(\n    defaultPrim = \"Source\"\n)\ndef \"Source\" {\n    def \"Kid\" {}\n}\n\
+             def \"Empty\" (\n    references = <>\n) {}\n\
+             def \"Explicit\" (\n    references = </Source>\n) {}\n\
+             def \"Other\" {}\n",
+        )],
+        &["/Source/Kid", "/Empty/Kid", "/Explicit/Kid", "/Other"],
+    )?;
+    let (heard, _sink) = capture_rows(&stage);
+    let root = identifier_by_leaf(&stage, "root.usda");
+    stage.set_default_prim("Other")?;
+    stage
+        .layer(&root)?
+        .expect("root layer is live")
+        .edit(|e| e.clear_default_prim())?;
+    stage.set_default_prim("Source")?;
+    assert_eq!(
+        *heard.borrow(),
+        [
+            vec![
+                row("/", Some(Info), &field, &dp),
+                row("/Empty", Some(SubtreeResync), &field, &dp),
+                row("/Explicit", Some(SubtreeResync), &field, &dp),
+                row("/Source", Some(SubtreeResync), &[], &[]),
+            ],
+            vec![
+                row("/", Some(Info), &field, &dp),
+                row("/Empty", Some(SubtreeResync), &field, &dp),
+                row("/Explicit", Some(Info), &field, &dp),
+                row("/Other", Some(SubtreeResync), &[], &[]),
+            ],
+            vec![row("/", Some(SubtreeResync), &[], &[])],
+        ]
+    );
+
+    let dir = tempfile::tempdir()?;
+    let stage = open_layers(
+        &dir,
+        &[
+            (
+                "root.usda",
+                "def \"Mount\" (\n    references = @./t.usda@</Asset>\n) {}\n",
+            ),
+            (
+                "t.usda",
+                "(\n    defaultPrim = \"Asset/Old\"\n)\ndef \"Asset\" {\n    def \"Old\" {}\n}\n",
+            ),
+        ],
+        &["/Mount/Old"],
+    )?;
+    let (heard, _sink) = capture_rows(&stage);
+    set_target_default_prim(&stage, "Asset")?;
+    assert_eq!(
+        *heard.borrow(),
+        [vec![
+            row("/Mount", Some(Info), &[("t.usda", "/")], &dp),
+            row("/Mount/Old", Some(SubtreeResync), &[], &[]),
+        ]]
+    );
+
+    let dir = tempfile::tempdir()?;
+    let stage = open_layers(
+        &dir,
+        &[
+            (
+                "root.usda",
+                "def \"Explicit\" (\n    instanceable = true\n    references = @./t.usda@</Source>\n) {}\n",
+            ),
+            (
+                "t.usda",
+                "(\n    defaultPrim = \"Source\"\n)\ndef \"Source\" {\n    def \"K\" {}\n}\ndef \"Second\" {}\n",
+            ),
+        ],
+        &["/Explicit"],
+    )?;
+    stage.traverse(usd::PrimPredicate::ALL, |_| {})?;
+    let (heard, _sink) = capture_rows(&stage);
+    set_target_default_prim(&stage, "Second")?;
+    assert_eq!(
+        *heard.borrow(),
+        [vec![
+            row("/Explicit", Some(SubtreeResync), &[("t.usda", "/")], &dp),
+            row("/__Prototype_1", Some(SubtreeResync), &[], &[]),
+        ]]
+    );
+
+    // An instance that reaches the layer through the field retires its
+    // prototype for a new one.
+    //
+    // TODO: C++ gives the retired `/__Prototype_1` no entry either; ours keeps
+    // it until a notice can tell a retired root apart (`names_at_instances`).
+    let dir = tempfile::tempdir()?;
+    let stage = open_layers(
+        &dir,
+        &[
+            (
+                "root.usda",
+                "def \"I\" (\n    instanceable = true\n    references = @./t.usda@\n) {}\n",
+            ),
+            (
+                "t.usda",
+                "(\n    defaultPrim = \"A\"\n)\ndef \"A\" {\n    def \"K\" {}\n}\ndef \"B\" {\n    def \"L\" {}\n}\n",
+            ),
+        ],
+        &["/I"],
+    )?;
+    stage.traverse(usd::PrimPredicate::ALL, |_| {})?;
+    let (heard, _sink) = capture_rows(&stage);
+    set_target_default_prim(&stage, "B")?;
+    assert_eq!(
+        *heard.borrow(),
+        [vec![
+            row("/I", Some(SubtreeResync), &[("t.usda", "/")], &dp),
+            row("/__Prototype_1", Some(SubtreeResync), &[("t.usda", "/")], &dp),
+            row("/__Prototype_2", Some(SubtreeResync), &[], &[]),
+        ]]
     );
     Ok(())
 }

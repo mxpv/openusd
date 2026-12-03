@@ -175,8 +175,7 @@ impl IndexCache {
         let index = self.cached(&prim_path);
         let site = spec_path.prim_path();
         let culled = index
-            .culled_dependencies()
-            .iter()
+            .erased_nodes()
             .filter(|culled| culled.site == site && graph.stack_contains(culled.layer_stack, layer))
             .map(|culled| culled.rank)
             .min()
