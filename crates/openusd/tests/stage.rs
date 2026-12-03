@@ -3417,19 +3417,165 @@ def "P" {
     Ok(())
 }
 
+/// An `expressionVariables` edit on a referenced stack names the prims whose
+/// own arcs read that stack, not their namespace descendants, nor a prim that
+/// reads it only through an arc of the stack itself (`/Ref/D` beneath
+/// `/Ref`); one on the root stack names `/` alone (C++ 26.08).
+#[test]
+fn root_and_external_vars_named() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.usda");
+    fs::write(
+        &root,
+        r#"#usda 1.0
+def "Ref" (
+    references = @t.usda@
+) {
+    def "Kid" (
+        references = </Local>
+    ) {}
+}
+def "Int" (
+    references = </Local>
+) {}
+def "Local" {
+    custom double l = 1
+}
+def "Other" {
+    custom double o = 1
+}
+"#,
+    )?;
+    fs::write(
+        dir.path().join("t.usda"),
+        r#"#usda 1.0
+(
+    defaultPrim = "P"
+    expressionVariables = { string NAME = "a" }
+)
+def "P" {
+    def "C" {
+        asset inputs:file = @`"./${NAME}.png"`@
+    }
+    def "D" (
+        references = </E>
+    ) {}
+}
+def "E" {}
+"#,
+    )?;
+    for leaf in ["t.usda", "root.usda"] {
+        let stage = Stage::open(root.to_str().unwrap())?;
+        for path in ["/Ref/C", "/Ref/D", "/Ref/Kid", "/Int", "/Other"] {
+            assert!(stage.prim(path)?.is_valid()?, "{path} composes");
+        }
+        let (notices, _sink) = capture_notices(&stage);
+        let id = identifier_by_leaf(&stage, leaf);
+        stage.layer(&id)?.expect("the layer is live").edit(|e| {
+            e.set_expression_variables(HashMap::from([(
+                "NAME".to_string(),
+                vt::Value::String("b".to_string()),
+            )]))
+        })?;
+        assert!(stage.prim("/Ref")?.is_valid()?);
+        let expected = match leaf {
+            "t.usda" => paths(&["/Ref"]),
+            _ => paths(&["/"]),
+        };
+        assert_eq!(notices.borrow().asset_paths_resynced, expected, "{leaf}");
+    }
+    Ok(())
+}
+
+/// A culled node is a virtual dependency, which an `expressionVariables` edit
+/// on its stack does not name: `/Mount` reads `leaf.usda` only through a
+/// culled node at `/P/Child` (C++ 26.08 names no asset path).
+#[test]
+fn culled_vars_not_named() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.usda");
+    fs::write(
+        &root,
+        "#usda 1.0\ndef \"Mount\" (\n    references = @mid.usda@</Parent/Child>\n) {}\n",
+    )?;
+    fs::write(
+        dir.path().join("mid.usda"),
+        "#usda 1.0\ndef \"Parent\" (\n    references = @leaf.usda@</P>\n) {\n    \
+         def \"Child\" {\n        custom double c = 1\n    }\n}\n",
+    )?;
+    fs::write(
+        dir.path().join("leaf.usda"),
+        "#usda 1.0\n(\n    expressionVariables = { string NAME = \"a\" }\n)\n\
+         def \"P\" {\n    custom double p = 1\n}\n",
+    )?;
+    let stage = Stage::open(root.to_str().unwrap())?;
+    assert_eq!(stage.attribute("/Mount.c")?.get::<f64>()?, Some(1.0));
+    let (notices, _sink) = capture_notices(&stage);
+    let leaf = identifier_by_leaf(&stage, "leaf.usda");
+    stage.layer(&leaf)?.expect("the layer is live").edit(|e| {
+        e.set_expression_variables(HashMap::from([(
+            "NAME".to_string(),
+            vt::Value::String("b".to_string()),
+        )]))
+    })?;
+    assert!(stage.prim("/Mount")?.is_valid()?);
+    let notices = notices.borrow();
+    assert!(notices.asset_paths_resynced.is_empty(), "{notices:?}");
+    Ok(())
+}
+
+/// An index a spec rebuilds still names what it reads: an `over` filling in
+/// the culled `/Q` drops `/Ref` for rebuild, which composes it again before
+/// the edit returns, with its registrations, so a variable edit on `t.usda`
+/// then names `/Ref` (C++ 26.08).
+#[test]
+fn vars_after_rebuild_named() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.usda");
+    fs::write(&root, "#usda 1.0\ndef \"Ref\" (\n    references = @t.usda@</P>\n) {}\n")?;
+    fs::write(
+        dir.path().join("t.usda"),
+        "#usda 1.0\n(\n    expressionVariables = { string NAME = \"a\" }\n)\n\
+         def \"P\" (\n    references = </Q>\n) {\n    def \"C\" {\n        custom double c = 1\n    }\n}\n",
+    )?;
+    let stage = Stage::open(root.to_str().unwrap())?;
+    assert_eq!(stage.attribute("/Ref/C.c")?.get::<f64>()?, Some(1.0));
+    let (notices, _sink) = capture_notices(&stage);
+    let target = identifier_by_leaf(&stage, "t.usda");
+    let before = stage.index_revision(&sdf::path("/Ref")?);
+    stage.layer(&target)?.expect("the layer is live").edit(|e| {
+        sdf::PrimSpec::new(e.data_mut(), "/Q", sdf::Specifier::Over, "")?;
+        Ok(())
+    })?;
+    let after = stage.index_revision(&sdf::path("/Ref")?);
+    assert!(
+        after.is_some() && after != before,
+        "the spec rebuilds /Ref before the edit returns: {before:?} -> {after:?}"
+    );
+    stage.layer(&target)?.expect("the layer is live").edit(|e| {
+        e.set_expression_variables(HashMap::from([(
+            "NAME".to_string(),
+            vt::Value::String("b".to_string()),
+        )]))
+    })?;
+    assert_eq!(notices.borrow().asset_paths_resynced, paths(&["/Ref"]));
+    Ok(())
+}
+
 /// Instancing: two instances sharing a prototype are named at their own
 /// roots. The shared `/__Prototype_N` root is not named: C++ remaps only the
 /// paths strictly beneath an instance into its prototype, and the root holds
-/// no asset value of its own. A prototype no proxy query has materialized is
-/// absent: it has produced no asset value to re-read.
+/// no asset value of its own. Only prims with an arc of their own into the
+/// edited stacks are named, so `/__Prototype_1/Inner` is not. A prototype no
+/// proxy query has materialized is absent: it has produced no asset value to
+/// re-read.
 ///
 /// C++ 26.08 names `/A`, `/B`, `/__Prototype_1/Nested` and `/__Prototype_2`
-/// for this edit.
-// TODO: C++ names only the prims with an arc of their own
-// (`FindSiteDependencies` with `recurseOnIndex` off), which leaves out
-// `/__Prototype_1/Inner`, and names each prototype an index beneath an
-// instance serves (`GetPrimsInPrototypesUsingPrimIndexPath`), which adds the
-// nested `/__Prototype_2`.
+/// for this edit, and `/` alone for the same edit on the root layer: `/`
+/// covers every prototype path once they are remapped (stage.cpp:4844).
+// TODO: C++ also names each prototype an index beneath an instance serves
+// (`GetPrimsInPrototypesUsingPrimIndexPath`), which adds the nested
+// `/__Prototype_2`.
 #[test]
 fn instance_vars_notify_prototype() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -3475,10 +3621,10 @@ def "Q" {
 "#,
     )?;
 
-    // Set `NAME` on `t.usda`, whose stack both instances compose against.
-    let edit_target_vars = |stage: &Stage| -> Result<()> {
-        let target_id = identifier_by_leaf(stage, "t.usda");
-        stage.layer(&target_id)?.expect("target layer is live").edit(|e| {
+    // Set `NAME` on `leaf`'s layer.
+    let edit_vars = |stage: &Stage, leaf: &str| -> Result<()> {
+        let id = identifier_by_leaf(stage, leaf);
+        stage.layer(&id)?.expect("the layer is live").edit(|e| {
             e.set_expression_variables(HashMap::from([(
                 "NAME".to_string(),
                 vt::Value::String("b".to_string()),
@@ -3494,17 +3640,55 @@ def "Q" {
     assert_eq!(stage.attribute("/B/Inner.y")?.get::<f64>()?, Some(2.0));
     assert_eq!(stage.attribute("/A/Nested.z")?.get::<f64>()?, Some(3.0));
 
+    // Set `NAME` on `t.usda`, whose stack both instances compose against.
     let (notices, _sink) = capture_notices(&stage);
-    edit_target_vars(&stage)?;
+    edit_vars(&stage, "t.usda")?;
     // Reading drains the pending edit, delivering the composed change notice.
     assert!(stage.prim("/A")?.is_valid()?);
     assert_eq!(
         notices.borrow().asset_paths_resynced,
-        paths(&["/A", "/B", "/__Prototype_1/Inner", "/__Prototype_1/Nested"]),
+        paths(&["/A", "/B", "/__Prototype_1/Nested"]),
         "both instance roots compose against the edited stack, and their shared \
-         prototype's root is named at them; `/__Prototype_1/Inner` in place of \
-         `/__Prototype_2` is the divergence the TODO above names"
+         prototype's root is named at them; the missing `/__Prototype_2` is the \
+         divergence the TODO above names"
     );
+
+    // The root stack's variables reach every prim, so `/` alone is named, the
+    // prototypes' paths included.
+    let warm = Stage::open(root.to_str().unwrap())?;
+    assert_eq!(warm.attribute("/A/Inner.y")?.get::<f64>()?, Some(2.0));
+    assert_eq!(warm.attribute("/A/Nested.z")?.get::<f64>()?, Some(3.0));
+    let (root_notices, _sink) = capture_notices(&warm);
+    edit_vars(&warm, "root.usda")?;
+    assert!(warm.prim("/A")?.is_valid()?);
+    assert_eq!(root_notices.borrow().asset_paths_resynced, paths(&["/"]));
+
+    // Batched with a `fallbackPrimTypes` edit that resyncs `/`, the variable
+    // edit names no asset path: the resync covers each, prototypes included
+    // (C++ 26.08 resyncs `/` and names none).
+    let batched = Stage::open(root.to_str().unwrap())?;
+    assert_eq!(batched.attribute("/A/Inner.y")?.get::<f64>()?, Some(2.0));
+    assert_eq!(batched.attribute("/A/Nested.z")?.get::<f64>()?, Some(3.0));
+    let (batch_notices, _sink) = capture_notices(&batched);
+    let root_id = batched.root_layer().identifier().to_owned();
+    let target_id = identifier_by_leaf(&batched, "t.usda");
+    batched.batch_edit(&[&root_id, &target_id], |edits| {
+        let fallbacks = vt::Dictionary::from([("Light".to_string(), vt::Value::token_vec(["Scope"]))]);
+        edits[0]
+            .pseudo_root_mut()?
+            .set("fallbackPrimTypes", vt::Value::Dictionary(fallbacks));
+        edits[1].set_expression_variables(HashMap::from([(
+            "NAME".to_string(),
+            vt::Value::String("b".to_string()),
+        )]))?;
+        Ok(())
+    })?;
+    assert!(batched.prim("/A")?.is_valid()?);
+    {
+        let notices = batch_notices.borrow();
+        assert_eq!(notices.resynced, paths(&["/"]));
+        assert!(notices.asset_paths_resynced.is_empty(), "{notices:?}");
+    }
 
     // A stage where no proxy was ever queried materializes no prototype, so the
     // channel names only the instance roots that have composed.
@@ -3512,7 +3696,7 @@ def "Q" {
     assert!(cold.prim("/A")?.is_valid()?);
     assert!(cold.prim("/B")?.is_valid()?);
     let (cold_notices, _sink) = capture_notices(&cold);
-    edit_target_vars(&cold)?;
+    edit_vars(&cold, "t.usda")?;
     assert!(cold.prim("/A")?.is_valid()?);
     assert_eq!(cold_notices.borrow().asset_paths_resynced, paths(&["/A", "/B"]));
     Ok(())

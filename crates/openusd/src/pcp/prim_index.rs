@@ -103,6 +103,21 @@ pub(crate) struct CulledDependency {
     pub(crate) direct: bool,
 }
 
+/// Which of a dependent's nodes a projection translates a change through: a
+/// C++ `PcpDependencyFlags` mask of `FindSiteDependencies`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DependencyMask {
+    /// Every node but the root, ancestral or direct, virtual or not (the mask
+    /// of C++ `_AddAffectedStagePaths` for a site).
+    NonRoot,
+    /// Every node that is no virtual dependency, the root included (C++
+    /// `PcpDependencyTypeAnyNonVirtual`, the mask of
+    /// `_AddAffectedStagePaths` for a layer stack). C++ `PcpNodeRef::IsInert`
+    /// counts a culled node as inert, so a culled node, kept or erased, is a
+    /// virtual dependency (C++ `PcpClassifyNodeDependency`).
+    NonVirtual,
+}
+
 impl CulledDependency {
     /// The composed path a change at `changed`, at or below
     /// [`site`](Self::site), lands on; `None` when the node's namespace cannot
@@ -474,16 +489,29 @@ impl PrimIndex {
     /// Appends to `out` the composed paths a change at `changed` reaches
     /// through this index's direct registration of `site` in `stack` (C++
     /// `Pcp_ForEachDependentNode` and `_ProcessDependentNode`): it translates
-    /// through every node of the stack whose path prefixes the site, an
-    /// ancestral one included, and every erased direct one.
-    pub(crate) fn project_dependency(&self, stack: LayerStackId, site: &Path, changed: &Path, out: &mut Vec<Path>) {
-        let nodes = self.dependency_nodes().filter(|node| {
-            node.arc() != ArcType::Root && node.layer_stack_id() == stack && site.has_prefix(node.path())
-        });
+    /// through every node of the stack `mask` admits whose path prefixes the
+    /// site, an ancestral one included, and every erased direct one.
+    pub(crate) fn project_dependency(
+        &self,
+        stack: LayerStackId,
+        site: &Path,
+        changed: &Path,
+        mask: DependencyMask,
+        out: &mut Vec<Path>,
+    ) {
+        let admits = |node: Node<'_>| match mask {
+            DependencyMask::NonRoot => node.arc() != ArcType::Root,
+            DependencyMask::NonVirtual => !node.is_inert() && !node.is_culled(),
+        };
+        let nodes = self
+            .dependency_nodes()
+            .filter(|&node| admits(node) && node.layer_stack_id() == stack && site.has_prefix(node.path()));
         out.extend(nodes.filter_map(|node| self.translate_dependency_path(node.id(), changed)));
-        out.extend(self.translate_culled(changed, |culled| {
-            culled.direct && culled.layer_stack == stack && site.has_prefix(&culled.site)
-        }));
+        if mask == DependencyMask::NonRoot {
+            out.extend(self.translate_culled(changed, |culled| {
+                culled.direct && culled.layer_stack == stack && site.has_prefix(&culled.site)
+            }));
+        }
     }
 
     /// The composed paths a change at `changed` lands on through each erased

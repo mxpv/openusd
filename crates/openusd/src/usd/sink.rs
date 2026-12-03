@@ -1249,11 +1249,14 @@ impl Payload {
     /// `assetPathResyncChanges`).
     ///
     /// At one path the strongest coverage wins and the entries of every row
-    /// there are kept. A subtree resync stands for everything beneath it in
-    /// its namespace, objects and assets both, and for its own asset bit; an
-    /// asset subtree stands for the asset bits beneath it alone. A prototype
-    /// root is a namespace of its own ([`Covering`]). The derived path sets
-    /// are built again at their next read.
+    /// there are kept. A subtree resync stands for every object beneath it in
+    /// its namespace, a prototype root being a namespace of its own
+    /// ([`Covering`]), and for its own asset bit. Asset bits reduce by plain
+    /// prefix, after prototype paths are named (C++ `_RemoveDescendentEntries`
+    /// on `assetPathResyncChanges`, stage.cpp:4844): a subtree resync or an
+    /// asset subtree stands for every asset bit beneath it, so `/` stands for
+    /// those in the prototypes too. The derived path sets are built again at
+    /// their next read.
     fn reduce(&mut self) {
         // The rows of one path merge to the same row in any order: the
         // strongest coverage, either asset bit, the contributors sorted.
@@ -1270,13 +1273,14 @@ impl Payload {
         // A path sorts before every path it prefixes, so each covering
         // ancestor is seen before its descendants.
         let mut subtrees = Covering::default();
-        let mut assets = Covering::default();
+        let mut assets = sdf::Covering::default();
         self.rows.retain_mut(|row| {
             if subtrees.covers_below(&row.path) {
                 return false;
             }
             if row.object == Some(ObjectCoverage::SubtreeResync) {
                 subtrees.insert(row.path.clone());
+                assets.insert(row.path.clone());
                 row.asset_subtree = false;
             }
             if row.asset_subtree {

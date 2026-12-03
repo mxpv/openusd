@@ -27,7 +27,9 @@ use super::diagnostics::Diagnostics;
 use super::instancing::RetiredPrototype;
 use super::layer_graph::{GraphState, LayerRead, LayerView};
 use super::layer_stack::{LayerStackId, StackMarks};
-use super::prim_index::{CompositionContext, NodeRuns, PrimEntry, PrimIndex, TargetMemo, TargetMemoKey};
+use super::prim_index::{
+    CompositionContext, DependencyMask, NodeRuns, PrimEntry, PrimIndex, TargetMemo, TargetMemoKey,
+};
 use super::{CompositionDiagnostic, LayerId, QueryError};
 
 /// Per-prim composition index storage with dependency tracking. See the
@@ -953,10 +955,38 @@ impl IndexStore {
         self.dependencies()
             .sites_on(graph, layer_id, site_path, |stack, site, deps, changed| {
                 for dep in deps {
-                    self.dependent_index(dep)
-                        .project_dependency(stack, site, changed, &mut out);
+                    self.dependent_index(dep).project_dependency(
+                        stack,
+                        site,
+                        changed,
+                        DependencyMask::NonRoot,
+                        &mut out,
+                    );
                 }
             });
+        dedup_owned(out)
+    }
+
+    /// The composed paths that depend on any site of `stack` (C++
+    /// `_AddAffectedStagePaths` for a layer stack, which asks
+    /// `PcpCache::FindSiteDependencies` at `/` of the stack with
+    /// `PcpDependencyTypeAnyNonVirtual`): each dependent's direct
+    /// registration, named in its namespace, and for the root stack `/`
+    /// itself, the root dependency.
+    ///
+    /// The root stack answers `/` alone, which covers every other path it
+    /// would name, without walking the stage's registrations.
+    pub(super) fn stack_affected_paths(&self, stack: LayerStackId) -> Vec<Path> {
+        if stack == LayerStackId::ROOT {
+            return vec![Path::abs_root()];
+        }
+        let mut out = Vec::new();
+        for (site, deps) in self.dependencies().stack_sites(stack) {
+            for dep in deps {
+                self.dependent_index(dep)
+                    .project_dependency(stack, site, site, DependencyMask::NonVirtual, &mut out);
+            }
+        }
         dedup_owned(out)
     }
 

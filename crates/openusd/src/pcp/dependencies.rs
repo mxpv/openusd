@@ -460,6 +460,13 @@ impl Dependencies {
         }
     }
 
+    /// The direct registrations of `stack`, as `(site, dependents)`: every
+    /// site at or below `/` of the stack (C++ `ForEachDependencyOnSite` on the
+    /// pseudo-root with `recurseBelowSite`).
+    pub(super) fn stack_sites(&self, stack: LayerStackId) -> impl Iterator<Item = (&Path, &Vec<Path>)> {
+        self.direct.get(&stack).into_iter().flat_map(|map| map.iter())
+    }
+
     /// Find prim indices whose graph reads exactly `(layer_id, site_path)`,
     /// with no ancestor or subtree walk. The spec-tier rescan uses this to
     /// reach the nodes sitting at that precise site whose `has_specs` flag an

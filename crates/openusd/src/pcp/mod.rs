@@ -196,8 +196,11 @@
 //! while the value it resolves to can well be cached, as an
 //! [`AttributeQuery`](crate::usd::AttributeQuery) replaying a static value
 //! source does. A clip-sourced value is covered by the same set, since the prim
-//! reading it composes the node that introduced the clips. The stage reports
-//! that set on its own notice channel, distinct from a resync — see
+//! reading it composes the node that introduced the clips. That set restales
+//! the values; the stage's notice reports a narrower one on its own channel,
+//! distinct from a resync (`change::asset_path_report`, C++
+//! `_AddAffectedStagePaths` for a layer stack): the prims with an arc of their
+//! own into such a stack — see
 //! [`usd::ObjectsChanged::asset_paths_resynced`](crate::usd::ObjectsChanged::asset_paths_resynced).
 //!
 //! Layer muting ([`Stage::mute_layer`](crate::usd::Stage::mute_layer) /

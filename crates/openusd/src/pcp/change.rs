@@ -462,11 +462,9 @@ pub(crate) struct ApplyOutcome {
     /// changed info).
     pub(crate) refreshed_prims: Vec<Path>,
     /// The subtrees whose `asset` values may now resolve elsewhere, from
-    /// [`asset_path_victims`] — the channel that covers what no dependency
-    /// record can. Costs a dependency lookup per stack whose composed variables
-    /// moved, paid whether or not an observer is installed, since `apply`
-    /// cannot see whether the stage wants a notice; C++ collects it
-    /// unconditionally too.
+    /// [`asset_path_report`] — the channel that covers what no dependency
+    /// record can. Looked up only for a plan that builds a report, and empty
+    /// where the change resyncs `/`, which stands for every asset value.
     pub(crate) asset_paths_resynced: Vec<Path>,
 }
 
@@ -1152,20 +1150,28 @@ impl Changes {
         // other stack's prims compose beneath the prims that use it, whose
         // evicted indices are the resync (C++ resyncs the stack's dependents).
         //
-        // The asset-path channel is collected from the deltas whichever branch
-        // runs, matching C++, which records `didChangeExpressionVariables` on a
-        // composed-value change alone. It must be gathered before the drop
-        // below empties the registrations it reads. On the significant branch
-        // the pseudo-root resync stands for every asset value on the stage, so
-        // the notice discards what is collected here.
-        let asset_paths_resynced = asset_path_victims(cache, &vars_deltas);
+        // The asset-path channel and the prims its values restale on are
+        // collected from the deltas whichever branch runs, matching C++, which
+        // records `didChangeExpressionVariables` on a composed-value change
+        // alone. Both must be gathered before the drop below empties the
+        // registrations they read.
+        let changed = value_changed_stacks(&vars_deltas);
+        let restaled = asset_path_victims(cache, &changed);
+        let significant = self.layer_stack.contains(LayerStackChanges::SIGNIFICANT);
+        let root_resync = significant && affected.iter().any(|&layer| graph.in_root_stack(layer));
+        // A resync of `/` stands for every asset value, so its channel is not
+        // looked up, nor where no notice is built.
+        let asset_paths_resynced = match self.report && !root_resync {
+            true => asset_path_report(cache, &changed),
+            false => Vec::new(),
+        };
         // A value-time `${VAR}` expression is re-evaluated per read and
         // recorded as nobody's dependency, so no tier above names the prims it
-        // moved. The same victims the notice reports therefore restale here: a
-        // cached source holds the value it resolved to, and the prim composing
-        // it is otherwise untouched. The reach is the subtree, matching what
-        // the channel reports.
-        for victim in &asset_paths_resynced {
+        // moved. Every prim using a stack whose variables moved therefore
+        // restales here, a broader set than the channel names: a cached source
+        // holds the value it resolved to, and the prim composing it is
+        // otherwise untouched. The reach is the subtree.
+        for victim in &restaled {
             // A re-resolved expression moves values under specs that stay put.
             self.record_scoped(
                 victim.clone(),
@@ -1176,9 +1182,9 @@ impl Changes {
                 },
             );
         }
-        let mut resynced = if self.layer_stack.contains(LayerStackChanges::SIGNIFICANT) {
+        let mut resynced = if significant {
             let evicted = cache.invalidate_layers(graph, &affected);
-            match affected.iter().any(|&layer| graph.in_root_stack(layer)) {
+            match root_resync {
                 true => root_stack_resync(evicted),
                 false => evicted,
             }
@@ -1320,30 +1326,50 @@ fn normalize_scopes(items: BTreeMap<Path, ScopedInvalidation>) -> Vec<(Path, Sco
     out
 }
 
-/// The composed paths whose `asset` values may re-resolve after `deltas`, for
-/// the notice's asset-path channel (C++ `assetPathResyncChanges`, gathered by
-/// `UsdStage::_HandleLayersDidChange` from each layer stack flagged
-/// `didChangeExpressionVariables`).
+/// The stacks of `deltas` whose composed variables changed value, the ones
+/// whose `asset` values may re-resolve. The gate is the composed *value*,
+/// matching C++ `expressionVarsChanged`: a delta that only moved the stack's
+/// variable source re-keys arcs without changing what an expression evaluates
+/// to.
+fn value_changed_stacks(deltas: &[StackVarsDelta]) -> Vec<LayerStackId> {
+    deltas
+        .iter()
+        .filter(|delta| delta.old_expr != delta.new_expr)
+        .map(|delta| delta.stack)
+        .collect()
+}
+
+/// The composed paths whose `asset` values may re-resolve once `stacks`
+/// changed their variables, each a subtree the value tier restales.
 ///
 /// A value-time `` `${VAR}` `` expression in an `asset` value is re-evaluated
 /// on every access against its opinion's layer stack and never recorded as a
-/// dependency, so no index drop can stand in for it: every prim using a stack
-/// whose composed variables moved must be named. The gate is the composed
-/// *value*, matching C++ `expressionVarsChanged` — a delta that only moved the
-/// stack's variable source re-keys arcs without changing what an expression
-/// evaluates to.
-fn asset_path_victims(cache: &IndexCache, deltas: &[StackVarsDelta]) -> Vec<Path> {
+/// dependency, so no index drop can stand in for it: every prim using one of
+/// the stacks must be named.
+fn asset_path_victims(cache: &IndexCache, stacks: &[LayerStackId]) -> Vec<Path> {
     let mut victims = Vec::new();
-    for delta in deltas.iter().filter(|delta| delta.old_expr != delta.new_expr) {
-        victims.extend(cache.store().dependencies().prims_for_stack(delta.stack));
+    for &stack in stacks {
+        victims.extend(cache.store().dependencies().prims_for_stack(stack));
         // What the root stack answers with subsumes every path a later delta in
         // the cascade could add. Every `Stage::set_expression_variables` moves
         // it, so stopping here is the common case, not an edge one.
-        if delta.stack == LayerStackId::ROOT {
+        if stack == LayerStackId::ROOT {
             break;
         }
     }
     victims
+}
+
+/// The subtrees the notice's asset-path channel names once `stacks` changed
+/// their variables (C++ `assetPathResyncChanges`): for each, the stage paths
+/// depending on it
+/// ([`stack_affected_paths`](super::index_store::IndexStore::stack_affected_paths)).
+fn asset_path_report(cache: &IndexCache, stacks: &[LayerStackId]) -> Vec<Path> {
+    let mut report = Vec::new();
+    for &stack in stacks {
+        report.extend(cache.store().stack_affected_paths(stack));
+    }
+    report
 }
 
 /// Applies this round's `defaultPrim` edits, returning the composed prim paths
@@ -1526,7 +1552,9 @@ mod tests {
             old_source: VarsSource::Root,
             new_source: VarsSource::Root,
         };
-        assert_eq!(asset_path_victims(&cache, &[changed]), vec![Path::abs_root()]);
+        let stacks = value_changed_stacks(&[changed]);
+        assert_eq!(stacks, vec![LayerStackId::ROOT]);
+        assert_eq!(asset_path_victims(&cache, &stacks), vec![Path::abs_root()]);
 
         let source_only = StackVarsDelta {
             stack: LayerStackId::ROOT,
@@ -1535,7 +1563,7 @@ mod tests {
             old_source: VarsSource::Root,
             new_source: VarsSource::Instance(LayerStackId::ROOT),
         };
-        assert!(asset_path_victims(&cache, &[source_only]).is_empty());
+        assert!(value_changed_stacks(&[source_only]).is_empty());
     }
 
     #[test]
