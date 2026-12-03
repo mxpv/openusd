@@ -422,11 +422,16 @@ pub struct ObjectsChanged<'a> {
     /// [`Cause::Settlement`] notice instead. Settling composes the whole of
     /// each resynced subtree only while a sink asks for it
     /// ([`Interests::PROTOTYPES`]), and otherwise recomposes what reads had
-    /// composed there. A prototype root is a namespace of its own, so one
-    /// stands beside a resynced `/`.
+    /// composed there.
     ///
-    /// No path lies beneath a subtree resync: a resynced `/foo` appears
-    /// without `/foo/bar`.
+    /// A resynced `/` stands for every path, a `/__Prototype_N` root's and
+    /// those beneath it included, as C++ `ObjectsChanged::ResyncedObject`
+    /// finds it by path prefix. A change other than
+    /// [`Cause::Interpolation`] may name paths in a prototype's namespace,
+    /// its root or beneath it, beside a resynced `/`.
+    ///
+    /// No path lies beneath a subtree resync in its own namespace: a
+    /// resynced `/foo` appears without `/foo/bar`.
     pub resynced: &'a [sdf::Path],
     /// The paths that changed only in field or target info, without
     /// restructuring composition (C++ `ChangedInfoOnlyPaths`): the
@@ -532,12 +537,9 @@ pub enum Cause {
     /// [`Settlement`](Self::Settlement), behind them.
     Found,
     /// [`Stage::set_interpolation`] changed the interpolation mode, which
-    /// resyncs the absolute root and each public `/__Prototype_N` root. C++
-    /// `UsdStage::SetInterpolationType` resyncs the absolute root alone,
-    /// whose path prefixes every prototype's there; a resynced `/` here
-    /// stands for the stage namespace alone
-    /// ([`resynced`](ObjectsChanged::resynced)), so the prototypes are named
-    /// beside it.
+    /// resyncs the absolute root alone, as C++
+    /// `UsdStage::SetInterpolationType` does. The resynced `/` stands for
+    /// every prototype too ([`resynced`](ObjectsChanged::resynced)).
     Interpolation,
 }
 
@@ -1019,8 +1021,9 @@ static NO_LAYER: sdf::LayerKey = sdf::LayerKey {
 
 /// The subtrees a set of composed stage resyncs stands for, answering
 /// whether a path lies in one. The pseudo-root stands for the stage
-/// namespace alone: a `/__Prototype_N` root is a namespace of its own,
-/// which no stage path holds, so it is named beside a resynced `/`, as C++
+/// namespace alone here: a `/__Prototype_N` root is a namespace of its own,
+/// which no stage path holds, so a report that recomposes one names it
+/// beside a resynced `/`, as C++
 /// `UsdStage::_RecomposePrims` keeps each prototype it names beside the
 /// pseudo-root.
 #[derive(Debug, Default, Clone)]
@@ -1561,8 +1564,8 @@ mod tests {
         );
     }
 
-    /// A prototype root is a namespace of its own: a resynced `/` stands for
-    /// the stage namespace and leaves `/__Prototype_N` beside it, while the
+    /// A prototype root is a namespace of its own as a report reduces its
+    /// rows: `/__Prototype_N` stays beside a resynced `/`, while the
     /// prototype's own subtree folds into its root as any other.
     #[test]
     fn prototype_root_beside_root() {

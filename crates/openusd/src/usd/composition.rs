@@ -1059,14 +1059,15 @@ impl StageComposition {
                             self.enqueue(Notice::Aborted(generation));
                         }
                     }
-                    Group::Stage(mut notice) if notice.reaches(hooks) => {
+                    Group::Stage(notice) if notice.reaches(hooks) => {
                         // What operations found, and the roots reads
-                        // discovered, are told ahead of a notice naming
-                        // every prototype, as a mutation tells them ahead of
-                        // its own ([`mark`](Self::mark)), less what the
-                        // notices before it name a change of. A prototype
-                        // root found is kept, as at the snapshot's end.
-                        if let StageNotice::Objects(Cause::Interpolation, _) = notice {
+                        // discovered, are told ahead of a composed report a
+                        // change of stage state announced, as a mutation
+                        // tells them ahead of its own ([`mark`](Self::mark)),
+                        // less what the notices before it name a change of.
+                        // A prototype root found is kept, as at the
+                        // snapshot's end.
+                        if let StageNotice::Objects(..) = notice {
                             found.extend(self.discovered.take());
                             found.extend(self.take_credits(CARRY));
                             found.retain(|path| is_prototype_root(path) || !covered.covers(path));
@@ -1083,7 +1084,6 @@ impl StageComposition {
                             let found = mem::take(&mut found);
                             self.report(None, Cause::Found, found, mem::take(&mut roots), hooks);
                         }
-                        self.name_prototypes(&mut notice);
                         self.enqueue(Notice::Stage(None, notice));
                     }
                     Group::Stage(_) => {}
@@ -1267,9 +1267,8 @@ impl StageComposition {
     }
 
     /// Closes a drain snapshot's scope: the roots credited to it go to the
-    /// commit's notice, and to each interpolation change queued behind it,
-    /// when the snapshot settled one transaction, `edits` holding its
-    /// generation alone, and to `found`, which its
+    /// commit's notice when the snapshot settled one transaction, `edits`
+    /// holding its generation alone, and to `found`, which its
     /// [`Cause::Settlement`] notice reports, when it settled several
     /// together against the layers as the last of them left them. What work
     /// that outlived its own operation registered goes to `found` too, and
@@ -1301,7 +1300,6 @@ impl StageComposition {
                 for root in &roots {
                     covered.insert(root.clone());
                 }
-                name_behind(&mut outbox, at + 1, || roots.clone());
                 if let Some(Notice::Committed(notice)) = outbox.get_mut(at)
                     && let Some(payload) = Rc::get_mut(notice)
                         .expect("a queued commit is shared only once it goes out")
@@ -1686,31 +1684,14 @@ impl StageComposition {
     /// Queues `notice`, a change to the stage no layer edit made, at position
     /// `at` in the outbox, or at its back when `at` lies past it. `anchor` is
     /// the generation of the commit a follow-up queues it behind. An empty
-    /// composed report is not queued. Each interpolation change behind it
-    /// names the prototype roots it names.
+    /// composed report is not queued.
     fn place(&self, at: usize, anchor: Option<u64>, notice: StageNotice) {
         if notice.is_empty() {
             return;
         }
         let mut outbox = self.outbox.borrow_mut();
         let at = at.min(outbox.len());
-        name_behind(&mut outbox, at, || prototype_roots(&notice));
         outbox.insert(at, Notice::Stage(anchor, notice));
-    }
-
-    /// Names, beside the stage namespace an interpolation change resyncs,
-    /// each prototype's: the roots registered once the transactions queued
-    /// before it are applied. Runs in a drain,
-    /// which [`reconcile`](Self::reconcile) starts only with the cache
-    /// unborrowed and which holds no borrow of it between transactions.
-    fn name_prototypes(&self, notice: &mut StageNotice) {
-        let StageNotice::Objects(Cause::Interpolation, payload) = notice else {
-            return;
-        };
-        debug_assert!(!self.cache.is_borrowed_mut(), "a drain names the prototypes");
-        let mut subtrees = vec![sdf::Path::abs_root()];
-        subtrees.extend(self.cache.borrow().prototypes());
-        **payload = Payload::structural(subtrees);
     }
 
     /// Opens a mutation's notice: queues what operations found before it
@@ -3661,36 +3642,6 @@ pub(super) fn is_prototype_root(path: &sdf::Path) -> bool {
     pcp::is_prototype_namespace(path) && path.is_root_prim() && path.is_prim()
 }
 
-/// The prototype roots `notice` names a change of.
-fn prototype_roots(notice: &StageNotice) -> Vec<sdf::Path> {
-    match notice {
-        StageNotice::Objects(_, payload) => payload.prototype_roots().cloned().collect(),
-        StageNotice::EditTarget | StageNotice::Muting { .. } => Vec::new(),
-    }
-}
-
-/// Names `roots`, prototype roots a notice ahead of position `from` in the
-/// outbox tells, in each interpolation change queued from there on: it
-/// resyncs every prototype its sinks were told of
-/// ([`StageComposition::name_prototypes`]). The roots are asked for only
-/// where such a change is queued.
-fn name_behind(outbox: &mut VecDeque<Notice>, from: usize, roots: impl FnOnce() -> Vec<sdf::Path>) {
-    let interpolation =
-        |notice: &Notice| matches!(notice, Notice::Stage(_, StageNotice::Objects(Cause::Interpolation, _)));
-    if !outbox.range(from..).any(interpolation) {
-        return;
-    }
-    let roots = roots();
-    if roots.is_empty() {
-        return;
-    }
-    for notice in outbox.range_mut(from..) {
-        if let Notice::Stage(_, StageNotice::Objects(Cause::Interpolation, payload)) = notice {
-            payload.add_resynced(roots.clone());
-        }
-    }
-}
-
 /// Poisons the stage when dropped armed: a panic left the step it guards
 /// ([`StageComposition::guarded`]).
 struct Unwind<'a> {
@@ -4003,27 +3954,6 @@ mod tests {
             .extend([Notice::Outgoing(outgoing, 1), committed(8)]);
         in_flight.insert_after(Anchor::Commit(7), follow_up("/B"));
         assert_eq!(order(&in_flight), ["7:/A", "7:/B", "8"]);
-    }
-
-    /// A notice queued at a mark ahead of an interpolation change names the
-    /// prototype roots it tells in that change.
-    #[test]
-    fn queue_at_names_roots() {
-        let root = sdf::path("/__Prototype_1").expect("a valid path");
-        let composition = composition();
-        let interpolation = StageNotice::objects(Cause::Interpolation, vec![sdf::Path::abs_root()], Vec::new());
-        composition
-            .outbox
-            .borrow_mut()
-            .push_back(Notice::Stage(None, interpolation));
-        let found = StageNotice::objects(Cause::Found, vec![root.clone()], Vec::new());
-        composition.queue_at(0, found, &StubHooks);
-
-        let outbox = composition.outbox.borrow();
-        let Some(Notice::Stage(None, StageNotice::Objects(Cause::Interpolation, payload))) = outbox.get(1) else {
-            panic!("the interpolation change stays behind the mark");
-        };
-        assert!(payload.paths().any(|path| *path == root), "the root is named");
     }
 
     /// A prototype root is the root prim alone: neither a property of it nor

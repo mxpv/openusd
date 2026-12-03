@@ -2486,8 +2486,7 @@ class "Lib"
 /// A root-layer `subLayers` edit resyncs `/`, and the prototypes stand
 /// beside it: the one the walk of the stage then composes, and the one the
 /// edit retired, as C++ `UsdStage::_RecomposePrims` names every prototype
-/// whose source lies under a recomposed path. A prototype root is a
-/// namespace of its own, which `/` does not stand for.
+/// whose source lies under a recomposed path.
 #[test]
 fn root_resync_names_prototypes() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -10630,32 +10629,33 @@ fn timed_read_crate_parity() -> Result<()> {
     Ok(())
 }
 
-/// A change of interpolation mode resyncs the absolute root, as C++
-/// `UsdStage::SetInterpolationType` does, and beside it each prototype root
-/// sinks were told of, a namespace of its own; one no read composed yet is
-/// not composed for it. Setting the current mode tells sinks nothing.
+/// A change of interpolation mode resyncs the absolute root alone, as C++
+/// `UsdStage::SetInterpolationType` does, though sinks were told of a
+/// prototype. Setting the current mode tells sinks nothing.
 #[test]
 fn interpolation_resyncs_root() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let stage = open_text(
         &dir,
-        "#usda 1.0\ndef \"A\" {\n    def \"C\" {}\n}\ndef \"B\" {\n    def \"C\" {}\n}\n\
-         def \"I\" (\n    instanceable = true\n    references = </A>\n) {}\n\
-         def \"J\" (\n    instanceable = true\n    references = </B>\n) {}\n",
+        "#usda 1.0\ndef \"A\" {\n    def \"C\" {}\n}\n\
+         def \"I\" (\n    instanceable = true\n    references = </A>\n) {}\n",
     )?;
-    let heard: Heard = Rc::new(RefCell::new(Vec::new()));
-    let (commits, recomposed) = (Rc::clone(&heard), Rc::clone(&heard));
-    let _sink = stage.add_sink(RecordingSink {
-        objects: Some(Box::new(move |_, change| {
-            commits.borrow_mut().push(("commit", change.resynced.to_vec()));
-        })),
-        recomposed: Some(Box::new(move |_, resynced| {
-            recomposed.borrow_mut().push(("recomposed", resynced.subtrees.clone()));
-        })),
-        ..Default::default()
-    })?;
+    /// The cause and the resyncs of a composed report.
+    type Told = (usd::Cause, Vec<sdf::Path>);
+    /// Records each composed report.
+    struct Causes(Rc<RefCell<Vec<Told>>>);
+    impl StageSink for Causes {
+        fn objects_changed(&self, _: &Stage, change: &ObjectsChanged<'_>) {
+            self.0
+                .borrow_mut()
+                .push((change.cause.clone(), change.resynced.to_vec()));
+        }
+    }
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let _sink = stage.add_sink(Causes(Rc::clone(&heard)))?;
 
     let prototype = stage.prim("/I")?.prototype()?.expect("an instance");
+    assert!(stage.prim(&prototype)?.is_prototype()?, "{prototype}");
     stage.flush()?;
     heard.borrow_mut().clear();
 
@@ -10665,7 +10665,7 @@ fn interpolation_resyncs_root() -> Result<()> {
     stage.set_interpolation(usd::InterpolationType::Held);
     assert_eq!(
         *heard.borrow(),
-        [("recomposed", vec![sdf::Path::abs_root(), prototype])]
+        [(usd::Cause::Interpolation, vec![sdf::Path::abs_root()])]
     );
     assert_eq!(stage.interpolation(), usd::InterpolationType::Held);
 
@@ -10675,7 +10675,7 @@ fn interpolation_resyncs_root() -> Result<()> {
 }
 
 /// A prototype a read discovered and no delivery told yet is named
-/// discovered ahead of the interpolation change that names it.
+/// discovered ahead of the interpolation change.
 #[test]
 fn interpolation_after_discovery() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -10701,15 +10701,15 @@ fn interpolation_after_discovery() -> Result<()> {
     assert_eq!(
         *heard.borrow(),
         [
-            ("discovered", vec![prototype.clone()]),
-            ("recomposed", vec![sdf::Path::abs_root(), prototype]),
+            ("discovered", vec![prototype]),
+            ("recomposed", vec![sdf::Path::abs_root()]),
         ]
     );
     Ok(())
 }
 
-/// A prototype the settling of an edit mints is named by the edit's notice
-/// and by an interpolation change drained with it, which the root layer's
+/// A prototype the settling of an edit mints is named by the edit's notice,
+/// ahead of an interpolation change drained with it, which the root layer's
 /// own sink makes before the stage hears the edit.
 #[test]
 fn interpolation_after_mint() -> Result<()> {
@@ -10739,8 +10739,8 @@ fn interpolation_after_mint() -> Result<()> {
         notices.deliveries,
         [
             ("after_commit", Vec::new()),
-            ("objects", vec![sdf::path("/W/B")?, prototype.clone()]),
-            ("recomposed", vec![sdf::Path::abs_root(), prototype]),
+            ("objects", vec![sdf::path("/W/B")?, prototype]),
+            ("recomposed", vec![sdf::Path::abs_root()]),
         ]
     );
     Ok(())

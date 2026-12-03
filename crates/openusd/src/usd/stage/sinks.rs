@@ -685,6 +685,20 @@ mod tests {
     /// A library prototype, and `/W` holding an instance of it.
     const HOLDER: &str = "def \"Lib\"\n{\n    def \"m\" {}\n}\ndef \"W\"\n{\n    def \"I\" (\n        instanceable = true\n        references = </Lib>\n    ) {}\n}\n";
 
+    /// An interpolation change composes no prototype a read has not, even
+    /// for a sink asking for every prototype.
+    #[test]
+    fn interpolation_composes_nothing() -> Result<()> {
+        let (_dir, stage) = scene(&[("root.usda", HOLDER)])?;
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let _sink = stage.add_sink(Events(Rc::clone(&heard), true))?;
+        stage.set_interpolation(usd::InterpolationType::Held);
+        stage.flush()?;
+        assert!(stage.cache().prototypes().is_empty(), "nothing read /W/I");
+        assert_eq!(*heard.borrow(), [("recomposed", vec![sdf::Path::abs_root()])]);
+        Ok(())
+    }
+
     /// Resyncs [`HOLDER`]'s `/W`, which nothing has read, by authoring its
     /// `active` opinion, returning how many prototypes the stage registered.
     fn resync_holder(stage: &Stage) -> Result<usize> {

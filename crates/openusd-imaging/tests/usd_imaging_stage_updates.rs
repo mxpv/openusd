@@ -546,3 +546,42 @@ def Mesh "i2" (
     dirtied.sort();
     assert_eq!(dirtied, [p("/asset"), p("/i1"), p("/i2")]);
 }
+
+/// An interpolation change resyncs `/` alone, and the index repopulates
+/// the prototypes beneath it with the rest of the stage.
+#[test]
+fn interpolation_repopulates_prototypes() {
+    let (_dir, usd) = stage(
+        r#"#usda 1.0
+def Xform "asset"
+{
+    def Mesh "geo"
+    {
+    }
+}
+def Xform "i1" (
+    instanceable = true
+    references = </asset>
+)
+{
+}
+"#,
+    );
+    let index = StageSceneIndex::new();
+    index.set_stage(usd);
+    let stage = index.stage().unwrap();
+    let prototype = stage.prim("/i1").unwrap().prototype().unwrap().expect("an instance");
+    let geo = prototype.append_path("geo").unwrap();
+    assert!(index.prim(&geo).is_defined());
+    let recorder = RecordingObserver::on(index.as_ref());
+    stage.set_interpolation(usd::InterpolationType::Held);
+    index.apply_pending_updates();
+    let notices = recorder.take();
+    for (path, ty) in [(prototype, ""), (geo, "mesh")] {
+        let added = Notice::Added(Added {
+            path: path.clone(),
+            ty: tf::Token::from(ty),
+        });
+        assert!(notices.contains(&added), "{path}: {notices:?}");
+    }
+}

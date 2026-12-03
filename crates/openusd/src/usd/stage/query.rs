@@ -1240,7 +1240,7 @@ mod tests {
             [
                 ("commit", vec![sdf::path("/Later")?]),
                 ("discovered", vec![prototype.clone()]),
-                ("recomposed", vec![sdf::Path::abs_root(), prototype.clone()]),
+                ("recomposed", vec![sdf::Path::abs_root()]),
             ]
         );
         Ok(())

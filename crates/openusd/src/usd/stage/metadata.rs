@@ -283,9 +283,8 @@ impl Stage {
     /// resolution reads the new mode. A different mode tells sinks the whole
     /// stage resynced
     /// ([`StageSink::objects_changed`](crate::usd::StageSink::objects_changed)
-    /// with the absolute root and each prototype root they were told of, for
-    /// [`Cause::Interpolation`]), as interpolated values may have moved
-    /// anywhere; the current mode tells them nothing.
+    /// with the absolute root, for [`Cause::Interpolation`]), as interpolated
+    /// values may have moved anywhere; the current mode tells them nothing.
     pub fn set_interpolation(&self, mode: InterpolationType) {
         if self.interpolation.replace(mode) != mode && self.listeners.get().objects > 0 {
             let root = Payload::structural(vec![sdf::Path::abs_root()]);
