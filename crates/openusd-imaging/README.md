@@ -34,7 +34,7 @@ filters and chain (`usd_imaging`) are here. See
 | `HdDependencyForwardingSceneIndex` | `hd::DependencyForwardingSceneIndex` | |
 | `HdRenderer`, `HdRendererPlugin` | `hd::{Renderer, RendererPlugin, create_renderer}` | Hydra 2.0's API: a renderer's `update`, a plugin's support, filters and renderer. Remaining — render control, which Hydra has not settled |
 | `HdSceneIndexPluginRegistry` | `hd::{RendererFilter, InsertionOrder, renderer_filters}` | The host's filters and a renderer's, in the default `CppRegistrationOnly` order; no registry, nothing loaded at run time. Remaining — the dome light camera visibility and scene material pruning indices `UsdImagingGLEngine` adds with its scene globals |
-| `HdRendererCreateArgsSchema` | `hd::schema::RendererCreateArgsSchema` | `gpuEnabled` |
+| `HdRendererCreateArgsSchema` | `hd::schema::RendererCreateArgsSchema` | `gpuEnabled`. Remaining — `drivers` (`hgi`) |
 | Schemas | `hd::schema` | Xform, mesh, mesh topology, subdivision tags, primvars (flattened as Hydra flattens them), visibility, purpose, extent, dependencies, coordinate systems, render settings and products. Remaining — a product's render vars (`HdRenderVarSchema`) |
 | `HdPrimTypeTokens` and the schemas' tokens | `hd::tokens` | |
 | `HdCollectionExpressionEvaluator`, `HdGetCollectionPredicateLibrary` | `hd::{CollectionExpressionEvaluator, collection::predicate_library}` | Predicates are judged on the scene index's prim |
@@ -43,7 +43,7 @@ filters and chain (`usd_imaging`) are here. See
 | `HdsiSceneGlobalsSceneIndex` | `hdsi::SceneGlobalsSceneIndex` | |
 | `HdsiCoordSysPrimSceneIndex` | `hdsi::CoordSysPrimSceneIndex` | |
 | `HdsiLegacyDisplayStyleOverrideSceneIndex` | `hdsi::LegacyDisplayStyleOverrideSceneIndex` | |
-| `HdsiPrimManagingSceneIndexObserver` | `hdsi::{PrimManagingObserver, PrimManagingRenderer}` | With a renderer batching its notices by prim type and managing one prim per prim, as hdPrman builds its own |
+| `HdsiPrimManagingSceneIndexObserver` | `hdsi::PrimManagingObserver` | Managed prims from a factory, with a typed lookup |
 | `UsdImagingStageSceneIndex` | `usd_imaging::StageSceneIndex` | Edits queued until `apply_pending_updates`; the stage's load set and population mask are read, never changed. Remaining — a direct edit of a referenced layer also dirties a stage prim spelled as its paths |
 | `UsdImagingPrimAdapter`, the adapter manager | `usd_imaging::adapter::{Adapter, AdapterRegistry}` | A prim's adapters in C++'s order: keyless, its type's (or the prim data), then each applied API schema's. Remaining — imaging subprims; a property change that repopulates |
 | Data on every prim | `usd_imaging::{xform, primvars, imageable, model, prim_info, prim_origin, globals}` | Transform and `geomXformVectors`, primvars, visibility, purpose, extent, `extentsHint`, `model`, `__usdPrimInfo`, `primOrigin`; the root's `sceneGlobals` and `__usdUpAxis`. Remaining — `primOrigin`'s path as an `OriginPath` |

@@ -10,15 +10,16 @@ use common::stage_builder;
 use common::{Notice, RecordingObserver, p};
 use openusd::{sdf, tf, usd};
 use openusd_imaging::hd::data_source::retained::RetainedContainer;
+use openusd_imaging::hd::dependency_forwarding::DependencyForwardingSceneIndex;
 use openusd_imaging::hd::locator::{Locator, LocatorSet};
 use openusd_imaging::hd::renderer::create_renderer;
 use openusd_imaging::hd::renderer::{CreateRendererError, Renderer, RendererPlugin, Unsupported};
 use openusd_imaging::hd::scene_index::{Added, Dirtied, Prim, RetainedSceneIndex, SceneIndexHandle};
 use openusd_imaging::hd::scene_index_plugin::{InsertionOrder, RendererFilter};
 use openusd_imaging::hd::schema::RendererCreateArgsSchema;
-use openusd_imaging::hdsi::PrimTypePriority;
-use openusd_imaging::hdsi::prim_managing::PrimManagingRenderer;
 use openusd_imaging::hdsi::prim_managing::{ManagedPrim, PrimFactory, PrimManagingObserver};
+use openusd_imaging::hdsi::{LightLinkingSceneIndex, SceneGlobalsSceneIndex};
+use openusd_imaging::hdsi::{PrimTypeNoticeBatchingSceneIndex, PrimTypePriority};
 use openusd_imaging::usd_imaging::{StageSceneIndex, chain};
 
 /// A renderer that does nothing.
@@ -183,6 +184,51 @@ fn plugin_declines() {
     assert!(plugin.given.borrow().is_some());
 }
 
+/// A renderer managing one prim per prim of its terminal index, as hdPrman
+/// builds its own: the terminal index under a
+/// `PrimTypeNoticeBatchingSceneIndex` with the renderer's priorities,
+/// observed by a `PrimManagingObserver` with the renderer's factory.
+///
+/// Every notice is held until `update`, which flushes the batching
+/// (hdPrman's `Update`). The batching index is empty until its
+/// first flush, so that update makes every prim in priority order (say,
+/// materials before the geometry bound to them).
+///
+/// As in hdPrman, the observer walks the still empty batching index when it
+/// is made, so the factory is asked once, at creation, for the absolute root
+/// with no type. A factory that declines untyped prims manages no prim
+/// before the first update; one that accepts the root makes it at creation,
+/// and the first update makes it again (the root's added entry).
+struct PrimManagingRenderer {
+    batching: Rc<PrimTypeNoticeBatchingSceneIndex>,
+    observer: Rc<PrimManagingObserver>,
+}
+
+impl PrimManagingRenderer {
+    /// A renderer over `terminal`, batching its notices by `priority` (all
+    /// prim types alike without one) and making its prims with `factory`.
+    fn new(
+        terminal: SceneIndexHandle,
+        priority: Option<Rc<dyn PrimTypePriority>>,
+        factory: Rc<dyn PrimFactory>,
+    ) -> Self {
+        let batching = PrimTypeNoticeBatchingSceneIndex::new(terminal, priority);
+        let observer = PrimManagingObserver::new(batching.clone(), Some(factory));
+        Self { batching, observer }
+    }
+
+    /// The observer holding the managed prims.
+    fn observer(&self) -> &Rc<PrimManagingObserver> {
+        &self.observer
+    }
+}
+
+impl Renderer for PrimManagingRenderer {
+    fn update(&self) {
+        self.batching.flush();
+    }
+}
+
 /// Materials before everything else.
 struct MaterialsFirst;
 
@@ -342,7 +388,15 @@ impl RendererPlugin for Managing {
     }
 
     fn renderer_filters(&self) -> Vec<RendererFilter> {
-        vec![RendererFilter::light_linking(), RendererFilter::dependency_forwarding()]
+        // hdPrman's phases and orders.
+        vec![
+            RendererFilter::new(4, InsertionOrder::AtStart, |input| {
+                LightLinkingSceneIndex::new(input) as SceneIndexHandle
+            }),
+            RendererFilter::new(1000, InsertionOrder::AtEnd, |input| {
+                DependencyForwardingSceneIndex::new(input) as SceneIndexHandle
+            }),
+        ]
     }
 
     fn create_renderer(
@@ -363,7 +417,9 @@ fn edit_end_to_end() {
     let (stage, stage_index, chain) = scene();
     let log = SharedLog::default();
     let created = create_renderer(
-        &[RendererFilter::scene_globals(|_| {})],
+        &[RendererFilter::new(0, InsertionOrder::AtStart, |input| {
+            SceneGlobalsSceneIndex::new(input) as SceneIndexHandle
+        })],
         &Managing(log.clone()),
         &RendererCreateArgsSchema::empty(),
     )
