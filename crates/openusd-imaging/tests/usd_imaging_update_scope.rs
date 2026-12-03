@@ -12,13 +12,15 @@ use common::{Notice, RecordingObserver};
 use common::{p, stage};
 use openusd::gf;
 use openusd::tf;
+use openusd_imaging::hd::dependency_forwarding::DependencyForwardingSceneIndex;
 use openusd_imaging::hd::locator::{Locator, LocatorSet};
 use openusd_imaging::hd::scene_index::{Added, Dirtied, SceneIndexHandle};
-use openusd_imaging::hd::scene_index_plugin::{RendererFilter, renderer_filters};
+use openusd_imaging::hdsi::LightLinkingSceneIndex;
 use openusd_imaging::usd_imaging::StageSceneIndex;
 use openusd_imaging::usd_imaging::chain;
 
-/// A camera, a thousand meshes and an empty scope for lights.
+/// The linked mesh `a`, a thousand more meshes, a camera and an empty scope
+/// for lights.
 fn scene() -> String {
     let mut text = String::from("#usda 1.0\ndef Xform \"world\"\n{\n    def Mesh \"a\"\n    {\n    }\n");
     for i in 0..1000 {
@@ -46,12 +48,10 @@ fn setup() -> (common::TempDir, Rc<StageSceneIndex>, SceneIndexHandle) {
     let (dir, usd) = stage(&scene());
     let stage_index = StageSceneIndex::new();
     stage_index.set_stage(usd);
-    // The renderer's filters, as hdPrman and arnold-usd register them.
-    let terminal = renderer_filters(
-        chain::standard(stage_index.clone()),
-        &[],
-        &[RendererFilter::light_linking(), RendererFilter::dependency_forwarding()],
-    );
+    // The renderer's filters, light linking then dependency forwarding, as
+    // hdPrman orders them.
+    let terminal: SceneIndexHandle =
+        DependencyForwardingSceneIndex::new(LightLinkingSceneIndex::new(chain::standard(stage_index.clone())));
     (dir, stage_index, terminal)
 }
 

@@ -36,7 +36,6 @@ use crate::hd::scene_index::{
     Added, Dirtied, Observer, Observers, Prim, Removed, Renamed, SceneIndex, SceneIndexHandle,
     renamed_as_removed_and_added,
 };
-use crate::hd::scene_index_plugin::{InsertionOrder, RendererFilter};
 use crate::hd::schema::DependenciesSchema;
 use crate::hd::tokens::dependencies as t;
 
@@ -276,16 +275,6 @@ impl Observer for DependencyForwardingSceneIndex {
 
     fn renamed(&self, sender: &dyn SceneIndex, entries: &[Renamed]) {
         renamed_as_removed_and_added(self, sender, entries);
-    }
-}
-
-impl RendererFilter {
-    /// Dependency forwarding ([`DependencyForwardingSceneIndex`]) at phase
-    /// 1000, `AtEnd`, as hdPrman and arnold-usd register it.
-    pub fn dependency_forwarding() -> Self {
-        Self::new(1000, InsertionOrder::AtEnd, |input| {
-            DependencyForwardingSceneIndex::new(input) as SceneIndexHandle
-        })
     }
 }
 

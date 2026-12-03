@@ -10,9 +10,8 @@
 //!
 //! This is what a Hydra 2.0 render delegate observes its terminal scene
 //! index with (hdPrman's `renderDelegate.cpp` and `rileyPrimFactory.cpp`):
-//! its managed prims create, update and release the renderer's objects.
-//! [`PrimManagingRenderer`] puts the two together as hdPrman does. The scene
-//! indices here stay on one thread, and so does the observer.
+//! its managed prims create, update and release the renderer's objects. The
+//! scene indices here stay on one thread, and so does the observer.
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -21,12 +20,10 @@ use std::rc::{Rc, Weak};
 
 use openusd::sdf;
 
-use crate::hd::renderer::Renderer;
 use crate::hd::scene_index::{
     Added, Dirtied, Observer, Removed, Renamed, SceneIndex, SceneIndexHandle, paths_under, prim_view,
     renamed_as_removed_and_added,
 };
-use crate::hdsi::prim_type_notice_batching::{PrimTypeNoticeBatchingSceneIndex, PrimTypePriority};
 
 /// A prim the observer manages (`PrimBase`). Releasing it (dropping the last
 /// handle) is how it learns it was removed.
@@ -145,50 +142,5 @@ impl Observer for PrimManagingObserver {
 
     fn renamed(&self, sender: &dyn SceneIndex, entries: &[Renamed]) {
         renamed_as_removed_and_added(self, sender, entries);
-    }
-}
-
-/// A renderer managing one prim per prim of its terminal index, as hdPrman
-/// builds its own: the terminal index under a
-/// [`PrimTypeNoticeBatchingSceneIndex`] with the renderer's priorities,
-/// observed by a [`PrimManagingObserver`] with the renderer's factory.
-///
-/// Every notice is held until [`update`](Renderer::update), which flushes
-/// the batching (hdPrman's `Update`). The batching index is empty until its
-/// first flush, so that update makes every prim in priority order (say,
-/// materials before the geometry bound to them).
-///
-/// As in hdPrman, the observer walks the still empty batching index when it
-/// is made, so the factory is asked once, at creation, for the absolute root
-/// with no type. A factory that declines untyped prims manages no prim
-/// before the first update; one that accepts the root makes it at creation,
-/// and the first update makes it again (the root's added entry).
-pub struct PrimManagingRenderer {
-    batching: Rc<PrimTypeNoticeBatchingSceneIndex>,
-    observer: Rc<PrimManagingObserver>,
-}
-
-impl PrimManagingRenderer {
-    /// A renderer over `terminal`, batching its notices by `priority` (all
-    /// prim types alike without one) and making its prims with `factory`.
-    pub fn new(
-        terminal: SceneIndexHandle,
-        priority: Option<Rc<dyn PrimTypePriority>>,
-        factory: Rc<dyn PrimFactory>,
-    ) -> Self {
-        let batching = PrimTypeNoticeBatchingSceneIndex::new(terminal, priority);
-        let observer = PrimManagingObserver::new(batching.clone(), Some(factory));
-        Self { batching, observer }
-    }
-
-    /// The observer holding the managed prims.
-    pub fn observer(&self) -> &Rc<PrimManagingObserver> {
-        &self.observer
-    }
-}
-
-impl Renderer for PrimManagingRenderer {
-    fn update(&self) {
-        self.batching.flush();
     }
 }

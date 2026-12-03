@@ -6,7 +6,6 @@
 //! (`InsertionPhase`, `InsertionOrder`) and builds a scene index over its
 //! input (`AppendSceneIndex`). The host's filters apply to every renderer;
 //! a renderer plugin gives its own ([`RendererPlugin::renderer_filters`]).
-//! The host passes its filters, and the plugin names its own.
 //!
 //! The order is `HdSceneIndexPluginRegistry`'s default
 //! (`CppRegistrationOnly`): the host's filters and the renderer's are each

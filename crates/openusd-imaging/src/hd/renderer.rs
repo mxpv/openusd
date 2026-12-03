@@ -94,8 +94,7 @@ pub enum CreateRendererError {
     /// built.
     #[error(transparent)]
     Unsupported(#[from] Unsupported),
-    /// The plugin is supported but created no renderer. The filters were
-    /// built and their callbacks called.
+    /// The plugin is supported but created no renderer.
     #[error("the renderer plugin created no renderer")]
     Declined,
 }

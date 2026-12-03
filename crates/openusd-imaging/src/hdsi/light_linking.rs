@@ -50,7 +50,6 @@ use crate::hd::scene_index::{
     Added, Dirtied, Observer, Observers, Prim, Removed, Renamed, SceneIndex, SceneIndexHandle, paths_under, prim_view,
     renamed_as_removed_and_added,
 };
-use crate::hd::scene_index_plugin::{InsertionOrder, RendererFilter};
 use crate::hd::schema::{DependencySchema, member_container};
 use crate::hd::tokens::light::{FILTER_LINK, LIGHT_FILTER_LINK, LIGHT_LINK, SHADOW_LINK};
 use crate::hd::tokens::{collections, dependencies, instancing, light, prim_type};
@@ -324,16 +323,6 @@ impl Observer for LightLinkingSceneIndex {
 
     fn renamed(&self, sender: &dyn SceneIndex, entries: &[Renamed]) {
         renamed_as_removed_and_added(self, sender, entries);
-    }
-}
-
-impl RendererFilter {
-    /// Light linking ([`LightLinkingSceneIndex`]) at phase 4, `AtStart`, as
-    /// hdPrman and arnold-usd register it.
-    pub fn light_linking() -> Self {
-        Self::new(4, InsertionOrder::AtStart, |input| {
-            LightLinkingSceneIndex::new(input) as SceneIndexHandle
-        })
     }
 }
 

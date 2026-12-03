@@ -13,6 +13,6 @@ pub mod scene_globals;
 pub use coord_sys_prim::CoordSysPrimSceneIndex;
 pub use legacy_display_style_override::LegacyDisplayStyleOverrideSceneIndex;
 pub use light_linking::{LightLinkingPrimTypes, LightLinkingSceneIndex};
-pub use prim_managing::{ManagedPrim, PrimFactory, PrimManagingObserver, PrimManagingRenderer};
+pub use prim_managing::{ManagedPrim, PrimFactory, PrimManagingObserver};
 pub use prim_type_notice_batching::{PrimTypeNoticeBatchingSceneIndex, PrimTypePriority};
 pub use scene_globals::SceneGlobalsSceneIndex;

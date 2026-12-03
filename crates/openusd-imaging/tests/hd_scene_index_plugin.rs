@@ -10,6 +10,7 @@ use common::{Notice, RecordingObserver, stage};
 use openusd::sdf;
 use openusd::{usd, vt};
 use openusd_imaging::hd::data_source::locate;
+use openusd_imaging::hd::dependency_forwarding::DependencyForwardingSceneIndex;
 use openusd_imaging::hd::locator::{Locator, LocatorSet};
 use openusd_imaging::hd::scene_index::{Dirtied, RetainedSceneIndex, SceneIndexHandle};
 use openusd_imaging::hd::scene_index_plugin::{InsertionOrder, RendererFilter, renderer_filters};
@@ -99,16 +100,21 @@ fn scene_globals_for_host() {
     let seen = below_light_linking.clone();
     let terminal = renderer_filters(
         chain::standard(stage_index.clone()),
-        &[RendererFilter::scene_globals(move |index| {
-            assert!(slot.set(index).is_ok(), "built once");
+        // The scene globals the host sets, at phase 0 as `UsdImagingGLEngine`
+        // registers them for every renderer.
+        &[RendererFilter::new(0, InsertionOrder::AtStart, move |input| {
+            let index = SceneGlobalsSceneIndex::new(input);
+            assert!(slot.set(index.clone()).is_ok(), "built once");
+            index as SceneIndexHandle
         })],
         &[
             RendererFilter::new(4, InsertionOrder::AtStart, move |input: SceneIndexHandle| {
                 seen.replace(Some(input.clone()));
-                let index: SceneIndexHandle = LightLinkingSceneIndex::new(input);
-                index
+                LightLinkingSceneIndex::new(input) as SceneIndexHandle
             }),
-            RendererFilter::dependency_forwarding(),
+            RendererFilter::new(1000, InsertionOrder::AtEnd, |input| {
+                DependencyForwardingSceneIndex::new(input) as SceneIndexHandle
+            }),
         ],
     );
     let globals = held.get().unwrap();
