@@ -3,16 +3,17 @@
 mod common;
 
 use std::cell::RefCell;
+use std::ptr;
 use std::rc::Rc;
 
-use common::p;
 use common::stage_builder;
-use openusd::tf::Token;
-use openusd::usd::Stage;
+use common::{Notice, RecordingObserver, p};
+use openusd::{sdf, tf, usd};
+use openusd_imaging::hd::data_source::retained::RetainedContainer;
 use openusd_imaging::hd::locator::{Locator, LocatorSet};
 use openusd_imaging::hd::renderer::create_renderer;
 use openusd_imaging::hd::renderer::{CreateRendererError, Renderer, RendererPlugin, Unsupported};
-use openusd_imaging::hd::scene_index::{Added, Dirtied, RetainedSceneIndex, SceneIndexHandle};
+use openusd_imaging::hd::scene_index::{Added, Dirtied, Prim, RetainedSceneIndex, SceneIndexHandle};
 use openusd_imaging::hd::scene_index_plugin::{InsertionOrder, RendererFilter};
 use openusd_imaging::hd::schema::RendererCreateArgsSchema;
 use openusd_imaging::hdsi::PrimTypePriority;
@@ -34,9 +35,10 @@ impl RendererPlugin for GpuOnly {
     type Renderer = Inert;
 
     fn is_supported(&self, args: &RendererCreateArgsSchema) -> Result<(), Unsupported> {
-        match args.gpu_enabled() {
-            Some(true) => Ok(()),
-            _ => Err(Unsupported::new("no GPU enabled")),
+        if args.gpu_enabled() {
+            Ok(())
+        } else {
+            Err(Unsupported::new("no GPU enabled"))
         }
     }
 
@@ -52,7 +54,8 @@ fn gpu_only_plugin() {
         .unwrap_err()
         .reason;
     assert!(reason.contains("GPU"), "{reason}");
-    assert!(GpuOnly.is_supported(&RendererCreateArgsSchema::empty()).is_err());
+    // Unsaid, the GPU is enabled, as `HdRendererCreateArgs` defaults it.
+    assert_eq!(GpuOnly.is_supported(&RendererCreateArgsSchema::empty()), Ok(()));
     assert_eq!(GpuOnly.is_supported(&RendererCreateArgsSchema::build(true)), Ok(()));
 }
 
@@ -70,7 +73,7 @@ fn recording(built: &Built, name: &'static str, phase: i32, order: InsertionOrde
 }
 
 fn same(a: &SceneIndexHandle, b: &SceneIndexHandle) -> bool {
-    std::ptr::addr_eq(Rc::as_ptr(a), Rc::as_ptr(b))
+    ptr::addr_eq(Rc::as_ptr(a), Rc::as_ptr(b))
 }
 
 /// A plugin giving recording filters and recording the index it creates its
@@ -114,7 +117,7 @@ impl RendererPlugin for Recording {
     }
 
     fn create_renderer(&self, terminal: SceneIndexHandle, _: &RendererCreateArgsSchema) -> Option<Inert> {
-        *self.given.borrow_mut() = Some(terminal);
+        self.given.replace(Some(terminal));
         (!self.declines).then_some(Inert)
     }
 }
@@ -130,8 +133,7 @@ fn host_and_plugin_filters() {
         ],
     );
     let host = [recording(&built, "scene globals", 0, InsertionOrder::AtStart)];
-    let input: SceneIndexHandle = RetainedSceneIndex::new();
-    let created = create_renderer(input.clone(), &host, &plugin, &RendererCreateArgsSchema::empty()).unwrap();
+    let created = create_renderer(&host, &plugin, &RendererCreateArgsSchema::empty()).unwrap();
 
     assert_eq!(
         *built.borrow(),
@@ -139,7 +141,8 @@ fn host_and_plugin_filters() {
     );
     let given = plugin.given.borrow().clone().unwrap();
     assert!(same(&given, &created.terminal));
-    assert!(!same(&given, &input));
+    let merging: SceneIndexHandle = created.merging.clone();
+    assert!(!same(&given, &merging));
 }
 
 #[test]
@@ -147,13 +150,7 @@ fn host_filter_first() {
     let built = Built::default();
     let plugin = Recording::new(&built, vec![("plugin", 4, InsertionOrder::AtStart)]);
     let host = [recording(&built, "host", 4, InsertionOrder::AtStart)];
-    create_renderer(
-        RetainedSceneIndex::new(),
-        &host,
-        &plugin,
-        &RendererCreateArgsSchema::empty(),
-    )
-    .unwrap();
+    create_renderer(&host, &plugin, &RendererCreateArgsSchema::empty()).unwrap();
     assert_eq!(*built.borrow(), ["host", "plugin"]);
 }
 
@@ -163,14 +160,9 @@ fn unsupported_builds_nothing() {
     let mut plugin = Recording::new(&built, vec![("plugin", 4, InsertionOrder::AtStart)]);
     plugin.supported = false;
     let host = [recording(&built, "host", 0, InsertionOrder::AtStart)];
-    let error = create_renderer(
-        RetainedSceneIndex::new(),
-        &host,
-        &plugin,
-        &RendererCreateArgsSchema::empty(),
-    )
-    .err()
-    .unwrap();
+    let error = create_renderer(&host, &plugin, &RendererCreateArgsSchema::empty())
+        .err()
+        .unwrap();
     assert_eq!(
         error,
         CreateRendererError::Unsupported(Unsupported::new("recording says no"))
@@ -184,14 +176,9 @@ fn plugin_declines() {
     let built = Built::default();
     let mut plugin = Recording::new(&built, Vec::new());
     plugin.declines = true;
-    let error = create_renderer(
-        RetainedSceneIndex::new(),
-        &[],
-        &plugin,
-        &RendererCreateArgsSchema::empty(),
-    )
-    .err()
-    .unwrap();
+    let error = create_renderer(&[], &plugin, &RendererCreateArgsSchema::empty())
+        .err()
+        .unwrap();
     assert_eq!(error, CreateRendererError::Declined);
     assert!(plugin.given.borrow().is_some());
 }
@@ -200,7 +187,7 @@ fn plugin_declines() {
 struct MaterialsFirst;
 
 impl PrimTypePriority for MaterialsFirst {
-    fn priority(&self, prim_type: &Token) -> usize {
+    fn priority(&self, prim_type: &tf::Token) -> usize {
         usize::from(prim_type != "material")
     }
     fn num_priorities(&self) -> usize {
@@ -243,10 +230,10 @@ impl PrimFactory for Factory {
 
 /// A stage with a mesh defined before a material, its stage index and the
 /// standard chain over it.
-fn scene() -> (Stage, Rc<StageSceneIndex>, SceneIndexHandle) {
+fn scene() -> (usd::Stage, Rc<StageSceneIndex>, SceneIndexHandle) {
     let stage = stage_builder().in_memory("scene.usda").unwrap();
     stage.define_typed_prim("/world/geo", "Mesh").unwrap();
-    stage.define_typed_prim("/Looks/red", "Material").unwrap();
+    stage.define_typed_prim("/world/looks/red", "Material").unwrap();
     let stage_index = StageSceneIndex::new();
     stage_index.set_stage(stage.clone());
     let chain = chain::standard(stage_index.clone());
@@ -278,9 +265,9 @@ fn materials_before_geometry() {
     assert!(renderer.observer().paths().is_empty());
 
     renderer.update();
-    assert!(position(&log, "/Looks/red") < position(&log, "/world/geo"));
-    assert!(renderer.prim(&p("/world/geo")).is_some());
-    assert!(renderer.prim(&p("/Looks/red")).is_some());
+    assert!(position(&log, "/world/looks/red") < position(&log, "/world/geo"));
+    assert!(renderer.observer().prim(&p("/world/geo")).is_some());
+    assert!(renderer.observer().prim(&p("/world/looks/red")).is_some());
 }
 
 /// Accepts every prim, typed or not.
@@ -305,14 +292,14 @@ fn untyped_root_first() {
     // hdPrman's observer walks the still empty batching index when made.
     assert_eq!(log.borrow().created, [("/".to_owned(), String::new())]);
     assert_eq!(renderer.observer().paths(), [p("/")]);
-    let before = renderer.prim(&p("/")).unwrap();
+    let before = renderer.observer().prim(&p("/")).unwrap();
 
     renderer.update();
     let roots = log.borrow().created.iter().filter(|(path, _)| path == "/").count();
     assert_eq!(roots, 2);
-    assert!(!Rc::ptr_eq(&before, &renderer.prim(&p("/")).unwrap()));
-    assert!(renderer.prim(&p("/world/geo")).is_some());
-    assert!(renderer.prim(&p("/Looks/red")).is_some());
+    assert!(!Rc::ptr_eq(&before, &renderer.observer().prim(&p("/")).unwrap()));
+    assert!(renderer.observer().prim(&p("/world/geo")).is_some());
+    assert!(renderer.observer().prim(&p("/world/looks/red")).is_some());
 }
 
 #[test]
@@ -336,11 +323,11 @@ fn managed_prims_by_path() {
     let log = SharedLog::default();
     let renderer = PrimManagingRenderer::new(chain, None, Rc::new(Factory(log.clone())));
     renderer.update();
-    assert!(renderer.prim(&p("/world/geo")).is_some());
+    assert!(renderer.observer().prim(&p("/world/geo")).is_some());
     // An Xform: asked for, declined.
     assert!(log.borrow().created.iter().any(|(path, _)| path == "/world"));
-    assert!(renderer.prim(&p("/world")).is_none());
-    assert!(renderer.prim(&p("/nowhere")).is_none());
+    assert!(renderer.observer().prim(&p("/world")).is_none());
+    assert!(renderer.observer().prim(&p("/nowhere")).is_none());
 }
 
 /// A plugin whose renderer manages meshes and materials, with light linking
@@ -376,17 +363,61 @@ fn edit_end_to_end() {
     let (stage, stage_index, chain) = scene();
     let log = SharedLog::default();
     let created = create_renderer(
-        chain,
         &[RendererFilter::scene_globals(|_| {})],
         &Managing(log.clone()),
         &RendererCreateArgsSchema::empty(),
     )
     .unwrap();
+    created.merging.add_input_scene(chain, sdf::Path::abs_root());
     created.renderer.update();
-    assert!(created.renderer.prim(&p("/world/geo")).is_some());
+    assert!(created.renderer.observer().prim(&p("/world/geo")).is_some());
 
     stage.attribute("/world/geo.doubleSided").unwrap().set(true).unwrap();
     stage_index.apply_pending_updates();
     created.renderer.update();
     assert!(double_sided(&log));
+}
+
+/// A renderer recording what its terminal notifies.
+struct Watching(Rc<RecordingObserver>);
+
+impl Renderer for Watching {
+    fn update(&self) {}
+}
+
+/// A plugin creating a [`Watching`] renderer.
+struct Watcher;
+
+impl RendererPlugin for Watcher {
+    type Renderer = Watching;
+
+    fn is_supported(&self, _: &RendererCreateArgsSchema) -> Result<(), Unsupported> {
+        Ok(())
+    }
+
+    fn create_renderer(&self, terminal: SceneIndexHandle, _: &RendererCreateArgsSchema) -> Option<Watching> {
+        Some(Watching(RecordingObserver::on(terminal.as_ref())))
+    }
+}
+
+#[test]
+fn input_prims_added() {
+    let input = RetainedSceneIndex::new();
+    input.add_prims([(
+        p("/world/geo"),
+        Prim::new("mesh", RetainedContainer::default().into_handle()),
+    )]);
+    let created = create_renderer(&[], &Watcher, &RendererCreateArgsSchema::empty()).unwrap();
+    created.merging.add_input_scene(input, sdf::Path::abs_root());
+    let added: Vec<_> = created
+        .renderer
+        .0
+        .take()
+        .into_iter()
+        .filter_map(|notice| match notice {
+            Notice::Added(added) => Some(added.path.as_str().to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(added, ["/", "/world", "/world/geo"]);
 }

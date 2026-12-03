@@ -33,7 +33,7 @@ filters and chain (`usd_imaging`) are here. See
 | `HdFlattenedDataSourceProviders` | `hd::flattened_data_source_providers` | xform, visibility, purpose, primvars, coordinate system bindings |
 | `HdDependencyForwardingSceneIndex` | `hd::DependencyForwardingSceneIndex` | |
 | `HdRenderer`, `HdRendererPlugin` | `hd::{Renderer, RendererPlugin, create_renderer}` | Hydra 2.0's API: a renderer's `update`, a plugin's support, filters and renderer. Remaining — render control, which Hydra has not settled |
-| `HdSceneIndexPluginRegistry` | `hd::{RendererFilter, InsertionOrder, renderer_filters}` | The host's filters and a renderer's, in the default `CppRegistrationOnly` order; no registry, nothing loaded at run time |
+| `HdSceneIndexPluginRegistry` | `hd::{RendererFilter, InsertionOrder, renderer_filters}` | The host's filters and a renderer's, in the default `CppRegistrationOnly` order; no registry, nothing loaded at run time. Remaining — the dome light camera visibility and scene material pruning indices `UsdImagingGLEngine` adds with its scene globals |
 | `HdRendererCreateArgsSchema` | `hd::schema::RendererCreateArgsSchema` | `gpuEnabled` |
 | Schemas | `hd::schema` | Xform, mesh, mesh topology, subdivision tags, primvars (flattened as Hydra flattens them), visibility, purpose, extent, dependencies, coordinate systems, render settings and products. Remaining — a product's render vars (`HdRenderVarSchema`) |
 | `HdPrimTypeTokens` and the schemas' tokens | `hd::tokens` | |

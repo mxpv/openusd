@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use openusd::{gf, sdf, tf, vt};
 
-use crate::hd::data_source::retained::{container, value};
+use crate::hd::data_source::retained::{RetainedContainer, container, value};
 use crate::hd::data_source::{ContainerHandle, DataSource, Sampled, SampledHandle, merged_sample_times};
 use crate::hd::locator::Locator;
 use crate::hd::tokens;
@@ -577,9 +577,8 @@ impl RenderProductSchema {
 /// `HdRendererCreateArgsSchema`: the arguments a host creates a renderer
 /// with, the container itself (not a member of a prim).
 ///
-/// Only `gpuEnabled` is read. Hydra's `drivers` holds `HdDriver` objects
-/// (Hgi and the like), which a `vt::Value` cannot carry: a renderer that
-/// needs a device takes it from its plugin.
+/// It reads `gpuEnabled`. A renderer that needs a device, which C++ passes
+/// as an `Hgi*` under `drivers`, takes it from its plugin.
 #[derive(Clone)]
 pub struct RendererCreateArgsSchema(ContainerHandle);
 
@@ -591,18 +590,12 @@ impl RendererCreateArgsSchema {
 
     /// Create args with no data.
     pub fn empty() -> Self {
-        Self(crate::hd::data_source::retained::RetainedContainer::default().into_handle())
+        Self(RetainedContainer::default().into_handle())
     }
 
     /// Create args with `gpuEnabled` set to `gpu_enabled` (`BuildRetained`).
     pub fn build(gpu_enabled: bool) -> Self {
-        Self(
-            crate::hd::data_source::retained::RetainedContainer::new([(
-                tokens::renderer_create_args::GPU_ENABLED,
-                value(gpu_enabled),
-            )])
-            .into_handle(),
-        )
+        Self(RetainedContainer::new([(tokens::renderer_create_args::GPU_ENABLED, value(gpu_enabled))]).into_handle())
     }
 
     /// The container read.
@@ -610,9 +603,12 @@ impl RendererCreateArgsSchema {
         &self.0
     }
 
-    /// Whether the host offers the renderer a GPU, `None` when unsaid.
-    pub fn gpu_enabled(&self) -> Option<bool> {
-        member_value(&self.0, tokens::renderer_create_args::GPU_ENABLED)?.try_as_bool()
+    /// Whether the host offers the renderer a GPU: `true` when unsaid, as
+    /// `HdRendererCreateArgs` defaults it.
+    pub fn gpu_enabled(&self) -> bool {
+        member_value(&self.0, tokens::renderer_create_args::GPU_ENABLED)
+            .and_then(|value| value.try_as_bool())
+            .unwrap_or(true)
     }
 }
 
@@ -639,7 +635,7 @@ pub fn member_container(container: &ContainerHandle, name: &'static str) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hd::data_source::retained::{RetainedContainer, RetainedSampled};
+    use crate::hd::data_source::retained::RetainedSampled;
 
     fn indexed(values: vt::Value, indices: Vec<i32>) -> PrimvarSchema {
         PrimvarSchema(
@@ -657,10 +653,10 @@ mod tests {
 
     #[test]
     fn create_args_gpu() {
-        assert_eq!(RendererCreateArgsSchema::build(true).gpu_enabled(), Some(true));
-        assert_eq!(RendererCreateArgsSchema::build(false).gpu_enabled(), Some(false));
+        assert!(RendererCreateArgsSchema::build(true).gpu_enabled());
+        assert!(!RendererCreateArgsSchema::build(false).gpu_enabled());
         let args = RendererCreateArgsSchema::empty();
-        assert_eq!(args.gpu_enabled(), None);
+        assert!(args.gpu_enabled());
         assert!(args.container().names().is_empty());
     }
 
