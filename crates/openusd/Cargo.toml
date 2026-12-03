@@ -47,7 +47,7 @@ zmij = "1.0.23"
 # The access control a replaced file keeps on Windows, which only the Win32
 # security API reaches.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization"] }
 
 [dev-dependencies]
 diff_json.workspace = true
