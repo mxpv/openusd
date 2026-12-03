@@ -160,8 +160,8 @@
 //! 3. `Changes::apply` surgically removes the affected entries from the
 //!    cache into its work set, and the stage settles each, rebuilding or
 //!    retiring it, before the edit returns (`IndexCache::settle_pass`). One
-//!    a held store or a suspended settlement leaves settles at the next
-//!    drain, and an index missing from the cache is built as it is read.
+//!    a held store leaves settles at the next drain, and an index missing
+//!    from the cache is built as it is read.
 //!
 //! A reverse `(LayerId, site_path) → prim_index_paths` map (the
 //! `Dependencies` table internal to the cache) makes step 2 cheap: every

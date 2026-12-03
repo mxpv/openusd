@@ -520,9 +520,8 @@ impl IndexCache {
         subtrees.extend(instances);
         // An instance whose prototype retired composes under another, so it
         // is a subtree resync even beneath an ancestor whose load rule alone
-        // changed. A swap of temporary rules marks what it retires quiet,
-        // so the work restoring the population takes it back unreported.
-        let retired = self.drop_retiring(&subtrees, self.private.is_some());
+        // changed.
+        let retired = self.drop_retiring(&subtrees);
         subtrees.extend(retired);
         RuleVictims { subtrees, ruled }
     }

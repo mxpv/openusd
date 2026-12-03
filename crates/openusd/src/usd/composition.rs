@@ -331,9 +331,6 @@ enum Target {
     /// the work that survived the operation that queued it
     /// ([`CARRY`]), reported at the next boundary.
     Found,
-    /// Nothing: registrations under temporary load rules. The work that
-    /// only restores the population they left goes to [`SILENT`].
-    Discard,
     /// A notice of this cause behind its anchor, once its work settles or
     /// the operation it ran inside returns: what a snapshot or a mutation
     /// left unsettled while an enclosing operation ran on, or what loads
@@ -360,12 +357,6 @@ const READ: pcp::Owner = pcp::Owner::LEAST;
 /// The owner of work that survived the operation that queued it: what
 /// settling it registers is reported with what operations found.
 const CARRY: pcp::Owner = pcp::Owner::new(1);
-
-/// The owner of work that only restores the population temporary load
-/// rules left: what settling it registers is not reported, save a root no
-/// sink was told of, which is reported with what operations found
-/// ([`CARRY`]).
-const SILENT: pcp::Owner = pcp::Owner::new(2);
 
 /// What a panic interrupted when it poisoned the stage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -479,11 +470,11 @@ pub(super) struct StageComposition {
     targets: RefCell<HashMap<pcp::Owner, Target>>,
     /// The registrations taken from the cache that no notice names yet,
     /// each with the owner it is credited to.
-    credited: RefCell<Vec<(sdf::Path, pcp::Owner)>>,
+    credited: RefCell<Vec<pcp::Minted>>,
     /// The owners whose notice waits for their work to settle
     /// ([`settle_follow_ups`](Self::settle_follow_ups)).
     follow_ups: RefCell<Vec<pcp::Owner>>,
-    /// The last owner id handed out, past [`CARRY`] and [`SILENT`].
+    /// The last owner id handed out, past [`CARRY`].
     owners: Cell<u64>,
     /// The stack sweeps and layer reclaims skipped away from a boundary
     /// ([`at_boundary`](Self::at_boundary)).
@@ -496,9 +487,6 @@ pub(super) struct StageComposition {
     snapshots: Cell<u64>,
     /// Whether layer reclaims are held ([`hold_reclaims`](Self::hold_reclaims)).
     reclaims_held: Cell<bool>,
-    /// Whether settling is suspended, while a walk composes under load rules
-    /// it swapped in for itself ([`suspend_settling`](Self::suspend_settling)).
-    suspended: Cell<bool>,
     /// Whether a delivery is running.
     delivering: Cell<bool>,
     /// Whether a mutation is running ([`quiet`](Self::quiet)), which
@@ -541,11 +529,10 @@ impl StageComposition {
             targets: RefCell::default(),
             credited: RefCell::default(),
             follow_ups: RefCell::default(),
-            owners: Cell::new(SILENT.id()),
+            owners: Cell::new(CARRY.id()),
             deferred: Cell::default(),
             poisoned: Cell::new(None),
             snapshots: Cell::new(0),
-            suspended: Cell::new(false),
             reclaims_held: Cell::new(false),
             delivering: Cell::new(false),
             quiet: Cell::new(false),
@@ -1190,10 +1177,8 @@ impl StageComposition {
     /// Abandons `owner`'s scope, which an early return or a panic left
     /// unclosed: its work, and the roots credited to it, go to the scope it
     /// was opened in, or to [`CARRY`] once none is open ([`READ`] for a
-    /// read's), which report them.
-    /// A temporary scope's rules end, and what it registered stays private
-    /// ([`end_temporary`](Self::end_temporary)). Each borrow is only tried:
-    /// a panic may have left one held, and this runs as it unwinds.
+    /// read's), which report them. Each borrow is only tried: a panic may
+    /// have left one held, and this runs as it unwinds.
     fn abandon(&self, owner: pcp::Owner) {
         if !self.listening.get() {
             return;
@@ -1209,9 +1194,7 @@ impl StageComposition {
             .try_borrow_mut()
             .ok()
             .and_then(|mut targets| targets.remove(&owner));
-        let temporary = matches!(target, Some(Target::Discard));
         let heir = match target {
-            Some(Target::Discard) => SILENT,
             Some(Target::Found) if current == CARRY => READ,
             _ => current,
         };
@@ -1222,18 +1205,13 @@ impl StageComposition {
         if current == CARRY {
             cache.end_claims();
         }
-        if temporary {
-            cache.discard_notifications(owner);
-            cache.set_private(None);
-        }
         cache.set_owner(Some(current));
         cache.reown(owner, heir);
         if let Ok(mut credited) = self.credited.try_borrow_mut() {
-            credited.extend(credits(cache.take_minted()));
-            credited.retain(|(_, credit)| !(temporary && *credit == owner));
-            for (_, credit) in credited.iter_mut() {
-                if *credit == owner {
-                    *credit = heir;
+            credited.extend(cache.take_minted());
+            for minted in credited.iter_mut() {
+                if minted.owner == owner {
+                    minted.owner = heir;
                 }
             }
         }
@@ -1358,12 +1336,10 @@ impl StageComposition {
     /// taken.
     fn take_credits(&self, owner: pcp::Owner) -> Vec<sdf::Path> {
         let mut credited = self.credited.take();
-        let minted = self.cache.borrow_mut().take_minted();
-        credited.reserve(minted.len());
-        credited.extend(credits(minted));
-        let (taken, kept): (Vec<_>, Vec<_>) = credited.into_iter().partition(|(_, credit)| *credit == owner);
+        credited.extend(self.cache.borrow_mut().take_minted());
+        let (taken, kept): (Vec<_>, Vec<_>) = credited.into_iter().partition(|minted| minted.owner == owner);
         self.credited.replace(kept);
-        taken.into_iter().map(|(root, _)| root).collect()
+        taken.into_iter().map(|minted| minted.root).collect()
     }
 
     /// Hands the work `owner` left unsettled on: to a follow-up of `cause`
@@ -1443,46 +1419,6 @@ impl StageComposition {
         self.place(at, generation, notice);
     }
 
-    /// Opens a scope for a walk under temporary load rules
-    /// (`Stage::find_loadable`): every registration it makes is credited to
-    /// it and kept private ([`pcp::IndexCache::set_private`]), and walks
-    /// other owners queued wait until it ends
-    /// ([`end_temporary`](Self::end_temporary)). The structural work an
-    /// earlier such scope left to restore the population ([`SILENT`]) is the
-    /// new scope's until it ends: settled under its rules, it registers
-    /// privately too. The walks [`SILENT`] queued for the roots it made
-    /// public stay its own.
-    pub(super) fn begin_temporary(&self) -> Scope<'_> {
-        let scope = self.open_scope(Target::Discard);
-        if let Some(owner) = scope.owner {
-            let mut cache = self.cache.borrow_mut();
-            cache.set_private(Some(owner));
-            cache.reown_structural(SILENT, owner);
-        }
-        scope
-    }
-
-    /// Ends `owner`'s temporary scope ([`begin_temporary`](Self::begin_temporary)),
-    /// once the original rules are restored and what the swaps dropped has
-    /// settled: its notification work is dropped, and the structural work
-    /// it left goes to [`SILENT`], which restores the population and
-    /// reports only the roots it makes public.
-    pub(super) fn end_temporary(&self, scope: Scope<'_>, hooks: &dyn CompositionHooks) {
-        let Some(owner) = scope.close() else {
-            return;
-        };
-        {
-            let mut cache = self.cache.borrow_mut();
-            cache.discard_notifications(owner);
-            cache.set_private(None);
-        }
-        let (_, remaining) = self.close_scope(owner);
-        if remaining {
-            self.cache.borrow_mut().reown(owner, SILENT);
-        }
-        self.settle_follow_ups(hooks);
-    }
-
     /// Starts a settlement round, at a drain or a mutation the stage's caller
     /// makes: a prim whose settling failed before is tried again in it.
     fn begin_round(&self) {
@@ -1493,15 +1429,14 @@ impl StageComposition {
     /// again or shown to be gone ([`pcp::IndexCache::settle_pass`]), in the
     /// current round, loading what that demands. A store a composition read or
     /// an edit holds leaves the rest for a later settlement; a failure settling
-    /// a prim is recorded on it. Does nothing while
-    /// [suspended](Self::suspend_settling).
+    /// a prim is recorded on it.
     ///
     /// Under [`Settled::Taken`] it stops for edits its loads commit
     /// ([`Interrupted::NewWork`]), which the drain it runs inside applies
     /// first. Under [`Settled::Required`] edits loads the caller ran before
     /// it committed are reconciled first. What its loads drop joins `found`.
     fn settle_work(&self, settled: Settled, hooks: &dyn CompositionHooks, found: &mut Vec<sdf::Path>) {
-        if self.suspended.get() || !self.cache.borrow().has_work() {
+        if !self.cache.borrow().has_work() {
             return;
         }
         if settled == Settled::Required && !self.pending_is_empty() && self.reconcile(false, hooks).is_err() {
@@ -1521,17 +1456,6 @@ impl StageComposition {
         if self.cache.borrow().has_work() {
             let _ = self.fixpoint(|view, cache| cache.settle_pass(view), settled, hooks, found);
         }
-    }
-
-    /// Settles the work set on a settled stage, for a caller whose own
-    /// change dropped prims (a walk under rules it swapped), reporting what
-    /// the settling's loads find.
-    pub(super) fn settle_now(&self, hooks: &dyn CompositionHooks) {
-        let mut found = Vec::new();
-        self.guarded(Poisoned::Compose, || {
-            self.settle_work(Settled::Required, hooks, &mut found);
-        });
-        self.discover(found, hooks);
     }
 
     /// Delivers what operations outside a drain found
@@ -1647,7 +1571,7 @@ impl StageComposition {
                 .credited
                 .borrow()
                 .iter()
-                .any(|(_, owner)| [CARRY, READ].contains(owner))
+                .any(|minted| [CARRY, READ].contains(&minted.owner))
     }
 
     /// Ends `reader`, the owner a [`flush`](Self::flush) holds the work
@@ -1747,8 +1671,8 @@ impl StageComposition {
         }
     }
 
-    /// Queues `notice` behind every notice queued, but for a composed
-    /// report left empty once what no sink may hear is dropped.
+    /// Queues `notice` behind every notice queued, but for an empty composed
+    /// report.
     fn enqueue(&self, notice: Notice) {
         match notice {
             Notice::Stage(anchor, notice) => {
@@ -1761,12 +1685,10 @@ impl StageComposition {
 
     /// Queues `notice`, a change to the stage no layer edit made, at position
     /// `at` in the outbox, or at its back when `at` lies past it. `anchor` is
-    /// the generation of the commit a follow-up queues it behind. What no
-    /// sink may hear is dropped from the notice first, and a composed report
-    /// left empty is not queued. Each interpolation change behind it names
-    /// the prototype roots it names.
-    fn place(&self, at: usize, anchor: Option<u64>, mut notice: StageNotice) {
-        self.hide_private(&mut notice);
+    /// the generation of the commit a follow-up queues it behind. An empty
+    /// composed report is not queued. Each interpolation change behind it
+    /// names the prototype roots it names.
+    fn place(&self, at: usize, anchor: Option<u64>, notice: StageNotice) {
         if notice.is_empty() {
             return;
         }
@@ -1778,8 +1700,7 @@ impl StageComposition {
 
     /// Names, beside the stage namespace an interpolation change resyncs,
     /// each prototype's: the roots registered once the transactions queued
-    /// before it are applied. A prototype no sink has been told of is
-    /// dropped as [`enqueue`](Self::enqueue) drops it. Runs in a drain,
+    /// before it are applied. Runs in a drain,
     /// which [`reconcile`](Self::reconcile) starts only with the cache
     /// unborrowed and which holds no borrow of it between transactions.
     fn name_prototypes(&self, notice: &mut StageNotice) {
@@ -1790,21 +1711,6 @@ impl StageComposition {
         let mut subtrees = vec![sdf::Path::abs_root()];
         subtrees.extend(self.cache.borrow().prototypes());
         **payload = Payload::structural(subtrees);
-    }
-
-    /// Drops from `notice` the paths in the namespace of a prototype no
-    /// sink has been told of ([`pcp::IndexCache::is_private`]).
-    fn hide_private(&self, notice: &mut StageNotice) {
-        let StageNotice::Objects(_, payload) = notice else {
-            return;
-        };
-        if self.cache.is_borrowed_mut() {
-            return;
-        }
-        let cache = self.cache.borrow();
-        if cache.has_private() {
-            payload.hide(|path| cache.is_private(path));
-        }
     }
 
     /// Opens a mutation's notice: queues what operations found before it
@@ -1830,14 +1736,6 @@ impl StageComposition {
         self.intern_layer(joined, hooks, &mut found);
         self.discover(found, hooks);
         self.deliver(committed, hooks);
-    }
-
-    /// Suspends settling until the returned guard drops, for a walk that
-    /// composes under load rules it swapped in for itself: the prims the swap
-    /// dropped settle under the rules restored.
-    /// A suspension nested in another leaves it to the outer one to end.
-    pub(super) fn suspend_settling(&self) -> Option<sdf::StopRunning<'_>> {
-        (!self.suspended.replace(true)).then(|| sdf::StopRunning(&self.suspended))
     }
 
     /// Retries the failed loads ([`retry`](Self::retry)) as a mutation of
@@ -2226,9 +2124,6 @@ impl StageComposition {
         });
         if let Some(payload) = payload.as_mut() {
             let mut cache = self.cache.borrow_mut();
-            if cache.has_private() {
-                payload.hide(|path| cache.is_private(path));
-            }
             // The prims the change resynced are walked for the instances
             // they register, those whose specs it touched included.
             if cache.is_complete() {
@@ -3578,10 +3473,8 @@ impl StageComposition {
     /// ([`pcp::RuleVictims`]).
     ///
     /// Drains first so the mutation recomposes against a current graph and
-    /// cache, matching [`apply_mute`](Self::apply_mute). Reclaims nothing: this
-    /// is also the transient swap behind the loadability walk, which must leave
-    /// the payload-target stacks it composes untouched.
-    pub(super) fn swap_load_rules(
+    /// cache, matching [`apply_mute`](Self::apply_mute).
+    fn swap_load_rules(
         &self,
         rules: pcp::LoadRules,
         requested: pcp::Requested,
@@ -3768,19 +3661,6 @@ pub(super) fn is_prototype_root(path: &sdf::Path) -> bool {
     pcp::is_prototype_namespace(path) && path.is_root_prim() && path.is_prim()
 }
 
-/// The roots `minted` credits, each with the owner it is reported for. A
-/// root [`SILENT`] restored under its own identity is reported to no one:
-/// the temporary rules that retired it told no one either. A root it minted
-/// or made public was told to no sink, and is reported with what operations
-/// found ([`CARRY`]).
-fn credits(minted: Vec<pcp::Minted>) -> impl Iterator<Item = (sdf::Path, pcp::Owner)> {
-    minted.into_iter().filter_map(|minted| match minted.owner {
-        SILENT if minted.restored => None,
-        SILENT => Some((minted.root, CARRY)),
-        owner => Some((minted.root, owner)),
-    })
-}
-
 /// The prototype roots `notice` names a change of.
 fn prototype_roots(notice: &StageNotice) -> Vec<sdf::Path> {
     match notice {
@@ -3871,7 +3751,7 @@ mod tests {
         let read = composition.open_scope(Target::Found);
         let edit = composition.open_scope(Target::Mutation);
         let (read_owner, edit_owner) = (read.owner.expect("a sink listens"), edit.owner.expect("a sink listens"));
-        for ranked in [edit_owner, CARRY, SILENT] {
+        for ranked in [edit_owner, CARRY] {
             assert!(read_owner < ranked, "{read_owner:?} outranks {ranked:?}");
         }
         assert!(read_owner > READ, "the newer of two least owners wins");

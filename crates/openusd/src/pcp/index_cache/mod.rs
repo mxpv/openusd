@@ -179,23 +179,10 @@ pub struct IndexCache {
     /// registers is credited to when no claim decides
     /// ([`credit`](Self::credit)).
     pub(super) active: Option<Owner>,
-    /// The owner every registration is credited to while temporary load
-    /// rules are installed ([`set_private`](Self::set_private)), the roots it
-    /// mints kept private.
-    pub(super) private: Option<Owner>,
-    /// The roots minted while [`private`](Self::private) was set that no
-    /// real work has reached since. One retired stays, for the notices
-    /// still to be built of its namespace to leave it out: a root's number
-    /// is never minted again.
-    pub(super) private_roots: sdf::PathSet,
-    /// The roots live when [`private`](Self::private) was set: one the
-    /// temporary rules retired and their restore took back is no private
-    /// mint.
-    pub(super) live_roots: sdf::PathSet,
     /// Each `/__Prototype_N` root a registration materialized, with the
     /// owner it is credited to, since they were last taken
-    /// ([`take_minted`](Self::take_minted)): a fresh mint, a retired root an
-    /// instance took back, or a private root real work reached.
+    /// ([`take_minted`](Self::take_minted)): a fresh mint, or a retired root
+    /// an instance took back.
     pub(super) minted: Vec<Minted>,
 }
 
@@ -236,9 +223,6 @@ impl IndexCache {
             taken: sdf::PathSet::default(),
             waited: None,
             active: None,
-            private: None,
-            private_roots: sdf::PathSet::default(),
-            live_roots: sdf::PathSet::default(),
             minted: Vec::new(),
         }
     }

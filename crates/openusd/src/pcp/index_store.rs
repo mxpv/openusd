@@ -1512,21 +1512,9 @@ impl IndexStore {
                 .any(|(_, item)| item.owners().any(|held| held == owner))
     }
 
-    /// Hands every unit of work `from` owns to `to`.
+    /// Hands every unit of work `from` owns to `to`: its evicted prims, its
+    /// retired prototypes and its walks.
     pub(super) fn reown(&mut self, from: Owner, to: Owner) {
-        self.reown_structural(from, to);
-        for (_, item) in self.walks.iter_mut() {
-            for walk in iter::once(&mut item.here).chain(item.below.as_mut()) {
-                if walk.owner == from {
-                    walk.owner = to;
-                }
-            }
-        }
-    }
-
-    /// Hands the structural work `from` owns to `to`: its evicted prims and
-    /// retired prototypes. Its walks stay its own.
-    pub(super) fn reown_structural(&mut self, from: Owner, to: Owner) {
         for (_, unsettled) in self.evicted.iter_mut() {
             if unsettled.owner == Some(from) {
                 unsettled.owner = Some(to);
@@ -1537,30 +1525,12 @@ impl IndexStore {
                 record.owner = Some(to);
             }
         }
-    }
-
-    /// Drops the walks `owner` queued: notification work, which composes
-    /// nothing the population depends on.
-    pub(super) fn discard_walks(&mut self, owner: Owner) {
-        let owned: Vec<Path> = self
-            .walks
-            .iter()
-            .filter(|(_, item)| item.owners().any(|held| held == owner))
-            .map(|(path, _)| path.clone())
-            .collect();
-        for path in owned {
-            let Some(mut item) = self.walks.remove(&path) else {
-                continue;
-            };
-            item.below = item.below.filter(|walk| walk.owner != owner);
-            if item.here.owner == owner {
-                // The descendants' walk takes the prim's step too.
-                let Some(below) = item.below else {
-                    continue;
-                };
-                item.here = below;
+        for (_, item) in self.walks.iter_mut() {
+            for walk in iter::once(&mut item.here).chain(item.below.as_mut()) {
+                if walk.owner == from {
+                    walk.owner = to;
+                }
             }
-            self.walks.insert(path, item);
         }
     }
 

@@ -271,7 +271,7 @@ mod tests {
     use crate::usd::stage::WeakStage;
     use crate::usd::stage::tests::{
         Endings, Events, Heard, NESTED, Recomposed, Slot, clip_fixture, clip_x, define_raw, ending, found,
-        hooked_stage, payload_stage, recorder_counts, scene,
+        hooked_stage, recorder_counts, scene,
     };
     use crate::{usd, vt};
 
@@ -507,40 +507,6 @@ mod tests {
         stage.define_prim("/Outer")?;
         stage.root_layer().remove_sink(sink)?;
         assert_eq!(seen.take().as_deref(), Some(root.as_str()));
-        Ok(())
-    }
-
-    /// Muting the layer a privately registered instance references names no
-    /// path in its prototype's namespace, though settling the mute retires
-    /// the prototype before the notice goes out.
-    #[test]
-    fn private_mute_hidden() -> Result<()> {
-        struct Muting(Rc<RefCell<Vec<sdf::Path>>>);
-        impl usd::StageSink for Muting {
-            fn objects_changed(&self, _: &Stage, change: &usd::ObjectsChanged<'_>) {
-                if let usd::Cause::Mute { .. } = change.cause {
-                    self.0.borrow_mut().extend(change.resynced.iter().cloned());
-                }
-            }
-        }
-        let dir = tempfile::tempdir()?;
-        let root = "#usda 1.0\ndef \"A\" (\n    instanceable = true\n    references = @lib.usda@</P>\n) {}\n";
-        let stage = payload_stage(dir.path(), root)?;
-        let heard: Rc<RefCell<Vec<sdf::Path>>> = Rc::default();
-        let _sink = stage.add_sink(Muting(Rc::clone(&heard)))?;
-        stage.find_loadable("/A")?;
-        stage.flush()?;
-        assert_eq!(stage.cache().prototypes().len(), 1);
-        let identifier = stage
-            .layer_identifiers()
-            .into_iter()
-            .find(|id| id.ends_with("lib.usda"))
-            .expect("lib.usda is open");
-        stage.mute_layer(identifier);
-        stage.flush()?;
-        let heard = heard.borrow();
-        assert!(!heard.is_empty());
-        assert!(!heard.iter().any(pcp::is_prototype_namespace), "{heard:?}");
         Ok(())
     }
 

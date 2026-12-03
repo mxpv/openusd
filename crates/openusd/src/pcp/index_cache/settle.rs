@@ -189,10 +189,8 @@ impl IndexCache {
     /// prims per thread at a time; the window bounds the builds held. What
     /// the round caches is registered as one batch.
     fn walk_pass(&mut self, graph: &LayerView<'_>) -> Result<(), QueryError> {
-        // Under temporary load rules nothing is walked: the walks queued
-        // before them settle once the rules are restored. With complete
-        // notices off, the walk work only claims namespaces.
-        if self.private.is_some() || !self.store.is_complete() {
+        // With complete notices off, the walk work only claims namespaces.
+        if !self.store.is_complete() {
             return Ok(());
         }
         loop {
@@ -727,7 +725,7 @@ mod tests {
     fn settle_transfers_prototype() -> Result<()> {
         let (graph, mut cache) = in_memory_stack(INSTANCED);
         shared_part(&graph, &mut cache)?;
-        cache.invalidate_prototypes(&[sdf::path("/A")?], false);
+        cache.invalidate_prototypes(&[sdf::path("/A")?]);
         cache.settle_pass(&graph.read_view())?;
         let group = cache
             .prototype_of(&graph.read_view(), &sdf::path("/B")?)?
@@ -1030,7 +1028,6 @@ mod tests {
         let minted = Minted {
             root: prototype,
             owner: OWNER,
-            restored: false,
         };
         assert_eq!(serial.1.0, [minted], "the settlement mints the prototype");
         assert_eq!(serial.3[0].2.len(), children, "the instance has the model's children");
@@ -1104,7 +1101,7 @@ mod tests {
         let bound = (PARTS + INSTANCES) as u64;
 
         // One group: every instance keeps sharing the model.
-        cache.invalidate_prototypes(&[sdf::path("/I0")?], false);
+        cache.invalidate_prototypes(&[sdf::path("/I0")?]);
         let cost = settle_cost(&graph, &mut cache)?;
         assert!(evicted(&cache).is_empty());
         assert!(cost.visits >= PARTS as u64, "the parts settled: {cost:?}");
@@ -1212,7 +1209,7 @@ mod tests {
         let inner = cache.prototype_of(&view, &inner_instance)?.expect("a nested instance");
         compose(&graph, &mut cache, &[&format!("{inner}/Part")])?;
 
-        let retired = cache.invalidate_prototypes(&[sdf::path("/A")?], false);
+        let retired = cache.invalidate_prototypes(&[sdf::path("/A")?]);
         let instances = [sdf::path("/A")?, sdf::path("/B")?, inner_instance.clone()];
         assert_eq!(retired[..2], [outer.clone(), inner.clone()], "the cascade retires both");
         assert_eq!(retired[2..], instances, "then the instances that shared them");

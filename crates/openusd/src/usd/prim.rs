@@ -1454,12 +1454,6 @@ impl Prim {
     }
 }
 
-/// `true` when a non-empty `payload` opinion is composed at `prim` — the
-/// per-prim check behind [`Prim::is_loaded`].
-pub(super) fn has_payload(stage: &Stage, prim: &sdf::Path) -> Result<bool> {
-    Ok(stage.masked_opinions(prim, |g, cache| cache.has_payload(g, prim))?)
-}
-
 /// A prim's place in the model hierarchy: the three answers C++
 /// `Usd_PrimData` keeps as prim flags.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

@@ -1375,19 +1375,6 @@ impl Payload {
         self.reduce();
     }
 
-    /// Drops the rows `hidden` names, those in the namespace of a prototype
-    /// no sink has been told of: a dependency reaches them as it reaches any
-    /// other prim. The rows stay reduced: what a hidden row covered was
-    /// dropped with it already.
-    pub(super) fn hide(&mut self, hidden: impl Fn(&sdf::Path) -> bool) {
-        let rows = self.rows.len();
-        self.rows.retain(|row| !hidden(&row.path));
-        self.discovered.retain(|root| !hidden(root));
-        if self.rows.len() != rows {
-            self.derived.take();
-        }
-    }
-
     /// Leaves a change of a prototype root's info or properties, at the rows
     /// `at_instances` names, to the instances that share the root, whose own
     /// rows name it ([`pcp::IndexCache::names_at_instances`]). The reduced
@@ -1605,8 +1592,6 @@ mod tests {
         let mut payload = Payload::default();
         payload.discover(roots());
         assert!(!payload.is_empty());
-        payload.hide(|path| path.as_str() != "/__Prototype_1");
-        assert_eq!(payload.discovered, paths(&["/__Prototype_1"]));
     }
 
     /// A load rules report keeps a ruled prim alone and folds one a subtree

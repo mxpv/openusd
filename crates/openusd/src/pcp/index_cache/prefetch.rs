@@ -30,13 +30,25 @@ impl IndexCache {
     /// `PcpCache::ComputePrimIndexesInParallel`).
     ///
     /// It descends below a prim that `descent` descends below
-    /// ([`OwnStatus::descends`]) and that is not an instance. A prim whose
-    /// build or status read demands a layer is left with its subtree. While
-    /// nothing has changed what the stage composes, the next call for `root`
-    /// and `descent` resumes from what was left, and returns at once when
-    /// nothing was. A prim whose build, admission or status read fails is
-    /// left, with its subtree, for the read that asks for it to report.
+    /// ([`OwnStatus::descends`]) and that is not an instance. For a `root`
+    /// that is an instance it composes nothing, and for an instance proxy the
+    /// prim the proxy stands in for in its prototype. A prim
+    /// whose build or status read demands a layer is left with its subtree.
+    /// While nothing has changed what the stage composes, the next call for
+    /// `root` and `descent` resumes from what was left, and returns at once
+    /// when nothing was. A prim whose build, admission or status read fails
+    /// is left, with its subtree, for the read that asks for it to report.
     pub(crate) fn prefetch(&mut self, graph: &LayerView<'_>, root: &Path, descent: Descent) {
+        // An instance's children compose in its prototype's namespace, which
+        // a prefetch of the prototype covers, and a proxy's are the children
+        // of the prim it stands in for there.
+        if !root.is_abs_root() {
+            match self.prim_in_prototype(graph, root) {
+                Ok(Some(in_prototype)) => return self.prefetch(graph, &in_prototype, descent),
+                Ok(None) if !self.is_instance(graph, root).unwrap_or(true) => {}
+                _ => return,
+            }
+        }
         let key = (root.clone(), descent);
         let stamp = self.prefetch_stamp();
         let mut level = match self.prefetching.at(stamp).get_mut(&key) {

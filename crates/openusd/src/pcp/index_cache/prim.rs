@@ -114,23 +114,6 @@ impl IndexCache {
         Ok(Some(own))
     }
 
-    /// Whether a non-empty `payload` opinion composes at `path`'s own sites;
-    /// a payload an ancestor's arc brings in is not one.
-    pub(crate) fn has_payload(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<bool, QueryError> {
-        let path = &self.effective_path(graph, path)?;
-        self.has_payload_at(graph, path)
-    }
-
-    /// [`has_payload`](Self::has_payload) for a path already redirected onto
-    /// the index that composes it. A prototype root reads no opinions and has
-    /// none.
-    fn has_payload_at(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<bool, QueryError> {
-        let prototype = self.is_prototype(path);
-        read_has_payload(prototype, &mut |field| {
-            self.resolve_field_at(graph, path, field, AssetMode::Resolve)
-        })
-    }
-
     /// This prim's own composed `active` opinion, defaulting to `true`. The
     /// per-prim read [`Self::is_active`] walks and [`Self::is_populated`] takes
     /// for the prim it is deciding, its ancestors having been decided already.
@@ -693,7 +676,7 @@ impl OwnStatus {
         let specifier = read(FieldKey::Specifier.as_str())?
             .map(sdf::Specifier::try_from)
             .transpose()?;
-        let payload_included = !ruled || !read_has_payload(false, read)?;
+        let payload_included = !ruled || !read_has_payload(read)?;
         Ok(Self {
             active,
             defining: matches!(specifier, Some(sdf::Specifier::Def | sdf::Specifier::Class)),
@@ -882,15 +865,8 @@ pub(super) fn read_active(
 }
 
 /// Whether a non-empty `payload` opinion composes at a prim's own sites,
-/// from the field `read` resolves. A prototype root reads no opinions and
-/// has none.
-fn read_has_payload(
-    prototype: bool,
-    read: &mut impl FnMut(&str) -> Result<Option<Value>, QueryError>,
-) -> Result<bool, QueryError> {
-    if prototype {
-        return Ok(false);
-    }
+/// from the field `read` resolves.
+fn read_has_payload(read: &mut impl FnMut(&str) -> Result<Option<Value>, QueryError>) -> Result<bool, QueryError> {
     Ok(match read(FieldKey::Payload.as_str())? {
         Some(Value::Payload(payload)) => payload_has_target(&payload),
         Some(Value::PayloadListOp(op)) => op.reduced().flatten().iter().any(payload_has_target),

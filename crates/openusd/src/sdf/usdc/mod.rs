@@ -306,14 +306,20 @@ impl sdf::AbstractData for CrateData {
     }
 
     fn try_field(&self, path: &sdf::Path, field: &str) -> Result<Option<Cow<'_, vt::Value>>, sdf::DataError> {
-        match self.stored(path, field) {
-            None => Ok(None),
-            Some(Stored::Authored(value)) => Ok(Some(Cow::Borrowed(value))),
-            Some(Stored::Crate(rep)) => {
-                let value = self.file.value(rep).map_err(decode_error(path, field))?;
-                Ok(Some(Cow::Owned(value)))
+        let value = match self.stored(path, field) {
+            None => return Ok(None),
+            Some(Stored::Authored(value)) => Cow::Borrowed(value),
+            Some(Stored::Crate(rep)) => Cow::Owned(self.file.value(rep).map_err(decode_error(path, field))?),
+        };
+        // A `payload` field holding one payload, authored or read from the
+        // file, reads as a list op, as every C++ crate field read does.
+        Ok(Some(match value {
+            value if value.is_payload() && field == sdf::FieldKey::Payload.as_str() => {
+                let payload = value.into_owned().try_as_payload().expect("a payload value");
+                Cow::Owned(vt::Value::PayloadListOp(legacy_payload(payload)))
             }
-        }
+            value => value,
+        }))
     }
 
     fn sample_times(&self, path: &sdf::Path) -> Result<Vec<f64>, sdf::DataError> {
@@ -393,11 +399,16 @@ impl sdf::AbstractData for CrateData {
     }
 
     fn field_kind(&self, path: &sdf::Path, field: &str) -> Result<Option<vt::ValueKind>, sdf::DataError> {
-        match self.stored(path, field) {
-            None => Ok(None),
-            Some(Stored::Authored(value)) => Ok(Some(vt::ValueKind::from(value))),
-            Some(Stored::Crate(rep)) => self.file.kind(rep).map(Some).map_err(decode_error(path, field)),
-        }
+        let kind = match self.stored(path, field) {
+            None => return Ok(None),
+            Some(Stored::Authored(value)) => vt::ValueKind::from(value),
+            Some(Stored::Crate(rep)) => self.file.kind(rep).map_err(decode_error(path, field))?,
+        };
+        // The kind a `payload` field's read gives (`try_field`).
+        Ok(Some(match kind {
+            vt::ValueKind::Payload if field == sdf::FieldKey::Payload.as_str() => vt::ValueKind::PayloadListOp,
+            kind => kind,
+        }))
     }
 
     fn list_fields(&self, path: &sdf::Path) -> Option<Vec<String>> {
@@ -581,6 +592,17 @@ impl sdf::FileFormat for UsdcFileFormat {
 /// crate reader (`CrateData::open`) and writer translate between the two at that
 /// boundary, matching the reference crate implementation.
 const CRATE_PROPERTY_CHILDREN: &str = "properties";
+
+/// The list op a `payload` field stored as one payload reads as. Crate files
+/// older than payload list ops stored it so, and one with no asset path stood
+/// for `payload = None`, the explicitly empty list (C++
+/// `Sdf_CrateData::_ToPayloadListOpValue`).
+fn legacy_payload(payload: sdf::Payload) -> sdf::PayloadListOp {
+    match payload.asset_path.is_empty() {
+        true => sdf::PayloadListOp::explicit([]),
+        false => sdf::PayloadListOp::explicit([payload]),
+    }
+}
 
 /// Reports a decode failure of `field` at `path`. The decoder's typed
 /// `ReadError` is boxed as the `DataError`'s source: the box is the layering
@@ -1508,15 +1530,62 @@ mod tests {
         Ok(())
     }
 
+    /// A `payload` field holding one payload, written to the file or authored
+    /// after load, reads as an explicit list op, and one with no asset path as
+    /// the explicitly empty list, as C++ crate reads give `payload = None`.
+    #[test]
+    fn single_payload_reads_listed() -> Result<()> {
+        let (external, internal) = (sdf::path("/External")?, sdf::path("/Internal")?);
+        let mut layer = sdf::Data::new();
+        layer.create_spec(sdf::Path::abs_root(), sdf::SpecType::PseudoRoot);
+        let external_payload = sdf::Payload {
+            asset_path: "a.usda".into(),
+            ..Default::default()
+        };
+        for path in [&external, &internal] {
+            layer.create_spec(path.clone(), sdf::SpecType::Prim);
+        }
+        layer.set_field(&external, "payload", vt::Value::Payload(external_payload.clone()));
+        let mut bytes = io::Cursor::new(Vec::new());
+        CrateWriter::write(&layer, &mut bytes)?;
+        let mut data = CrateData::open(bytes.into_inner(), true)?;
+        data.set_field(
+            &internal,
+            "payload",
+            vt::Value::Payload(sdf::Payload {
+                prim_path: sdf::path("/Target")?,
+                ..Default::default()
+            }),
+        );
+        let read = |path| -> Result<sdf::PayloadListOp> {
+            Ok(data
+                .field(path, "payload")?
+                .into_owned()
+                .try_as_payload_list_op()
+                .expect("a list op"))
+        };
+        assert_eq!(read(&external)?, sdf::PayloadListOp::explicit([external_payload]));
+        assert_eq!(read(&internal)?, sdf::PayloadListOp::explicit([]));
+        for path in [&external, &internal] {
+            assert_eq!(data.field_kind(path, "payload")?, Some(vt::ValueKind::PayloadListOp));
+        }
+        Ok(())
+    }
+
     #[test]
     fn test_read_payload() -> Result<()> {
         let data = read_file("fixtures/payload.usdc")?;
 
-        let payload = data
+        // A single payload reads as the explicit list holding it.
+        let payloads = data
             .field(&sdf::path("/MySphere1")?, "payload")?
             .into_owned()
-            .try_as_payload()
-            .unwrap();
+            .try_as_payload_list_op()
+            .expect("a payload list op");
+        assert!(payloads.is_explicit());
+        let [payload] = payloads.explicit_items() else {
+            panic!("one payload: {payloads:?}");
+        };
 
         assert_eq!(payload.asset_path, "./payload.usda");
         assert_eq!(payload.prim_path, sdf::path("/MySphere")?);

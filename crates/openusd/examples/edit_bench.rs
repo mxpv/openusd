@@ -17,6 +17,8 @@
 //!   count it ends with shows whether retracted clips are released.
 //! - `reclaim` unloads and loads one payload among `n` loaded ones, each
 //!   with a layer of its own.
+//! - `loadable` asks for every loadable prim and the load set of a stage of
+//!   payloads that each nest one, with nothing loaded and everything loaded.
 //! - `define` defines 10,000 prims in one edit of the root layer
 //!   ([`Stage::edit_layer`]), reads each, then removes them in another.
 //! - `prune` removes the attribute of each of 10,000 prims in one edit of the
@@ -116,6 +118,9 @@ fn main() -> openusd::Result<()> {
     }
     if runs("reclaim") {
         reclaim()?;
+    }
+    if runs("loadable") {
+        loadable()?;
     }
     if runs("define") {
         define()?;
@@ -319,6 +324,56 @@ fn reclaim() -> openusd::Result<()> {
             Ok(())
         })?;
         row(&format!("n {n:>5}: unload+load"), time, PAIRS, tally, &stage);
+    }
+    Ok(())
+}
+
+/// Asks for every loadable prim ([`Stage::find_loadable`]) and the load set
+/// ([`Stage::load_set`]) of a stage of `n` payloads, each composing 10
+/// prims and a payload nested in one of them, opened with nothing loaded
+/// and with everything loaded.
+fn loadable() -> openusd::Result<()> {
+    println!("loadable: find_loadable and load_set over n payloads, each nesting one");
+    for n in [100, 1_000] {
+        let dir = tempfile::tempdir()?;
+        write(dir.path(), "leaf.usda", "def \"Z\" {\n    def \"C\" {}\n}\n")?;
+        let mut body = String::from("def \"Y\" {\n    def \"N\" (payload = @leaf.usda@</Z>) {}\n");
+        for i in 0..10 {
+            writeln!(body, "    def \"C{i}\" {{}}").expect("a string takes text");
+        }
+        body.push_str("}\n");
+        write(dir.path(), "p.usda", &body)?;
+        let mut root = String::new();
+        for i in 0..n {
+            writeln!(root, "def \"P{i}\" (payload = @p.usda@</Y>) {{}}").expect("a string takes text");
+        }
+        for (label, stage) in [
+            ("none", open_none(dir.path(), &root)?),
+            ("all", open(dir.path(), &root)?),
+        ] {
+            stage.traverse(usd::PrimPredicate::default(), |_| {})?;
+            const CALLS: u32 = 5;
+            let (time, tally) = timed(&stage, || {
+                for _ in 0..CALLS {
+                    stage.find_loadable("/")?;
+                }
+                Ok(())
+            })?;
+            row(
+                &format!("n {n:>5} {label:>4}: find_loadable"),
+                time,
+                CALLS,
+                tally,
+                &stage,
+            );
+            let (time, tally) = timed(&stage, || {
+                for _ in 0..CALLS {
+                    stage.load_set()?;
+                }
+                Ok(())
+            })?;
+            row(&format!("n {n:>5} {label:>4}: load_set"), time, CALLS, tally, &stage);
+        }
     }
     Ok(())
 }

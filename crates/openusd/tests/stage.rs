@@ -2120,9 +2120,9 @@ fn cold_resync_complete() -> Result<()> {
     Ok(())
 }
 
-/// `find_loadable` restores the population its temporary rules left: a
-/// prototype registered before it is the same root after it, a failure
-/// recorded under it is unchanged, and no notice names a prototype root.
+/// `find_loadable` leaves the population as it was: a prototype registered
+/// before it is the same root after it, a failure recorded under it is
+/// unchanged, and no notice names a prototype root.
 #[test]
 fn find_loadable_keeps_prototype() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -6319,10 +6319,10 @@ fn write_nested_payload_scene(dir: &std::path::Path) -> Result<std::path::PathBu
     Ok(root)
 }
 
-/// `find_loadable` discovers every payload-carrying prim under `root`, even
-/// one nested behind another payload it must transiently load to see past,
-/// and restores the stage's original (unloaded) state afterward. `load_set`
-/// then reports only what the live rules actually include.
+/// `find_loadable` lists the payload-carrying prims the stage composes under
+/// `root`: a payload nested behind an unloaded one is found once that one
+/// loads, and the rules stay as they were. `load_set` reports only what the
+/// rules include.
 #[test]
 fn nested_payload_find_loadable_and_load_set() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -6331,19 +6331,135 @@ fn nested_payload_find_loadable_and_load_set() -> Result<()> {
         .load(InitialLoadSet::LoadNone)
         .open(root.to_str().unwrap())?;
 
-    assert_eq!(
-        stage.find_loadable("/World")?,
-        vec![sdf::path("/World/A")?, sdf::path("/World/A/Deep")?]
-    );
+    assert_eq!(stage.find_loadable("/World")?, vec![sdf::path("/World/A")?]);
     assert!(stage.load_set()?.is_empty(), "load rules still say LoadNone");
-    // The transient discovery swap must not leave the rules changed.
     assert!(!stage.prim("/World/A")?.is_loaded()?);
 
     stage.load("/World/A", LoadPolicy::WithDescendants).unwrap();
+    let both = vec![sdf::path("/World/A")?, sdf::path("/World/A/Deep")?];
+    assert_eq!(stage.find_loadable("/World")?, both);
+    assert_eq!(stage.load_set()?, both);
+    Ok(())
+}
+
+/// `find_loadable` answers as C++ 26.08 `UsdStage::FindLoadable` does: over
+/// the prims composed, instance proxies included, leaving out inactive
+/// prims and a root that is no prim, with nothing loaded and with
+/// everything loaded.
+#[test]
+fn find_loadable_cpp_parity() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_nested_payload_scene(dir.path())?;
+    let root = dir.path().join("root.usda");
+    fs::write(
+        &root,
+        "#usda 1.0\n\
+         def \"World\" {\n    def \"A\" (payload = @a.usda@) {}\n    def \"Off\" (\n        active = false\n        payload = @a.usda@\n    ) {}\n}\n\
+         def \"Q\" {\n    def \"P\" (payload = @a.usda@) {}\n}\n\
+         def \"I1\" (\n    instanceable = true\n    references = </Q>\n) {}\n\
+         def \"I2\" (\n    instanceable = true\n    references = </Q>\n) {}\n",
+    )?;
+    let none = Stage::builder()
+        .load(InitialLoadSet::LoadNone)
+        .open(root.to_str().unwrap())?;
+    assert_eq!(none.find_loadable("/")?, paths(&["/I1/P", "/I2/P", "/Q/P", "/World/A"]));
+    assert_eq!(none.find_loadable("/World")?, paths(&["/World/A"]));
+    assert_eq!(none.find_loadable("/Missing")?, []);
+    assert_eq!(none.find_loadable("/World/Off")?, []);
+    assert_eq!(none.find_loadable("/I1")?, paths(&["/I1/P"]));
+    let all = Stage::open(root.to_str().unwrap())?;
     assert_eq!(
-        stage.load_set()?,
-        vec![sdf::path("/World/A")?, sdf::path("/World/A/Deep")?]
+        all.find_loadable("/")?,
+        paths(&[
+            "/I1/P",
+            "/I1/P/Deep",
+            "/I2/P",
+            "/I2/P/Deep",
+            "/Q/P",
+            "/Q/P/Deep",
+            "/World/A",
+            "/World/A/Deep",
+        ])
     );
+    assert_eq!(all.find_loadable("/I1")?, paths(&["/I1/P", "/I1/P/Deep"]));
+    assert_eq!(all.find_loadable("/I1/P")?, paths(&["/I1/P", "/I1/P/Deep"]));
+    assert_eq!(all.find_loadable("/I1/P.x")?, []);
+    let prototype = all.prim("/I1")?.prototype()?.expect("/I1 is an instance");
+    assert_eq!(
+        all.find_loadable(prototype.clone())?,
+        [prototype.append_child("P")?, prototype.append_path("P/Deep")?]
+    );
+    Ok(())
+}
+
+/// A prim whose payload a reference brings in, though its own `payload`
+/// field is empty, is loadable, as in C++ 26.08: its index composes the
+/// arc. A path through a variant
+/// selection names no prim on the stage.
+#[test]
+fn find_loadable_referenced_payload() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_nested_payload_scene(dir.path())?;
+    let root = dir.path().join("root.usda");
+    fs::write(
+        &root,
+        "#usda 1.0\n\
+         def \"B\" (payload = @a.usda@) {}\n\
+         def \"R\" (\n    payload = None\n    references = </B>\n) {}\n\
+         def \"M\" (\n    variants = {\n        string v = \"x\"\n    }\n    prepend variantSets = \"v\"\n)\n{\n    variantSet \"v\" = {\n        \"x\" {\n            def \"Child\" (payload = @a.usda@) {}\n        }\n    }\n}\n",
+    )?;
+    let none = Stage::builder()
+        .load(InitialLoadSet::LoadNone)
+        .open(root.to_str().unwrap())?;
+    assert_eq!(none.find_loadable("/")?, paths(&["/B", "/M/Child", "/R"]));
+    assert_eq!(none.find_loadable("/M{v=x}Child")?, []);
+    let all = Stage::open(root.to_str().unwrap())?;
+    assert_eq!(
+        all.find_loadable("/")?,
+        paths(&["/B", "/B/Deep", "/M/Child", "/M/Child/Deep", "/R", "/R/Deep",])
+    );
+    assert_eq!(all.find_loadable("/M{v=x}Child")?, []);
+    Ok(())
+}
+
+/// `load_set` names a payload that instances share once, by a stage path,
+/// though the instance holding it is nested in another prototype: C++ 26.08
+/// names it at one instance's proxy path.
+#[test]
+fn load_set_nested_instances() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_nested_payload_scene(dir.path())?;
+    fs::write(
+        dir.path().join("lib.usda"),
+        "#usda 1.0\ndef \"Q\" {\n    def \"P\" (payload = @deep.usda@) {}\n}\ndef \"Outer\" {\n    def \"N\" (\n        instanceable = true\n        references = </Q>\n    ) {}\n}\n",
+    )?;
+    let root = dir.path().join("root.usda");
+    fs::write(
+        &root,
+        "#usda 1.0\ndef \"I1\" (\n    instanceable = true\n    references = @lib.usda@</Outer>\n) {}\ndef \"I2\" (\n    instanceable = true\n    references = @lib.usda@</Outer>\n) {}\n",
+    )?;
+    let stage = Stage::open(root.to_str().unwrap())?;
+    assert_eq!(stage.find_loadable("/")?, paths(&["/I1/N/P", "/I2/N/P"]));
+    let loaded = stage.load_set()?;
+    assert!(
+        loaded == paths(&["/I1/N/P"]) || loaded == paths(&["/I2/N/P"]),
+        "{loaded:?}"
+    );
+    Ok(())
+}
+
+/// A crate file from before payload list ops stores `payload = None` as one
+/// payload with no asset path, which composes no payload arc: the prim stays
+/// loaded and is not loadable, as C++ 26.08 reads the C++
+/// `testUsdCratePayloadConversionFromVersion07` asset.
+#[test]
+fn legacy_crate_payload_none() -> Result<()> {
+    let stage = Stage::builder()
+        .load(InitialLoadSet::LoadNone)
+        .open("fixtures/crate07_single_payload.usdc")?;
+    assert_eq!(stage.find_loadable("/")?, paths(&["/PayloadRef1", "/PayloadRef2"]));
+    assert!(stage.prim("/PayloadRefNone")?.is_loaded()?);
+    assert!(!stage.prim("/PayloadRef1")?.is_loaded()?);
     Ok(())
 }
 

@@ -82,9 +82,6 @@ struct RetiredRoot {
     root: Path,
     /// The prototype's registration order.
     index: usize,
-    /// Whether temporary load rules retired it while it was public, telling
-    /// no one ([`IndexCache::set_private`]).
-    quiet: bool,
 }
 
 /// What registering an instance did to its prototype
@@ -95,22 +92,16 @@ enum Registered {
     Joined,
     /// The instance minted a fresh `/__Prototype_N` identity.
     Minted,
-    /// The instance took back the root a prototype of its key retired,
-    /// `quiet` when temporary load rules retired it while it was public
-    /// ([`RetiredRoot::quiet`]).
-    TakenBack { quiet: bool },
+    /// The instance took back the root a prototype of its key retired.
+    TakenBack,
 }
 
-/// A prototype root a registration materialized, or a private one real
-/// work reached, with the owner it is credited to
-/// ([`IndexCache::take_minted`]).
+/// A prototype root a registration materialized, with the owner it is
+/// credited to ([`IndexCache::take_minted`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Minted {
     pub(crate) root: Path,
     pub(crate) owner: Owner,
-    /// Whether the root is a public one that temporary load rules retired,
-    /// telling no one, taken back under its own identity.
-    pub(crate) restored: bool,
 }
 
 /// A shared prototype for a set of instances with the same [`InstanceKey`]
@@ -278,10 +269,7 @@ impl PrototypeRegistry {
         let (path, index, registered) = self
             .retired
             .remove(&key)
-            .map(|retired| {
-                let registered = Registered::TakenBack { quiet: retired.quiet };
-                (retired.root, retired.index, registered)
-            })
+            .map(|retired| (retired.root, retired.index, Registered::TakenBack))
             .unwrap_or_else(|| {
                 self.count += 1;
                 let path = Path::new(&format!("/{PROTOTYPE_PREFIX}{}", self.count))
@@ -380,8 +368,6 @@ impl PrototypeRegistry {
     /// `count` stays monotonic (see its doc). An instance registering again
     /// under the key of a prototype retired here takes that prototype's root
     /// back ([`retired`](Self::retired)); any other mints a fresh identity.
-    /// `quiet` answers, for each root retired here, whether temporary load
-    /// rules retired it while it was public ([`RetiredRoot::quiet`]).
     ///
     /// Each changed path resolves to the prototypes it could affect through
     /// bounded lookups: the [`by_root`](Self::by_root) entries at or below it
@@ -397,7 +383,7 @@ impl PrototypeRegistry {
     /// the change set plus the affected roots. The closure is computed in full
     /// before anything is removed, since the table entries are the edges to the
     /// deeper prototypes.
-    fn remove_affected(&mut self, changed: &[Path], quiet: impl Fn(&Path) -> bool) -> Vec<RetiredPrototype> {
+    fn remove_affected(&mut self, changed: &[Path]) -> Vec<RetiredPrototype> {
         let mut affected = sdf::PathSet::default();
         let mut worklist: Vec<&Path> = changed.iter().collect();
         while let Some(p) = worklist.pop() {
@@ -423,7 +409,6 @@ impl PrototypeRegistry {
                     RetiredRoot {
                         root: root.clone(),
                         index: prototype.index,
-                        quiet: quiet(root),
                     },
                 );
                 retired.push(RetiredPrototype {
@@ -599,20 +584,14 @@ impl IndexCache {
     /// layer-stack edit instead drops the affected prototypes through
     /// [`Self::invalidate_layers`].
     ///
-    /// Returns the roots it retired, sorted, less the private ones
-    /// ([`set_private`](Self::set_private)), then the instances that shared
+    /// Returns the roots it retired, sorted, then the instances that shared
     /// them. A caller reporting what an edit invalidated must name the roots
     /// in their own right: the retirement cascades through a worklist, so a
     /// nested root goes without any `changed` path covering it, and a
     /// `/__Prototype_N` root stands in its own namespace where no instance
     /// path could subsume it. An instance composes under another prototype,
     /// though its own index read nothing the change touched.
-    ///
-    /// `quiet` marks a retirement no one is told of: the swap of temporary
-    /// load rules ([`set_private`](Self::set_private)). The work restoring
-    /// the population takes such a public root back unreported
-    /// ([`Minted::restored`]).
-    pub(crate) fn invalidate_prototypes(&mut self, changed: &[Path], quiet: bool) -> Vec<Path> {
+    pub(crate) fn invalidate_prototypes(&mut self, changed: &[Path]) -> Vec<Path> {
         // A prototype's whole namespace composes in place now (the root from
         // its materialized index, descendants by deepening it; see
         // [`Self::redirect_anchor`]), so each affected root's entire subtree
@@ -620,17 +599,10 @@ impl IndexCache {
         // redirections and eligibility answers of their own, so those memos go
         // with them.
         self.clear_population_memos();
-        let private_roots = &self.private_roots;
-        let retired = self
-            .prototypes
-            .remove_affected(changed, |root| quiet && !private_roots.contains(root));
-        // A private root was announced to no one, so neither its retirement
-        // nor an instance in its namespace is reported. It stays private: a
-        // registration that takes it back announces it then.
-        let private = |path: &Path| self.is_private(path);
+        let retired = self.prototypes.remove_affected(changed);
         let roots = retired.iter().map(|prototype| &prototype.root);
         let instances = retired.iter().flat_map(|prototype| &prototype.instances);
-        let invalidated: Vec<Path> = roots.chain(instances).filter(|path| !private(path)).cloned().collect();
+        let invalidated: Vec<Path> = roots.chain(instances).cloned().collect();
         self.drop_prototypes(retired);
         invalidated
     }
@@ -959,47 +931,19 @@ impl IndexCache {
     /// The owner is, in order: the owner of the outstanding work covering the
     /// instance ([`IndexStore::claim`](super::index_store::IndexStore::claim)),
     /// the owner of the unit settlement is settling, then the current owner.
-    /// While temporary load rules are installed
-    /// ([`set_private`](Self::set_private)), nothing is credited, and a root
-    /// they mint stays private. Real work that reaches a private root later is
-    /// credited as if it had minted it. A public root taken back after
-    /// temporary rules retired it is recorded [`restored`](Minted::restored).
     fn credit(&mut self, instance: &Path, composed: &Path, prototype: &Path, registered: Registered) {
-        let minted = registered != Registered::Joined;
-        let quiet = registered == Registered::TakenBack { quiet: true };
         let Some(current) = self.store.owner() else {
             return;
         };
-        // A registration that joins a root already announced, or one still
-        // private, reports nothing.
-        if !minted && !self.private_roots.contains(prototype) {
+        // A registration that joins a root already announced reports nothing.
+        if registered == Registered::Joined {
             return;
         }
         let claim = self.store.claim(&[instance, composed]);
-        if let Some(temporary) = self.private
-            && claim.or(self.active).is_none_or(|owner| owner == temporary)
-        {
-            // Under temporary rules a mint is private, and walks nothing: no
-            // one is told of what it composes. A root live before the rules
-            // were installed, or one temporary rules retired quietly, taken
-            // back, is no mint.
-            // Work another owner left, settling meanwhile, is reported.
-            if minted && !quiet && !self.live_roots.contains(prototype) {
-                self.private_roots.insert(prototype.clone());
-            }
-            return;
-        }
-        // A mint announces its root, and the first real registration that
-        // reaches a private one announces it too.
-        let published = self.private_roots.remove(prototype);
-        if !published && !minted {
-            return;
-        }
         let owner = claim.or(self.active).unwrap_or(current);
         self.minted.push(Minted {
             root: prototype.clone(),
             owner,
-            restored: quiet && !published,
         });
         self.store.queue_namespace(prototype.clone(), owner);
     }
@@ -1087,7 +1031,6 @@ impl IndexCache {
         self.store.set_owner(None);
         self.store.forget_owners();
         self.minted.clear();
-        self.private_roots.clear();
         for demand in &mut self.pending_loads {
             demand.owner = None;
         }
@@ -1111,20 +1054,6 @@ impl IndexCache {
         }
     }
 
-    /// Keeps every registration private while temporary load rules are
-    /// installed, `temporary` being their scope's owner: what they mint is
-    /// credited to no one and walks nothing, and the removals the rules make
-    /// queue no walks. `None` ends that.
-    pub(crate) fn set_private(&mut self, temporary: Option<Owner>) {
-        self.private = temporary;
-        self.store.set_walking(temporary.is_none());
-        if temporary.is_some() {
-            self.live_roots = self.prototypes.roots().into_iter().collect();
-        } else {
-            self.live_roots.clear();
-        }
-    }
-
     /// Takes the roots materialized since they were last taken, each with
     /// the owner it is credited to ([`credit`](Self::credit)).
     pub(crate) fn take_minted(&mut self) -> Vec<Minted> {
@@ -1143,13 +1072,6 @@ impl IndexCache {
         self.reown_demands(from, to);
     }
 
-    /// Hands the structural work `from` owns to `to`, the demands parked for
-    /// a later load included. Its walks stay its own.
-    pub(crate) fn reown_structural(&mut self, from: Owner, to: Owner) {
-        self.store.reown_structural(from, to);
-        self.reown_demands(from, to);
-    }
-
     /// Hands the demands `from` parked for a later load to `to`.
     fn reown_demands(&mut self, from: Owner, to: Owner) {
         for demand in &mut self.pending_loads {
@@ -1159,29 +1081,10 @@ impl IndexCache {
         }
     }
 
-    /// Drops the notification work `owner` holds: its walks, and the roots
-    /// credited to it. Its structural work stays, to settle the population.
-    pub(crate) fn discard_notifications(&mut self, owner: Owner) {
-        self.store.discard_walks(owner);
-        self.minted.retain(|minted| minted.owner != owner);
-    }
-
-    /// Whether any prototype root is private
-    /// ([`set_private`](Self::set_private)).
-    pub(crate) fn has_private(&self) -> bool {
-        !self.private_roots.is_empty()
-    }
-
     /// Whether settlement walks what a change resyncs
     /// ([`set_complete`](Self::set_complete)).
     pub(crate) fn is_complete(&self) -> bool {
         self.store.is_complete()
-    }
-
-    /// Whether `path` lies in the namespace of a private prototype root
-    /// ([`set_private`](Self::set_private)), which no one has been told of.
-    pub(crate) fn is_private(&self, path: &Path) -> bool {
-        is_prototype_namespace(path) && path.root_prim().is_some_and(|root| self.private_roots.contains(&root))
     }
 
     /// Returns `true` if `path` is a `/__Prototype_N` root.
@@ -1313,6 +1216,32 @@ impl IndexCache {
             return Ok(false);
         }
         self.has_spec(graph, path)
+    }
+
+    /// The path of the index the prim at `path` reads its children and
+    /// payloads from (C++ `Usd_PrimData::GetSourcePrimIndex().GetPath()`):
+    /// for an instance proxy, the prim at the same place beneath its
+    /// prototype's canonical instance, followed out of each enclosing
+    /// prototype until it names a stage prim; `path` itself otherwise, and
+    /// where a prototype on the way has no canonical instance.
+    pub(crate) fn source_index_path(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<Path, QueryError> {
+        let Some(mut source) = self.prim_in_prototype(graph, path)? else {
+            return Ok(path.clone());
+        };
+        // A canonical instance nested in another prototype lies in that
+        // prototype's namespace, which maps out through its own canonical
+        // instance. The prototypes a nesting chain registers are distinct,
+        // so the chain ends.
+        while is_prototype_namespace(&source) {
+            let Some(mapped) = (source.root_prim())
+                .and_then(|root| Some((self.prototypes.canonical_of(&root)?, root)))
+                .and_then(|(canonical, root)| source.replace_prefix(&root, &canonical))
+            else {
+                return Ok(path.clone());
+            };
+            source = mapped;
+        }
+        Ok(source)
     }
 
     /// Returns the prim in the shared prototype an instance proxy stands in
@@ -1490,14 +1419,11 @@ mod tests {
         assert_eq!([minted0, minted1], [Registered::Minted; 2]);
         assert_ne!(p0, p1);
 
-        assert!(reg.remove_affected(&[path("/C/Child")], |_| false).is_empty());
-        assert!(
-            reg.remove_affected(&[p1.append_child("Child").unwrap()], |_| false)
-                .is_empty()
-        );
+        assert!(reg.remove_affected(&[path("/C/Child")]).is_empty());
+        assert!(reg.remove_affected(&[p1.append_child("Child").unwrap()]).is_empty());
 
         // A change at /C touches only its prototype.
-        let dropped = reg.remove_affected(&[path("/C")], |_| false);
+        let dropped = reg.remove_affected(&[path("/C")]);
         assert_eq!(roots(&dropped), vec![p1.clone()]);
         assert_eq!(dropped[0].instances, [path("/C")]);
         assert_eq!(reg.canonical_of(&p0), Some(path("/A")));
@@ -1506,18 +1432,13 @@ mod tests {
         // Re-registering /C takes its prototype back, to be materialized
         // again.
         let (p1b, taken) = reg.register(key("q"), &path("/C"));
-        assert_eq!(taken, Registered::TakenBack { quiet: false });
+        assert_eq!(taken, Registered::TakenBack);
         assert_eq!(p1b, p1);
         assert_eq!(reg.roots(), [p0.clone(), p1.clone()], "in registration order");
 
-        // A root temporary rules retired is taken back quietly.
-        reg.remove_affected(&[path("/C")], |_| true);
-        let (_, taken) = reg.register(key("q"), &path("/C"));
-        assert_eq!(taken, Registered::TakenBack { quiet: true });
-
         // Once forgotten, a dropped key mints a fresh identity (count stays
         // monotonic).
-        reg.remove_affected(&[path("/C")], |_| false);
+        reg.remove_affected(&[path("/C")]);
         reg.forget_retired();
         let (p1c, minted) = reg.register(key("q"), &path("/C"));
         assert_eq!(minted, Registered::Minted);
@@ -1555,7 +1476,7 @@ mod tests {
         let (p1, _) = reg.register(key("mid"), &path(&format!("{p0}/Inner")));
         let (p2, _) = reg.register(key("inner"), &path(&format!("{p1}/Nested")));
 
-        let dropped = roots(&reg.remove_affected(&[path("/A")], |_| false));
+        let dropped = roots(&reg.remove_affected(&[path("/A")]));
         for root in [&p0, &p1, &p2] {
             assert!(dropped.contains(root), "{root} must be dropped");
             assert!(reg.canonical_of(root).is_none(), "{root} must be unmapped");
@@ -1569,7 +1490,7 @@ mod tests {
         let (p0, _) = reg.register(key("p"), &path("/A"));
         let (p1, _) = reg.register(key("q"), &path("/C"));
 
-        assert!(reg.remove_affected(&[path("/Extra")], |_| false).is_empty());
+        assert!(reg.remove_affected(&[path("/Extra")]).is_empty());
         assert!(reg.canonical_of(&p0).is_some());
         assert!(reg.canonical_of(&p1).is_some());
     }
@@ -1582,14 +1503,11 @@ mod tests {
         let (p0, _) = reg.register(key("p"), &path("/Group/A"));
 
         // The prototype root itself is on the chain.
-        assert_eq!(
-            roots(&reg.remove_affected(slice::from_ref(&p0), |_| false)),
-            vec![p0.clone()]
-        );
+        assert_eq!(roots(&reg.remove_affected(slice::from_ref(&p0))), vec![p0.clone()]);
 
         // Re-register, then touch an ancestor of the instance.
         let (p0b, _) = reg.register(key("p"), &path("/Group/A"));
-        assert_eq!(roots(&reg.remove_affected(&[path("/Group")], |_| false)), vec![p0b]);
+        assert_eq!(roots(&reg.remove_affected(&[path("/Group")])), vec![p0b]);
     }
 
     /// The roots of `retired`, in order.

@@ -388,7 +388,26 @@ impl Stage {
     /// that admits it, [`PrimPredicate::ALL`] included, visits the prim and
     /// nothing below it (C++ `UsdPrimRange` under `UsdPrimAllPrimsPredicate`).
     pub fn traverse(&self, predicate: PrimPredicate, mut visitor: impl FnMut(&sdf::Path)) -> Result<()> {
+        self.traverse_from(&sdf::Path::abs_root(), predicate, |path| {
+            visitor(path);
+            Ok(())
+        })
+    }
+
+    /// [`traverse`](Self::traverse) over `root` and the prims beneath it,
+    /// visiting `root` itself where it matches (C++ `UsdPrimRange(root,
+    /// predicate)`). A `root` that is no prim on the stage matches nothing.
+    /// The walk stops at the first error `visitor` returns.
+    pub(in crate::usd) fn traverse_from(
+        &self,
+        root: &sdf::Path,
+        predicate: PrimPredicate,
+        mut visitor: impl FnMut(&sdf::Path) -> Result<()>,
+    ) -> Result<()> {
         self.settle()?;
+        if !root.is_abs_root() && (!root.is_prim() || root.has_variant_selection() || !self.has_spec(root)?) {
+            return Ok(());
+        }
         let needed = predicate.consulted_bits();
         // The prims the walk is about to read compose together, a namespace
         // at a time, on the thread pool when it has threads to share them:
@@ -400,7 +419,7 @@ impl Stage {
         let proxies = parallel && predicate.traverse_instance_proxies;
         if parallel {
             self.with_cache(|graph, cache| {
-                cache.prefetch(graph, &sdf::Path::abs_root(), descent);
+                cache.prefetch(graph, root, descent);
                 Ok(())
             })?;
         }
@@ -427,7 +446,7 @@ impl Stage {
         // unchanged the prim composes its inherited bits from that status
         // and its own opinions, as C++ `Usd_PrimData` does; after a change it
         // walks its ancestors afresh.
-        let mut stack: Vec<(sdf::Path, _, Option<sdf::Path>)> = vec![(sdf::Path::abs_root(), None, None)];
+        let mut stack: Vec<(sdf::Path, _, Option<sdf::Path>)> = vec![(root.clone(), None, None)];
 
         while let Some((path, parent, first_of)) = stack.pop() {
             let epoch = self.population_epoch();
@@ -441,7 +460,7 @@ impl Stage {
                     _ => self.prim_status_masked(&path, needed)?,
                 };
                 if predicate.matches(status) {
-                    visitor(&path);
+                    visitor(&path)?;
                 }
                 if let Some(instance) = first_of {
                     prefetch_prototype(&instance)?;
@@ -583,6 +602,38 @@ mod tests {
                     serial,
                     "{threads} threads, {predicate:?}"
                 );
+            }
+        }
+        Ok(())
+    }
+
+    /// A traversal that starts at an instance, or at one of its proxies,
+    /// visits what a serial one visits, and caches no index at a proxy path,
+    /// at any thread count.
+    #[test]
+    fn instance_root_prefetch() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = prefetch_scene(dir.path())?;
+        let proxies = PrimPredicate::new(PrimStatus::ACTIVE, PrimStatus::empty()).with_instance_proxies(true);
+        for (start, own) in [("/I1", 1), ("/I1/Geo", 0)] {
+            let start = sdf::path(start)?;
+            let walk = |threads| {
+                on_threads(threads, || {
+                    let stage = Stage::open(&root)?;
+                    let mut visited = Vec::new();
+                    stage.traverse_from(&start, proxies, |path| {
+                        visited.push(path.clone());
+                        Ok(())
+                    })?;
+                    let indexed = (visited.iter()).filter(|path| stage.cache().is_indexed(path)).count();
+                    Ok((visited, indexed))
+                })
+            };
+            let serial = walk(1)?;
+            assert!(serial.0.len() > 1, "{start} has proxies beneath it: {serial:?}");
+            assert_eq!(serial.1, own, "only an instance has an index of its own: {serial:?}");
+            for threads in [2, 8] {
+                assert_eq!(walk(threads)?, serial, "{start}, {threads} threads");
             }
         }
         Ok(())

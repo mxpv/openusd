@@ -1,8 +1,6 @@
 //! Payload loading: load and unload requests, load rules, and the walk
 //! finding what can load.
 
-use std::mem;
-
 use crate::usd::StagePopulationMask;
 use crate::{Result, pcp, sdf, usd};
 
@@ -29,23 +27,6 @@ pub enum LoadPolicy {
     /// Load only the requested prim (and its ancestors); a descendant with
     /// no rule of its own is excluded. C++ `UsdLoadWithoutDescendants`.
     WithoutDescendants,
-}
-
-/// Restores a stage's load rules on drop — the RAII half of
-/// [`Stage::find_loadable`]'s transient `LoadRules::all()` swap, so the
-/// original rules are reinstalled even if the walk between construction and
-/// drop returns early on error.
-struct LoadRulesGuard<'a> {
-    stage: &'a Stage,
-    original: pcp::LoadRules,
-}
-
-impl Drop for LoadRulesGuard<'_> {
-    fn drop(&mut self) {
-        self.stage
-            .composition
-            .swap_load_rules(mem::take(&mut self.original), pcp::Requested::default(), self.stage);
-    }
 }
 
 impl Stage {
@@ -200,104 +181,54 @@ impl Stage {
             .install_load_rules(|current| *current = rules, pcp::Requested::default(), self);
     }
 
-    /// Every prim below `root` (inclusive) that carries a payload arc, loaded
-    /// or not, excluding inactive prims (C++ `UsdStage::FindLoadable`).
+    /// Every active prim at or below `root` whose index composes a payload
+    /// arc, loaded or not, sorted (C++ `UsdStage::FindLoadable`). A payload a
+    /// reference brings in counts, though the prim's own `payload` field is
+    /// empty.
     ///
-    /// Discovering a payload nested several levels deep requires actually
-    /// reading its target layer — there is no way to know a layer's content
-    /// without loading it — so this call transiently installs
-    /// [`pcp::LoadRules::all`] to make every payload discoverable, walks the
-    /// tree, and then restores the stage's original load rules. Neither swap
-    /// notifies [`Cause::LoadRules`](crate::usd::Cause::LoadRules), and
-    /// [`load_rules`](Self::load_rules) reads back the original table
-    /// afterward, so the *rules* are not observable — but if `root`'s current
-    /// rules are not already the all-inclusive default, each swap can still
-    /// evict cached prim indices (matching whatever `set_load_rules` would do
-    /// for that same transition), which a cached value view stamped on one of
-    /// them will notice.
-    ///
-    /// It also leaves every payload-target layer under `root` loaded, though
-    /// the load *rules* are restored: the swaps free no layer, so one stays
-    /// until the next edit or load-rules change drops the layers no loaded
-    /// prim uses.
-    /// C++'s own `FindLoadable` equally must traverse (and thus compose)
-    /// every candidate subtree.
-    // TODO(perf): when the stage's current rules are not already
-    // `LoadRules::all()`, the install and the restore each evict the whole
-    // store (the root rule itself changes), so a stage opened with
-    // `InitialLoadSet::LoadNone` pays two full-store recomposes per call: the
-    // install's evictions wait, unsettled, until the restore, and the
-    // restore's settle as the walk ends. A scratch cache the walk composes
-    // into, left uncommitted, would avoid this, and with it the
-    // `suspend_settling` flag that keeps the walk's own reads from settling
-    // under the swapped rules, but is a larger change than this method
-    // currently needs. It would also retire the private prototype roots the
-    // walk mints in the shared cache, and the filtering every notice does to
-    // keep their namespaces out (`pcp::IndexCache::set_private`).
+    /// The walk reads the stage as it is composed, instance proxies
+    /// included. A payload nested in one that is unloaded is not composed,
+    /// so it is found once its ancestor loads. A prototype root is not
+    /// independently loadable, and is never listed. A `root` that names no
+    /// prim on the stage ([`prim`](Self::prim)) lists nothing.
     pub fn find_loadable(&self, root: impl sdf::IntoPath) -> Result<Vec<sdf::Path>> {
-        let root = sdf::try_into_path(root)?.prim_path();
-        self.settle()?;
-        // A sink delivered to during the walk would see the transient rules.
-        let quiet = self.composition.quiet(self);
-        // What the walk registers under the transient rules is reported to
-        // no one, unless real work reaches it once they are restored.
-        let temporary = self.composition.begin_temporary();
-        let walked = {
-            // Declared first, so it drops after the restore.
-            let _suspended = self.composition.suspend_settling();
-            let _guard = LoadRulesGuard {
-                stage: self,
-                original: self.load_rules(),
-            };
-            self.composition
-                .swap_load_rules(pcp::LoadRules::all(), pcp::Requested::default(), self);
-            let mut found = Vec::new();
-            self.walk_loadable(&root, &mut found).map(|()| found)
-        };
-        // The prims the swaps dropped settle under the rules restored.
-        self.composition.settle_now(self);
-        self.composition.end_temporary(temporary, self);
-        // What the walk's loads reconciled reaches the sinks now.
-        drop(quiet);
-        let mut found = walked?;
+        let root = self.prim(root)?;
+        if root.path().is_empty() {
+            return Ok(Vec::new());
+        }
+        let root = root.path();
+        let active =
+            usd::PrimPredicate::new(usd::PrimStatus::ACTIVE, usd::PrimStatus::empty()).with_instance_proxies(true);
+        let mut found = Vec::new();
+        self.traverse_from(root, active, |path| {
+            // A prototype root reads no opinions, so it answers `false`.
+            if self.masked_opinions(path, |graph, cache| Ok(cache.index(graph, path)?.has_payloads()))? {
+                found.push(path.clone());
+            }
+            Ok(())
+        })?;
         found.sort();
-        found.dedup();
         Ok(found)
     }
 
     /// Every prim currently included by the load rules — i.e. carrying a
     /// payload arc whose own rule currently resolves loaded (C++
-    /// `UsdStage::GetLoadSet`). Unlike [`load_rules`](Self::load_rules), this
-    /// reports the actual composed state, not the raw authored rules.
+    /// `UsdStage::GetLoadSet`), sorted. Unlike
+    /// [`load_rules`](Self::load_rules), this reports the actual composed
+    /// state, not the raw authored rules. Instance proxies that share a
+    /// prototype's prim are named once, by the path of the index they read,
+    /// as C++ names the payloads its cache includes.
     pub fn load_set(&self) -> Result<Vec<sdf::Path>> {
-        Ok(self
-            .find_loadable(sdf::Path::abs_root())?
-            .into_iter()
-            .filter(|path| self.is_path_loaded(path))
-            .collect())
-    }
-
-    /// Collects every active, payload-carrying prim at or below `path` into
-    /// `found` — the walk behind [`find_loadable`](Self::find_loadable). An
-    /// explicit work stack, not native recursion, so a pathologically deep
-    /// prim hierarchy cannot overflow the call stack — matching
-    /// [`traverse`](Self::traverse)'s own approach to the same style of
-    /// whole-tree walk.
-    fn walk_loadable(&self, path: &sdf::Path, found: &mut Vec<sdf::Path>) -> Result<()> {
-        let mut stack = vec![path.clone()];
-        while let Some(path) = stack.pop() {
-            let prim = usd::Prim::new(self, path.clone());
-            if !prim.is_active()? {
-                continue;
-            }
-            if usd::prim::has_payload(self, &path)? {
-                found.push(path.clone());
-            }
-            for child in prim.children()? {
-                stack.push(child.path().clone());
+        let mut loaded = Vec::new();
+        for path in self.find_loadable(sdf::Path::abs_root())? {
+            let source = self.with_cache(|graph, cache| cache.source_index_path(graph, &path))?;
+            if self.is_path_loaded(&source) {
+                loaded.push(source);
             }
         }
-        Ok(())
+        loaded.sort();
+        loaded.dedup();
+        Ok(loaded)
     }
 
     /// Reduces `path` to an absolute prim path (`prim_path` strips a property
@@ -348,16 +279,18 @@ impl Stage {
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
+    use std::collections::HashMap;
     use std::fs;
     use std::panic::{self, AssertUnwindSafe};
     use std::rc::Rc;
     use std::sync::atomic::Ordering;
 
+    use crate::usd::composition::is_prototype_root;
     use crate::usd::sink::StageSink;
     use crate::usd::stage::tests::{
-        Events, FLIPPED_ROOT, NESTED, PAYLOAD_FILES, REFERENCED, TARGET, clip_x, define_raw, edit_layer, found,
-        hooked_stage, identifier_by_leaf, layer_named, payload_fixture, payload_pair, payload_stage, record_resyncs,
-        set_clip_x, set_hook,
+        Events, FLIPPED_ROOT, PAYLOAD_FILES, REFERENCED, TARGET, clip_x, define_raw, edit_layer, found, hooked_stage,
+        identifier_by_leaf, layer_named, payload_fixture, payload_pair, payload_stage, record_resyncs, set_clip_x,
+        set_hook,
     };
     use crate::usd::stage::{EditTarget, WeakStage};
     use crate::{ar, vt};
@@ -635,17 +568,15 @@ mod tests {
         Ok(())
     }
 
-    /// A payload layer the load rules leave unused after a walk read it
-    /// leaves at the next edit.
+    /// `find_loadable` lists an unloaded payload without reading its layer,
+    /// and leaves no work behind.
     #[test]
-    fn walk_orphan_freed() -> Result<()> {
+    fn walk_reads_nothing() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let (root, _) = payload_fixture(dir.path())?;
         let stage = Stage::builder().load(InitialLoadSet::LoadNone).open(&root)?;
         assert_eq!(stage.find_loadable("/")?, [sdf::path("/P")?]);
-        assert!(!stage.cache().has_work(), "the walk settled what its swaps dropped");
-        assert_eq!(stage.layer_count(), 2, "finding the payload read its layer");
-        stage.define_prim("/Other")?;
+        assert!(!stage.cache().has_work());
         assert_eq!(stage.layer_count(), 1);
         Ok(())
     }
@@ -1175,10 +1106,9 @@ def \"I\" (references = </Lib/Q>) {{}}
         Ok(())
     }
 
-    /// A walk under temporary load rules publishes nothing it alone
-    /// registered: `find_loadable` reaches the instance inside an unloaded
-    /// payload, and once the rules are restored, no notice names its
-    /// prototype and the stage holds none.
+    /// `find_loadable` reads only what the stage composes: it lists an
+    /// unloaded payload without loading it, so the instance inside registers
+    /// no prototype, and no notice names one.
     #[test]
     fn find_loadable_quiet() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -1198,6 +1128,186 @@ def \"I\" (references = </Lib/Q>) {{}}
             .collect();
         assert!(named.is_empty(), "{:?}", events.borrow());
         assert!(stage.prototypes()?.is_empty());
+        assert!(!stage.prim("/W")?.is_loaded()?);
+        Ok(())
+    }
+
+    /// A root with `/A`, an instance of [`PAYLOAD_FILES`]' `lib.usda`, beside
+    /// `/W`, whose payload `w.usda` holds an instance of the same prototype.
+    const SHARED_ROOT: &str = "#usda 1.0\ndef \"A\" (\n    instanceable = true\n    references = @lib.usda@</P>\n) {}\ndef \"W\" (payload = @w.usda@) {}\n";
+
+    /// `find_loadable` reads the stage as any read does: the prototype of
+    /// an instance its walk enters is named discovered, once, and a second
+    /// walk names nothing.
+    #[test]
+    fn find_loadable_discovers() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let stage = payload_stage(dir.path(), SHARED_ROOT)?;
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let _sink = stage.add_sink(Events(Rc::clone(&events), true))?;
+        assert_eq!(stage.find_loadable("/")?, [sdf::path("/W")?]);
+        stage.flush()?;
+        let prototype = stage.prim("/A")?.prototype()?.expect("/A is an instance");
+        assert_eq!(*events.borrow(), [("discovered", vec![prototype])]);
+        events.borrow_mut().clear();
+        stage.find_loadable("/")?;
+        stage.flush()?;
+        assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+        Ok(())
+    }
+
+    /// One notice a [`Ledger`] heard: its cause, and each prototype root it
+    /// named discovered or resynced, with whether the stage held that root as
+    /// the notice was delivered.
+    #[derive(Debug)]
+    struct Told {
+        cause: String,
+        named: Vec<(sdf::Path, bool)>,
+    }
+
+    /// A complete listener recording every prototype root each notice names.
+    struct Ledger(Rc<RefCell<Vec<Told>>>);
+
+    impl StageSink for Ledger {
+        fn interests(&self) -> usd::Interests {
+            usd::Interests::all()
+        }
+        fn objects_changed(&self, stage: &Stage, change: &usd::ObjectsChanged<'_>) {
+            let roots: Vec<&sdf::Path> = (change.discovered.iter().chain(change.resynced))
+                .filter(|path| is_prototype_root(path))
+                .collect();
+            if roots.is_empty() {
+                return;
+            }
+            let cache = stage.composition.settled_cache();
+            let named = (roots.into_iter())
+                .map(|root| (root.clone(), cache.is_prototype(root)))
+                .collect();
+            self.0.borrow_mut().push(Told {
+                cause: format!("{:?}", change.cause),
+                named,
+            });
+        }
+    }
+
+    /// What breaks the notice invariant over `heard` against `now`, the
+    /// prototype roots the stage holds: a root whose last naming found it
+    /// held and that is gone, or found it gone and that is back (stale); a
+    /// root no naming found held (phantom); and a held root no notice named
+    /// (missed).
+    fn broken(heard: &[Told], now: &[sdf::Path]) -> Vec<String> {
+        let mut last: HashMap<&sdf::Path, (bool, &str)> = HashMap::new();
+        let mut ever: HashMap<&sdf::Path, bool> = HashMap::new();
+        for told in heard {
+            for (root, held) in &told.named {
+                last.insert(root, (*held, &told.cause));
+                *ever.entry(root).or_default() |= *held;
+            }
+        }
+        let mut broken = Vec::new();
+        for (root, (held, cause)) in &last {
+            if *held != now.contains(root) {
+                broken.push(format!("stale {root}: last named by {cause}, held={held}"));
+            } else if !ever[root] {
+                broken.push(format!("phantom {root}: last named by {cause}"));
+            }
+        }
+        for root in now {
+            if !last.contains_key(root) {
+                broken.push(format!("missed {root}"));
+            }
+        }
+        broken.sort();
+        broken
+    }
+
+    /// Runs `ops` on a stage whose `/A` and whose payload `/W` share a
+    /// prototype that nests an instance, everything loaded when `load_all`,
+    /// under a [`Ledger`] installed before anything composes, and returns
+    /// what breaks the notice invariant once flushed, and again once
+    /// `Stage::prototypes` registered every prototype. Each character is a
+    /// step: `r` reads `/A`'s prototype, `h` runs `find_loadable` from inside
+    /// an edit holding the store, `f` runs `find_loadable`, `F` flushes, and
+    /// `u` and `l` unload and load `/W`.
+    fn nested_ops(load_all: bool, ops: &str) -> Result<Vec<String>> {
+        let dir = tempfile::tempdir()?;
+        let stage = payload_stage(dir.path(), SHARED_ROOT)?;
+        fs::write(
+            dir.path().join("lib.usda"),
+            "#usda 1.0\ndef \"P\"\n{\n    def \"Body\" {}\n    def \"N\" (\n        instanceable = true\n        references = </Q>\n    ) {}\n}\ndef \"Q\"\n{\n    def \"Leg\" {}\n}\n",
+        )?;
+        if load_all {
+            stage.load("/", LoadPolicy::WithDescendants)?;
+        }
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let _sink = stage.add_sink(Ledger(Rc::clone(&heard)))?;
+        for op in ops.chars() {
+            match op {
+                'r' => {
+                    stage.prim("/A")?.prototype()?;
+                }
+                'h' => {
+                    let inner = stage.clone();
+                    stage.root_layer().edit(move |_| {
+                        assert!(inner.find_loadable("/").is_err(), "the store is held");
+                        Ok(())
+                    })?;
+                }
+                'f' => {
+                    stage.find_loadable("/")?;
+                }
+                'F' => stage.flush()?,
+                'u' => stage.unload("/W")?,
+                'l' => stage.load("/W", LoadPolicy::WithDescendants)?,
+                _ => panic!("unknown step {op}"),
+            }
+        }
+        stage.flush()?;
+        let mut breaks = broken(&heard.borrow(), &stage.cache().prototypes());
+        // Every step sequence runs over the nested prototype it is about.
+        let prototypes = stage.prototypes()?;
+        let cache = stage.cache();
+        let nested = (prototypes.iter()).any(|inner| {
+            (cache.instances_of(inner).iter())
+                .any(|instance| pcp::is_prototype_namespace(instance) && instance.name() == Some("N"))
+        });
+        drop(cache);
+        assert!(nested, "a prototype registers the nested instance N: {prototypes:?}");
+        stage.flush()?;
+        let after = broken(&heard.borrow(), &stage.cache().prototypes());
+        breaks.extend(after.into_iter().map(|b| format!("{b} (after prototypes)")));
+        Ok(breaks)
+    }
+
+    /// Every prototype root a sink is told of across `find_loadable` walks,
+    /// loads, unloads and reads, with a prototype nested in a shared one,
+    /// still exists or a later notice names it again, and none goes
+    /// unnamed: with nothing loaded, and with everything loaded but `/W`.
+    #[test]
+    fn nested_find_loadable() -> Result<()> {
+        let none = [
+            "rfF", "hrfF", "rhfF", "rhrfF", "rFhrfF", "rFhFfF", "rFfFhrfF", "hFfF", "lfF", "lFufF", "ulfF", "lFhF",
+            "lFhrF", "lFhfF", "lFhuF", "rFlFhuF", "lFhuFlF", "rFlhurfF",
+        ];
+        let all = [
+            "urfF",
+            "uhrfF",
+            "urhfF",
+            "urhrfF",
+            "uhrhrfF",
+            "urFhrfF",
+            "urFhFfF",
+            "urFlhurfF",
+        ];
+        let cases = (none.iter().map(|ops| (false, *ops))).chain(all.iter().map(|ops| (true, *ops)));
+        let mut failures = Vec::new();
+        for (load_all, ops) in cases {
+            let broken = nested_ops(load_all, ops)?;
+            if !broken.is_empty() {
+                failures.push(format!("load_all={load_all} ops={ops}: {broken:?}"));
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
         Ok(())
     }
 
@@ -1296,36 +1406,6 @@ def \"I\" (
         Ok(())
     }
 
-    /// A metadata edit beneath the source of prototypes `find_loadable`
-    /// registered privately names no path in their namespaces.
-    #[test]
-    fn private_info_hidden() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let stage = hooked_stage(dir.path(), NESTED, &[], "none.usda")?;
-        let heard: Rc<RefCell<Vec<sdf::Path>>> = Rc::default();
-        let log = Rc::clone(&heard);
-        let _sink = stage.add_sink(usd::ObjectsSink(move |_: &Stage, change: &usd::ObjectsChanged<'_>| {
-            let paths = change.resynced.iter().chain(change.changed_info_only);
-            log.borrow_mut().extend(paths.cloned());
-        }))?;
-        stage.find_loadable("/A")?;
-        stage.flush()?;
-        assert_eq!(stage.cache().prototypes().len(), 2);
-        stage.root_layer().edit(|e| {
-            e.data_mut().set_field(
-                &sdf::path("/Geo/m")?,
-                "documentation",
-                vt::Value::String("a note".to_string()),
-            );
-            Ok(())
-        })?;
-        stage.flush()?;
-        let heard = heard.borrow();
-        assert!(heard.contains(&sdf::path("/Geo/m")?), "{heard:?}");
-        assert!(!heard.iter().any(pcp::is_prototype_namespace), "{heard:?}");
-        Ok(())
-    }
-
     /// An edit a read's resolver commits retargets the instance the read
     /// resolves beneath: with a default sink, the prototype the edit mints
     /// and the one nested in it, which the read goes on to mint, go out in
@@ -1367,163 +1447,6 @@ def \"I\" (
         let naming = |root: &sdf::Path| heard.iter().position(|(_, paths)| paths.contains(root));
         assert!(naming(&outer).is_some(), "{heard:?}");
         assert_eq!(naming(&outer), naming(&inner), "{heard:?}");
-        Ok(())
-    }
-
-    /// The prototypes `find_loadable` registered under its temporary rules,
-    /// an outer one and the one nested in it, stay unannounced when an edit
-    /// retires them: the deactivation names the prim alone, and no path in
-    /// their namespaces.
-    #[test]
-    fn private_retire_quiet() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let stage = hooked_stage(dir.path(), NESTED, &[], "none.usda")?;
-        let events = Rc::new(RefCell::new(Vec::new()));
-        let _sink = stage.add_sink(Events(Rc::clone(&events), true))?;
-        stage.find_loadable("/A")?;
-        stage.flush()?;
-        assert_eq!(
-            stage.cache().prototypes().len(),
-            2,
-            "find_loadable registered /A and its nested instance"
-        );
-        let layer = stage.root_layer();
-        layer
-            .edit(|e| {
-                e.data_mut()
-                    .set_field(&sdf::path("/A")?, "active", vt::Value::Bool(false));
-                Ok(())
-            })
-            .expect("the layer is free");
-        stage.flush()?;
-        let heard = events.borrow();
-        let named = heard
-            .iter()
-            .flat_map(|(_, paths)| paths)
-            .any(pcp::is_prototype_namespace);
-        assert!(!named, "{heard:?}");
-        Ok(())
-    }
-
-    /// An instance outside the payload [`PAYLOAD_FILES`]' `w.usda`, whose
-    /// prototype `w.usda`'s own instance shares.
-    const SHARED_ROOT: &str = "#usda 1.0\ndef \"A\" (\n    instanceable = true\n    references = @lib.usda@</P>\n) {}\ndef \"W\" (payload = @w.usda@) {}\n";
-
-    /// Runs `find_loadable` from inside an edit of the root layer, which
-    /// holds the store: the walk fails, and the work restoring the
-    /// population its temporary rules left settles later.
-    fn find_loadable_held(stage: &Stage) -> Result<()> {
-        let inner = stage.clone();
-        stage.root_layer().edit(move |_| {
-            assert!(inner.find_loadable("/").is_err(), "the walk cannot load");
-            Ok(())
-        })?;
-        Ok(())
-    }
-
-    /// A private prototype the work restoring the population takes back,
-    /// once `find_loadable` left that work unsettled, turns public and is
-    /// named as found.
-    #[test]
-    fn restore_publishes_private() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let stage = payload_stage(dir.path(), SHARED_ROOT)?;
-        let events = Rc::new(RefCell::new(Vec::new()));
-        let _sink = stage.add_sink(Events(Rc::clone(&events), true))?;
-        stage.find_loadable("/")?;
-        stage.flush()?;
-        let prototypes = stage.cache().prototypes();
-        let [prototype] = prototypes.as_slice() else {
-            panic!("one prototype: {prototypes:?}");
-        };
-        assert!(stage.cache().is_private(prototype));
-        assert!(events.borrow().is_empty(), "{:?}", events.borrow());
-
-        find_loadable_held(&stage)?;
-        stage.flush()?;
-        assert_eq!(stage.cache().prototypes(), prototypes, "the same root");
-        assert!(!stage.cache().is_private(prototype));
-        assert_eq!(*events.borrow(), [("recomposed", vec![prototype.clone()])]);
-        Ok(())
-    }
-
-    /// The work restoring the population that an interrupted
-    /// `find_loadable` left settles under the temporary rules of the next
-    /// one, and what it registers there stays private.
-    #[test]
-    fn restore_in_next_walk() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let stage = payload_stage(dir.path(), SHARED_ROOT)?;
-        let events = Rc::new(RefCell::new(Vec::new()));
-        let _sink = stage.add_sink(Events(Rc::clone(&events), true))?;
-        stage.find_loadable("/")?;
-        stage.flush()?;
-        let before = stage.cache().prototypes();
-        find_loadable_held(&stage)?;
-        stage.find_loadable("/")?;
-        stage.flush()?;
-        let prototypes = stage.cache().prototypes();
-        assert_eq!(prototypes.len(), before.len(), "{before:?} became {prototypes:?}");
-        assert!(
-            prototypes.iter().all(|root| stage.cache().is_private(root)),
-            "{prototypes:?}"
-        );
-        assert!(events.borrow().is_empty(), "{:?}", events.borrow());
-        Ok(())
-    }
-
-    /// A public prototype the work restoring the population takes back
-    /// under its own identity, once `find_loadable` left that work
-    /// unsettled, is named by no notice.
-    #[test]
-    fn restore_public_quiet() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let stage = payload_stage(dir.path(), SHARED_ROOT)?;
-        let events = Rc::new(RefCell::new(Vec::new()));
-        let _sink = stage.add_sink(Events(Rc::clone(&events), true))?;
-        let prototype = stage.prim("/A")?.prototype()?.expect("/A is an instance");
-        stage.find_loadable("/")?;
-        stage.flush()?;
-        assert_eq!(*events.borrow(), [("discovered", vec![prototype.clone()])]);
-        events.borrow_mut().clear();
-
-        find_loadable_held(&stage)?;
-        stage.flush()?;
-        assert_eq!(stage.cache().prototypes(), vec![prototype.clone()], "the same root");
-        assert!(!stage.cache().is_private(&prototype));
-        assert!(events.borrow().is_empty(), "{:?}", events.borrow());
-        Ok(())
-    }
-
-    /// A private prototype an edit retires and takes back is named once,
-    /// by that edit, and not again by an instance joining it.
-    #[test]
-    fn private_taken_back_once() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let root = "#usda 1.0
-def \"A\" (
-    instanceable = true
-    references = @lib.usda@</P>
-) {}
-def \"B\" (references = @lib.usda@</P>) {}
-";
-        let stage = payload_stage(dir.path(), root)?;
-        let events = Rc::new(RefCell::new(Vec::new()));
-        let _sink = stage.add_sink(Events(Rc::clone(&events), true))?;
-        stage.find_loadable("/A")?;
-        stage.flush()?;
-        // A spec beneath the instance retires its prototype, and settling
-        // the edit takes the root back under the key it kept.
-        define_raw(&stage.root_layer(), "/A/Extra");
-        stage.flush()?;
-        stage.prim("/B")?.set_instanceable(true)?;
-        stage.flush()?;
-        let prototype = stage.prim("/A")?.prototype()?.expect("/A is an instance");
-        assert_eq!(stage.prim("/B")?.prototype()?, Some(prototype.clone()));
-        let heard = events.borrow();
-        let named = heard.iter().filter(|(_, paths)| paths.contains(&prototype)).count();
-
-        assert_eq!(named, 1, "{heard:?}");
         Ok(())
     }
 
