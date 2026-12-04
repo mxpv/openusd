@@ -66,11 +66,23 @@
 //! ```
 //!
 //! With no scenario named, every one runs. `--listeners` picks what listens
-//! in the change-notice scenarios: `none` (the default); `undo`, an
-//! [`UndoStage`], which observes transactions and has no listener time of
-//! its own; `closure`, one closure sink that reads every path set of each
-//! notice and asks [`usd::ObjectsChanged::changed_fields`] of every
-//! info-only path; `four`, four such sinks.
+//! on each stage of the change-notice scenarios:
+//!
+//! - `none`, the default: no listener beside those a scenario installs
+//!   itself.
+//! - `undo`: an [`UndoStage`], which observes transactions and has no
+//!   listener time of its own.
+//! - `noop`: one sink that asks for each composed notice and reads none of
+//!   it, so its `listener` time is zero. It adds building and delivering
+//!   each composed notice, and recording each transaction where no other
+//!   sink already does, as `reentrant`'s does.
+//! - `rows`: one sink that reads every row of each notice
+//!   ([`usd::ObjectChanges::iter`]) and the changed fields of each info-only
+//!   row ([`usd::PathChange::changed_fields`]).
+//! - `closure`: one sink that reads the resynced, info-only and asset path
+//!   sets of each notice and asks [`usd::ObjectsChanged::changed_fields`] of
+//!   every info-only path.
+//! - `four`: four `closure` sinks.
 //!
 //! The heap is tracked by a wrapping global allocator, as `open_bench` tracks
 //! it, which costs an atomic update per allocation. `--no-heap` turns it off
@@ -100,7 +112,9 @@ fn main() -> openusd::Result<()> {
             "--listeners" => {
                 let set = args.next().unwrap_or_default();
                 listeners = Listeners::parse(&set).ok_or_else(|| {
-                    io::Error::other(format!("--listeners takes none|undo|closure|four, not {set:?}"))
+                    io::Error::other(format!(
+                        "--listeners takes none|undo|noop|rows|closure|four, not {set:?}"
+                    ))
                 })?;
             }
             _ => named.push(arg),
@@ -956,9 +970,15 @@ enum Listeners {
     None,
     /// An [`UndoStage`] records each transaction.
     Undo,
-    /// One closure sink reads each composed notice whole.
+    /// One sink asks for each composed notice and reads none of it.
+    Noop,
+    /// One sink reads each composed notice row by row.
+    Rows,
+    /// One sink reads the resynced, info-only and asset path sets of each
+    /// composed notice.
     Closure,
-    /// Four closure sinks read each composed notice whole.
+    /// Four sinks read the resynced, info-only and asset path sets of each
+    /// composed notice.
     Four,
 }
 
@@ -968,6 +988,8 @@ impl Listeners {
         Some(match name {
             "none" => Self::None,
             "undo" => Self::Undo,
+            "noop" => Self::Noop,
+            "rows" => Self::Rows,
             "closure" => Self::Closure,
             "four" => Self::Four,
             _ => return None,
@@ -979,6 +1001,8 @@ impl Listeners {
         match self {
             Self::None => "none",
             Self::Undo => "undo",
+            Self::Noop => "noop",
+            Self::Rows => "rows",
             Self::Closure => "closure",
             Self::Four => "four",
         }
@@ -990,24 +1014,28 @@ impl Listeners {
 struct Listening {
     /// The undo stage recording each transaction, for [`Listeners::Undo`].
     _undo: Option<UndoStage>,
-    /// The subscriptions of the closure sinks.
+    /// The subscriptions of the sinks.
     _sinks: Vec<usd::Subscription>,
 }
 
 impl Listening {
-    /// Installs `listeners` on `stage`, the closure sinks reporting to
-    /// `heard`.
+    /// Installs `listeners` on `stage`. A sink that reads a notice adds what
+    /// it read to `heard`.
     fn install(stage: &Stage, listeners: Listeners, heard: &Rc<Heard>) -> openusd::Result<Self> {
-        let sinks = match listeners {
-            Listeners::None | Listeners::Undo => 0,
-            Listeners::Closure => 1,
-            Listeners::Four => 4,
+        let (sinks, read): (usize, Option<Reader>) = match listeners {
+            Listeners::None | Listeners::Undo => (0, None),
+            Listeners::Noop => (1, None),
+            Listeners::Rows => (1, Some(read_rows)),
+            Listeners::Closure => (1, Some(read_sets)),
+            Listeners::Four => (4, Some(read_sets)),
         };
         let sinks = (0..sinks)
             .map(|_| {
                 let heard = Rc::clone(heard);
                 stage.add_sink(usd::ObjectsSink(move |_: &Stage, change: &usd::ObjectsChanged<'_>| {
-                    heard.read(change);
+                    if let Some(read) = read {
+                        heard.hear(change, read);
+                    }
                 }))
             })
             .collect::<openusd::Result<_>>()?;
@@ -1018,7 +1046,7 @@ impl Listening {
     }
 }
 
-/// What the closure sinks read, summed over every sink and notice.
+/// What the sinks read, summed over every sink and notice.
 #[derive(Default)]
 struct Heard {
     /// The time the sinks spent reading.
@@ -1030,25 +1058,11 @@ struct Heard {
 }
 
 impl Heard {
-    /// Reads every path set of `change`, and the changed fields of every
-    /// info-only path.
-    fn read(&self, change: &usd::ObjectsChanged<'_>) {
+    /// Reads `change` with `read`, adding the time it took and the paths
+    /// and fields it read.
+    fn hear(&self, change: &usd::ObjectsChanged<'_>, read: Reader) {
         let start = Instant::now();
-        let mut paths = 0;
-        for path in change
-            .resynced
-            .iter()
-            .chain(change.changed_info_only)
-            .chain(change.asset_paths_resynced)
-        {
-            black_box(path);
-            paths += 1;
-        }
-        let fields: usize = change
-            .changed_info_only
-            .iter()
-            .map(|path| change.changed_fields(path).map(black_box).count())
-            .sum();
+        let (paths, fields) = read(change);
         self.paths.set(self.paths.get() + paths);
         self.fields.set(self.fields.get() + fields);
         self.work.set(self.work.get() + start.elapsed());
@@ -1058,6 +1072,42 @@ impl Heard {
     fn take(&self) -> (Duration, usize, usize) {
         (self.work.take(), self.paths.take(), self.fields.take())
     }
+}
+
+/// How a sink reads a composed notice, returning the paths and the changed
+/// fields it read.
+type Reader = fn(&usd::ObjectsChanged<'_>) -> (usize, usize);
+
+/// Reads the resynced, info-only and asset path sets of `change`, and the
+/// changed fields of every info-only path.
+fn read_sets(change: &usd::ObjectsChanged<'_>) -> (usize, usize) {
+    let paths = change
+        .resynced
+        .iter()
+        .chain(change.changed_info_only)
+        .chain(change.asset_paths_resynced)
+        .map(black_box)
+        .count();
+    let fields = change
+        .changed_info_only
+        .iter()
+        .map(|path| change.changed_fields(path).map(black_box).count())
+        .sum();
+    (paths, fields)
+}
+
+/// Reads every row of `change`, and the changed fields of each info-only
+/// row.
+fn read_rows(change: &usd::ObjectsChanged<'_>) -> (usize, usize) {
+    let (mut paths, mut fields) = (0, 0);
+    for row in change.objects.iter() {
+        black_box(row.path());
+        paths += 1;
+        if row.coverage() == Some(usd::ObjectCoverage::Info) {
+            fields += row.changed_fields().map(black_box).count();
+        }
+    }
+    (paths, fields)
 }
 
 /// Where an authoring call [`measure`] times has queued its edit.
