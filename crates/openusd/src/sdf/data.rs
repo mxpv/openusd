@@ -356,11 +356,15 @@ impl Data {
 const ASYNC_DROP_SPECS: usize = 1024;
 
 /// Many specs are freed off the thread that drops the data (C++
-/// `SdfData::~SdfData`), past a thousand or so.
+/// `SdfData::~SdfData`), past a thousand or so. Fewer join the batch being
+/// freed on this thread, where there is one: a store freeing many layers
+/// together opens it.
 impl Drop for Data {
     fn drop(&mut self) {
         if self.specs.len() > ASYNC_DROP_SPECS {
             tf::drop_async(&mut self.specs);
+        } else if !self.specs.is_empty() {
+            tf::par::drop_batched(&mut self.specs);
         }
     }
 }
