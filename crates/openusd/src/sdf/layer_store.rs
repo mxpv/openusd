@@ -24,7 +24,7 @@ use std::slice;
 use std::sync::Arc;
 use std::thread;
 
-use crate::ar;
+use crate::{ar, tf};
 
 use super::commit::{Committed, Dispatch, Subscriber, TxnContext};
 use super::layer::{Content, Due, Reload};
@@ -1294,7 +1294,9 @@ impl LayerStore {
             .collect();
         drop(bound);
         drop(slots);
-        drop(freed);
+        // A stage's layers are freed together: the small ones' data is
+        // gathered and freed off this thread in one piece.
+        tf::par::batch_drops(|| drop(freed));
     }
 
     /// Run `f` over the layers `handles` name, in order, as one atomic
