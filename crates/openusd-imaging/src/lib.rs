@@ -7,7 +7,10 @@
 //! - [`hdsi`]: Hydra's scene index filters.
 //! - [`usd_imaging`]: UsdImaging's stage scene index, a USD stage read as a
 //!   scene index through prim adapters.
+//! - [`render`]: render control over a terminal scene index, ahead of
+//!   Hydra's own.
 
 pub mod hd;
 pub mod hdsi;
+pub mod render;
 pub mod usd_imaging;

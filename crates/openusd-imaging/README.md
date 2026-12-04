@@ -11,8 +11,8 @@ indices and UsdImaging build them over a USD stage. Prim paths, schema and
 token names, data layout and dirty locators follow OpenUSD 26.08.
 
 The crate is being filled in, along the C++ libraries: Hydra's core and
-filters (`hd`), the `hdsi` filters, and UsdImaging's stage scene index,
-filters and chain (`usd_imaging`) are here. See
+filters (`hd`), the `hdsi` filters, UsdImaging's stage scene index,
+filters and chain (`usd_imaging`), and render control (`render`) are here. See
 [issue #200](https://github.com/mxpv/openusd/issues/200).
 
 ## What it has
@@ -44,6 +44,7 @@ filters and chain (`usd_imaging`) are here. See
 | `HdsiCoordSysPrimSceneIndex` | `hdsi::CoordSysPrimSceneIndex` | |
 | `HdsiLegacyDisplayStyleOverrideSceneIndex` | `hdsi::LegacyDisplayStyleOverrideSceneIndex` | |
 | `HdsiPrimManagingSceneIndexObserver` | `hdsi::PrimManagingObserver` | Managed prims from a factory, with a typed lookup |
+| Render control (ahead of Hydra) | `render` | Starting, pausing, stopping a renderer, its frames and progress, its state and outputs as a scene index; on `HdRenderDelegate`'s and `HdRenderBuffer`'s shapes where C++ has them. The `testing` feature adds a test renderer |
 | `UsdImagingStageSceneIndex` | `usd_imaging::StageSceneIndex` | Edits queued until `apply_pending_updates`; the stage's load set and population mask are read, never changed. Remaining — a direct edit of a referenced layer also dirties a stage prim spelled as its paths |
 | `UsdImagingPrimAdapter`, the adapter manager | `usd_imaging::adapter::{Adapter, AdapterRegistry}` | A prim's adapters in C++'s order: keyless, its type's (or the prim data), then each applied API schema's. Remaining — imaging subprims; a property change that repopulates |
 | Data on every prim | `usd_imaging::{xform, primvars, imageable, model, prim_info, prim_origin, globals}` | Transform and `geomXformVectors`, primvars, visibility, purpose, extent, `extentsHint`, `model`, `__usdPrimInfo`, `primOrigin`; the root's `sceneGlobals` and `__usdUpAxis`. Remaining — `primOrigin`'s path as an `OriginPath` |
@@ -70,6 +71,12 @@ filters and chain (`usd_imaging`) are here. See
 
 A scene index and its data sources stay on the thread that owns the index.
 The values they hand out are openusd values, which can cross threads.
+
+## Cargo features
+
+| Feature | Adds |
+|---|---|
+| `testing` | `render::testing`: a renderer whose pixels tests can predict, for a host testing its render loop |
 
 ## License
 
