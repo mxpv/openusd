@@ -16,28 +16,29 @@
 //! [`poll`](OutputSceneIndex::poll) that finds a new snapshot, and the host
 //! reads the frame through the control handle. Notices are sent only from
 //! `poll` and [`set_targets`](OutputSceneIndex::set_targets), on the thread
-//! that owns the index.
+//! that owns the index. A prim's data and its schema container read the
+//! reported state when asked, so either one held across a notice answers
+//! with what changed. The `renderer/stats` container is the stats as they
+//! stood when it was got.
 //!
 //! Products and vars are keyed by their stage paths. A var two products
 //! share is one prim, rendered once.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::mem;
 use std::rc::{Rc, Weak};
 
 use crate::hd::data_source::retained::RetainedContainer;
 use crate::hd::data_source::{Container, ContainerHandle, DataSource};
 use crate::hd::locator::{Locator, LocatorSet};
 use crate::hd::scene_index::{Observer, Prim, RetainedSceneIndex, SceneIndex};
-use openusd::gf;
-use openusd::sdf;
-use openusd::tf::Token;
-use openusd::vt::Value;
+use openusd::{gf, sdf, tf, vt};
 
 use crate::render::capabilities::{Capabilities, value};
 use crate::render::control::Shared;
 use crate::render::targets::RenderTargets;
-use crate::render::tokens::{render_buffer as b, render_product_output as o, renderer as r};
+use crate::render::tokens::{render_buffer as b, render_product_output as o, renderer as r, stats};
 use crate::render::types::{PixelFormat, RunState};
 
 /// What a renderer reports, as a scene index.
@@ -48,7 +49,7 @@ pub struct OutputSceneIndex {
 
 struct OutputState {
     run: RunState,
-    stats: BTreeMap<Token, Value>,
+    stats: BTreeMap<tf::Token, vt::Value>,
     capabilities: ContainerHandle,
     products: BTreeMap<sdf::Path, ProductOut>,
     vars: BTreeMap<sdf::Path, VarOut>,
@@ -75,22 +76,40 @@ enum Kind {
     Var(sdf::Path),
 }
 
-/// A prim's data, read from the output state when asked, so a poll changes
-/// it in place.
+impl Kind {
+    /// The one container the prim's data holds, and the prim's type but for
+    /// the root.
+    fn container(&self) -> &'static str {
+        match self {
+            Kind::Root => r::RENDERER,
+            Kind::Product(_) => o::RENDER_PRODUCT_OUTPUT,
+            Kind::Var(_) => b::RENDER_BUFFER,
+        }
+    }
+}
+
+/// A prim's data, or with `nested` its one container, read from the output
+/// state when asked, so a poll changes it in place.
 struct Live {
     state: Rc<RefCell<OutputState>>,
     kind: Kind,
+    nested: bool,
 }
 
 impl Live {
-    fn snapshot(&self) -> RetainedContainer {
+    /// The fields of the prim's container as the state holds them now,
+    /// `None` for a product or var no longer rendered.
+    fn fields(&self) -> Option<RetainedContainer> {
         let state = self.state.borrow();
-        match &self.kind {
+        Some(match &self.kind {
             Kind::Root => {
                 let run = &state.run;
                 let mut renderer = RetainedContainer::new([
                     (r::STATE, value(run.token())),
-                    (r::SAMPLES, value(run.samples().unwrap_or_default() as i32)),
+                    (
+                        r::SAMPLES,
+                        value(i32::try_from(run.samples().unwrap_or_default()).unwrap_or(i32::MAX)),
+                    ),
                     (
                         r::STATS,
                         RetainedContainer::new(state.stats.iter().map(|(k, v)| (k.clone(), value(v.clone()))))
@@ -104,50 +123,70 @@ impl Live {
                 if let RunState::Failed { reason } = run {
                     renderer.set(r::FAILURE, value(reason.to_string()));
                 }
-                RetainedContainer::new([(r::RENDERER, renderer.into_data_source())])
+                renderer
             }
             Kind::Product(path) => {
-                let mut product = RetainedContainer::new([(o::PRODUCT, value(Value::Path(path.clone())))]);
-                if let Some(written) = state.products.get(path).and_then(|p| p.written.clone()) {
-                    product.set(o::WRITTEN, value(Value::AssetPath(written.as_str().into())));
+                let out = state.products.get(path)?;
+                let mut product = RetainedContainer::new([(o::PRODUCT, value(vt::Value::Path(path.clone())))]);
+                if let Some(written) = &out.written {
+                    product.set(o::WRITTEN, value(vt::Value::AssetPath(written.as_str().into())));
                 }
-                RetainedContainer::new([(o::RENDER_PRODUCT_OUTPUT, product.into_data_source())])
+                product
             }
             Kind::Var(path) => {
-                let Some(var) = state.vars.get(path) else {
-                    return RetainedContainer::default();
-                };
-                let buffer = RetainedContainer::new([
+                let var = state.vars.get(path)?;
+                RetainedContainer::new([
                     (b::FORMAT, value(var.format.token())),
                     (
                         b::DIMENSIONS,
-                        value(gf::Vec2i {
+                        value(gf::Vec3i {
                             x: var.dimensions.0 as i32,
                             y: var.dimensions.1 as i32,
+                            z: 1,
                         }),
                     ),
                     (b::MULTI_SAMPLED, value(var.multi_sampled)),
                     (b::GENERATION, value(var.generation as i64)),
                     (b::CONVERGED, value(var.converged)),
-                ]);
-                RetainedContainer::new([(b::RENDER_BUFFER, buffer.into_data_source())])
+                ])
             }
+        })
+    }
+
+    /// Whether the prim is still reported.
+    fn exists(&self) -> bool {
+        match &self.kind {
+            Kind::Var(path) => self.state.borrow().vars.contains_key(path),
+            Kind::Product(path) => self.state.borrow().products.contains_key(path),
+            Kind::Root => true,
         }
     }
 }
 
 impl Container for Live {
-    fn names(&self) -> Vec<Token> {
-        self.snapshot().names()
+    fn names(&self) -> Vec<tf::Token> {
+        if self.nested {
+            return self.fields().map(|f| f.names()).unwrap_or_default();
+        }
+        if self.exists() {
+            vec![tf::Token::new(self.kind.container())]
+        } else {
+            Vec::new()
+        }
     }
 
-    fn get(&self, name: &Token) -> Option<DataSource> {
-        self.snapshot().get(name)
+    fn get(&self, name: &tf::Token) -> Option<DataSource> {
+        if self.nested {
+            return self.fields()?.get(name);
+        }
+        (name.as_str() == self.kind.container() && self.exists()).then(|| {
+            DataSource::Container(Rc::new(Live {
+                state: self.state.clone(),
+                kind: self.kind.clone(),
+                nested: true,
+            }))
+        })
     }
-}
-
-fn locator(container: &str, field: &str) -> Locator {
-    Locator::new([container, field])
 }
 
 impl OutputSceneIndex {
@@ -156,13 +195,10 @@ impl OutputSceneIndex {
     pub fn new(capabilities: &Capabilities) -> Rc<Self> {
         // The memory stats exist from the start, zero until reported, as
         // the control handle's do.
-        let stats = [
-            crate::render::tokens::stats::HOST_BYTES,
-            crate::render::tokens::stats::DEVICE_BYTES,
-        ]
-        .into_iter()
-        .map(|key| (Token::new(key), Value::Int64(0)))
-        .collect();
+        let stats = [stats::HOST_BYTES, stats::DEVICE_BYTES]
+            .into_iter()
+            .map(|key| (tf::Token::new(key), vt::Value::Int64(0)))
+            .collect();
         let state = Rc::new(RefCell::new(OutputState {
             run: RunState::Idle,
             stats,
@@ -171,45 +207,51 @@ impl OutputSceneIndex {
             vars: BTreeMap::new(),
         }));
         let retained = RetainedSceneIndex::new();
-        retained.add_prims([(sdf::Path::abs_root(), Self::prim(&state, "", Kind::Root))]);
+        retained.add_prims([(sdf::Path::abs_root(), Self::prim(&state, Kind::Root))]);
         Rc::new(Self { retained, state })
     }
 
-    fn prim(state: &Rc<RefCell<OutputState>>, ty: &'static str, kind: Kind) -> Prim {
+    /// The prim of `kind`, typed by its container, the root untyped.
+    fn prim(state: &Rc<RefCell<OutputState>>, kind: Kind) -> Prim {
+        let ty = match kind {
+            Kind::Root => "",
+            _ => kind.container(),
+        };
         Prim::new(
-            Token::new(ty),
+            tf::Token::new(ty),
             Rc::new(Live {
                 state: state.clone(),
                 kind,
+                nested: false,
             }),
         )
     }
 
     /// Makes the products and vars of `targets` the rendered ones: adds the
     /// new prims, removes those no longer rendered, and dirties a kept var's
-    /// format and dimensions when they changed. A kept var keeps its
-    /// generation; every var becomes unconverged. `multi_sampled` answers
-    /// for each var.
-    pub fn set_targets(&self, targets: &RenderTargets, multi_sampled: impl Fn(&Token) -> bool) {
+    /// format and dimensions when they changed and a kept product's
+    /// `written` when it held a file. A kept var keeps its generation; every
+    /// var becomes unconverged. `multi_sampled` answers for each var.
+    pub fn set_targets(&self, targets: &RenderTargets, multi_sampled: impl Fn(&tf::Token) -> bool) {
+        let products: Vec<sdf::Path> = targets.products.iter().map(|p| p.path.clone()).collect();
+        let mut vars = BTreeMap::new();
+        for product in &targets.products {
+            for var in &product.vars {
+                vars.entry(var.path.clone()).or_insert_with(|| VarOut {
+                    format: var.format,
+                    dimensions: (product.data_window.width, product.data_window.height),
+                    multi_sampled: multi_sampled(&var.name),
+                    generation: 0,
+                    converged: false,
+                });
+            }
+        }
+
         let mut added = Vec::new();
         let mut removed = Vec::new();
         let mut dirtied = Vec::new();
         {
             let mut state = self.state.borrow_mut();
-            let products: Vec<sdf::Path> = targets.products.iter().map(|p| p.path.clone()).collect();
-            let mut vars = BTreeMap::new();
-            for product in &targets.products {
-                for var in &product.vars {
-                    vars.entry(var.path.clone()).or_insert(VarOut {
-                        format: var.format,
-                        dimensions: (product.data_window.width, product.data_window.height),
-                        multi_sampled: multi_sampled(&var.name),
-                        generation: 0,
-                        converged: false,
-                    });
-                }
-            }
-
             let gone: Vec<sdf::Path> = state
                 .products
                 .keys()
@@ -221,14 +263,13 @@ impl OutputSceneIndex {
                 removed.push(path);
             }
             for path in products {
-                if !state.products.contains_key(&path) {
+                if let Some(product) = state.products.get_mut(&path) {
+                    if product.written.take().is_some() {
+                        dirtied.push((path, LocatorSet::from(locator(o::RENDER_PRODUCT_OUTPUT, o::WRITTEN))));
+                    }
+                } else {
                     state.products.insert(path.clone(), ProductOut { written: None });
-                    added.push((
-                        path.clone(),
-                        Self::prim(&self.state, o::RENDER_PRODUCT_OUTPUT, Kind::Product(path)),
-                    ));
-                } else if let Some(product) = state.products.get_mut(&path) {
-                    product.written = None;
+                    added.push((path.clone(), Self::prim(&self.state, Kind::Product(path))));
                 }
             }
 
@@ -259,14 +300,32 @@ impl OutputSceneIndex {
                         }
                     }
                     None => {
-                        added.push((
-                            path.clone(),
-                            Self::prim(&self.state, b::RENDER_BUFFER, Kind::Var(path.clone())),
-                        ));
+                        added.push((path.clone(), Self::prim(&self.state, Kind::Var(path.clone()))));
                     }
                 }
                 state.vars.insert(path, new);
             }
+
+            // A removed prim takes its subtree with it: what is still
+            // reported under one is added back.
+            // TODO: remove the implicit ancestors no output is under any
+            // more, so switching targets leaves no empty namespace.
+            let gone: BTreeSet<&sdf::Path> = removed.iter().collect();
+            let under_removed =
+                |path: &sdf::Path| !gone.is_empty() && path.strict_ancestors().any(|a| gone.contains(&a));
+            let mut adding: BTreeSet<sdf::Path> = added.iter().map(|(p, _)| p.clone()).collect();
+            let products = state
+                .products
+                .keys()
+                .map(|p| (p, Kind::Product as fn(sdf::Path) -> Kind));
+            let vars = state.vars.keys().map(|v| (v, Kind::Var as fn(sdf::Path) -> Kind));
+            for (path, kind) in products.chain(vars) {
+                if under_removed(path) && adding.insert(path.clone()) {
+                    added.push((path.clone(), Self::prim(&self.state, kind(path.clone()))));
+                }
+            }
+            // An added prim answers whatever was dirtied at its path.
+            dirtied.retain(|(path, _)| !adding.contains(path));
         }
         if !removed.is_empty() {
             self.retained.remove_prims(removed);
@@ -282,9 +341,10 @@ impl OutputSceneIndex {
     /// Takes what changed in `shared` and sends it as one `dirtied` batch:
     /// each var with a new snapshot at `renderBuffer/generation` (once,
     /// however many snapshots), the root's `renderer/state` when the state's
-    /// kind changed (with `samples`, `progress` and `failure` when they
-    /// did), a product written at `renderProductOutput/written`, and the
-    /// stats. Converging marks every var converged; a new render clears it.
+    /// kind changed or a render began (with `samples`, `progress` and
+    /// `failure` when they changed), a product written at
+    /// `renderProductOutput/written`, and the stats. Converging marks every
+    /// var converged; a new render clears it.
     pub fn poll(&self, shared: &Shared) {
         let changes = shared.take_changes();
         let mut dirtied: Vec<(sdf::Path, LocatorSet)> = Vec::new();
@@ -292,7 +352,7 @@ impl OutputSceneIndex {
             let mut state = self.state.borrow_mut();
             let mut root = LocatorSet::new();
             if let Some(new) = changes.state {
-                let old = std::mem::replace(&mut state.run, new.clone());
+                let old = mem::replace(&mut state.run, new.clone());
                 if !old.same_kind(&new) {
                     root.insert(locator(r::RENDERER, r::STATE));
                 }
@@ -315,6 +375,13 @@ impl OutputSceneIndex {
                     }
                 }
             }
+            if changes.begun {
+                // A render that began and reached the state last reported
+                // between two polls is still a new render.
+                root.insert(locator(r::RENDERER, r::STATE));
+                root.insert(locator(r::RENDERER, r::SAMPLES));
+                root.insert(locator(r::RENDERER, r::PROGRESS));
+            }
             if let Some(stats) = changes.stats {
                 state.stats = stats;
                 root.insert(locator(r::RENDERER, r::STATS));
@@ -328,12 +395,15 @@ impl OutputSceneIndex {
                 };
                 let mut locators = LocatorSet::from(locator(b::RENDER_BUFFER, b::GENERATION));
                 var.generation = frame.generation;
+                // A kept var's frame from an earlier render does not say the
+                // current render's size or format.
+                let current = frame.render == changes.render;
                 let dimensions = (frame.data_window.width, frame.data_window.height);
-                if var.dimensions != dimensions {
+                if current && var.dimensions != dimensions {
                     var.dimensions = dimensions;
                     locators.insert(locator(b::RENDER_BUFFER, b::DIMENSIONS));
                 }
-                if var.format != frame.format {
+                if current && var.format != frame.format {
                     var.format = frame.format;
                     locators.insert(locator(b::RENDER_BUFFER, b::FORMAT));
                 }
@@ -343,8 +413,12 @@ impl OutputSceneIndex {
                 }
             }
             for (path, file) in changes.written {
-                if let Some(product) = state.products.get_mut(&path) {
-                    product.written = Some(file);
+                let Some(product) = state.products.get_mut(&path) else {
+                    continue;
+                };
+                product.written = Some(file);
+                // A product written twice since the last poll is dirtied once.
+                if !dirtied.iter().any(|(p, _)| *p == path) {
                     dirtied.push((path, LocatorSet::from(locator(o::RENDER_PRODUCT_OUTPUT, o::WRITTEN))));
                 }
             }
@@ -376,4 +450,9 @@ impl SceneIndex for OutputSceneIndex {
     fn remove_observer(&self, observer: &Weak<dyn Observer>) {
         self.retained.remove_observer(observer);
     }
+}
+
+/// The locator of `field` in the prim container `container`.
+fn locator(container: &str, field: &str) -> Locator {
+    Locator::new([container, field])
 }

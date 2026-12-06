@@ -8,6 +8,7 @@
 //! settings, a synthetic product renders the renderer's default AOV through
 //! the primary camera. Every renderer resolves its targets this way.
 
+use std::fmt;
 use std::sync::Arc;
 
 use crate::hd::data_source::{ContainerHandle, DataSource, locate};
@@ -15,13 +16,10 @@ use crate::hd::locator::Locator;
 use crate::hd::scene_index::SceneIndex;
 use crate::hd::schema::{RenderSettingsSchema, XformSchema, member, member_container, member_value};
 use crate::hd::tokens::{render as r, scene_globals as g};
-use openusd::gf;
-use openusd::sdf;
-use openusd::tf::Token;
-use openusd::vt::Value;
+use openusd::{gf, sdf, tf, vt};
 
 use crate::render::capabilities::AovDescriptor;
-use crate::render::tokens::synthetic;
+use crate::render::tokens::{aov, synthetic};
 use crate::render::types::{PixelFormat, PixelRect, RenderError, RenderRequest};
 use crate::usd_imaging::tokens::render::USD_RENDER_SETTINGS;
 
@@ -37,7 +35,7 @@ pub struct RenderView {
     pub camera: sdf::Path,
     pub transform: Option<gf::Mat4d>,
     /// `perspective` or `orthographic`.
-    pub projection: Option<Token>,
+    pub projection: Option<tf::Token>,
     pub horizontal_aperture: Option<f64>,
     pub vertical_aperture: Option<f64>,
     pub horizontal_aperture_offset: Option<f64>,
@@ -48,11 +46,11 @@ pub struct RenderView {
     /// The product's image size, in pixels.
     pub resolution: (u32, u32),
     pub pixel_aspect_ratio: Option<f64>,
-    pub aspect_ratio_conform_policy: Option<Token>,
+    pub aspect_ratio_conform_policy: Option<tf::Token>,
     /// The index's current frame (`sceneGlobals/currentFrame`).
     pub time: Option<f64>,
     /// The settings' `renderingColorSpace`.
-    pub rendering_color_space: Option<Token>,
+    pub rendering_color_space: Option<tf::Token>,
 }
 
 impl RenderView {
@@ -85,8 +83,8 @@ impl RenderView {
             vertical_aperture_offset: number("verticalApertureOffset"),
             focal_length: number("focalLength"),
             clipping_range: field("clippingRange").and_then(|v| match v {
-                Value::Vec2f(r) => Some((f64::from(r.x), f64::from(r.y))),
-                Value::Vec2d(r) => Some((r.x, r.y)),
+                vt::Value::Vec2f(r) => Some((f64::from(r.x), f64::from(r.y))),
+                vt::Value::Vec2d(r) => Some((r.x, r.y)),
                 _ => None,
             }),
             resolution,
@@ -101,25 +99,14 @@ impl RenderView {
     }
 }
 
-/// `HdCameraSchema`'s container.
-const CAMERA: &str = "camera";
-
-fn as_f64(value: Value) -> Option<f64> {
-    match value {
-        Value::Float(f) => Some(f64::from(f)),
-        Value::Double(d) => Some(d),
-        _ => None,
-    }
-}
-
 /// One render var to render.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VarTarget {
     /// The var's prim, where its output prim and frames are keyed.
     pub path: sdf::Path,
     /// The AOV it reads: its `sourceName`, else its prim's name.
-    pub name: Token,
-    pub data_type: Option<Token>,
+    pub name: tf::Token,
+    pub data_type: Option<tf::Token>,
     pub format: PixelFormat,
 }
 
@@ -130,7 +117,7 @@ pub struct ProductTarget {
     pub path: sdf::Path,
     /// The product's name (`beauty.exr`), where a renderer writing products
     /// writes it.
-    pub name: Option<Token>,
+    pub name: Option<tf::Token>,
     pub camera: sdf::Path,
     /// The whole image.
     pub display_window: PixelRect,
@@ -144,8 +131,8 @@ pub struct ProductTarget {
     pub view: Arc<RenderView>,
 }
 
-impl std::fmt::Debug for ProductTarget {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for ProductTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ProductTarget")
             .field("path", &self.path)
             .field("name", &self.name)
@@ -174,7 +161,7 @@ impl RenderTargets {
     /// Fails with [`RenderError::UnknownProduct`] for a requested product
     /// the active settings do not hold, [`RenderError::NoCamera`] when a
     /// product has no camera, and [`RenderError::InvalidRequest`] for a crop
-    /// outside a product's image.
+    /// outside a product's image or a data window too large to render.
     pub fn resolve(
         terminal: &dyn SceneIndex,
         request: &RenderRequest,
@@ -196,8 +183,11 @@ impl RenderTargets {
 
         let mut products = match &settings {
             Some((_, data, schema)) => {
-                let entries = products_of(data);
-                if entries.is_empty() {
+                let mut products: Vec<Candidate> = products_of(data)
+                    .iter()
+                    .filter_map(|entry| product(entry, schema.camera(), &primary_camera, default_resolution))
+                    .collect();
+                if products.is_empty() {
                     // Settings with no product: one product with the
                     // settings' image settings, as Hydra renders them.
                     let usd = member_container(data, USD_RENDER_SETTINGS);
@@ -205,28 +195,28 @@ impl RenderTargets {
                         .as_ref()
                         .and_then(|u| member_value(u, r::RESOLUTION))
                         .and_then(|v| match v {
-                            Value::Vec2i(r) => Some((r.x.max(0) as u32, r.y.max(0) as u32)),
+                            vt::Value::Vec2i(r) => Some((r.x.max(0) as u32, r.y.max(0) as u32)),
                             _ => None,
                         })
                         .unwrap_or(default_resolution);
-                    // The settings' own image settings frame it: its pixel
-                    // aspect ratio and conform policy, as a product's would.
+                    // The settings' own image settings frame it: its data
+                    // window, pixel aspect ratio and conform policy, as a
+                    // product's would.
                     let mut synthetic =
-                        synthetic_product(default_aov, resolution, schema.camera().or(primary_camera.clone()));
+                        synthetic_product(default_aov, resolution, schema.camera().or(primary_camera.clone()))?;
+                    if let Some(usd) = &usd {
+                        synthetic.data_window = data_window(usd, synthetic.display_window);
+                    }
                     synthetic.entry = usd;
-                    vec![synthetic]
-                } else {
-                    entries
-                        .iter()
-                        .map(|entry| product(entry, schema.camera(), &primary_camera, default_resolution))
-                        .collect()
+                    products.push(synthetic);
                 }
+                products
             }
             None => vec![synthetic_product(
                 default_aov,
                 default_resolution,
                 primary_camera.clone(),
-            )],
+            )?],
         };
 
         for requested in &request.products {
@@ -251,8 +241,20 @@ impl RenderTargets {
                     )));
                 }
                 Some(crop) => crop,
-                None => product.data_window,
+                None => product.data_window.ok_or_else(|| {
+                    RenderError::InvalidRequest(format!("{}'s data window is out of range", product.path))
+                })?,
             };
+            if product
+                .vars
+                .iter()
+                .any(|var| data_window.bytes(var.format.bytes_per_pixel()).is_none())
+            {
+                return Err(RenderError::InvalidRequest(format!(
+                    "{}'s data window {data_window:?} is too large to render",
+                    product.path
+                )));
+            }
             let view = RenderView::read(
                 terminal,
                 &camera,
@@ -293,27 +295,28 @@ impl RenderTargets {
 /// A product before its camera is checked.
 struct Candidate {
     path: sdf::Path,
-    name: Option<Token>,
+    name: Option<tf::Token>,
     camera: Option<sdf::Path>,
     display_window: PixelRect,
-    data_window: PixelRect,
+    /// `None` for an authored window out of range.
+    data_window: Option<PixelRect>,
     vars: Vec<VarTarget>,
     namespaced_settings: Option<ContainerHandle>,
     /// The product's flattened entry, for its framing.
     entry: Option<ContainerHandle>,
 }
 
-fn non_empty_path(value: Value) -> Option<sdf::Path> {
+fn non_empty_path(value: vt::Value) -> Option<sdf::Path> {
     match value {
-        Value::Path(path) if !path.is_empty() => Some(path),
+        vt::Value::Path(path) if !path.is_empty() => Some(path),
         _ => None,
     }
 }
 
-fn token(value: Value) -> Option<Token> {
+fn token(value: vt::Value) -> Option<tf::Token> {
     match value {
-        Value::Token(t) => Some(t),
-        Value::String(s) => Some(Token::from(s)),
+        vt::Value::Token(t) => Some(t),
+        vt::Value::String(s) => Some(tf::Token::from(s)),
         _ => None,
     }
 }
@@ -336,24 +339,21 @@ fn products_of(data: &ContainerHandle) -> Vec<ContainerHandle> {
     }
 }
 
+/// The product a flattened entry describes, `None` for an entry with no
+/// path to key it by.
 fn product(
     entry: &ContainerHandle,
     settings_camera: Option<sdf::Path>,
     primary_camera: &Option<sdf::Path>,
     default_resolution: (u32, u32),
-) -> Candidate {
-    let path = member_value(entry, r::PATH)
-        .and_then(non_empty_path)
-        .unwrap_or_else(sdf::Path::abs_root);
+) -> Option<Candidate> {
+    let path = member_value(entry, r::PATH).and_then(non_empty_path)?;
     let (width, height) = match member_value(entry, r::RESOLUTION) {
-        Some(Value::Vec2i(r)) => (r.x.max(0) as u32, r.y.max(0) as u32),
+        Some(vt::Value::Vec2i(r)) => (r.x.max(0) as u32, r.y.max(0) as u32),
         _ => default_resolution,
     };
     let display_window = PixelRect::of_size(width, height);
-    let data_window = match member_value(entry, r::DATA_WINDOW_NDC) {
-        Some(Value::Vec4f(ndc)) => ndc_window(display_window, [ndc.x, ndc.y, ndc.z, ndc.w]),
-        _ => display_window,
-    };
+    let data_window = data_window(entry, display_window);
     let vars = containers(entry, r::RENDER_VARS)
         .iter()
         .filter_map(|var| {
@@ -362,10 +362,10 @@ fn product(
             let name = member_value(var, r::SOURCE_NAME)
                 .and_then(token)
                 .filter(|n| !n.as_str().is_empty())
-                .unwrap_or_else(|| Token::from(path.name().unwrap_or_default()));
+                .unwrap_or_else(|| tf::Token::from(path.name().unwrap_or_default()));
             // Identifiers are 32-bit integers whatever the type authored, as
             // Hydra's `HdFormatInt32` id AOVs.
-            let format = if crate::render::tokens::aov::is_identifier(name.as_str()) {
+            let format = if aov::is_identifier(name.as_str()) {
                 PixelFormat::I32
             } else {
                 data_type
@@ -380,7 +380,7 @@ fn product(
             })
         })
         .collect();
-    Candidate {
+    Some(Candidate {
         name: member_value(entry, r::NAME).and_then(token),
         camera: member_value(entry, r::CAMERA_PRIM)
             .and_then(non_empty_path)
@@ -390,21 +390,38 @@ fn product(
         display_window,
         data_window,
         vars,
-        namespaced_settings: crate::hd::schema::member_container(entry, r::NAMESPACED_SETTINGS),
+        namespaced_settings: member_container(entry, r::NAMESPACED_SETTINGS),
         entry: Some(entry.clone()),
+    })
+}
+
+/// The data window `container`'s `dataWindowNDC` gives in `display`, the
+/// whole display without one. `None` for a window out of range.
+fn data_window(container: &ContainerHandle, display: PixelRect) -> Option<PixelRect> {
+    match member_value(container, r::DATA_WINDOW_NDC) {
+        Some(vt::Value::Vec4f(ndc)) => ndc_window(display, [ndc.x, ndc.y, ndc.z, ndc.w]),
+        _ => Some(display),
     }
 }
 
-fn synthetic_product(aov: &AovDescriptor, resolution: (u32, u32), camera: Option<sdf::Path>) -> Candidate {
+/// The product rendering `aov` without render settings. Fails when the
+/// AOV's name is no prim name, so its var has no path of its own.
+fn synthetic_product(
+    aov: &AovDescriptor,
+    resolution: (u32, u32),
+    camera: Option<sdf::Path>,
+) -> Result<Candidate, RenderError> {
     let product = sdf::path(synthetic::PRODUCT).unwrap_or_else(|_| sdf::Path::abs_root());
-    let var = sdf::path(format!("{}/{}", synthetic::PRODUCT, aov.name.as_str())).unwrap_or_else(|_| product.clone());
+    let var = product
+        .append_child(aov.name.as_str())
+        .map_err(|_| RenderError::Failed(format!("the default AOV {} is not a prim name", aov.name.as_str())))?;
     let window = PixelRect::of_size(resolution.0, resolution.1);
-    Candidate {
+    Ok(Candidate {
         path: product,
         name: None,
         camera,
         display_window: window,
-        data_window: window,
+        data_window: Some(window),
         vars: vec![VarTarget {
             path: var,
             name: aov.name.clone(),
@@ -413,22 +430,45 @@ fn synthetic_product(aov: &AovDescriptor, resolution: (u32, u32), camera: Option
         }],
         namespaced_settings: None,
         entry: None,
-    }
+    })
 }
 
-/// The pixels an NDC window (`xmin, ymin, xmax, ymax`, y up) covers.
-fn ndc_window(display: PixelRect, [xmin, ymin, xmax, ymax]: [f32; 4]) -> PixelRect {
+/// The pixels an NDC window (`xmin, ymin, xmax, ymax`, y up) covers: those
+/// whose centres lie inside it, each edge rounded to the nearest pixel as
+/// hdPrman rounds it. A window past the unit square reaches past the
+/// display window (overscan). `None` when an edge is not finite, or an
+/// origin or extent is past what an `i32` holds (a render buffer's
+/// dimensions are `i32`s).
+fn ndc_window(display: PixelRect, [xmin, ymin, xmax, ymax]: [f32; 4]) -> Option<PixelRect> {
     let (w, h) = (display.width as f32, display.height as f32);
-    let clamp = |v: f32, max: f32| v.clamp(0.0, max);
-    let x0 = clamp((xmin * w).floor(), w);
-    let x1 = clamp((xmax * w).ceil(), w);
-    let y0 = clamp(((1.0 - ymax) * h).floor(), h);
-    let y1 = clamp(((1.0 - ymin) * h).ceil(), h);
-    PixelRect {
-        x: x0 as i32,
-        y: y0 as i32,
-        width: (x1 - x0).max(0.0) as u32,
-        height: (y1 - y0).max(0.0) as u32,
+    let x0 = f64::from((xmin * w).round());
+    let x1 = f64::from((xmax * w).round());
+    let y0 = f64::from(h - (ymax * h).round());
+    let y1 = f64::from(h - (ymin * h).round());
+    if ![x0, x1, y0, y1].iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let int = |v: f64| {
+        (f64::from(i32::MIN)..=f64::from(i32::MAX))
+            .contains(&v)
+            .then_some(v as i32)
+    };
+    Some(PixelRect {
+        x: int(x0)?,
+        y: int(y0)?,
+        width: int((x1 - x0).max(0.0))? as u32,
+        height: int((y1 - y0).max(0.0))? as u32,
+    })
+}
+
+/// `HdCameraSchema`'s container.
+const CAMERA: &str = "camera";
+
+fn as_f64(value: vt::Value) -> Option<f64> {
+    match value {
+        vt::Value::Float(f) => Some(f64::from(f)),
+        vt::Value::Double(d) => Some(d),
+        _ => None,
     }
 }
 
@@ -439,7 +479,38 @@ mod tests {
     #[test]
     fn full_ndc_window() {
         let display = PixelRect::of_size(8, 4);
-        assert_eq!(ndc_window(display, [0.0, 0.0, 1.0, 1.0]), display);
+        assert_eq!(ndc_window(display, [0.0, 0.0, 1.0, 1.0]), Some(display));
+    }
+
+    #[test]
+    fn pixel_centres_inside() {
+        // Centres 0.5 to 3.5: only 1.5 and 2.5 lie in 0.8 to 3.2.
+        let display = PixelRect::of_size(4, 4);
+        let window = ndc_window(display, [0.2, 0.0, 0.8, 1.0]).unwrap();
+        assert_eq!((window.x, window.width), (1, 2));
+    }
+
+    #[test]
+    fn overscan_kept() {
+        let display = PixelRect::of_size(8, 4);
+        assert_eq!(
+            ndc_window(display, [-0.25, -0.25, 1.25, 1.25]),
+            Some(PixelRect {
+                x: -2,
+                y: -1,
+                width: 12,
+                height: 6
+            })
+        );
+    }
+
+    #[test]
+    fn unrepresentable_window() {
+        let display = PixelRect::of_size(8, 4);
+        assert_eq!(ndc_window(display, [f32::NAN, 0.0, 1.0, 1.0]), None);
+        assert_eq!(ndc_window(display, [-1e10, 0.0, 1.0, 1.0]), None);
+        assert_eq!(ndc_window(display, [0.0, 0.0, f32::NAN, 1.0]), None);
+        assert_eq!(ndc_window(PixelRect::of_size(1 << 30, 1), [0.0, 0.0, 2.0, 1.0]), None);
     }
 
     #[test]
@@ -447,12 +518,12 @@ mod tests {
         let display = PixelRect::of_size(8, 4);
         assert_eq!(
             ndc_window(display, [0.0, 0.5, 0.5, 1.0]),
-            PixelRect {
+            Some(PixelRect {
                 x: 0,
                 y: 0,
                 width: 4,
                 height: 2
-            }
+            })
         );
     }
 }

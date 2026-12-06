@@ -92,6 +92,43 @@ fn a_product_subset() {
     assert_eq!(targets.products[0].path, p("/Render/aovs"));
 }
 
+/// A product's out-of-range data window fails only a render of that
+/// product.
+#[test]
+fn bad_window_unselected() {
+    let scene = Scene::new(
+        r#"#usda 1.0
+(
+    renderSettingsPrimPath = "/Render/settings"
+)
+def Camera "cam" {}
+def Scope "Render"
+{
+    def RenderSettings "settings"
+    {
+        rel camera = </cam>
+        int2 resolution = (8, 4)
+        rel products = [</Render/good>, </Render/bad>]
+    }
+    def RenderProduct "good" {}
+    def RenderProduct "bad"
+    {
+        float4 dataWindowNDC = (-1e10, 0, 1, 1)
+    }
+}
+"#,
+    );
+    let request = |product: &str| RenderRequest {
+        products: vec![p(product)],
+        ..RenderRequest::default()
+    };
+    assert!(resolve(&scene, &request("/Render/good")).is_ok());
+    assert!(matches!(
+        resolve(&scene, &request("/Render/bad")),
+        Err(RenderError::InvalidRequest(_))
+    ));
+}
+
 #[test]
 fn an_unknown_product() {
     let scene = Scene::new(SETTINGS_SCENE);
@@ -302,4 +339,28 @@ def Scope "Render"
         view.aspect_ratio_conform_policy.as_ref().map(Token::as_str),
         Some("cropAperture")
     );
+}
+
+/// Settings with no product give their synthetic product their data window.
+#[test]
+fn settings_without_products_window() {
+    let scene = Scene::new(
+        r#"#usda 1.0
+(
+    renderSettingsPrimPath = "/Render/settings"
+)
+def Camera "cam" {}
+def Scope "Render"
+{
+    def RenderSettings "settings"
+    {
+        rel camera = </cam>
+        int2 resolution = (8, 4)
+        float4 dataWindowNDC = (0, 0, 0.5, 1)
+    }
+}
+"#,
+    );
+    let targets = resolve(&scene, &RenderRequest::default()).unwrap();
+    assert_eq!(targets.products[0].data_window, PixelRect::of_size(4, 4));
 }

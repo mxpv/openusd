@@ -13,12 +13,11 @@
 //! after `stop` without changing what the host sees.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use openusd::sdf;
-use openusd::tf::Token;
-use openusd::vt::Value;
+use openusd::{sdf, tf, vt};
 
 use crate::render::tokens::stats;
 use crate::render::types::{Frame, RunState};
@@ -28,10 +27,11 @@ pub trait Control: Send + Sync {
     /// The current run state.
     fn state(&self) -> RunState;
     /// Ends sampling. The last frame of each var stays readable. Does nothing
-    /// when no render is under way.
+    /// when the renderer cannot stop or no render is under way.
     fn stop(&self);
-    /// Pauses a render, keeping its samples. Answers false, changing
-    /// nothing, when the renderer cannot pause or nothing is rendering.
+    /// Pauses a render, loading or sampling, keeping its samples. Answers
+    /// false, changing nothing, when the renderer cannot pause or no render
+    /// is under way or it is already paused.
     fn pause(&self) -> bool;
     /// Resumes a paused render. Answers false, changing nothing, when the
     /// renderer cannot pause or nothing is paused.
@@ -39,55 +39,15 @@ pub trait Control: Send + Sync {
     /// The latest snapshot of `var`, or `None` when it is not rendered.
     fn frame(&self, var: &sdf::Path) -> Option<Arc<Frame>>;
     /// The renderer's stats, `hostBytes` and `deviceBytes` among them.
-    fn stats(&self) -> BTreeMap<Token, Value>;
+    fn stats(&self) -> BTreeMap<tf::Token, vt::Value>;
     /// Blocks until the run state is of another kind than `seen` (see
     /// [`RunState::same_kind`]), or `timeout` passes, and returns the
     /// current state.
     fn wait(&self, seen: &RunState, timeout: Duration) -> RunState;
 }
 
-/// A shared [`Control`].
-#[derive(Clone)]
-pub struct ControlHandle(Arc<dyn Control>);
-
-impl ControlHandle {
-    pub fn new(control: Arc<dyn Control>) -> Self {
-        Self(control)
-    }
-
-    pub fn state(&self) -> RunState {
-        self.0.state()
-    }
-
-    pub fn stop(&self) {
-        self.0.stop();
-    }
-
-    pub fn pause(&self) -> bool {
-        self.0.pause()
-    }
-
-    pub fn resume(&self) -> bool {
-        self.0.resume()
-    }
-
-    pub fn frame(&self, var: &sdf::Path) -> Option<Arc<Frame>> {
-        self.0.frame(var)
-    }
-    pub fn stats(&self) -> BTreeMap<Token, Value> {
-        self.0.stats()
-    }
-
-    pub fn wait(&self, seen: &RunState, timeout: Duration) -> RunState {
-        self.0.wait(seen, timeout)
-    }
-}
-
-impl std::fmt::Debug for ControlHandle {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("ControlHandle").field(&self.state()).finish()
-    }
-}
+/// A shared [`Control`], usable from any thread.
+pub type ControlHandle = Arc<dyn Control>;
 
 /// What changed since the owning thread last took the changes.
 #[derive(Debug, Default)]
@@ -99,7 +59,13 @@ pub struct Changes {
     /// Products written, with the file written.
     pub written: Vec<(sdf::Path, String)>,
     /// The stats, when they changed.
-    pub stats: Option<BTreeMap<Token, Value>>,
+    pub stats: Option<BTreeMap<tf::Token, vt::Value>>,
+    /// Whether a render began, though its state may read as the last one
+    /// taken did.
+    pub begun: bool,
+    /// The current render's epoch: a frame of an earlier one, still the
+    /// latest of a kept var, names another.
+    pub render: u64,
 }
 
 /// The state a renderer's threads and the host share.
@@ -120,11 +86,16 @@ struct Inner {
     frames: BTreeMap<sdf::Path, Arc<Frame>>,
     /// Each var's last generation, kept across renders so generations only
     /// grow.
+    // TODO: a renderer-wide counter, so the map holds only the vars being
+    // rendered.
     generations: BTreeMap<sdf::Path, u64>,
     unseen: BTreeSet<sdf::Path>,
     written: Vec<(sdf::Path, String)>,
-    stats: BTreeMap<Token, Value>,
+    stats: BTreeMap<tf::Token, vt::Value>,
     stats_changed: bool,
+    begun: bool,
+    /// The current render has reported a sample, so it is past loading.
+    sampled: bool,
 }
 
 impl Shared {
@@ -133,7 +104,7 @@ impl Shared {
         // The memory stats exist from the start, zero until reported.
         let stats = [stats::HOST_BYTES, stats::DEVICE_BYTES]
             .into_iter()
-            .map(|key| (Token::new(key), Value::Int64(0)))
+            .map(|key| (tf::Token::new(key), vt::Value::Int64(0)))
             .collect();
         Arc::new(Self {
             pause_supported,
@@ -150,7 +121,7 @@ impl Shared {
     /// Sets the memory the renderer holds: the `hostBytes` and
     /// `deviceBytes` stats.
     pub fn set_held(&self, host_bytes: u64, device_bytes: u64) {
-        let bytes = |b: u64| Value::Int64(i64::try_from(b).unwrap_or(i64::MAX));
+        let bytes = |b: u64| vt::Value::Int64(i64::try_from(b).unwrap_or(i64::MAX));
         self.set_stat(stats::HOST_BYTES, bytes(host_bytes));
         self.set_stat(stats::DEVICE_BYTES, bytes(device_bytes));
     }
@@ -170,15 +141,21 @@ impl Shared {
     }
 
     /// Starts a render of `vars` and returns its epoch. The state becomes
-    /// `Loading`; frames of other vars are dropped. Called on the owning
-    /// thread before starting render threads.
+    /// `Loading`; frames of other vars are dropped, a kept var's latest frame
+    /// stays readable (and is reported if it was not yet), and products the
+    /// earlier renders wrote and the owning thread has not taken are
+    /// forgotten, so they are never reported as this render's. Called on the
+    /// owning thread before starting render threads.
     pub fn begin(&self, vars: impl IntoIterator<Item = sdf::Path>) -> u64 {
         let mut inner = self.lock();
         inner.epoch += 1;
-        inner.vars = vars.into_iter().collect();
-        let vars = inner.vars.clone();
+        let vars: BTreeSet<sdf::Path> = vars.into_iter().collect();
         inner.frames.retain(|var, _| vars.contains(var));
         inner.unseen.retain(|var| vars.contains(var));
+        inner.vars = vars;
+        inner.written.clear();
+        inner.begun = true;
+        inner.sampled = false;
         self.set(&mut inner, RunState::Loading);
         inner.epoch
     }
@@ -188,6 +165,19 @@ impl Shared {
     pub fn retire(&self) {
         let mut inner = self.lock();
         inner.epoch += 1;
+        self.changed.notify_all();
+    }
+
+    /// Ends the current epoch for good, as [`retire`](Self::retire) does,
+    /// and stops a render under way: the renderer is going away, or failed
+    /// to start its render threads, so nothing will finish it.
+    pub fn close(&self) {
+        let mut inner = self.lock();
+        inner.epoch += 1;
+        if inner.state.is_active() {
+            let samples = inner.state.samples().unwrap_or(0);
+            self.set(&mut inner, RunState::Stopped { samples });
+        }
         self.changed.notify_all();
     }
 
@@ -206,12 +196,16 @@ impl Shared {
         if inner.epoch != epoch || !inner.state.is_active() {
             return false;
         }
-        // A paused render stays paused while its thread reports samples.
-        if let (RunState::Paused { .. }, RunState::Rendering { samples, .. }) = (&inner.state, &state) {
-            let paused = RunState::Paused { samples: *samples };
-            self.set(&mut inner, paused);
-            return true;
+        if let RunState::Rendering { .. } = state {
+            inner.sampled = true;
         }
+        // A paused render stays paused while its thread reports progress;
+        // only an end state takes it out.
+        let state = match (&inner.state, state) {
+            (RunState::Paused { .. }, RunState::Rendering { samples, .. }) => RunState::Paused { samples },
+            (RunState::Paused { .. }, RunState::Loading) => return true,
+            (_, state) => state,
+        };
         self.set(&mut inner, state);
         true
     }
@@ -226,23 +220,27 @@ impl Shared {
         }
         let generation = inner.generations.entry(var.clone()).or_default();
         *generation += 1;
-        frame.generation = *generation;
+        let generation = *generation;
+        frame.generation = generation;
         frame.render = epoch;
         inner.frames.insert(var.clone(), Arc::new(frame));
         inner.unseen.insert(var.clone());
-        Some(inner.generations.get(var).copied().unwrap_or_default())
+        Some(generation)
     }
 
-    /// Records that `epoch`'s render wrote `product` to `file`.
+    /// Records that `epoch`'s render wrote `product` to `file`, before or
+    /// after it converged. Ignored when `epoch` is not current or the host
+    /// stopped the render, or it failed.
     pub fn record_written(&self, epoch: u64, product: &sdf::Path, file: impl Into<String>) {
         let mut inner = self.lock();
-        if inner.epoch == epoch {
+        let ended = matches!(inner.state, RunState::Stopped { .. } | RunState::Failed { .. });
+        if inner.epoch == epoch && !ended {
             inner.written.push((product.clone(), file.into()));
         }
     }
 
     /// Sets a stat, shown under `renderer/stats`.
-    pub fn set_stat(&self, key: impl Into<Token>, value: impl Into<Value>) {
+    pub fn set_stat(&self, key: impl Into<tf::Token>, value: impl Into<vt::Value>) {
         let mut inner = self.lock();
         let (key, value) = (key.into(), value.into());
         if inner.stats.get(&key) != Some(&value) {
@@ -267,19 +265,21 @@ impl Shared {
     /// What changed since the last call. Taking it clears it.
     pub fn take_changes(&self) -> Changes {
         let mut inner = self.lock();
-        let state = std::mem::take(&mut inner.state_changed).then(|| inner.state.clone());
-        let unseen = std::mem::take(&mut inner.unseen);
+        let state = mem::take(&mut inner.state_changed).then(|| inner.state.clone());
+        let unseen = mem::take(&mut inner.unseen);
         let frames = unseen
             .into_iter()
             .filter_map(|var| inner.frames.get(&var).map(|f| (var, f.clone())))
             .collect();
-        let written = std::mem::take(&mut inner.written);
-        let stats = std::mem::take(&mut inner.stats_changed).then(|| inner.stats.clone());
+        let written = mem::take(&mut inner.written);
+        let stats = mem::take(&mut inner.stats_changed).then(|| inner.stats.clone());
         Changes {
             state,
             frames,
             written,
             stats,
+            begun: mem::take(&mut inner.begun),
+            render: inner.epoch,
         }
     }
 }
@@ -294,12 +294,10 @@ impl Control for Shared {
             return;
         }
         let mut inner = self.lock();
-        let samples = match &inner.state {
-            RunState::Loading => 0,
-            RunState::Rendering { samples, .. } | RunState::Paused { samples } => *samples,
-            _ => return,
-        };
-        self.set(&mut inner, RunState::Stopped { samples });
+        if inner.state.is_active() {
+            let samples = inner.state.samples().unwrap_or(0);
+            self.set(&mut inner, RunState::Stopped { samples });
+        }
     }
 
     fn pause(&self) -> bool {
@@ -307,8 +305,10 @@ impl Control for Shared {
             return false;
         }
         let mut inner = self.lock();
-        let RunState::Rendering { samples, .. } = inner.state else {
-            return false;
+        let samples = match inner.state {
+            RunState::Loading => 0,
+            RunState::Rendering { samples, .. } => samples,
+            _ => return false,
         };
         self.set(&mut inner, RunState::Paused { samples });
         true
@@ -322,13 +322,16 @@ impl Control for Shared {
         let RunState::Paused { samples } = inner.state else {
             return false;
         };
-        self.set(
-            &mut inner,
+        // A render paused before its first sample is still loading.
+        let resumed = if inner.sampled {
             RunState::Rendering {
                 samples,
                 progress: None,
-            },
-        );
+            }
+        } else {
+            RunState::Loading
+        };
+        self.set(&mut inner, resumed);
         true
     }
 
@@ -336,22 +339,30 @@ impl Control for Shared {
         self.lock().frames.get(var).cloned()
     }
 
-    fn stats(&self) -> BTreeMap<Token, Value> {
+    fn stats(&self) -> BTreeMap<tf::Token, vt::Value> {
         self.lock().stats.clone()
     }
 
     fn wait(&self, seen: &RunState, timeout: Duration) -> RunState {
-        let deadline = Instant::now() + timeout;
+        // A timeout past what an instant holds waits without a deadline.
+        let deadline = Instant::now().checked_add(timeout);
         let mut inner = self.lock();
         while inner.state.same_kind(seen) {
-            let now = Instant::now();
-            if now >= deadline {
-                break;
-            }
-            inner = self
-                .changed
-                .wait_timeout(inner, deadline - now)
-                .map_or_else(|poisoned| poisoned.into_inner().0, |(guard, _)| guard);
+            inner = match deadline {
+                Some(deadline) => {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        break;
+                    }
+                    self.changed
+                        .wait_timeout(inner, deadline - now)
+                        .map_or_else(|poisoned| poisoned.into_inner().0, |(guard, _)| guard)
+                }
+                None => self
+                    .changed
+                    .wait(inner)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            };
         }
         inner.state.clone()
     }
@@ -362,6 +373,7 @@ mod tests {
     use std::thread;
 
     use super::*;
+    use crate::render::targets::RenderView;
     use crate::render::types::{PixelFormat, PixelRect};
 
     fn p(s: &str) -> sdf::Path {
@@ -390,11 +402,11 @@ mod tests {
         fn send_sync<T: Send + Sync>() {}
         send_sync::<ControlHandle>();
         send_sync::<Frame>();
-        // What render threads hold from openusd (docs/openusd-notes.md).
+        // The openusd values render threads hold.
         send_sync::<sdf::Path>();
-        send_sync::<Token>();
-        send_sync::<Value>();
-        send_sync::<crate::render::targets::RenderView>();
+        send_sync::<tf::Token>();
+        send_sync::<vt::Value>();
+        send_sync::<RenderView>();
     }
 
     #[test]
@@ -430,7 +442,7 @@ mod tests {
         let epoch = shared.begin([p("/v")]);
         shared.set_state(epoch, rendering(4));
         shared.publish_frame(epoch, &p("/v"), frame(4, 1));
-        let handle = ControlHandle::new(shared.clone());
+        let handle = shared.clone() as ControlHandle;
         thread::spawn(move || handle.stop()).join().unwrap();
         assert_eq!(shared.state(), RunState::Stopped { samples: 4 });
         assert!(!shared.is_current(epoch));
@@ -494,12 +506,15 @@ mod tests {
     #[test]
     fn memory_stats_before_render() {
         let shared = Shared::new(true, true);
-        let handle = ControlHandle::new(shared.clone());
+        let handle = shared.clone() as ControlHandle;
         let stats = thread::spawn(move || handle.stats()).join().unwrap();
-        assert_eq!(stats.get(&Token::new("hostBytes")), Some(&Value::Int64(0)));
-        assert_eq!(stats.get(&Token::new("deviceBytes")), Some(&Value::Int64(0)));
+        assert_eq!(stats.get(&tf::Token::new("hostBytes")), Some(&vt::Value::Int64(0)));
+        assert_eq!(stats.get(&tf::Token::new("deviceBytes")), Some(&vt::Value::Int64(0)));
         shared.set_held(1024, 0);
-        assert_eq!(shared.stats().get(&Token::new("hostBytes")), Some(&Value::Int64(1024)));
+        assert_eq!(
+            shared.stats().get(&tf::Token::new("hostBytes")),
+            Some(&vt::Value::Int64(1024))
+        );
     }
 
     #[test]
@@ -536,5 +551,108 @@ mod tests {
         assert_eq!(changes.frames[0].1.generation, 3);
         let again = shared.take_changes();
         assert!(again.state.is_none() && again.frames.is_empty());
+    }
+
+    #[test]
+    fn begin_forgets_written() {
+        let shared = Shared::new(true, true);
+        let first = shared.begin([p("/v"), p("/w")]);
+        shared.set_state(first, rendering(1));
+        shared.publish_frame(first, &p("/v"), frame(1, 1));
+        shared.publish_frame(first, &p("/w"), frame(1, 1));
+        shared.record_written(first, &p("/product"), "beauty.raw");
+        shared.take_changes();
+        shared.publish_frame(first, &p("/v"), frame(2, 2));
+        shared.publish_frame(first, &p("/w"), frame(2, 2));
+        shared.record_written(first, &p("/product"), "beauty.raw");
+        shared.begin([p("/v")]);
+        let changes = shared.take_changes();
+        assert!(changes.begun && changes.written.is_empty());
+        let vars: Vec<_> = changes
+            .frames
+            .iter()
+            .map(|(var, frame)| (var.clone(), frame.render))
+            .collect();
+        assert_eq!(vars, [(p("/v"), first)], "the kept var's frame is still reported");
+    }
+
+    #[test]
+    fn close_stops_render() {
+        let shared = Shared::new(true, true);
+        let epoch = shared.begin([p("/v")]);
+        shared.set_state(epoch, rendering(2));
+        shared.close();
+        assert_eq!(shared.state(), RunState::Stopped { samples: 2 });
+        assert!(!shared.set_state(epoch, rendering(3)));
+    }
+
+    #[test]
+    fn pause_while_loading() {
+        let shared = Shared::new(true, true);
+        shared.begin([p("/v")]);
+        assert!(shared.pause());
+        assert_eq!(shared.state(), RunState::Paused { samples: 0 });
+        assert!(shared.resume());
+        assert_eq!(shared.state(), RunState::Loading);
+    }
+
+    /// A render sampling with no sample done yet resumes sampling.
+    #[test]
+    fn pause_at_zero_samples() {
+        let shared = Shared::new(true, true);
+        let epoch = shared.begin([p("/v")]);
+        shared.set_state(epoch, rendering(0));
+        assert!(shared.pause());
+        assert!(shared.resume());
+        assert_eq!(shared.state(), rendering(0));
+    }
+
+    /// A render thread reporting its loading does not undo a host pause.
+    #[test]
+    fn pause_outlasts_loading() {
+        let shared = Shared::new(true, true);
+        let epoch = shared.begin([p("/v")]);
+        assert!(shared.pause());
+        assert!(shared.set_state(epoch, RunState::Loading));
+        assert_eq!(shared.state(), RunState::Paused { samples: 0 });
+    }
+
+    #[test]
+    fn wait_without_deadline() {
+        let shared = Shared::new(true, true);
+        let epoch = shared.begin([p("/v")]);
+        shared.set_state(epoch, rendering(1));
+        let render = {
+            let shared = shared.clone();
+            thread::spawn(move || shared.set_state(epoch, RunState::Converged { samples: 1 }))
+        };
+        let state = shared.wait(&rendering(1), Duration::MAX);
+        assert_eq!(state, RunState::Converged { samples: 1 });
+        render.join().unwrap();
+    }
+
+    /// A converged render still writes its products; a stopped one does not.
+    #[test]
+    fn written_after_end() {
+        let shared = Shared::new(true, true);
+        let epoch = shared.begin([p("/v")]);
+        shared.set_state(epoch, RunState::Converged { samples: 1 });
+        shared.record_written(epoch, &p("/P"), "a.exr");
+        assert_eq!(shared.take_changes().written, vec![(p("/P"), "a.exr".to_string())]);
+
+        let epoch = shared.begin([p("/v")]);
+        shared.stop();
+        shared.record_written(epoch, &p("/P"), "b.exr");
+        assert!(shared.take_changes().written.is_empty());
+    }
+
+    #[test]
+    fn begin_reported_once() {
+        let shared = Shared::new(true, true);
+        let epoch = shared.begin([p("/v")]);
+        let changes = shared.take_changes();
+        assert!(changes.begun);
+        assert_eq!(changes.render, epoch);
+        assert!(!shared.take_changes().begun);
     }
 }

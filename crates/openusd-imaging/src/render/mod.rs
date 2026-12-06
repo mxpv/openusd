@@ -12,9 +12,9 @@
 //!
 //! | Here | C++ |
 //! |---|---|
-//! | [`Control`]'s pause, resume, stop and restart, [`Capabilities`]' flags | `HdRenderDelegate`'s `Pause`, `Resume`, `Stop`, `Restart`, `IsPauseSupported`, `IsStopSupported`; `UsdImagingGLEngine::PauseRenderer` and friends |
+//! | [`Control`]'s pause, resume and stop, a new [`render`](ControlledRenderer::render) to restart, [`Capabilities`]' flags | `HdRenderDelegate`'s `Pause`, `Resume`, `Stop`, `Restart`, `IsPauseSupported`, `IsStopSupported`; `UsdImagingGLEngine::PauseRenderer` and friends |
 //! | [`Frame`], [`DeviceImage`] | `HdRenderBuffer` (`Map`, `IsConverged`), `UsdImagingGLEngine::GetAovTexture` |
-//! | [`RunState`], [`ControlHandle::wait`] | `UsdImagingGLEngine::IsConverged` |
+//! | [`RunState`], [`Control::wait`] | `UsdImagingGLEngine::IsConverged` |
 //! | [`SettingDescriptor`], [`CommandDescriptor`], [`Capabilities`] | `GetRenderSettingDescriptors`, `GetRendererCommandDescriptors`, `GetCapabilities` |
 //! | [`SettingsOverrideSceneIndex`] | `SetRenderSetting` and `HdRenderSettingsMap`, as a filter over the render settings prim instead |
 //! | the output index's stats | `GetRenderStats` |
@@ -27,31 +27,31 @@
 //!
 //! # Model
 //!
-//! - **What to render is scene data.** A render reads the active render
+//! - What to render is scene data. A render reads the active render
 //!   settings prim that the scene globals name, with its products and vars
 //!   ([`targets`]). A [`RenderRequest`] carries only per-call overrides.
 //!   Host overrides of renderer settings are a filter
 //!   ([`SettingsOverrideSceneIndex`]), not a settings map.
-//! - **What the renderer reports is a scene index.** Its state, progress,
+//! - What the renderer reports is a scene index. Its state, progress,
 //!   stats and capabilities, and one prim per product and per var, are an
 //!   [`OutputSceneIndex`], observed like any input index. Pixels are not in
 //!   it: a var's `renderBuffer/generation` is dirtied for each new
 //!   snapshot, and the host reads the [`Frame`] through the control handle.
-//! - **Two thread worlds.** A [`ControlledRenderer`] stays on the thread
+//! - Two thread worlds. A [`ControlledRenderer`] stays on the thread
 //!   that owns its scene indices, as every scene index does. Its
 //!   [`ControlHandle`] is `Send + Sync`: stop, pause, wait and frame reads
 //!   work from any thread. Render threads queue their changes, and the owning
 //!   thread sends the output notices when it calls
 //!   [`poll`](ControlledRenderer::poll) or `update`.
-//! - **A frame says what it shows.** It names its render and carries the
+//! - A frame says what it shows. It names its render and carries the
 //!   [`RenderView`] that render read (camera, lens, framing, time, colour
 //!   space); an identifier var's frame carries an [`IdTable`], so a host
 //!   picks from frames alone. Every var refines as the render does.
-//! - **A host builds its panels from data.** Setting descriptors carry a
+//! - A host builds its panels from data. Setting descriptors carry a
 //!   label, help and group; the `hostBytes` and `deviceBytes` stats
 //!   ([`tokens::stats`]) report the memory held, readable from the control
 //!   handle.
-//! - **The renderer decides what an edit costs.** After updates it reports
+//! - The renderer decides what an edit costs. After updates it reports
 //!   an [`Invalidation`]: keep converging, restart, or recreate it.
 //!
 //! # The host loop
@@ -63,7 +63,7 @@
 //! [`invalidation`](ControlledRenderer::invalidation) says the image is
 //! stale, and read a var's frame from the [`ControlHandle`] when the output
 //! index dirties its `renderBuffer/generation`. A batch host waits for
-//! convergence with [`ControlHandle::wait`] from any thread.
+//! convergence with [`Control::wait`] from any thread.
 //!
 //! The `testing` feature adds `render::testing`: a renderer meeting
 //! every requirement, whose pixels tests can predict. Its module

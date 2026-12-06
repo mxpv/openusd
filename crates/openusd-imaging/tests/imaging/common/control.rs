@@ -1,6 +1,7 @@
 //! Shared fixtures for the render control tests.
 
 use std::fs;
+use std::path::Path;
 use std::rc::Rc;
 
 use super::{TempDir, stage_builder};
@@ -122,6 +123,6 @@ impl Scene {
 
 /// `path` with forward slashes, which every platform's file APIs accept and a
 /// USD string literal keeps as written.
-fn slashed(path: &std::path::Path) -> String {
+fn slashed(path: &Path) -> String {
     path.to_str().unwrap().replace('\\', "/")
 }

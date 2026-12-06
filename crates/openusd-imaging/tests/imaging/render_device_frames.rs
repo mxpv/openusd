@@ -5,6 +5,7 @@ use crate::common;
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::control::Scene;
@@ -218,13 +219,10 @@ fn rectangle_outside_window() {
 
 #[test]
 fn host_frame_same_accessor() {
-    let pixels: std::sync::Arc<[u8]> = (0..16).collect::<Vec<u8>>().into();
+    let pixels: Arc<[u8]> = (0..16).collect::<Vec<u8>>().into();
     let window = PixelRect::of_size(2, 2);
     let frame = Frame::new(PixelFormat::I32, window, window, 1, pixels.clone());
-    assert!(
-        std::sync::Arc::ptr_eq(&frame.read_pixels().unwrap(), &pixels),
-        "no copy"
-    );
+    assert!(Arc::ptr_eq(&frame.read_pixels().unwrap(), &pixels), "no copy");
     let rect = PixelRect {
         x: 1,
         y: 1,
@@ -243,8 +241,8 @@ fn device_frame_display_window() {
         width: 2,
         height: 2,
     };
-    let bytes: std::sync::Arc<[u8]> = (0..16).collect::<Vec<u8>>().into();
-    let image = std::sync::Arc::new(HostImage::new(PixelFormat::I32, (2, 2), bytes));
+    let bytes: Arc<[u8]> = (0..16).collect::<Vec<u8>>().into();
+    let image = Arc::new(HostImage::new(PixelFormat::I32, (2, 2), bytes));
     let frame = Frame::on_device(PixelFormat::I32, display, data, 1, image);
     let pixel = frame
         .read_rect(PixelRect {

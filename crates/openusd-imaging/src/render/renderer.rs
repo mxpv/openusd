@@ -8,8 +8,7 @@ use crate::hd::renderer::Renderer;
 use crate::hd::scene_index::{Added, Dirtied, Observer, Removed, Renamed, SceneIndex, SceneIndexHandle};
 use crate::hdsi::prim_managing::{ManagedPrim, PrimFactory, PrimManagingObserver};
 use crate::hdsi::{PrimTypeNoticeBatchingSceneIndex, PrimTypePriority};
-use openusd::sdf;
-use openusd::tf::Token;
+use openusd::{sdf, tf};
 
 use crate::render::capabilities::Capabilities;
 use crate::render::control::ControlHandle;
@@ -31,7 +30,7 @@ pub trait ControlledRenderer: Renderer {
     /// overrides, and returns before the first sample is done. While a
     /// render runs, it applies the current scene and request: keeping the
     /// samples after `None` or `Continue` when the renderer can, restarting
-    /// otherwise. After `Recreate` it fails with
+    /// otherwise. A paused render resumes. After `Recreate` it fails with
     /// [`RenderError::RecreateRequired`].
     fn render(&self, request: &RenderRequest) -> Result<(), RenderError>;
 
@@ -46,7 +45,7 @@ pub trait ControlledRenderer: Renderer {
 
     /// Runs the command `command`, declared in the capabilities, with
     /// `args`.
-    fn invoke(&self, command: &Token, args: Option<ContainerHandle>) -> Result<(), RenderError> {
+    fn invoke(&self, command: &tf::Token, args: Option<ContainerHandle>) -> Result<(), RenderError> {
         let _ = args;
         Err(RenderError::UnknownCommand(command.clone()))
     }
@@ -188,11 +187,12 @@ impl Renderer for InvalidationTracker {
 #[cfg(test)]
 mod tests {
     use crate::usd_imaging::{StageSceneIndex, chain};
+    use openusd::usd;
 
     use super::*;
 
-    fn stage_builder() -> openusd::usd::StageBuilder {
-        openusd::usd::Stage::builder().schema_registry(openusd_schemas::schema_registry())
+    fn stage_builder() -> usd::StageBuilder {
+        usd::Stage::builder().schema_registry(openusd_schemas::schema_registry())
     }
 
     #[test]

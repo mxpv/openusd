@@ -36,7 +36,7 @@
 //! use std::rc::{Rc, Weak};
 //! use std::time::Duration;
 //!
-//! use openusd::{sdf, usd};
+//! use openusd::{sdf, tf, usd};
 //! use openusd_imaging::hd::locator::Locator;
 //! use openusd_imaging::hd::renderer::{Renderer, create_renderer};
 //! use openusd_imaging::hd::scene_index::{
@@ -120,26 +120,30 @@
 //!
 //! // And how much memory the renderer holds, from any thread.
 //! let stats = control.stats();
-//! assert!(stats.contains_key(&openusd::tf::Token::new("hostBytes")));
+//! assert!(stats.contains_key(&tf::Token::new("hostBytes")));
 //! ```
 
+use std::any::Any;
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
+use std::fs;
 use std::hash::{Hash, Hasher};
+use std::mem;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::hd::data_source::{ContainerHandle, DataSource};
+use crate::hd::data_source::{ContainerHandle, DataSource, locate};
+use crate::hd::dependency_forwarding::DependencyForwardingSceneIndex;
+use crate::hd::locator::Locator;
 use crate::hd::renderer::{Renderer, RendererPlugin, Unsupported};
 use crate::hd::scene_index::{SceneIndex, SceneIndexHandle};
+use crate::hd::scene_index_plugin::{InsertionOrder, RendererFilter};
 use crate::hd::schema::RendererCreateArgsSchema;
 use crate::hd::tokens::render as r;
-use openusd::sdf;
-use openusd::tf::Token;
-use openusd::vt::Value;
+use openusd::{sdf, tf, vt};
 
 use crate::render::capabilities::{AovDescriptor, Capabilities, CommandDescriptor, SettingDescriptor, SettingType};
 use crate::render::control::{Control, ControlHandle, Shared};
@@ -167,7 +171,7 @@ pub struct TestConfig {
     pub continue_on_edit: bool,
     pub writes_products: bool,
     /// Settings whose change needs the renderer recreated.
-    pub create_only_settings: Vec<Token>,
+    pub create_only_settings: Vec<tf::Token>,
     /// Fails the render when this sample is reached.
     pub fail_at_sample: Option<u32>,
     /// Publishes every frame as a device image of the test backend
@@ -185,7 +189,7 @@ impl Default for TestConfig {
             stop: true,
             continue_on_edit: true,
             writes_products: true,
-            create_only_settings: vec![Token::new("test:integrator")],
+            create_only_settings: vec![tf::Token::new("test:integrator")],
             fail_at_sample: None,
             device_frames: false,
         }
@@ -194,10 +198,12 @@ impl Default for TestConfig {
 
 /// The test renderer's plugin.
 pub struct TestPlugin {
+    /// How the renderers it creates behave.
     pub config: TestConfig,
 }
 
 impl TestPlugin {
+    /// A plugin creating renderers that behave as `config` says.
     pub fn new(config: TestConfig) -> Self {
         Self { config }
     }
@@ -210,15 +216,241 @@ impl RendererPlugin for TestPlugin {
         Ok(())
     }
 
+    /// Dependency forwarding, last, as Storm and hdPrman add it: a stage
+    /// edit reaches the renderer at the flattened locators that depend on
+    /// it.
+    fn renderer_filters(&self) -> Vec<RendererFilter> {
+        vec![RendererFilter::new(1000, InsertionOrder::AtEnd, |input| {
+            DependencyForwardingSceneIndex::new(input) as SceneIndexHandle
+        })]
+    }
+
     fn create_renderer(&self, terminal: SceneIndexHandle, _: &RendererCreateArgsSchema) -> Option<TestRenderer> {
         Some(TestRenderer::new(terminal, self.config.clone()))
+    }
+}
+
+/// The test renderer.
+pub struct TestRenderer {
+    terminal: SceneIndexHandle,
+    config: TestConfig,
+    capabilities: Capabilities,
+    tracker: InvalidationTracker,
+    shared: Arc<Shared>,
+    output: Rc<OutputSceneIndex>,
+    worker: RefCell<Option<JoinHandle<()>>>,
+    /// The vars of the render in flight, to tell whether a new render can
+    /// keep its samples.
+    layout: RefCell<Vec<JobVar>>,
+    /// The create-only settings the last render was made with.
+    created: Rc<RefCell<Option<Created>>>,
+}
+
+/// The values of the create-only settings on one render settings prim.
+#[derive(Debug, PartialEq)]
+struct Created {
+    settings: sdf::Path,
+    values: Vec<Option<vt::Value>>,
+}
+
+impl Created {
+    /// The create-only `keys` of `settings` as `terminal` holds them now.
+    fn read(terminal: &dyn SceneIndex, settings: sdf::Path, keys: &[tf::Token]) -> Self {
+        let data = terminal.prim(&settings).data;
+        let values = keys
+            .iter()
+            .map(|key| {
+                let locator = Locator::new([r::RENDER_SETTINGS, r::NAMESPACED_SETTINGS, key.as_str()]);
+                data.as_ref()
+                    .and_then(|data| locate(data, &locator))
+                    .and_then(|source| source.value())
+            })
+            .collect();
+        Self { settings, values }
+    }
+}
+
+impl TestRenderer {
+    /// A renderer over `terminal`, idle, behaving as `config` says.
+    pub fn new(terminal: SceneIndexHandle, config: TestConfig) -> Self {
+        let capabilities = capabilities(&config);
+        let continue_on_edit = config.continue_on_edit;
+        let create_only = config.create_only_settings.clone();
+        let created: Rc<RefCell<Option<Created>>> = Rc::default();
+        let tracker = {
+            let (terminal, created) = (terminal.clone(), created.clone());
+            InvalidationTracker::new(terminal.clone(), None, None, move |notice| {
+                classify(
+                    notice,
+                    continue_on_edit,
+                    &create_only,
+                    &*terminal,
+                    created.borrow().as_ref(),
+                )
+            })
+        };
+        let shared = Shared::new(config.pause, config.stop);
+        let output = OutputSceneIndex::new(&capabilities);
+        Self {
+            terminal,
+            config,
+            capabilities,
+            tracker,
+            shared,
+            output,
+            worker: RefCell::default(),
+            layout: RefCell::default(),
+            created,
+        }
+    }
+
+    /// The scene digest the render in flight, or the next, is made from.
+    pub fn digest(&self) -> u64 {
+        scene_digest(&*self.terminal)
+    }
+
+    /// The bytes the renderer holds: itself and the layout of the render in
+    /// flight, plus one per mesh it would identify. All on the host.
+    pub fn held_bytes(&self) -> u64 {
+        let layout = self.layout.borrow().capacity() * mem::size_of::<JobVar>();
+        let meshes = mesh_ids(&*self.terminal).len();
+        (mem::size_of::<Self>() + layout + meshes) as u64
+    }
+
+    /// Ends the sampling thread, if any.
+    fn retire_worker(&self) {
+        self.shared.retire();
+        if let Some(worker) = self.worker.borrow_mut().take() {
+            // A sampling thread that panicked has nothing left to retire.
+            let _ = worker.join();
+        }
+    }
+}
+
+impl Renderer for TestRenderer {
+    fn update(&self) {
+        self.tracker.update();
+        self.shared.set_held(self.held_bytes(), 0);
+        // The update's class: `unchanged` when it flushed nothing, else the
+        // strongest cost of what it flushed, by its name.
+        let class = match self.tracker.last_update() {
+            None | Some(Invalidation::None) => stats::UPDATE_UNCHANGED,
+            Some(Invalidation::Continue) => "continue",
+            Some(Invalidation::Restart) => "restart",
+            Some(Invalidation::Recreate) => "recreate",
+        };
+        self.shared
+            .set_stat(stats::UPDATE_CLASS, vt::Value::Token(tf::Token::new(class)));
+        self.poll();
+    }
+}
+
+impl ControlledRenderer for TestRenderer {
+    fn capabilities(&self) -> &Capabilities {
+        &self.capabilities
+    }
+
+    fn invalidation(&self) -> Invalidation {
+        self.tracker.invalidation()
+    }
+
+    fn render(&self, request: &RenderRequest) -> Result<(), RenderError> {
+        let invalidation = self.tracker.invalidation();
+        if invalidation == Invalidation::Recreate {
+            return Err(RenderError::RecreateRequired);
+        }
+        if request.writer == ProductWriter::Renderer && !self.capabilities.writes_products {
+            return Err(RenderError::Unsupported("product writing"));
+        }
+        let default_aov = self
+            .capabilities
+            .default_aov()
+            .ok_or_else(|| RenderError::Failed("no default AOV".to_string()))?;
+        let targets = RenderTargets::resolve(&*self.terminal, request, default_aov, self.config.default_resolution)?;
+        shared_vars_share_their_view(&targets)?;
+        let created = targets
+            .settings
+            .clone()
+            .map(|settings| Created::read(&*self.terminal, settings, &self.config.create_only_settings));
+        self.created.replace(created);
+        let ids = Arc::new(mesh_ids(&*self.terminal));
+        let job = Job::new(&targets, request, self.digest(), ids, &self.config);
+
+        let state = self.shared.state();
+        let keep = state.is_active()
+            && invalidation <= Invalidation::Continue
+            && self.capabilities.continue_on_edit
+            && *self.layout.borrow() == job.vars;
+        let start = if keep { state.samples().unwrap_or_default() } else { 0 };
+
+        self.retire_worker();
+        let epoch = self.shared.begin(job.vars.iter().map(|v| v.path.clone()));
+        // The render takes the invalidation before the output notices go
+        // out, so an edit an observer makes while notified is kept for the
+        // next render.
+        self.tracker.reset();
+        self.layout.replace(job.vars.clone());
+
+        // The targets are announced before sampling starts, so an observer
+        // notified of them can still pause the render before its first
+        // sample.
+        let aovs = &self.capabilities.aovs;
+        self.output
+            .set_targets(&targets, |name| aovs.iter().any(|a| a.name == *name && a.multi_sampled));
+        let shared = self.shared.clone();
+        let spawned = thread::Builder::new()
+            .name("test-renderer".to_string())
+            .spawn(move || sample(job, shared, epoch, start));
+        match spawned {
+            Ok(worker) => {
+                self.worker.replace(Some(worker));
+                Ok(())
+            }
+            Err(e) => {
+                let reason = format!("cannot start the sampling thread: {e}");
+                self.shared.set_state(
+                    epoch,
+                    RunState::Failed {
+                        reason: reason.as_str().into(),
+                    },
+                );
+                Err(RenderError::Failed(reason))
+            }
+        }
+    }
+
+    fn output(&self) -> SceneIndexHandle {
+        self.output.clone()
+    }
+
+    fn control(&self) -> ControlHandle {
+        self.shared.clone()
+    }
+
+    fn poll(&self) {
+        self.output.poll(&self.shared);
+    }
+
+    fn invoke(&self, command: &tf::Token, _args: Option<ContainerHandle>) -> Result<(), RenderError> {
+        match self.capabilities.command(command) {
+            Some(_) => Ok(()),
+            None => Err(RenderError::UnknownCommand(command.clone())),
+        }
+    }
+}
+
+impl Drop for TestRenderer {
+    fn drop(&mut self) {
+        // A handle the host still holds sees the render stopped.
+        self.shared.close();
+        self.retire_worker();
     }
 }
 
 /// A device image of the test backend (`test`), held in host memory: lets
 /// render control's device frames be tested with no GPU. Counts its reads.
 pub struct HostImage {
-    backend: Token,
+    backend: tf::Token,
     format: PixelFormat,
     size: (u32, u32),
     bytes: Arc<[u8]>,
@@ -232,7 +464,7 @@ impl HostImage {
     /// An image of `size` holding `bytes` of `format`, rows top to bottom.
     pub fn new(format: PixelFormat, size: (u32, u32), bytes: Arc<[u8]>) -> Self {
         Self {
-            backend: Token::new(Self::BACKEND),
+            backend: tf::Token::new(Self::BACKEND),
             format,
             size,
             bytes,
@@ -247,7 +479,7 @@ impl HostImage {
 }
 
 impl DeviceImage for HostImage {
-    fn backend(&self) -> &Token {
+    fn backend(&self) -> &tf::Token {
         &self.backend
     }
 
@@ -275,7 +507,7 @@ impl DeviceImage for HostImage {
         Ok(out)
     }
 
-    fn as_any(&self) -> &dyn std::any::Any {
+    fn as_any(&self) -> &dyn Any {
         self
     }
 }
@@ -283,85 +515,13 @@ impl DeviceImage for HostImage {
 /// The name of the one command the test renderer declares.
 pub const FLUSH_TEXTURE_CACHE: &str = "flushTextureCache";
 
-/// The test renderer's settings and command.
-fn capabilities(config: &TestConfig) -> Capabilities {
-    Capabilities {
-        pause: config.pause,
-        stop: config.stop,
-        progressive: true,
-        continue_on_edit: config.continue_on_edit,
-        writes_products: config.writes_products,
-        material_contexts: vec![Token::new("")],
-        aovs: vec![
-            AovDescriptor {
-                name: Token::new("color"),
-                format: PixelFormat::F32x4,
-                clear_value: Value::Float(0.0),
-                multi_sampled: false,
-            },
-            AovDescriptor {
-                name: Token::new(aov::PRIM_ID),
-                format: PixelFormat::I32,
-                clear_value: Value::Int(BACKGROUND),
-                multi_sampled: false,
-            },
-        ],
-        settings: vec![
-            SettingDescriptor::new(Token::new("test:quality"), SettingType::Int, Value::Int(64))
-                .with_range(Value::Int(1), Value::Int(4096))
-                .with_label("Quality")
-                .with_help("Samples the test renderer would take, were it a real one.")
-                .with_group("Sampling"),
-            SettingDescriptor::new(
-                Token::new("test:integrator"),
-                SettingType::Enum(vec![Token::new("pt"), Token::new("bdpt")]),
-                Value::Token(Token::new("pt")),
-            )
-            .with_label("Integrator")
-            .with_help("Read only when the renderer is made: a change needs it made again.")
-            .with_group("Integrator"),
-        ],
-        commands: vec![CommandDescriptor {
-            name: Token::new(FLUSH_TEXTURE_CACHE),
-            description: "Does nothing: the test renderer has no textures.".to_string(),
-            arguments: Vec::new(),
-        }],
-    }
-}
-
-/// What an edit costs the test renderer.
-fn classify(notice: &TrackedNotice, continue_on_edit: bool, create_only: &[Token]) -> Invalidation {
-    let TrackedNotice::Dirtied(dirtied) = notice else {
-        return Invalidation::Restart;
-    };
-    dirtied
-        .locators
-        .iter()
-        .map(|locator| match locator.elements() {
-            [settings, namespaced, key]
-                if settings.as_str() == r::RENDER_SETTINGS && namespaced.as_str() == r::NAMESPACED_SETTINGS =>
-            {
-                if create_only.contains(key) {
-                    Invalidation::Recreate
-                } else if continue_on_edit {
-                    Invalidation::Continue
-                } else {
-                    Invalidation::Restart
-                }
-            }
-            _ => Invalidation::Restart,
-        })
-        .max()
-        .unwrap_or(Invalidation::Restart)
-}
-
 /// A var as the sampling thread renders it.
 #[derive(Debug, Clone, PartialEq)]
 struct JobVar {
     path: sdf::Path,
     /// The view of the var's product.
     view: Arc<RenderView>,
-    name: Token,
+    name: tf::Token,
     format: PixelFormat,
     display_window: PixelRect,
     data_window: PixelRect,
@@ -371,7 +531,7 @@ struct JobVar {
 #[derive(Debug, Clone)]
 struct JobProduct {
     path: sdf::Path,
-    name: Option<Token>,
+    name: Option<tf::Token>,
     display_window: PixelRect,
     vars: Vec<sdf::Path>,
 }
@@ -392,26 +552,6 @@ struct Job {
     device_frames: bool,
 }
 
-/// Frames are one per var path: a var two products share is rendered once,
-/// through one view. Products sharing a var through different views (another
-/// camera or framing) cannot both be shown its frame, so the render is
-/// refused rather than label one product's pixels with the other's view.
-fn shared_vars_share_their_view(targets: &RenderTargets) -> Result<(), RenderError> {
-    for (i, a) in targets.products.iter().enumerate() {
-        for b in &targets.products[i + 1..] {
-            if let Some(var) = a.vars.iter().find(|v| b.vars.iter().any(|w| w.path == v.path))
-                && a.view != b.view
-            {
-                return Err(RenderError::InvalidRequest(format!(
-                    "{} is shared by {} and {}, which render it through different views",
-                    var.path, a.path, b.path
-                )));
-            }
-        }
-    }
-    Ok(())
-}
-
 impl Job {
     fn new(
         targets: &RenderTargets,
@@ -428,12 +568,7 @@ impl Job {
                         path: var.path.clone(),
                         view: product.view.clone(),
                         name: var.name.clone(),
-                        // Identifiers are 32-bit integers, whatever the type.
-                        format: if aov::is_identifier(var.name.as_str()) {
-                            PixelFormat::I32
-                        } else {
-                            var.format
-                        },
+                        format: var.format,
                         display_window: product.display_window,
                         data_window: product.data_window,
                     });
@@ -482,6 +617,123 @@ impl Job {
             Convergence::Never => None,
         }
     }
+}
+
+/// The test renderer's settings and command.
+fn capabilities(config: &TestConfig) -> Capabilities {
+    Capabilities {
+        pause: config.pause,
+        stop: config.stop,
+        progressive: true,
+        continue_on_edit: config.continue_on_edit,
+        writes_products: config.writes_products,
+        material_contexts: vec![tf::Token::new("")],
+        aovs: vec![
+            AovDescriptor {
+                name: tf::Token::new("color"),
+                format: PixelFormat::F32x4,
+                clear_value: vt::Value::Float(0.0),
+                multi_sampled: false,
+            },
+            AovDescriptor {
+                name: tf::Token::new(aov::PRIM_ID),
+                format: PixelFormat::I32,
+                clear_value: vt::Value::Int(BACKGROUND),
+                multi_sampled: false,
+            },
+        ],
+        settings: vec![
+            SettingDescriptor::new(tf::Token::new("test:quality"), SettingType::Int, vt::Value::Int(64))
+                .with_range(vt::Value::Int(1), vt::Value::Int(4096))
+                .with_label("Quality")
+                .with_help("Samples the test renderer would take, were it a real one.")
+                .with_group("Sampling"),
+            SettingDescriptor::new(
+                tf::Token::new("test:integrator"),
+                SettingType::Enum(vec![tf::Token::new("pt"), tf::Token::new("bdpt")]),
+                vt::Value::Token(tf::Token::new("pt")),
+            )
+            .with_label("Integrator")
+            .with_help("Read only when the renderer is made: a change needs it made again.")
+            .with_group("Integrator"),
+        ],
+        commands: vec![CommandDescriptor {
+            name: tf::Token::new(FLUSH_TEXTURE_CACHE),
+            description: "Does nothing: the test renderer has no textures.".to_string(),
+            arguments: Vec::new(),
+        }],
+    }
+}
+
+/// What an edit costs the test renderer. A dirtied namespaced setting needs
+/// it recreated when it is create-only; the namespaced settings dirtied
+/// whole (an edit on the stage) are read again and compared with those the
+/// last render was made with.
+fn classify(
+    notice: &TrackedNotice,
+    continue_on_edit: bool,
+    create_only: &[tf::Token],
+    terminal: &dyn SceneIndex,
+    created: Option<&Created>,
+) -> Invalidation {
+    let TrackedNotice::Dirtied(dirtied) = notice else {
+        return Invalidation::Restart;
+    };
+    let edited = if continue_on_edit {
+        Invalidation::Continue
+    } else {
+        Invalidation::Restart
+    };
+    dirtied
+        .locators
+        .iter()
+        .map(|locator| match locator.elements() {
+            [settings, namespaced, key]
+                if settings.as_str() == r::RENDER_SETTINGS && namespaced.as_str() == r::NAMESPACED_SETTINGS =>
+            {
+                if create_only.contains(key) {
+                    Invalidation::Recreate
+                } else {
+                    edited
+                }
+            }
+            [settings, namespaced]
+                if settings.as_str() == r::RENDER_SETTINGS && namespaced.as_str() == r::NAMESPACED_SETTINGS =>
+            {
+                match created {
+                    Some(created)
+                        if created.settings == dirtied.path
+                            && Created::read(terminal, dirtied.path.clone(), create_only) != *created =>
+                    {
+                        Invalidation::Recreate
+                    }
+                    _ => edited,
+                }
+            }
+            _ => Invalidation::Restart,
+        })
+        .max()
+        .unwrap_or(Invalidation::Restart)
+}
+
+/// Frames are one per var path: a var two products share is rendered once,
+/// through one view and one data window. Products sharing a var through
+/// different views (another camera or framing) or data windows cannot both
+/// be shown its frame, so the render is refused.
+fn shared_vars_share_their_view(targets: &RenderTargets) -> Result<(), RenderError> {
+    for (i, a) in targets.products.iter().enumerate() {
+        for b in &targets.products[i + 1..] {
+            if let Some(var) = a.vars.iter().find(|v| b.vars.iter().any(|w| w.path == v.path))
+                && (a.view != b.view || a.data_window != b.data_window)
+            {
+                return Err(RenderError::InvalidRequest(format!(
+                    "{} is shared by {} and {}, which render it through different views or data windows",
+                    var.path, a.path, b.path
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The identifier of a pixel that shows no mesh.
@@ -535,7 +787,8 @@ fn sample(job: Job, shared: Arc<Shared>, epoch: u64, start: u32) {
         if !shared.wait_while_paused(epoch) {
             return;
         }
-        if samples > 0 && job.reached(samples, started) {
+        // At least one sample of this render's scene, kept samples or not.
+        if samples > start && job.reached(samples, started) {
             break;
         }
         thread::sleep(job.delay);
@@ -554,7 +807,7 @@ fn sample(job: Job, shared: Arc<Shared>, epoch: u64, start: u32) {
             // The test renderer models no instances: every pixel's
             // `instanceId` is -1 (not instanced), with no table.
             let instance = var.name.as_str() == aov::INSTANCE_ID;
-            let format = if identifier { PixelFormat::I32 } else { var.format };
+            let format = var.format;
             let bytes: Arc<[u8]> = if instance {
                 (0..var.data_window.area())
                     .flat_map(|_| (-1i32).to_le_bytes())
@@ -566,7 +819,9 @@ fn sample(job: Job, shared: Arc<Shared>, epoch: u64, start: u32) {
                     job.digest,
                     var.name.as_str(),
                     samples,
-                    var.data_window.area() * var.format.bytes_per_pixel(),
+                    // `RenderTargets::resolve` refuses a window too large
+                    // to address.
+                    var.data_window.bytes(var.format.bytes_per_pixel()).unwrap_or_default(),
                 )
             };
             let frame = if job.device_frames {
@@ -584,17 +839,20 @@ fn sample(job: Job, shared: Arc<Shared>, epoch: u64, start: u32) {
             .with_view(var.view.clone());
             shared.publish_frame(epoch, &var.path, frame);
         }
-        shared.set_stat("samples", Value::Int(samples as i32));
-        shared.set_state(
-            epoch,
-            RunState::Rendering {
-                samples,
-                progress: job.progress(samples, started),
-            },
-        );
+        let rendering = RunState::Rendering {
+            samples,
+            progress: job.progress(samples, started),
+        };
+        if shared.set_state(epoch, rendering) {
+            shared.set_stat("samples", vt::Value::Int(i32::try_from(samples).unwrap_or(i32::MAX)));
+        }
     }
     if job.writer == ProductWriter::Renderer {
         for product in &job.products {
+            // A stopped or retired render writes nothing.
+            if !shared.is_current(epoch) {
+                return;
+            }
             if let Err(reason) = write_product(&shared, product) {
                 shared.set_state(epoch, RunState::Failed { reason: reason.into() });
                 return;
@@ -631,7 +889,7 @@ fn write_product(shared: &Shared, product: &JobProduct) -> Result<(), String> {
         bytes.extend((pixels.len() as u64).to_le_bytes());
         bytes.extend(pixels);
     }
-    std::fs::write(name.as_str(), bytes).map_err(|e| format!("cannot write {}: {e}", name.as_str()))
+    fs::write(name.as_str(), bytes).map_err(|e| format!("cannot write {}: {e}", name.as_str()))
 }
 
 /// A hash of everything `index` holds: every prim's path, type and values at
@@ -672,157 +930,4 @@ pub fn scene_digest(index: &dyn SceneIndex) -> u64 {
         stack.extend(index.children(&path).into_iter().rev());
     }
     hasher.finish()
-}
-
-/// The test renderer.
-pub struct TestRenderer {
-    terminal: SceneIndexHandle,
-    config: TestConfig,
-    capabilities: Capabilities,
-    tracker: InvalidationTracker,
-    shared: Arc<Shared>,
-    output: Rc<OutputSceneIndex>,
-    worker: RefCell<Option<JoinHandle<()>>>,
-    /// The vars of the render in flight, to tell whether a new render can
-    /// keep its samples.
-    layout: RefCell<Vec<JobVar>>,
-}
-
-impl TestRenderer {
-    pub fn new(terminal: SceneIndexHandle, config: TestConfig) -> Self {
-        let capabilities = capabilities(&config);
-        let continue_on_edit = config.continue_on_edit;
-        let create_only = config.create_only_settings.clone();
-        let tracker = InvalidationTracker::new(terminal.clone(), None, None, move |notice| {
-            classify(notice, continue_on_edit, &create_only)
-        });
-        let shared = Shared::new(config.pause, config.stop);
-        let output = OutputSceneIndex::new(&capabilities);
-        Self {
-            terminal,
-            config,
-            capabilities,
-            tracker,
-            shared,
-            output,
-            worker: RefCell::default(),
-            layout: RefCell::default(),
-        }
-    }
-
-    /// The scene digest the render in flight, or the next, is made from.
-    pub fn digest(&self) -> u64 {
-        scene_digest(&*self.terminal)
-    }
-
-    /// The bytes the renderer holds: itself and the layout of the render in
-    /// flight, plus one per prim it would digest. All on the host.
-    pub fn held_bytes(&self) -> u64 {
-        let layout = self.layout.borrow().capacity() * std::mem::size_of::<JobVar>();
-        let prims = mesh_ids(&*self.terminal).len();
-        (std::mem::size_of::<Self>() + layout + prims) as u64
-    }
-
-    /// Ends the sampling thread, if any.
-    fn retire_worker(&self) {
-        self.shared.retire();
-        if let Some(worker) = self.worker.borrow_mut().take() {
-            // A sampling thread that panicked has nothing left to retire.
-            let _ = worker.join();
-        }
-    }
-}
-
-impl Renderer for TestRenderer {
-    fn update(&self) {
-        self.tracker.update();
-        self.shared.set_held(self.held_bytes(), 0);
-        // The update's class: `unchanged` when it flushed nothing, else the
-        // strongest cost of what it flushed, by its name.
-        let class = match self.tracker.last_update() {
-            None | Some(Invalidation::None) => stats::UPDATE_UNCHANGED,
-            Some(Invalidation::Continue) => "continue",
-            Some(Invalidation::Restart) => "restart",
-            Some(Invalidation::Recreate) => "recreate",
-        };
-        self.shared
-            .set_stat(stats::UPDATE_CLASS, Value::Token(Token::new(class)));
-        self.poll();
-    }
-}
-
-impl ControlledRenderer for TestRenderer {
-    fn capabilities(&self) -> &Capabilities {
-        &self.capabilities
-    }
-
-    fn invalidation(&self) -> Invalidation {
-        self.tracker.invalidation()
-    }
-
-    fn render(&self, request: &RenderRequest) -> Result<(), RenderError> {
-        let invalidation = self.tracker.invalidation();
-        if invalidation == Invalidation::Recreate {
-            return Err(RenderError::RecreateRequired);
-        }
-        if request.writer == ProductWriter::Renderer && !self.capabilities.writes_products {
-            return Err(RenderError::Unsupported("product writing"));
-        }
-        let default_aov = self
-            .capabilities
-            .default_aov()
-            .ok_or_else(|| RenderError::Failed("no default AOV".to_string()))?;
-        let targets = RenderTargets::resolve(&*self.terminal, request, default_aov, self.config.default_resolution)?;
-        shared_vars_share_their_view(&targets)?;
-        let ids = Arc::new(mesh_ids(&*self.terminal));
-        let job = Job::new(&targets, request, self.digest(), ids, &self.config);
-
-        let state = self.shared.state();
-        let keep = state.is_active()
-            && invalidation <= Invalidation::Continue
-            && self.capabilities.continue_on_edit
-            && *self.layout.borrow() == job.vars;
-        let start = if keep { state.samples().unwrap_or_default() } else { 0 };
-
-        self.retire_worker();
-        let epoch = self.shared.begin(job.vars.iter().map(|v| v.path.clone()));
-        let aovs = self.capabilities.aovs.clone();
-        self.output
-            .set_targets(&targets, |name| aovs.iter().any(|a| a.name == *name && a.multi_sampled));
-        self.tracker.reset();
-        *self.layout.borrow_mut() = job.vars.clone();
-
-        let shared = self.shared.clone();
-        let worker = thread::Builder::new()
-            .name("test-renderer".to_string())
-            .spawn(move || sample(job, shared, epoch, start))
-            .map_err(|e| RenderError::Failed(format!("cannot start the sampling thread: {e}")))?;
-        *self.worker.borrow_mut() = Some(worker);
-        Ok(())
-    }
-
-    fn output(&self) -> SceneIndexHandle {
-        self.output.clone()
-    }
-
-    fn control(&self) -> ControlHandle {
-        ControlHandle::new(self.shared.clone())
-    }
-
-    fn poll(&self) {
-        self.output.poll(&self.shared);
-    }
-
-    fn invoke(&self, command: &Token, _args: Option<ContainerHandle>) -> Result<(), RenderError> {
-        match self.capabilities.command(command) {
-            Some(_) => Ok(()),
-            None => Err(RenderError::UnknownCommand(command.clone())),
-        }
-    }
-}
-
-impl Drop for TestRenderer {
-    fn drop(&mut self) {
-        self.retire_worker();
-    }
 }
