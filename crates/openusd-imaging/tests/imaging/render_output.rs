@@ -15,8 +15,8 @@ use openusd_imaging::hd::data_source::{ContainerHandle, DataSource, locate};
 use openusd_imaging::hd::locator::{Locator, LocatorSet};
 use openusd_imaging::hd::scene_index::{Dirtied, SceneIndex};
 use openusd_imaging::render::{
-    AovDescriptor, Capabilities, Frame, OutputSceneIndex, PixelFormat, PixelRect, RenderRequest, RenderTargets,
-    RunState, Shared,
+    AovDescriptor, Capabilities, Frame, OutputSceneIndex, PixelFormat, PixelRect, ProductTarget, RenderRequest,
+    RenderTargets, RunState, Shared, VarTarget,
 };
 
 fn color() -> AovDescriptor {
@@ -104,7 +104,7 @@ fn layout_after_targets() {
         );
         assert_eq!(
             read(&*output, var, "renderBuffer/dimensions"),
-            Some(Value::Vec2i(gf::Vec2i { x: 8, y: 4 }))
+            Some(Value::Vec3i(gf::Vec3i { x: 8, y: 4, z: 1 }))
         );
         assert_eq!(read(&*output, var, "renderBuffer/generation"), Some(Value::Int64(0)));
     }
@@ -254,4 +254,102 @@ fn memory_stats_before_poll() {
     let output = OutputSceneIndex::new(&Capabilities::default());
     assert_eq!(read(&*output, "/", "renderer/stats/hostBytes"), Some(Value::Int64(0)));
     assert_eq!(read(&*output, "/", "renderer/stats/deviceBytes"), Some(Value::Int64(0)));
+}
+
+/// A container held across a poll answers with what the poll changed.
+#[test]
+fn held_container_live() {
+    let scene = Scene::new(SETTINGS_SCENE);
+    let shared = Shared::new(true, true);
+    let output = OutputSceneIndex::new(&Capabilities::default());
+    output.set_targets(&targets(&scene, &["/Render/beauty"]), |_| false);
+    let buffer = locate(&data(&*output, "/Render/color"), &Locator::parse("renderBuffer")).unwrap();
+    let buffer = buffer.as_container().unwrap().clone();
+    let epoch = shared.begin([p("/Render/color")]);
+    shared.set_state(epoch, rendering(1));
+    shared.publish_frame(epoch, &p("/Render/color"), frame(8, 4, 1));
+    output.poll(&shared);
+    assert_eq!(
+        locate(&buffer, &Locator::parse("generation")).and_then(|s| s.value()),
+        Some(Value::Int64(1))
+    );
+}
+
+/// A var still rendered stays in the index when the product it sits under
+/// is no longer rendered.
+#[test]
+fn shared_var_outlives_product() {
+    let product = |path: &str| ProductTarget {
+        path: p(path),
+        name: None,
+        camera: p("/cam"),
+        display_window: PixelRect::of_size(8, 4),
+        data_window: PixelRect::of_size(8, 4),
+        vars: vec![VarTarget {
+            path: p("/Render/a/color"),
+            name: Token::new("color"),
+            data_type: None,
+            format: PixelFormat::F32x4,
+        }],
+        namespaced_settings: None,
+        view: Arc::default(),
+    };
+    let output = OutputSceneIndex::new(&Capabilities::default());
+    let both = RenderTargets {
+        settings: None,
+        products: vec![product("/Render/a"), product("/Render/b")],
+    };
+    output.set_targets(&both, |_| false);
+    let recorder = RecordingObserver::on(&*output);
+    let b = RenderTargets {
+        settings: None,
+        products: vec![product("/Render/b")],
+    };
+    output.set_targets(&b, |_| false);
+    assert_eq!(output.prim(&p("/Render/a/color")).ty.as_str(), "renderBuffer");
+    assert_eq!(output.prim(&p("/Render/a")).ty.as_str(), "", "the product is gone");
+    let notices = recorder.take();
+    assert!(
+        notices
+            .iter()
+            .any(|n| matches!(n, Notice::Added(a) if a.path == p("/Render/a/color")))
+    );
+}
+
+/// A new render dirties the state even when it reads as the last one did.
+#[test]
+fn new_render_dirties_state() {
+    let scene = Scene::new(SETTINGS_SCENE);
+    let shared = Shared::new(true, true);
+    let output = OutputSceneIndex::new(&Capabilities::default());
+    output.set_targets(&targets(&scene, &["/Render/beauty"]), |_| false);
+    shared.begin([p("/Render/color"), p("/Render/depth")]);
+    output.poll(&shared);
+
+    let recorder = RecordingObserver::on(&*output);
+    shared.begin([p("/Render/color"), p("/Render/depth")]);
+    output.poll(&shared);
+    let root = dirtied(&recorder.take())
+        .into_iter()
+        .filter(|d| d.path == sdf::Path::abs_root())
+        .any(|d| d.locators.contains(&Locator::parse("renderer/state")));
+    assert!(root);
+}
+
+/// A frame of the last render, taken after a new one began, leaves the
+/// var's layout as the new render set it.
+#[test]
+fn old_frame_keeps_layout() {
+    let scene = Scene::new(SETTINGS_SCENE);
+    let shared = Shared::new(true, true);
+    let output = OutputSceneIndex::new(&Capabilities::default());
+    output.set_targets(&targets(&scene, &["/Render/beauty"]), |_| false);
+    let first = shared.begin([p("/Render/color"), p("/Render/depth")]);
+    shared.publish_frame(first, &p("/Render/color"), frame(2, 2, 1));
+    shared.begin([p("/Render/color"), p("/Render/depth")]);
+    output.poll(&shared);
+    assert_eq!(
+        read(&*output, "/Render/color", "renderBuffer/dimensions"),
+        Some(Value::Vec3i(gf::Vec3i { x: 8, y: 4, z: 1 }))
+    );
 }

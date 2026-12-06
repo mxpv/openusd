@@ -14,7 +14,7 @@ use std::any::Any;
 use std::fmt;
 use std::sync::Arc;
 
-use openusd::tf::Token;
+use openusd::tf;
 
 use crate::render::types::{PixelFormat, PixelRect};
 
@@ -22,7 +22,7 @@ use crate::render::types::{PixelFormat, PixelRect};
 /// once its frame is published: a renderer never writes it again.
 pub trait DeviceImage: Send + Sync + 'static {
     /// The backend it belongs to (`wgpu`, `test`).
-    fn backend(&self) -> &Token;
+    fn backend(&self) -> &tf::Token;
 
     /// The pixel format of its texels, as host memory holds them.
     fn format(&self) -> PixelFormat;
@@ -45,28 +45,24 @@ pub trait DeviceImage: Send + Sync + 'static {
 pub type DeviceImageHandle = Arc<dyn DeviceImage>;
 
 /// Why reading a frame back failed.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum ReadbackError {
     /// The rectangle reaches past the frame's data window.
+    #[error(
+        "rectangle {}x{} at ({}, {}) reaches past the data window {}x{} at ({}, {})",
+        rect.width, rect.height, rect.x, rect.y, window.width, window.height, window.x, window.y
+    )]
     OutsideWindow { rect: PixelRect, window: PixelRect },
+    /// The pixels are not the size the frame's window and format make.
+    #[error("the frame holds {actual} bytes of pixels where its window and format make {expected}")]
+    Size { expected: usize, actual: usize },
+    /// The window's pixels take more bytes than this host can address.
+    #[error("the pixels of the {}x{} window take more bytes than this host can address", window.width, window.height)]
+    TooLarge { window: PixelRect },
     /// The device failed the transfer (lost, or the map failed).
+    #[error("reading the frame back failed: {0}")]
     Device(String),
 }
-
-impl fmt::Display for ReadbackError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            ReadbackError::OutsideWindow { rect, window } => write!(
-                f,
-                "rectangle {}x{} at ({}, {}) reaches past the data window {}x{} at ({}, {})",
-                rect.width, rect.height, rect.x, rect.y, window.width, window.height, window.x, window.y
-            ),
-            ReadbackError::Device(reason) => write!(f, "reading the frame back failed: {reason}"),
-        }
-    }
-}
-
-impl std::error::Error for ReadbackError {}
 
 /// The drivers a host hands a renderer plugin at construction, as
 /// `HdDriverVector`: each a name and a value of the host's type. The
@@ -77,7 +73,7 @@ impl std::error::Error for ReadbackError {}
 /// no device), so a plugin takes its drivers in its constructor and answers
 /// not supported from `is_supported` when one it needs is missing.
 #[derive(Clone, Default)]
-pub struct Drivers(Vec<(Token, Arc<dyn Any + Send + Sync>)>);
+pub struct Drivers(Vec<(tf::Token, Arc<dyn Any + Send + Sync>)>);
 
 impl Drivers {
     /// No drivers.
@@ -87,7 +83,7 @@ impl Drivers {
 
     /// These drivers with `driver` named `name`, replacing a driver of that
     /// name.
-    pub fn with<T: Any + Send + Sync>(mut self, name: impl Into<Token>, driver: T) -> Self {
+    pub fn with<T: Any + Send + Sync>(mut self, name: impl Into<tf::Token>, driver: T) -> Self {
         let name = name.into();
         self.0.retain(|(n, _)| *n != name);
         self.0.push((name, Arc::new(driver)));
@@ -95,7 +91,7 @@ impl Drivers {
     }
 
     /// The driver named `name`, when it is a `T`.
-    pub fn get<T: Any + Send + Sync>(&self, name: &Token) -> Option<&T> {
+    pub fn get<T: Any + Send + Sync>(&self, name: &tf::Token) -> Option<&T> {
         self.0
             .iter()
             .find(|(n, _)| n == name)
@@ -103,10 +99,11 @@ impl Drivers {
     }
 
     /// The drivers' names, in the order given.
-    pub fn names(&self) -> impl Iterator<Item = &Token> {
+    pub fn names(&self) -> impl Iterator<Item = &tf::Token> {
         self.0.iter().map(|(name, _)| name)
     }
 
+    /// Whether it holds no driver.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -114,7 +111,7 @@ impl Drivers {
 
 impl fmt::Debug for Drivers {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_list().entries(self.names().map(Token::as_str)).finish()
+        f.debug_list().entries(self.names().map(tf::Token::as_str)).finish()
     }
 }
 
@@ -129,16 +126,16 @@ mod tests {
     #[test]
     fn driver_by_name_type() {
         let drivers = Drivers::new().with(RENDER_DRIVER, Device(7));
-        assert_eq!(drivers.get::<Device>(&Token::new(RENDER_DRIVER)), Some(&Device(7)));
-        assert_eq!(drivers.get::<u32>(&Token::new(RENDER_DRIVER)), None, "wrong type");
-        assert_eq!(drivers.get::<Device>(&Token::new("other")), None, "wrong name");
+        assert_eq!(drivers.get::<Device>(&tf::Token::new(RENDER_DRIVER)), Some(&Device(7)));
+        assert_eq!(drivers.get::<u32>(&tf::Token::new(RENDER_DRIVER)), None, "wrong type");
+        assert_eq!(drivers.get::<Device>(&tf::Token::new("other")), None, "wrong name");
     }
 
     #[test]
     fn empty_list_valid() {
         let drivers = Drivers::new();
         assert!(drivers.is_empty());
-        assert_eq!(drivers.get::<Device>(&Token::new(RENDER_DRIVER)), None);
+        assert_eq!(drivers.get::<Device>(&tf::Token::new(RENDER_DRIVER)), None);
     }
 
     #[test]
@@ -147,7 +144,7 @@ mod tests {
             .with(RENDER_DRIVER, Device(1))
             .with(RENDER_DRIVER, Device(2));
         assert_eq!(drivers.names().count(), 1);
-        assert_eq!(drivers.get::<Device>(&Token::new(RENDER_DRIVER)), Some(&Device(2)));
+        assert_eq!(drivers.get::<Device>(&tf::Token::new(RENDER_DRIVER)), Some(&Device(2)));
     }
 
     #[test]

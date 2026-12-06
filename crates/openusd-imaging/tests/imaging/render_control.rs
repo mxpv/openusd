@@ -4,6 +4,8 @@
 use crate::common;
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::fs;
 use std::rc::Rc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -22,8 +24,8 @@ use openusd_imaging::hd::scene_index_plugin::{InsertionOrder, RendererFilter};
 use openusd_imaging::hd::schema::RendererCreateArgsSchema;
 use openusd_imaging::render::testing::{TestConfig, TestPlugin, TestRenderer};
 use openusd_imaging::render::{
-    ControlHandle, ControlledRenderer, Convergence, Invalidation, PixelRect, ProductWriter, RenderError, RenderRequest,
-    RunState, SettingType, SettingsOverrideSceneIndex,
+    ControlHandle, ControlledRenderer, Convergence, Frame, Invalidation, PixelRect, ProductWriter, RenderError,
+    RenderRequest, RunState, SettingType, SettingsOverrideSceneIndex,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -91,7 +93,7 @@ fn samples_at_least(n: u32) -> impl Fn(&RunState) -> bool {
 }
 
 /// Waits until `var` has a frame newer than `generation`.
-fn next_frame(setup: &Setup, var: &sdf::Path, generation: u64) -> openusd_imaging::render::Frame {
+fn next_frame(setup: &Setup, var: &sdf::Path, generation: u64) -> Frame {
     let control = setup.renderer.control();
     let deadline = Instant::now() + TIMEOUT;
     loop {
@@ -239,6 +241,25 @@ fn live_setting_restarts() {
     s.renderer.control().stop();
 }
 
+/// A continued render draws a sample of its own even when the kept samples
+/// already meet its target.
+#[test]
+fn continued_render_samples() {
+    let s = setup(SETTINGS_SCENE, slow());
+    s.renderer.render(&request(Convergence::Never)).unwrap();
+    let control = s.renderer.control();
+    wait_for(&control, samples_at_least(3));
+    control.pause();
+    let kept = control.state().samples().unwrap();
+
+    s.overrides.set("test:quality", Value::Int(4));
+    s.renderer.update();
+    assert_eq!(s.renderer.invalidation(), Invalidation::Continue);
+    s.renderer.render(&request(Convergence::Samples(2))).unwrap();
+    let state = wait_for(&control, |s| matches!(s, RunState::Converged { .. }));
+    assert!(state.samples() > Some(kept), "{kept} kept, then {state:?}");
+}
+
 #[test]
 fn create_only_setting() {
     let s = setup(SETTINGS_SCENE, TestConfig::default());
@@ -249,6 +270,27 @@ fn create_only_setting() {
         s.renderer.render(&RenderRequest::default()).unwrap_err(),
         RenderError::RecreateRequired
     );
+}
+
+/// A create-only setting edited on the stage, not through the overrides,
+/// still needs the renderer recreated.
+#[test]
+fn create_only_stage_edit() {
+    let config = TestConfig {
+        create_only_settings: vec![Token::new("test:seed")],
+        ..TestConfig::default()
+    };
+    let s = setup(SETTINGS_SCENE, config);
+    s.renderer.render(&RenderRequest::default()).unwrap();
+    s.scene
+        .stage
+        .attribute("/Render/settings.test:seed")
+        .unwrap()
+        .set(2)
+        .unwrap();
+    s.scene.stage_index.apply_pending_updates();
+    s.renderer.update();
+    assert_eq!(s.renderer.invalidation(), Invalidation::Recreate);
 }
 
 #[test]
@@ -388,7 +430,7 @@ fn the_renderer_writes_products() {
         .unwrap();
     assert_eq!(converged(&s), RunState::Converged { samples: 2 });
     let beauty = s.scene.dir.path().join("beauty.raw");
-    let bytes = std::fs::read(&beauty).unwrap();
+    let bytes = fs::read(&beauty).unwrap();
     assert!(bytes.starts_with(b"RAWIMG01"));
     assert!(s.scene.dir.path().join("aovs.raw").exists());
 
@@ -398,9 +440,9 @@ fn the_renderer_writes_products() {
         .unwrap()
         .value()
         .unwrap();
-    let Value::AssetPath(written) = written else {
-        panic!("{written:?}");
-    };
+    let written = written
+        .try_as_asset_path()
+        .expect("renderProductOutput/written is an asset path");
     assert_eq!(written.asset_path(), s.scene.file("beauty.raw"));
 }
 
@@ -591,7 +633,7 @@ def Scope "Render"
 }
 "#;
 
-fn id_at(frame: &openusd_imaging::render::Frame, x: u32, y: u32) -> i32 {
+fn id_at(frame: &Frame, x: u32, y: u32) -> i32 {
     let at = ((y * frame.data_window.width + x) * 4) as usize;
     let pixels = frame.read_pixels().unwrap();
     i32::from_le_bytes(pixels[at..at + 4].try_into().unwrap())
@@ -633,7 +675,7 @@ fn identifiers_name_scene_prims() {
     let frame = s.renderer.control().frame(&p("/Render/ids")).unwrap();
     let table = frame.ids.clone().unwrap();
     assert_eq!(table.len(), 3);
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     for y in 0..frame.data_window.height {
         for x in 0..frame.data_window.width {
             let id = id_at(&frame, x, y);

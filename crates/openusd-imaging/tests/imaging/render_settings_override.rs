@@ -123,6 +123,25 @@ fn override_over_authored() {
     );
 }
 
+/// Data held from before an override, as a caching filter holds it, answers
+/// with the override and again with the authored value once it is cleared.
+#[test]
+fn held_data_answers_override() {
+    let s = setup();
+    let held = s.overrides.prim(&p("/Render/settings")).data.unwrap();
+    let read = || {
+        locate(
+            &held,
+            &Locator::new(["renderSettings", "namespacedSettings", "test:quality"]),
+        )?
+        .value()
+    };
+    s.overrides.set("test:quality", Value::Int(4));
+    assert_eq!(read(), Some(Value::Int(4)));
+    s.overrides.clear("test:quality");
+    assert_eq!(read(), Some(Value::Int(64)));
+}
+
 #[test]
 fn change_dirties_its_key() {
     let s = setup();

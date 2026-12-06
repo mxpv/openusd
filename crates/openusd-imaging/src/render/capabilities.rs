@@ -4,8 +4,7 @@
 
 use crate::hd::data_source::DataSource;
 use crate::hd::data_source::retained::{RetainedContainer, RetainedSampled, RetainedVector};
-use openusd::tf::Token;
-use openusd::vt::Value;
+use openusd::{tf, vt};
 
 use crate::render::tokens::capabilities as t;
 use crate::render::types::PixelFormat;
@@ -15,10 +14,10 @@ use crate::render::types::PixelFormat;
 pub struct AovDescriptor {
     /// The AOV's name, as a render var's `sourceName` names it (`color`,
     /// `depth`, `primId`).
-    pub name: Token,
+    pub name: tf::Token,
     pub format: PixelFormat,
     /// The value a cleared pixel holds.
-    pub clear_value: Value,
+    pub clear_value: vt::Value,
     pub multi_sampled: bool,
 }
 
@@ -31,7 +30,7 @@ pub enum SettingType {
     String,
     Token,
     /// A token among these.
-    Enum(Vec<Token>),
+    Enum(Vec<tf::Token>),
     /// An absolute prim path (a camera, a light filter).
     Path,
     /// A list of absolute prim paths.
@@ -40,8 +39,8 @@ pub enum SettingType {
 
 impl SettingType {
     /// The type's name, as data.
-    pub fn token(&self) -> Token {
-        Token::new(match self {
+    pub fn token(&self) -> tf::Token {
+        tf::Token::new(match self {
             SettingType::Bool => "bool",
             SettingType::Int => "int",
             SettingType::Float => "float",
@@ -61,11 +60,11 @@ impl SettingType {
 #[non_exhaustive]
 pub struct SettingDescriptor {
     /// The namespaced name (`ri:hider:maxsamples`).
-    pub key: Token,
+    pub key: tf::Token,
     pub ty: SettingType,
-    pub default: Value,
+    pub default: vt::Value,
     /// The smallest and largest values, where bounded.
-    pub range: Option<(Value, Value)>,
+    pub range: Option<(vt::Value, vt::Value)>,
     /// The name a person reads (`Max Samples`): the key unless given.
     pub label: String,
     /// One line on what the setting does; empty unless given.
@@ -76,7 +75,7 @@ pub struct SettingDescriptor {
 
 impl SettingDescriptor {
     /// The setting `key` of type `ty`, defaulting to `default`, unbounded.
-    pub fn new(key: impl Into<Token>, ty: SettingType, default: impl Into<Value>) -> Self {
+    pub fn new(key: impl Into<tf::Token>, ty: SettingType, default: impl Into<vt::Value>) -> Self {
         let key = key.into();
         Self {
             label: key.as_str().to_owned(),
@@ -108,7 +107,7 @@ impl SettingDescriptor {
     }
 
     /// This setting, bounded by `min` and `max`.
-    pub fn with_range(mut self, min: impl Into<Value>, max: impl Into<Value>) -> Self {
+    pub fn with_range(mut self, min: impl Into<vt::Value>, max: impl Into<vt::Value>) -> Self {
         self.range = Some((min.into(), max.into()));
         self
     }
@@ -117,7 +116,7 @@ impl SettingDescriptor {
 /// A command the renderer runs (`HdCommandDescriptor`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CommandDescriptor {
-    pub name: Token,
+    pub name: tf::Token,
     pub description: String,
     pub arguments: Vec<SettingDescriptor>,
 }
@@ -137,7 +136,7 @@ pub struct Capabilities {
     /// ([`ProductWriter::Renderer`](crate::render::ProductWriter::Renderer)).
     pub writes_products: bool,
     /// The material render contexts it reads (`ri`, `mtlx`, `""`).
-    pub material_contexts: Vec<Token>,
+    pub material_contexts: Vec<tf::Token>,
     /// Its AOVs; the first is the default, rendered without render settings.
     pub aovs: Vec<AovDescriptor>,
     pub settings: Vec<SettingDescriptor>,
@@ -151,7 +150,7 @@ impl Capabilities {
     }
 
     /// The command named `name`, if declared.
-    pub fn command(&self, name: &Token) -> Option<&CommandDescriptor> {
+    pub fn command(&self, name: &tf::Token) -> Option<&CommandDescriptor> {
         self.commands.iter().find(|c| c.name == *name)
     }
 
@@ -184,7 +183,7 @@ impl Capabilities {
             (t::WRITES_PRODUCTS, value(self.writes_products)),
             (
                 t::MATERIAL_CONTEXTS,
-                value(Value::TokenVec(self.material_contexts.clone())),
+                value(vt::Value::TokenVec(self.material_contexts.clone())),
             ),
             (t::AOVS, RetainedVector::new(aovs).into_data_source()),
             (t::SETTINGS, settings(&self.settings)),
@@ -194,7 +193,7 @@ impl Capabilities {
 }
 
 /// A uniform value as a data source.
-pub(crate) fn value(v: impl Into<Value>) -> DataSource {
+pub(crate) fn value(v: impl Into<vt::Value>) -> DataSource {
     RetainedSampled::uniform(v).into_data_source()
 }
 
@@ -213,7 +212,7 @@ fn settings(descriptors: &[SettingDescriptor]) -> DataSource {
             container.set(t::MAX, value(max.clone()));
         }
         if let SettingType::Enum(choices) = &setting.ty {
-            container.set(t::CHOICES, value(Value::TokenVec(choices.clone())));
+            container.set(t::CHOICES, value(vt::Value::TokenVec(choices.clone())));
         }
         container.into_data_source()
     }))
@@ -227,7 +226,7 @@ mod tests {
 
     use super::*;
 
-    fn read(container: &ContainerHandle, locator: &str) -> Option<Value> {
+    fn read(container: &ContainerHandle, locator: &str) -> Option<vt::Value> {
         locate(container, &Locator::parse(locator))?.value()
     }
 
@@ -235,8 +234,12 @@ mod tests {
     fn setting_reads_back() {
         let capabilities = Capabilities {
             settings: vec![
-                SettingDescriptor::new(Token::new("ri:hider:maxsamples"), SettingType::Int, Value::Int(64))
-                    .with_range(Value::Int(1), Value::Int(4096)),
+                SettingDescriptor::new(
+                    tf::Token::new("ri:hider:maxsamples"),
+                    SettingType::Int,
+                    vt::Value::Int(64),
+                )
+                .with_range(vt::Value::Int(1), vt::Value::Int(4096)),
             ],
             ..Capabilities::default()
         };
@@ -248,21 +251,25 @@ mod tests {
         let setting = setting.as_container().unwrap();
         assert_eq!(
             read(setting, "key"),
-            Some(Value::Token(Token::new("ri:hider:maxsamples")))
+            Some(vt::Value::Token(tf::Token::new("ri:hider:maxsamples")))
         );
-        assert_eq!(read(setting, "type"), Some(Value::Token(Token::new("int"))));
-        assert_eq!(read(setting, "default"), Some(Value::Int(64)));
-        assert_eq!(read(setting, "max"), Some(Value::Int(4096)));
+        assert_eq!(read(setting, "type"), Some(vt::Value::Token(tf::Token::new("int"))));
+        assert_eq!(read(setting, "default"), Some(vt::Value::Int(64)));
+        assert_eq!(read(setting, "max"), Some(vt::Value::Int(4096)));
     }
 
     #[test]
     fn setting_described_for_people() {
         let capabilities = Capabilities {
             settings: vec![
-                SettingDescriptor::new(Token::new("ri:hider:maxsamples"), SettingType::Int, Value::Int(64))
-                    .with_label("Max Samples")
-                    .with_help("Samples per pixel at most.")
-                    .with_group("Sampling"),
+                SettingDescriptor::new(
+                    tf::Token::new("ri:hider:maxsamples"),
+                    SettingType::Int,
+                    vt::Value::Int(64),
+                )
+                .with_label("Max Samples")
+                .with_help("Samples per pixel at most.")
+                .with_group("Sampling"),
             ],
             ..Capabilities::default()
         };
@@ -270,20 +277,24 @@ mod tests {
         let settings = locate(&container, &Locator::parse("settings")).unwrap();
         let setting = settings.as_vector().unwrap().get(0).unwrap();
         let setting = setting.as_container().unwrap();
-        assert_eq!(read(setting, "label"), Some(Value::String("Max Samples".into())));
+        assert_eq!(read(setting, "label"), Some(vt::Value::String("Max Samples".into())));
         assert_eq!(
             read(setting, "help"),
-            Some(Value::String("Samples per pixel at most.".into()))
+            Some(vt::Value::String("Samples per pixel at most.".into()))
         );
-        assert_eq!(read(setting, "group"), Some(Value::String("Sampling".into())));
+        assert_eq!(read(setting, "group"), Some(vt::Value::String("Sampling".into())));
     }
 
     #[test]
     fn path_setting_type() {
         let capabilities = Capabilities {
             settings: vec![
-                SettingDescriptor::new(Token::new("ri:dicingCamera"), SettingType::Path, Value::None),
-                SettingDescriptor::new(Token::new("ri:lightFilters"), SettingType::PathList, Value::None),
+                SettingDescriptor::new(tf::Token::new("ri:dicingCamera"), SettingType::Path, vt::Value::None),
+                SettingDescriptor::new(
+                    tf::Token::new("ri:lightFilters"),
+                    SettingType::PathList,
+                    vt::Value::None,
+                ),
             ],
             ..Capabilities::default()
         };
@@ -294,13 +305,17 @@ mod tests {
             let setting = settings.get(i).unwrap();
             read(setting.as_container().unwrap(), "type")
         };
-        assert_eq!(ty(0), Some(Value::Token(Token::new("path"))));
-        assert_eq!(ty(1), Some(Value::Token(Token::new("pathList"))));
+        assert_eq!(ty(0), Some(vt::Value::Token(tf::Token::new("path"))));
+        assert_eq!(ty(1), Some(vt::Value::Token(tf::Token::new("pathList"))));
     }
 
     #[test]
     fn an_undescribed_setting() {
-        let setting = SettingDescriptor::new(Token::new("ri:hider:maxsamples"), SettingType::Int, Value::Int(64));
+        let setting = SettingDescriptor::new(
+            tf::Token::new("ri:hider:maxsamples"),
+            SettingType::Int,
+            vt::Value::Int(64),
+        );
         assert_eq!(setting.label, "ri:hider:maxsamples");
         assert!(setting.help.is_empty() && setting.group.is_empty());
     }
@@ -310,28 +325,28 @@ mod tests {
         let capabilities = Capabilities {
             pause: true,
             writes_products: true,
-            material_contexts: vec![Token::new("ri")],
+            material_contexts: vec![tf::Token::new("ri")],
             aovs: vec![AovDescriptor {
-                name: Token::new("color"),
+                name: tf::Token::new("color"),
                 format: PixelFormat::F32x4,
-                clear_value: Value::Float(0.0),
+                clear_value: vt::Value::Float(0.0),
                 multi_sampled: false,
             }],
             ..Capabilities::default()
         };
         let container = capabilities.to_container().into_handle();
-        assert_eq!(read(&container, "pause"), Some(Value::Bool(true)));
-        assert_eq!(read(&container, "stop"), Some(Value::Bool(false)));
-        assert_eq!(read(&container, "writesProducts"), Some(Value::Bool(true)));
+        assert_eq!(read(&container, "pause"), Some(vt::Value::Bool(true)));
+        assert_eq!(read(&container, "stop"), Some(vt::Value::Bool(false)));
+        assert_eq!(read(&container, "writesProducts"), Some(vt::Value::Bool(true)));
         assert_eq!(
             read(&container, "materialContexts"),
-            Some(Value::TokenVec(vec![Token::new("ri")]))
+            Some(vt::Value::TokenVec(vec![tf::Token::new("ri")]))
         );
         let aovs = locate(&container, &Locator::parse("aovs")).unwrap();
         let aov = aovs.as_vector().unwrap().get(0).unwrap();
         assert_eq!(
             read(aov.as_container().unwrap(), "format"),
-            Some(Value::Token(Token::new("float32Vec4")))
+            Some(vt::Value::Token(tf::Token::new("float32Vec4")))
         );
         assert_eq!(capabilities.default_aov().map(|a| a.name.as_str()), Some("color"));
     }

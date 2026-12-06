@@ -2,10 +2,10 @@
 //! frames, requests and errors.
 
 use std::fmt;
+use std::mem;
 use std::sync::{Arc, OnceLock};
 
-use openusd::sdf;
-use openusd::tf::Token;
+use openusd::{sdf, tf};
 
 use crate::render::device::{DeviceImageHandle, ReadbackError};
 use crate::render::targets::RenderView;
@@ -54,8 +54,8 @@ pub enum RunState {
 impl RunState {
     /// The state's kind, as `renderer/state` names it: `idle`, `loading`,
     /// `rendering`, `paused`, `converged`, `stopped` or `failed`.
-    pub fn token(&self) -> Token {
-        Token::new(match self {
+    pub fn token(&self) -> tf::Token {
+        tf::Token::new(match self {
             RunState::Idle => "idle",
             RunState::Loading => "loading",
             RunState::Rendering { .. } => "rendering",
@@ -69,7 +69,7 @@ impl RunState {
     /// Whether `other` is the same kind of state, whatever its samples or
     /// progress.
     pub fn same_kind(&self, other: &RunState) -> bool {
-        std::mem::discriminant(self) == std::mem::discriminant(other)
+        mem::discriminant(self) == mem::discriminant(other)
     }
 
     /// The samples done, where the state has them.
@@ -130,8 +130,8 @@ impl PixelFormat {
     }
 
     /// The format's name, as `renderBuffer/format` gives it.
-    pub fn token(self) -> Token {
-        Token::new(match self {
+    pub fn token(self) -> tf::Token {
+        tf::Token::new(match self {
             PixelFormat::F16x4 => "float16Vec4",
             PixelFormat::F32x4 => "float32Vec4",
             PixelFormat::F32x3 => "float32Vec3",
@@ -143,6 +143,9 @@ impl PixelFormat {
 
     /// The format for a render var's `dataType` (`color3f`, `float`, ...),
     /// four floats for a type it does not know.
+    // TODO: two-channel, 64-bit and half formats (`float2`, `int2`,
+    // `int64`, `double`, `half3`), which `HdFormat` has and `PixelFormat`
+    // lacks.
     pub fn for_data_type(data_type: &str) -> PixelFormat {
         match data_type {
             "float" | "double" => PixelFormat::F32,
@@ -178,6 +181,15 @@ impl PixelRect {
     /// The pixels it covers.
     pub fn area(&self) -> usize {
         self.width as usize * self.height as usize
+    }
+
+    /// The bytes its pixels take at `pixel` bytes each, `None` when they
+    /// are more than one buffer on this host can hold (`isize::MAX`).
+    pub fn bytes(&self, pixel: usize) -> Option<usize> {
+        (self.width as usize)
+            .checked_mul(self.height as usize)?
+            .checked_mul(pixel)
+            .filter(|&bytes| isize::try_from(bytes).is_ok())
     }
 
     /// Whether `other` lies inside this rectangle.
@@ -287,6 +299,8 @@ impl Frame {
     /// A frame of `samples` samples whose pixels are `image`, on a device,
     /// for `data_window` in `display_window`. The image holds `format` and
     /// the data window's size.
+    // TODO: check `format` and the data window against the image's own
+    // format and size, so a mismatched frame cannot reach a backend's read.
     pub fn on_device(
         format: PixelFormat,
         display_window: PixelRect,
@@ -340,16 +354,18 @@ impl Frame {
 
     /// The data window's pixels in host memory, rows top to bottom, tightly
     /// packed in [`format`](Self::format). A host frame gives its own bytes;
-    /// a device frame reads them back the first time and keeps them.
+    /// a device frame reads them back the first time and keeps them. Pixels
+    /// of another size than the data window's are an error.
     pub fn read_pixels(&self) -> Result<Arc<[u8]>, ReadbackError> {
+        let expected = byte_len(self.data_window, self.format.bytes_per_pixel())?;
         match &self.pixels {
-            FramePixels::Host(bytes) => Ok(bytes.clone()),
+            FramePixels::Host(bytes) => sized(bytes.clone(), expected),
             FramePixels::Device(image) => {
                 if let Some(bytes) = self.read_back.get() {
-                    return Ok(bytes.clone());
+                    return sized(bytes.clone(), expected);
                 }
                 let window = PixelRect::of_size(self.data_window.width, self.data_window.height);
-                let bytes: Arc<[u8]> = image.read(window)?.into();
+                let bytes: Arc<[u8]> = sized(image.read(window)?, expected)?.into();
                 // Another thread may have read it meanwhile: keep the first.
                 Ok(self.read_back.get_or_init(|| bytes).clone())
             }
@@ -373,35 +389,14 @@ impl Frame {
             width: rect.width,
             height: rect.height,
         };
-        let whole = match &self.pixels {
-            FramePixels::Host(bytes) => bytes.clone(),
-            FramePixels::Device(image) => match self.read_back.get() {
-                Some(bytes) => bytes.clone(),
-                None => return image.read(local),
-            },
-        };
-        Ok(crop(
-            &whole,
-            self.data_window.width,
-            self.format.bytes_per_pixel(),
-            local,
-        ))
-    }
-}
-
-/// The rows of `rect` out of an image `width` pixels wide.
-fn crop(bytes: &[u8], width: u32, pixel: usize, rect: PixelRect) -> Vec<u8> {
-    let row = width as usize * pixel;
-    let (x, y) = (rect.x.max(0) as usize, rect.y.max(0) as usize);
-    let span = rect.width as usize * pixel;
-    let mut out = Vec::with_capacity(span * rect.height as usize);
-    for r in y..y + rect.height as usize {
-        let start = r * row + x * pixel;
-        if let Some(line) = bytes.get(start..start + span) {
-            out.extend_from_slice(line);
+        let pixel = self.format.bytes_per_pixel();
+        if let (FramePixels::Device(image), None) = (&self.pixels, self.read_back.get()) {
+            let expected = byte_len(rect, pixel)?;
+            return sized(image.read(local)?, expected);
         }
+        let whole = self.read_pixels()?;
+        Ok(crop(&whole, self.data_window.width, pixel, local))
     }
-    out
 }
 
 /// The prims an identifier var's pixels name: each identifier to the
@@ -433,10 +428,12 @@ impl IdTable {
         self.0.iter().map(|(id, path)| (*id, path))
     }
 
+    /// The identifiers it names.
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
+    /// Whether it names no identifier.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -481,50 +478,67 @@ pub struct RenderRequest {
 }
 
 /// Why render control failed.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum RenderError {
     /// No camera to render through: no settings camera, no product camera
     /// and no primary camera.
+    #[error("no camera to render through: no product or settings camera, and no primary camera")]
     NoCamera,
     /// A requested product is not among those the scene offers.
+    #[error("unknown render product {0}")]
     UnknownProduct(sdf::Path),
     /// The renderer lacks a capability the request needs.
+    #[error("the renderer does not support {0}")]
     Unsupported(&'static str),
     /// A change since the last render needs the renderer recreated.
+    #[error("a change needs the renderer recreated before it renders again")]
     RecreateRequired,
     /// The renderer declares no such command.
-    UnknownCommand(Token),
+    #[error("unknown renderer command {}", .0.as_str())]
+    UnknownCommand(tf::Token),
     /// The request is malformed.
+    #[error("invalid render request: {0}")]
     InvalidRequest(String),
     /// The renderer failed.
+    #[error("render failed: {0}")]
     Failed(String),
 }
 
-impl fmt::Display for RenderError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            RenderError::NoCamera => {
-                f.write_str("no camera to render through: no product or settings camera, and no primary camera")
-            }
-            RenderError::UnknownProduct(path) => write!(f, "unknown render product {path}"),
-            RenderError::Unsupported(capability) => {
-                write!(f, "the renderer does not support {capability}")
-            }
-            RenderError::RecreateRequired => {
-                f.write_str("a change needs the renderer recreated before it renders again")
-            }
-            RenderError::UnknownCommand(name) => write!(f, "unknown renderer command {}", name.as_str()),
-            RenderError::InvalidRequest(reason) => write!(f, "invalid render request: {reason}"),
-            RenderError::Failed(reason) => write!(f, "render failed: {reason}"),
-        }
+/// The bytes `window`'s pixels take at `pixel` bytes each.
+fn byte_len(window: PixelRect, pixel: usize) -> Result<usize, ReadbackError> {
+    window.bytes(pixel).ok_or(ReadbackError::TooLarge { window })
+}
+
+/// `bytes`, when they are the `expected` length.
+fn sized<B: AsRef<[u8]>>(bytes: B, expected: usize) -> Result<B, ReadbackError> {
+    let actual = bytes.as_ref().len();
+    if actual == expected {
+        Ok(bytes)
+    } else {
+        Err(ReadbackError::Size { expected, actual })
     }
 }
 
-impl std::error::Error for RenderError {}
+/// The rows of `rect` out of an image `width` pixels wide that holds every
+/// row `rect` covers.
+fn crop(bytes: &[u8], width: u32, pixel: usize, rect: PixelRect) -> Vec<u8> {
+    let row = width as usize * pixel;
+    let (x, y) = (rect.x.max(0) as usize, rect.y.max(0) as usize);
+    let span = rect.width as usize * pixel;
+    let mut out = Vec::with_capacity(span * rect.height as usize);
+    for r in y..y + rect.height as usize {
+        let start = r * row + x * pixel;
+        out.extend_from_slice(&bytes[start..start + span]);
+    }
+    out
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::device::DeviceImage;
+    use std::any::Any;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn p(s: &str) -> sdf::Path {
         sdf::path(s).unwrap()
@@ -597,7 +611,7 @@ mod tests {
         assert!(RenderError::NoCamera.to_string().contains("camera"));
         let product = RenderError::UnknownProduct(p("/Render/nope")).to_string();
         assert!(product.contains("/Render/nope"), "{product}");
-        let command = RenderError::UnknownCommand(Token::new("explode")).to_string();
+        let command = RenderError::UnknownCommand(tf::Token::new("explode")).to_string();
         assert!(command.contains("explode"), "{command}");
         let unsupported = RenderError::Unsupported("product writing").to_string();
         assert!(unsupported.contains("product writing"), "{unsupported}");
@@ -624,5 +638,54 @@ mod tests {
             width: 1,
             height: 1
         }));
+    }
+
+    #[test]
+    fn bytes_past_address_space() {
+        assert_eq!(PixelRect::of_size(4, 2).bytes(16), Some(128));
+        assert_eq!(PixelRect::of_size(u32::MAX, u32::MAX).bytes(16), None);
+    }
+
+    /// An image whose first transfer comes back short.
+    struct Flaky(AtomicUsize);
+
+    impl DeviceImage for Flaky {
+        fn backend(&self) -> &tf::Token {
+            unreachable!()
+        }
+
+        fn format(&self) -> PixelFormat {
+            PixelFormat::F32
+        }
+
+        fn size(&self) -> (u32, u32) {
+            (2, 1)
+        }
+
+        fn read(&self, _: PixelRect) -> Result<Vec<u8>, ReadbackError> {
+            let bytes = if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+                4
+            } else {
+                8
+            };
+            Ok(vec![0; bytes])
+        }
+
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+    }
+
+    /// A short transfer is an error and is read again, not kept.
+    #[test]
+    fn short_read_not_kept() {
+        let window = PixelRect::of_size(2, 1);
+        let image: DeviceImageHandle = Arc::new(Flaky(AtomicUsize::new(0)));
+        let frame = Frame::on_device(PixelFormat::F32, window, window, 1, image);
+        assert_eq!(
+            frame.read_pixels().unwrap_err(),
+            ReadbackError::Size { expected: 8, actual: 4 }
+        );
+        assert_eq!(frame.read_pixels().unwrap().len(), 8);
     }
 }
