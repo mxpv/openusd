@@ -8,7 +8,9 @@ ignore = []
 multiple-versions = "deny"
 # The proc-macro ecosystem is mid-migration to syn 3, so a fresh resolve
 # carries both majors. Drop once the remaining syn 2 consumers migrate.
-skip = [{ name = "syn" }]
+# zip, tempfile, rustix and errno still cap windows-sys below 0.62, so the
+# Windows API crates carry both 0.61 and the newer major. Drop once they move.
+skip = [{ name = "syn" }, { name = "windows-sys" }, { name = "windows-link" }]
 
 [licenses]
 confidence-threshold = 0.8
