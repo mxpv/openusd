@@ -677,7 +677,9 @@ where
     /// `key` field that `copied` does not copy to, with the specs beneath
     /// it, and write the field once without their entries, or those of
     /// children the destination does not hold, which the copy lists anew as
-    /// it creates them.
+    /// it creates them. Each child is weighed with its subtree before the
+    /// field is written ([`sdf::weigh`]), as C++ `SdfCopySpec` removes it
+    /// through `Sdf_ChildrenUtils::RemoveChild`.
     fn remove_uncopied(
         &mut self,
         dst_path: &sdf::Path,
@@ -704,10 +706,19 @@ where
             return Ok(());
         }
         let mut doomed = Vec::new();
+        // A child listed twice is weighed and erased once.
+        let mut seen = sdf::PathSet::default();
         for (entry, _) in held.iter().zip(&keep).filter(|(_, keep)| !**keep) {
-            if let Some(child) = key.child(dst_path, entry) {
-                doomed.extend(sdf::traverse(self.dst, &child)?);
-            }
+            let Some(child) = key.child(dst_path, entry).filter(|child| seen.insert(child.clone())) else {
+                continue;
+            };
+            // An entry naming no spec has only its name to drop.
+            let Some(ty) = self.dst.spec_type(&child) else {
+                continue;
+            };
+            let subtree = sdf::traverse(self.dst, &child)?;
+            let weights = sdf::weigh(self.dst, &child, ty, &subtree)?;
+            doomed.push((subtree, weights));
         }
         let mut at = keep.iter();
         let rest = match list.into_owned() {
@@ -728,8 +739,8 @@ where
         } else {
             self.dst.set_field(dst_path, key.as_str(), rest);
         }
-        for spec in &doomed {
-            self.dst.erase_spec(spec);
+        for (subtree, weights) in doomed {
+            sdf::erase_weighed(self.dst, &subtree, weights);
         }
         Ok(())
     }

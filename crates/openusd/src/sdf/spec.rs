@@ -1912,15 +1912,9 @@ fn add_to_token_vec(
 /// that fails to decode fails the removal with an [`sdf::AuthoringError`] and
 /// leaves the data as it was.
 ///
-/// A prim, variant or variant set is weighed with its subtree before the
-/// first erase ([`inert_subtree`]), as C++ `SdfLayer::_DeleteSpec` weighs it:
-/// the root of a removal that is not inert reports it alone
-/// ([`sdf::Removal::NonInert`], the specs beneath it
-/// [`Covered`](sdf::Removal::Covered)), and an inert one reports each spec
-/// inert. A property's removal and the specs beneath it are weighed one at
-/// a time ([`Alone`](sdf::Removal::Alone)). Staged in the layer's overlay,
-/// each erase yields its `REMOVE_*` flag when the layer derives its change
-/// list at flush, so composition invalidates.
+/// The removal is weighed before the first erase ([`weigh`]). Staged in the
+/// layer's overlay, each erase yields its `REMOVE_*` flag when the layer
+/// derives its change list at flush, so composition invalidates.
 pub(crate) fn remove_spec(data: &mut dyn sdf::AbstractData, path: &sdf::Path) -> Result<bool, sdf::AuthoringError> {
     let Some(spec_type) = data.spec_type(path) else {
         return Ok(false);
@@ -1930,33 +1924,59 @@ pub(crate) fn remove_spec(data: &mut dyn sdf::AbstractData, path: &sdf::Path) ->
     };
     let at = slot.index(data, path)?;
     // A spec holding no children field, a property as a rule, is all there is.
-    let subtree = match sdf::children_fields(data, path) {
+    let walked = match sdf::children_fields(data, path) {
         0 => None,
         _ => Some(sdf::traverse(data, path)?),
     };
-    let (removal, below) = match spec_type {
+    let subtree = walked.as_deref().unwrap_or(slice::from_ref(path));
+    let weights = weigh(data, path, spec_type, subtree)?;
+    if let Some(at) = at {
+        data.remove_child(&slot.owner, slot.key.as_str(), at)?;
+    }
+    erase_weighed(data, subtree, weights);
+    Ok(true)
+}
+
+/// The weights of removing the spec at `root`, of type `ty`, with `subtree`,
+/// the specs [`sdf::traverse`] reaches from it: the root's and that of each
+/// spec beneath it. A prim, variant or variant set is weighed with its
+/// subtree, as C++ `SdfLayer::_DeleteSpec` weighs it ([`inert_subtree`]): a
+/// removal that is not inert reports at its root alone
+/// ([`NonInert`](sdf::Removal::NonInert) over
+/// [`Covered`](sdf::Removal::Covered)), and an inert one at each spec
+/// ([`Inert`](sdf::Removal::Inert)). A spec of another kind and those beneath
+/// it are weighed one at a time ([`Alone`](sdf::Removal::Alone)).
+pub(crate) fn weigh(
+    data: &dyn sdf::AbstractData,
+    root: &sdf::Path,
+    ty: sdf::SpecType,
+    subtree: &[sdf::Path],
+) -> Result<(sdf::Removal, sdf::Removal), sdf::AuthoringError> {
+    Ok(match ty {
         sdf::SpecType::Prim | sdf::SpecType::Variant | sdf::SpecType::VariantSet => {
-            match inert_subtree(data, path, subtree.as_deref().unwrap_or(slice::from_ref(path)))? {
+            match inert_subtree(data, root, subtree)? {
                 true => (sdf::Removal::Inert, sdf::Removal::Inert),
                 false => (sdf::Removal::NonInert, sdf::Removal::Covered),
             }
         }
         _ => (sdf::Removal::Alone, sdf::Removal::Alone),
-    };
-    if let Some(at) = at {
-        data.remove_child(&slot.owner, slot.key.as_str(), at)?;
-    }
-    // The walk reaches the root last.
-    match subtree.as_deref().and_then(<[sdf::Path]>::split_last) {
-        None => data.erase_spec_as(path, removal),
-        Some((root, beneath)) => {
-            for spec in beneath {
-                data.erase_spec_as(spec, below);
-            }
-            data.erase_spec_as(root, removal);
+    })
+}
+
+/// Erase `subtree`, the specs [`sdf::traverse`] reaches from a root and the
+/// root last, with the `weights` [`weigh`] gives them: the root as the first
+/// and each spec beneath it as the second.
+pub(crate) fn erase_weighed(
+    data: &mut dyn sdf::AbstractData,
+    subtree: &[sdf::Path],
+    (removal, below): (sdf::Removal, sdf::Removal),
+) {
+    if let Some((root, beneath)) = subtree.split_last() {
+        for spec in beneath {
+            data.erase_spec_as(spec, below);
         }
+        data.erase_spec_as(root, removal);
     }
-    Ok(true)
 }
 
 /// Whether removing the spec at `root` with `subtree`, the specs

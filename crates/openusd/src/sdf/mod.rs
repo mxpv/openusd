@@ -97,7 +97,8 @@ pub use spec::{
     RelationshipSpecMut, RelationshipSpecRef, Spec, SpecData, SpecError, SpecMut, SpecRef, SpecType,
 };
 pub(crate) use spec::{
-    declare_prim, declare_property, is_inert, place_at, prim_chain, remove_inert, remove_name_child,
+    declare_prim, declare_property, erase_weighed, is_inert, place_at, prim_chain, remove_inert, remove_name_child,
+    weigh,
 };
 pub use unit::{Unit, UnitCategory};
 pub use usd_format::UsdFileFormat;

@@ -816,9 +816,10 @@ fn flag_for_field(field: &str) -> ChangeFlags {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::sdf::spec::remove_spec;
     use crate::sdf::{
-        AttributeSpec, ChildEntry, ChildrenKey, Data, PathListOp, PrimSpec, ReferenceListOp, Variability,
+        AttributeSpec, ChildEntry, ChildrenKey, Data, PathListOp, PrimSpec, ReferenceListOp, Variability, copy_spec,
     };
 
     fn p(s: &str) -> Path {
@@ -1433,6 +1434,34 @@ mod tests {
         });
         assert!(has_flag(&removed, "/A", ChangeFlags::REMOVE_NON_INERT_PRIM));
         assert!(!removes(&removed, "/A/v"));
+    }
+
+    /// An exact copy weighs each destination child it drops with its
+    /// subtree, as `remove_spec` does (C++ `SdfCopySpec` through
+    /// `Sdf_ChildrenUtils::RemoveChild`). An entry naming no spec is dropped
+    /// with no removal.
+    #[test]
+    fn copy_prune_weighed() {
+        let mut src = Data::rooted();
+        PrimSpec::new(&mut src, "/S", Specifier::Def, "").unwrap();
+        let mut base = Data::rooted();
+        PrimSpec::new(&mut base, "/P", Specifier::Def, "").unwrap();
+        PrimSpec::over(&mut base, "/P/A").unwrap();
+        PrimSpec::new(&mut base, "/P/A/C", Specifier::Def, "").unwrap();
+        PrimSpec::over(&mut base, "/P/I").unwrap();
+        PrimSpec::over(&mut base, "/P/I/J").unwrap();
+        let mut children = base.field(&p("/P"), "primChildren").unwrap().into_owned();
+        children.try_as_token_vec_mut().expect("names").push("Gone".into());
+        base.set_field(&p("/P"), "primChildren", children);
+        let cl = derive(base, |c| {
+            copy_spec(&src, &p("/S"), c, &p("/P")).unwrap();
+        });
+        assert!(has_flag(&cl, "/P/A", ChangeFlags::REMOVE_NON_INERT_PRIM));
+        assert!(!removes(&cl, "/P/A/C"));
+        for path in ["/P/I", "/P/I/J"] {
+            assert!(has_flag(&cl, path, ChangeFlags::REMOVE_INERT_PRIM), "{path}");
+        }
+        assert!(!removes(&cl, "/P/Gone"));
     }
 
     /// Editing relationship targets / attribute connections sets the dedicated
