@@ -316,13 +316,20 @@ fn pause_and_resume() {
     let control = s.renderer.control();
     wait_for(&control, samples_at_least(2));
     assert!(control.pause());
-    // The sample under way may still land.
-    thread::sleep(Duration::from_millis(60));
-    let RunState::Paused { samples } = control.state() else {
-        panic!("not paused: {:?}", control.state());
+    let paused = |state: RunState| match state {
+        RunState::Paused { samples } => samples,
+        state => panic!("not paused: {state:?}"),
     };
-    thread::sleep(Duration::from_millis(60));
-    assert_eq!(control.state(), RunState::Paused { samples });
+    let at_pause = paused(control.state());
+    // The sample under way may still land, however long it takes, but no
+    // other sample does.
+    let until = Instant::now() + Duration::from_millis(200);
+    while Instant::now() < until {
+        let samples = paused(control.state());
+        assert!(samples <= at_pause + 1, "{samples} samples, paused at {at_pause}");
+        thread::sleep(Duration::from_millis(5));
+    }
+    let samples = paused(control.state());
     assert!(control.resume());
     wait_for(&control, samples_at_least(samples + 1));
     control.stop();
