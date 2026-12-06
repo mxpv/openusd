@@ -69,7 +69,7 @@ impl Stage {
                 LoadPolicy::WithDescendants => rules.load_with_descendants(path),
                 LoadPolicy::WithoutDescendants => rules.load_without_descendants(path),
             },
-            requested,
+            Some(requested),
             self,
         );
     }
@@ -104,7 +104,7 @@ impl Stage {
             unconditional: false,
         };
         self.composition
-            .install_load_rules(move |rules| rules.unload(path), requested, self);
+            .install_load_rules(move |rules| rules.unload(path), Some(requested), self);
     }
 
     /// Loads every path in `to_load` (with `policy`) and unloads every path
@@ -159,7 +159,7 @@ impl Stage {
                     }
                 }
             },
-            requested,
+            Some(requested),
             self,
         );
         Ok(())
@@ -178,7 +178,7 @@ impl Stage {
     /// provably sufficient (see [`pcp::LoadRules`]'s module documentation).
     pub fn set_load_rules(&self, rules: pcp::LoadRules) {
         self.composition
-            .install_load_rules(|current| *current = rules, pcp::Requested::default(), self);
+            .install_load_rules(|current| *current = rules, None, self);
     }
 
     /// Every active prim at or below `root` whose index composes a payload
@@ -1173,15 +1173,31 @@ def \"I\" (references = </Lib/Q>) {{}}
             usd::Interests::all()
         }
         fn objects_changed(&self, stage: &Stage, change: &usd::ObjectsChanged<'_>) {
-            let roots: Vec<&sdf::Path> = (change.discovered.iter().chain(change.resynced))
+            let cache = stage.composition.settled_cache();
+            let mut roots: Vec<sdf::Path> = (change.discovered.iter().chain(change.resynced))
                 .filter(|path| is_prototype_root(path))
+                .cloned()
                 .collect();
+            // A resynced `/` names every root, those told before and those
+            // the stage holds.
+            if change.resynced.first().is_some_and(sdf::Path::is_abs_root) {
+                let told = self.0.borrow();
+                roots.extend(
+                    told.iter()
+                        .flat_map(|told| told.named.iter().map(|(root, _)| root.clone())),
+                );
+                roots.extend(cache.prototypes().iter().cloned());
+                roots.sort();
+                roots.dedup();
+            }
             if roots.is_empty() {
                 return;
             }
-            let cache = stage.composition.settled_cache();
             let named = (roots.into_iter())
-                .map(|root| (root.clone(), cache.is_prototype(root)))
+                .map(|root| {
+                    let held = cache.is_prototype(&root);
+                    (root, held)
+                })
                 .collect();
             self.0.borrow_mut().push(Told {
                 cause: format!("{:?}", change.cause),

@@ -265,6 +265,7 @@ impl Stage {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::collections::HashMap;
     use std::fs;
     use std::path::Path as FsPath;
 
@@ -696,6 +697,169 @@ mod tests {
         stage.flush()?;
         assert!(stage.cache().prototypes().is_empty(), "nothing read /W/I");
         assert_eq!(*heard.borrow(), [("recomposed", vec![sdf::Path::abs_root()])]);
+        Ok(())
+    }
+
+    /// A variable selecting another root sublayer resyncs `/` alone, and its
+    /// walk composes again every prototype, the one nested in another
+    /// included, for a sink asking for every prototype.
+    #[test]
+    fn root_resync_walks_nested() -> Result<()> {
+        const ROOT: &str = r#"(
+    expressionVariables = { string V = "v1" }
+    subLayers = [@`"./${V}.usda"`@]
+)
+class "Inner"
+{
+    def "Leaf" {}
+}
+class "Lib"
+{
+    def "P"
+    {
+        def "N" (
+            instanceable = true
+            references = </Inner>
+        ) {}
+    }
+}
+def "A" (
+    instanceable = true
+    references = </Lib/P>
+) {}
+"#;
+        let (_dir, stage) = scene(&[("root.usda", ROOT), ("v1.usda", ""), ("v2.usda", "")])?;
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        assert_eq!(stage.prototypes()?.len(), 2, "/A and its nested N");
+        let _sink = stage.add_sink(Events(Rc::clone(&heard), true))?;
+        let v2 = vt::Value::String("v2".into());
+        stage.set_expression_variables(HashMap::from([("V".to_string(), v2)]))?;
+        stage.flush()?;
+        assert_eq!(*heard.borrow(), [("commit", vec![sdf::Path::abs_root()])]);
+        assert_eq!(stage.cache().prototypes().len(), 2, "the walk composed both again");
+        Ok(())
+    }
+
+    /// Edits settling together after one resynced `/` name no prototype root
+    /// their settling composed: `/` stands for it, as it does when one
+    /// transaction settles, and the sink reading the prototypes in its
+    /// delivery finds it composed.
+    #[test]
+    fn root_resync_batched() -> Result<()> {
+        /// The number of prototypes the cache holds at each delivery.
+        struct Prototypes(Rc<RefCell<Vec<usize>>>);
+        impl StageSink for Prototypes {
+            fn interests(&self) -> usd::Interests {
+                usd::Interests::PROTOTYPES
+            }
+            fn objects_changed(&self, stage: &Stage, _: &usd::ObjectsChanged<'_>) {
+                self.0.borrow_mut().push(stage.cache().prototypes().len());
+            }
+        }
+        const ROOT: &str = r#"(
+    expressionVariables = { string V = "v1" }
+    subLayers = [@`"./${V}.usda"`@]
+)
+class "Inner"
+{
+    def "Leaf" {}
+}
+def "A" (
+    instanceable = true
+    references = </Inner>
+) {}
+class "Other"
+{
+    def "Leaf" {}
+}
+def "B" (
+    references = </Other>
+) {}
+"#;
+        let (_dir, stage) = scene(&[("root.usda", ROOT), ("v1.usda", ""), ("v2.usda", "")])?;
+        assert_eq!(stage.prototypes()?.len(), 1);
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let _sink = stage.add_sink(Events(Rc::clone(&heard), true))?;
+        let counts = Rc::new(RefCell::new(Vec::new()));
+        let _prototypes = stage.add_sink(Prototypes(Rc::clone(&counts)))?;
+        let layer = stage.root_layer();
+        {
+            // The layers borrowed, the edits queue to settle together.
+            let _layers = stage.layers();
+            layer.edit(|e| {
+                let v2 = vt::Value::String("v2".into());
+                e.pseudo_root_mut()?
+                    .set_expression_variables(HashMap::from([("V".to_string(), v2)]));
+                Ok(())
+            })?;
+            layer.edit(|e| {
+                if let Some(mut b) = e.prim_mut("/B")? {
+                    b.set_instanceable(true);
+                }
+                Ok(())
+            })?;
+        }
+        stage.flush()?;
+        let commits = [
+            ("commit", vec![sdf::Path::abs_root()]),
+            ("commit", vec![sdf::path("/B")?]),
+        ];
+        assert_eq!(*heard.borrow(), commits);
+        assert_eq!(*counts.borrow(), [2, 2], "/B's prototype is composed before delivery");
+        Ok(())
+    }
+
+    /// A change resyncing `/` beside a prim of a prototype that stays
+    /// registered names `/` alone, and still walks that prim: the instance
+    /// the change gave it composes its prototype, for a sink asking for every
+    /// prototype.
+    #[test]
+    fn root_resync_walks_prototype() -> Result<()> {
+        const ROOT: &str = r#"class "Inner"
+{
+    def "Leaf" {}
+}
+class "Lib"
+{
+    def "P"
+    {
+        def "N" (
+            references = </Inner>
+        ) {}
+    }
+}
+def "A" (
+    instanceable = true
+    references = </Lib/P>
+) {}
+def "B" {}
+"#;
+        let (_dir, stage) = scene(&[("root.usda", ROOT)])?;
+        let outer = stage.prototypes()?;
+        assert_eq!(outer.len(), 1, "/A alone");
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let _sink = stage.add_sink(Events(Rc::clone(&heard), true))?;
+        stage.root_layer().edit(|e| {
+            let order = vt::Value::TokenVec(vec!["B".into(), "A".into()]);
+            e.data_mut().set_field(&sdf::Path::abs_root(), "primOrder", order);
+            let m = sdf::path("/Lib/P/M")?;
+            sdf::PrimSpec::new(e.data_mut(), "/Lib/P/M", sdf::Specifier::Def, "")?;
+            let references = sdf::ReferenceListOp::explicit([sdf::Reference {
+                prim_path: sdf::path("/Inner")?,
+                ..Default::default()
+            }]);
+            let data = e.data_mut();
+            data.set_field(&m, "references", vt::Value::ReferenceListOp(references));
+            data.set_field(&m, "instanceable", vt::Value::Bool(true));
+            Ok(())
+        })?;
+        stage.flush()?;
+        assert_eq!(*heard.borrow(), [("commit", vec![sdf::Path::abs_root()])]);
+        let cache = stage.cache();
+        assert!(cache.is_prototype(&outer[0]), "the change keeps /A's prototype");
+        let m = outer[0].append_child("M")?;
+        let registered = (cache.prototypes().iter()).any(|inner| cache.instances_of(inner).contains(&m));
+        assert!(registered, "the walk registered {m}");
         Ok(())
     }
 

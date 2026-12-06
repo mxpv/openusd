@@ -1641,14 +1641,35 @@ fn forgotten_failure(dir: &tempfile::TempDir, body: &str) -> Result<Stage> {
     Ok(stage)
 }
 
+/// [`two_referrers`] with `B` an instance, its root layer sublayering
+/// `v1.usda` or `v2.usda` as the variable `V` selects, `v1.usda` at open.
+fn selecting_referrers(dir: &tempfile::TempDir) -> Result<Stage> {
+    for leaf in ["v1.usda", "v2.usda"] {
+        fs::write(dir.path().join(leaf), "#usda 1.0\n")?;
+    }
+    let header = r#"(
+    expressionVariables = { string V = "v1" }
+    subLayers = [@`"./${V}.usda"`@]
+)
+"#;
+    two_referrers(dir, true, header)
+}
+
+/// Selects `v2.usda` on a [`selecting_referrers`] stage.
+fn select_v2(stage: &Stage) -> Result<()> {
+    stage.set_expression_variables(HashMap::from([("V".to_string(), vt::Value::String("v2".into()))]))?;
+    Ok(())
+}
+
 /// Two prims referencing one class, `B` instanceable when `b_instanceable`,
-/// for the edits that make `A` an instance too.
-fn two_referrers(dir: &tempfile::TempDir, b_instanceable: bool) -> Result<Stage> {
+/// for the edits that make `A` an instance too, `header` the layer's
+/// metadata.
+fn two_referrers(dir: &tempfile::TempDir, b_instanceable: bool, header: &str) -> Result<Stage> {
     open_text(
         dir,
         &format!(
             r#"#usda 1.0
-class "Lib"
+{header}class "Lib"
 {{
     def "P"
     {{
@@ -1677,7 +1698,7 @@ over "W"
 #[test]
 fn read_mint_recomposed() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let stage = two_referrers(&dir, true)?;
+    let stage = two_referrers(&dir, true, "")?;
     let (notices, _sink) = capture_notices(&stage);
     let prototype = stage.prim("/W/B")?.prototype()?.expect("/W/B is an instance");
     stage.prim("/W/A")?.set_instanceable(true)?;
@@ -1694,7 +1715,7 @@ fn read_mint_recomposed() -> Result<()> {
 #[test]
 fn new_prototype_notified() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let stage = two_referrers(&dir, false)?;
+    let stage = two_referrers(&dir, false, "")?;
     assert!(stage.prototypes()?.is_empty());
     let (notices, _sink) = capture_notices(&stage);
     stage.prim("/W/A")?.set_instanceable(true)?;
@@ -1711,21 +1732,18 @@ fn new_prototype_notified() -> Result<()> {
     Ok(())
 }
 
-/// A prototype a read composed that a `/` resync names, as the edit retired
-/// and took it back, is named once: an instance joining it afterwards
-/// resyncs the instance alone.
+/// A prototype a read composed is covered by a `/` resync, as the edit
+/// retired and took it back: an instance joining it afterwards resyncs the
+/// instance alone.
 #[test]
-fn root_resync_names_once() -> Result<()> {
+fn root_resync_covers_read() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    fs::write(dir.path().join("empty.usda"), "#usda 1.0\n")?;
-    let stage = two_referrers(&dir, true)?;
+    let stage = selecting_referrers(&dir)?;
     let (notices, _sink) = capture_notices(&stage);
     let prototype = stage.prim("/W/B")?.prototype()?.expect("/W/B is an instance");
-    stage.root_layer().edit(|e| {
-        e.pseudo_root_mut()?.set_sublayers(["empty.usda"]);
-        Ok(())
-    })?;
-    assert_eq!(notices.borrow().resynced, [sdf::path("/")?, prototype.clone()]);
+    select_v2(&stage)?;
+    assert_eq!(notices.borrow().resynced, paths(&["/"]));
+    assert!(notices.borrow().discovered.is_empty());
     notices.borrow_mut().resynced.clear();
     stage.prim("/W/A")?.set_instanceable(true)?;
     assert_eq!(stage.prim("/W/A")?.prototype()?, Some(prototype));
@@ -1758,7 +1776,7 @@ fn edit_covers_read_find() -> Result<()> {
 #[test]
 fn sink_edits_attributed() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let stage = two_referrers(&dir, false)?;
+    let stage = two_referrers(&dir, false, "")?;
     let commits: Rc<RefCell<Vec<Vec<sdf::Path>>>> = Rc::default();
     let fired = Rc::new(Cell::new(false));
     let (log, once) = (commits.clone(), fired.clone());
@@ -2220,7 +2238,7 @@ def "W"
 #[test]
 fn joined_prototype_quiet() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let stage = two_referrers(&dir, true)?;
+    let stage = two_referrers(&dir, true, "")?;
     let prototype = first_prototype(&stage)?;
     let (notices, _sink) = capture_notices(&stage);
     stage.prim("/W/A")?.set_instanceable(true)?;
@@ -2386,7 +2404,7 @@ fn edit_joins_read_prototype() -> Result<()> {
 #[test]
 fn missing_proxy_names_prototype() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let stage = two_referrers(&dir, true)?;
+    let stage = two_referrers(&dir, true, "")?;
     let (notices, _sink) = capture_complete(&stage);
     stage.root_layer().edit(|e| {
         sdf::PrimSpec::new(e.data_mut(), "/W/B/Missing", sdf::Specifier::Over, "")?;
@@ -2483,31 +2501,26 @@ class "Lib"
     Ok(())
 }
 
-/// A root-layer `subLayers` edit resyncs `/`, and the prototypes stand
-/// beside it: the one the walk of the stage then composes, and the one the
-/// edit retired, as C++ `UsdStage::_RecomposePrims` names every prototype
-/// whose source lies under a recomposed path.
+/// A variable selecting another root sublayer resyncs `/` alone, which
+/// stands for the prototype the walk of the stage then composes and for the
+/// one the edit retired, as C++ `UsdStage::_ProcessPendingChanges` prunes
+/// the prototypes `UsdStage::_RecomposePrims` names beneath the
+/// pseudo-root. Nothing is left to discover after it, whether a read
+/// composed the prototype first or not.
 #[test]
-fn root_resync_names_prototypes() -> Result<()> {
+fn root_resync_names_root() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    fs::write(dir.path().join("empty.usda"), "#usda 1.0\n")?;
-    let edit = |stage: &Stage| {
-        stage.root_layer().edit(|e| {
-            e.pseudo_root_mut()?.set_sublayers(["empty.usda"]);
-            Ok(())
-        })
-    };
-    let stage = two_referrers(&dir, true)?;
-    let (notices, _sink) = capture_complete(&stage);
-    edit(&stage)?;
-    let prototype = first_prototype(&stage)?;
-    assert_eq!(notices.borrow().resynced, [sdf::path("/")?, prototype]);
-
-    let stage = two_referrers(&dir, true)?;
-    let prototype = first_prototype(&stage)?;
-    let (notices, _sink) = capture_complete(&stage);
-    edit(&stage)?;
-    assert_eq!(notices.borrow().resynced, [sdf::path("/")?, prototype]);
+    for read_first in [false, true] {
+        let stage = selecting_referrers(&dir)?;
+        if read_first {
+            first_prototype(&stage)?;
+        }
+        let (notices, _sink) = capture_complete(&stage);
+        select_v2(&stage)?;
+        stage.flush()?;
+        assert_eq!(notices.borrow().resynced, paths(&["/"]), "read first: {read_first}");
+        assert!(notices.borrow().discovered.is_empty(), "read first: {read_first}");
+    }
     Ok(())
 }
 
@@ -2792,6 +2805,50 @@ def "base" {}
     assert_eq!(prop_names(&stage, "/world/inst")?, vec!["side"], "the payload composes");
     assert_eq!(inst.prototype()?, Some(before.clone()));
     assert_eq!(stage.prototypes()?, vec![before]);
+    Ok(())
+}
+
+/// Loading `/` names the prototypes beside it, as C++
+/// `UsdStage::LoadAndUnload` names each prototype it recomposed: the one it
+/// retired and the one it composed for the instances.
+#[test]
+fn load_root_names_prototypes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("pay.usda"), "#usda 1.0\ndef \"P\" {}\n")?;
+    let root = dir.path().join("root.usda");
+    fs::write(
+        &root,
+        r#"#usda 1.0
+class "Lib"
+{
+    def "P"
+    {
+        def "Body" {}
+    }
+}
+def "W"
+{
+    def "A" (
+        instanceable = true
+        references = </Lib/P>
+    ) {}
+    def "L" (
+        payload = @pay.usda@</P>
+    ) {}
+}
+"#,
+    )?;
+    let stage = Stage::builder()
+        .load(InitialLoadSet::LoadNone)
+        .open(root.to_str().unwrap())?;
+    let before = first_prototype(&stage)?;
+    let (notices, _sink) = capture_complete(&stage);
+    stage.load("/", LoadPolicy::WithDescendants)?;
+    stage.flush()?;
+    let after = first_prototype(&stage)?;
+    let resynced = notices.borrow().load_rules.clone();
+    assert_eq!(resynced.first(), Some(&sdf::Path::abs_root()), "{resynced:?}");
+    assert!(resynced.contains(&before) && resynced.contains(&after), "{resynced:?}");
     Ok(())
 }
 
@@ -10714,7 +10771,7 @@ fn interpolation_after_discovery() -> Result<()> {
 #[test]
 fn interpolation_after_mint() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let stage = two_referrers(&dir, false)?;
+    let stage = two_referrers(&dir, false, "")?;
     let (notices, _sink) = capture_complete(&stage);
     assert!(stage.prim("/W/B")?.is_valid()?);
     stage.flush()?;

@@ -1065,12 +1065,10 @@ impl StageComposition {
                         // change of stage state announced, as a mutation
                         // tells them ahead of its own ([`mark`](Self::mark)),
                         // less what the notices before it name a change of.
-                        // A prototype root found is kept, as at the
-                        // snapshot's end.
                         if let StageNotice::Objects(..) = notice {
                             found.extend(self.discovered.take());
                             found.extend(self.take_credits(CARRY));
-                            found.retain(|path| is_prototype_root(path) || !covered.covers(path));
+                            found.retain(|path| !covered.covers(path));
                             roots.extend(self.read_roots.take());
                             roots.extend(self.take_credits(READ));
                             // A read still open registered its roots before
@@ -1136,11 +1134,11 @@ impl StageComposition {
                 self.close_snapshot(owner, &edits, &mut covered, &mut found, hooks);
             }
             // What settling the snapshot's work found follows its notices,
-            // with what its own composition found, less what they reported.
-            // A prototype root is kept: what a read registered stays with
-            // what the read found, a later edit covering it or not.
+            // with what its own composition found, less what they reported:
+            // the sink reads the stage as the drain leaves it, so a resynced
+            // `/` stands for the prototype roots registered after it too.
             found.extend(self.discovered.take());
-            found.retain(|path| is_prototype_root(path) || !covered.covers(path));
+            found.retain(|path| !covered.covers(path));
             let cause = match edits.is_empty() {
                 true => Cause::Found,
                 false => Cause::Settlement(edits),
@@ -2099,6 +2097,7 @@ impl StageComposition {
                 reported,
                 outcome,
                 found,
+                cache.is_complete(),
                 |path| cache.notice_path(path),
                 |path| cache.names_at_instances(path),
             )
@@ -3377,11 +3376,12 @@ impl StageComposition {
     /// for a long stretch, so this reclaims while the seam is quiet,
     /// whenever accumulated registry churn has ripened the trigger.
     /// `requested` names the paths a load or unload asked for, which the
-    /// change resyncs ([`pcp::Requested`]).
+    /// change resyncs ([`pcp::Requested`]), and is `None` for a change of
+    /// the load rules alone.
     pub(super) fn install_load_rules(
         &self,
         edit: impl FnOnce(&mut pcp::LoadRules),
-        requested: pcp::Requested,
+        requested: Option<pcp::Requested>,
         hooks: &dyn CompositionHooks,
     ) {
         // Drain before reading: a queued edit's notification may itself install
@@ -3403,7 +3403,11 @@ impl StageComposition {
         let mut rules = self.settled_cache().load_rules().clone();
         edit(&mut rules);
         self.compose_flipped(&rules, hooks);
-        let victims = self.swap_load_rules(rules, requested, hooks);
+        // A load or unload reports the prototypes beside a resynced `/`, as
+        // C++ `UsdStage::LoadAndUnload` does, and a change of the load rules
+        // alone does not.
+        let load_or_unload = requested.is_some();
+        let victims = self.swap_load_rules(rules, requested.unwrap_or_default(), hooks);
         // What the change reports is walked for the instances it registers,
         // the ancestors whose rule alone changed included.
         self.cache.borrow_mut().queue_resyncs(&victims.subtrees, &victims.ruled);
@@ -3423,7 +3427,7 @@ impl StageComposition {
             self.discover(found, hooks);
         } else if hooks.wants_objects() {
             found.extend(victims.subtrees);
-            let payload = Payload::load_rules(found, victims.ruled);
+            let payload = Payload::load_rules(found, victims.ruled, load_or_unload);
             self.queue_at(mark, StageNotice::Objects(Cause::LoadRules, Box::new(payload)), hooks);
         }
         self.settle_follow_ups(hooks);
@@ -3636,8 +3640,8 @@ fn next_group(queue: &mut VecDeque<Pending>) -> Option<Group> {
     })
 }
 
-/// Whether `path` is a `/__Prototype_N` root, which a notice names beside
-/// the stage paths it resyncs. A property of the root is not one.
+/// Whether `path` is a `/__Prototype_N` root. A property of the root is not
+/// one.
 pub(super) fn is_prototype_root(path: &sdf::Path) -> bool {
     pcp::is_prototype_namespace(path) && path.is_root_prim() && path.is_prim()
 }
@@ -3822,7 +3826,7 @@ mod tests {
                 // Standing in for a sink installing load rules from `after_commit`.
                 if matches!(outgoing, Outgoing::Record(_)) && !self.1.replace(true) {
                     self.0
-                        .install_load_rules(|rules| *rules = pcp::LoadRules::none(), pcp::Requested::default(), self);
+                        .install_load_rules(|rules| *rules = pcp::LoadRules::none(), None, self);
                 }
             }
         }
@@ -3832,7 +3836,7 @@ mod tests {
         let hooks = RuleSetter(&composition, Cell::new(false));
 
         // A no-op batch: everything it installs comes from the table it read.
-        composition.install_load_rules(|_| {}, pcp::Requested::default(), &hooks);
+        composition.install_load_rules(|_| {}, None, &hooks);
 
         assert_eq!(
             composition

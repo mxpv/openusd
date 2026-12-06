@@ -31,6 +31,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use bitflags::bitflags;
 
+use super::composition::is_prototype_root;
 use super::stage::{Stage, WeakStage};
 
 use crate::{pcp, sdf, tf};
@@ -64,13 +65,13 @@ use crate::{pcp, sdf, tf};
 ///
 /// Each composed change names the prototypes its operation created
 /// ([`ObjectsChanged::resynced`]): the ones an edit, a load or a mutation
-/// composed as it settled. The ones a read composed for the first time are
-/// labelled discoveries apart from the changes
-/// ([`ObjectsChanged::discovered`]). The stage composes on demand, so a
-/// resynced subtree nothing has read since names no prototype under it. A
-/// sink whose [`interests`](Self::interests) hold
+/// composed as it settled, which a resynced `/` stands for. The ones a read
+/// composed for the first time are labelled discoveries apart from the
+/// changes ([`ObjectsChanged::discovered`]). The stage composes on demand,
+/// so a resynced subtree nothing has read since names no prototype under
+/// it. A sink whose [`interests`](Self::interests) hold
 /// [`Interests::PROTOTYPES`] is told every prototype a resync creates
-/// beneath it.
+/// beneath it, by name or through a resynced `/`.
 pub trait StageSink {
     /// Observe a committed transaction: the record of each layer it edited,
     /// after composition has been invalidated and the stage's borrows
@@ -257,7 +258,10 @@ bitflags! {
         /// Every prototype a resync creates named in the composed report,
         /// which this includes, and not only the ones the stage's operations
         /// reach. A prototype that existed before, and that an instance in
-        /// the subtree joins, is not named again.
+        /// the subtree joins, is not named again. A resynced `/` stands for
+        /// every prototype: a report naming it names no prototype root
+        /// beside it, but for a load or unload, and the sink reads the
+        /// stage's prototypes again.
         ///
         /// While a sink asks for it, the stage composes a change's resynced
         /// subtrees whole, and may load, when the change settles, as C++
@@ -415,8 +419,9 @@ pub struct ObjectsChanged<'a> {
     /// re-resolved rather than re-read.
     ///
     /// A commit names the prims the transaction's own layer loads dropped
-    /// too, and the `/__Prototype_N` roots its settling composed, as C++
-    /// names each prototype `Usd_InstanceCache` adds or gives a new source;
+    /// too, and the `/__Prototype_N` roots its settling composed that no
+    /// resynced `/` stands for, as C++ names each prototype
+    /// `Usd_InstanceCache` adds or gives a new source;
     /// when several transactions settle together, as edits that queue while
     /// the stage cannot reconcile do, those roots reach a
     /// [`Cause::Settlement`] notice instead. Settling composes the whole of
@@ -426,12 +431,14 @@ pub struct ObjectsChanged<'a> {
     ///
     /// A resynced `/` stands for every path, a `/__Prototype_N` root's and
     /// those beneath it included, as C++ `ObjectsChanged::ResyncedObject`
-    /// finds it by path prefix. A change other than
-    /// [`Cause::Interpolation`] may name paths in a prototype's namespace,
-    /// its root or beneath it, beside a resynced `/`.
+    /// finds it by path prefix. Only the [`Cause::LoadRules`] report of a load
+    /// or unload names prototype roots beside a resynced `/`, as C++
+    /// `UsdStage::LoadAndUnload` names each prototype it recomposed. A
+    /// resynced `/` also stands for the prototype roots that settling or a
+    /// read registers before its delivery, which finds them composed.
     ///
-    /// No path lies beneath a subtree resync in its own namespace: a
-    /// resynced `/foo` appears without `/foo/bar`.
+    /// No other path lies beneath a subtree resync: a resynced `/foo`
+    /// appears without `/foo/bar`.
     pub resynced: &'a [sdf::Path],
     /// The paths that changed only in field or target info, without
     /// restructuring composition (C++ `ChangedInfoOnlyPaths`): the
@@ -459,7 +466,8 @@ pub struct ObjectsChanged<'a> {
     /// prototype as it populates. Only a [`Cause::Found`] or
     /// [`Cause::Settlement`] notice names any, and none is among the
     /// [`objects`](Self::objects). A prototype an edit created, or gave a new
-    /// source, is a [`resynced`](Self::resynced) row.
+    /// source, is a [`resynced`](Self::resynced) row, or one a resynced `/`
+    /// stands for.
     pub discovered: &'a [sdf::Path],
 }
 
@@ -908,6 +916,16 @@ pub(super) struct Payload {
     rows: Vec<Row>,
     /// [`ObjectsChanged::discovered`], sorted, none of them a row.
     discovered: Vec<sdf::Path>,
+    /// Whether a resynced `/` leaves the `/__Prototype_N` roots beside it
+    /// ([`Covering::prototypes_apart`]).
+    prototypes_apart: bool,
+    /// The prims in a prototype's namespace a resynced `/` alone stands for in
+    /// the rows of a [finished](Self::finish) report, which the stage still
+    /// [walks](Self::walk): those standing for their subtree, then those
+    /// recomposed alone, each reduced in its own namespace. A walk of `/`
+    /// stops at the instances. `None` when there are none, once walked, and
+    /// for a report the stage does not walk.
+    prototype_walks: Option<Box<(Vec<sdf::Path>, Vec<sdf::Path>)>>,
     /// The path sets derived from the rows, built at the first read after
     /// the rows last changed ([`derived`](Self::derived)).
     derived: OnceCell<Derived>,
@@ -1020,16 +1038,20 @@ static NO_LAYER: sdf::LayerKey = sdf::LayerKey {
 };
 
 /// The subtrees a set of composed stage resyncs stands for, answering
-/// whether a path lies in one. The pseudo-root stands for the stage
-/// namespace alone here: a `/__Prototype_N` root is a namespace of its own,
-/// which no stage path holds, so a report that recomposes one names it
-/// beside a resynced `/`, as C++
-/// `UsdStage::_RecomposePrims` keeps each prototype it names beside the
-/// pseudo-root.
+/// whether a path lies in one, by path prefix as C++
+/// `UsdStage::_ProcessPendingChanges` prunes `recomposeChanges`: the
+/// pseudo-root stands for every path, the `/__Prototype_N` namespaces
+/// included, but for their roots when they are
+/// [apart](Self::prototypes_apart).
 #[derive(Debug, Default, Clone)]
 pub(super) struct Covering {
     /// Whether the pseudo-root is among the subtrees.
     root: bool,
+    /// Whether each `/__Prototype_N` root stands beside the pseudo-root, the
+    /// paths beneath it not, as C++ `UsdStage::LoadAndUnload` sends each
+    /// prototype `UsdStage::_RecomposePrims` names beside the pseudo-root,
+    /// once it pruned what the pseudo-root holds.
+    prototypes_apart: bool,
     /// The subtrees below the pseudo-root, prototype namespaces included.
     below: sdf::Covering,
     /// The paths named at a coverage that stands for no subtree
@@ -1048,7 +1070,7 @@ impl Covering {
 
     /// Whether the pseudo-root, when among the subtrees, holds `path`.
     fn under_root(&self, path: &sdf::Path) -> bool {
-        self.root && !pcp::is_prototype_namespace(path)
+        self.root && !(self.prototypes_apart && is_prototype_root(path))
     }
 
     /// Whether `path` lies at or beneath one of the subtrees.
@@ -1100,10 +1122,13 @@ impl Payload {
     /// entry reaches it: C++ remaps only the paths strictly beneath an
     /// instance. Its info and property rows are left to the instances as
     /// [`Self::leave_to_instances`] decides.
+    ///
+    /// `walks` is whether the stage [walks](Self::walk) the report.
     pub(super) fn finish(
         reported: pcp::ReportedPaths,
         outcome: pcp::ApplyOutcome,
         found: Vec<sdf::Path>,
+        walks: bool,
         remap: impl Fn(&sdf::Path) -> Option<sdf::Path>,
         at_instances: impl Fn(&sdf::Path) -> bool,
     ) -> Self {
@@ -1172,7 +1197,7 @@ impl Payload {
                 .collect(),
             ..Self::default()
         };
-        payload.reduce();
+        payload.reduce(walks);
         payload.leave_to_instances(at_instances);
         payload
     }
@@ -1180,13 +1205,15 @@ impl Payload {
     /// A report of structural outcomes alone, no entry reaching any of
     /// them: each of `subtrees` with everything beneath it.
     pub(super) fn structural(subtrees: Vec<sdf::Path>) -> Self {
-        Self::load_rules(subtrees, Vec::new())
+        Self::load_rules(subtrees, Vec::new(), false)
     }
 
     /// The report of a load rules change ([`Cause::LoadRules`]): each of
     /// `subtrees` with everything beneath it, and each of `ruled`, whose
-    /// load rule alone changed ([`LoadRule`](ObjectCoverage::LoadRule)).
-    pub(super) fn load_rules(subtrees: Vec<sdf::Path>, ruled: Vec<sdf::Path>) -> Self {
+    /// load rule alone changed ([`LoadRule`](ObjectCoverage::LoadRule)). A
+    /// resynced `/` leaves the `/__Prototype_N` roots beside it when
+    /// `prototypes_apart` ([`Covering::prototypes_apart`]).
+    pub(super) fn load_rules(subtrees: Vec<sdf::Path>, ruled: Vec<sdf::Path>, prototypes_apart: bool) -> Self {
         let with = |coverage| move |path| Row::structural(path, coverage);
         let mut payload = Self {
             rows: subtrees
@@ -1194,9 +1221,10 @@ impl Payload {
                 .map(with(ObjectCoverage::SubtreeResync))
                 .chain(ruled.into_iter().map(with(ObjectCoverage::LoadRule)))
                 .collect(),
+            prototypes_apart,
             ..Self::default()
         };
-        payload.reduce();
+        payload.reduce(false);
         payload
     }
 
@@ -1205,7 +1233,7 @@ impl Payload {
     /// names a change of already.
     pub(super) fn discover(&mut self, roots: Vec<sdf::Path>) {
         self.discovered.extend(roots);
-        self.reduce();
+        self.reduce(false);
     }
 
     /// Whether the report names no stage path.
@@ -1258,15 +1286,17 @@ impl Payload {
     /// `assetPathResyncChanges`).
     ///
     /// At one path the strongest coverage wins and the entries of every row
-    /// there are kept. A subtree resync stands for every object beneath it in
-    /// its namespace, a prototype root being a namespace of its own
-    /// ([`Covering`]), and for its own asset bit. Asset bits reduce by plain
-    /// prefix, after prototype paths are named (C++ `_RemoveDescendentEntries`
-    /// on `assetPathResyncChanges`, stage.cpp:4844): a subtree resync or an
-    /// asset subtree stands for every asset bit beneath it, so `/` stands for
-    /// those in the prototypes too. The derived path sets are built again at
-    /// their next read.
-    fn reduce(&mut self) {
+    /// there are kept. A subtree resync stands for every object beneath it
+    /// ([`Covering`]), `/` for those in the prototypes but for their roots
+    /// when they are [apart](Self::prototypes_apart), and for its own asset
+    /// bit. With `walks`, the prims in a prototype's namespace `/` stands for
+    /// are kept for the [walk](Self::walk). Asset bits
+    /// reduce by plain prefix, after prototype paths are named (C++
+    /// `_RemoveDescendentEntries` on `assetPathResyncChanges`,
+    /// stage.cpp:4844): a subtree resync or an asset subtree stands for every
+    /// asset bit beneath it, so `/` stands for those in the prototypes too.
+    /// The derived path sets are built again at their next read.
+    fn reduce(&mut self, walks: bool) {
         // The rows of one path merge to the same row in any order: the
         // strongest coverage, either asset bit, the contributors sorted.
         self.rows.sort_unstable_by(|a, b| a.path.cmp(&b.path));
@@ -1298,10 +1328,34 @@ impl Payload {
         });
         // A path sorts before every path it prefixes, so each covering
         // ancestor is seen before its descendants.
-        let mut subtrees = Covering::default();
+        let mut subtrees = Covering {
+            prototypes_apart: self.prototypes_apart,
+            ..Covering::default()
+        };
         let mut assets = sdf::Covering::default();
+        let prototype_walks = &mut self.prototype_walks;
         self.rows.retain_mut(|row| {
             if subtrees.covers_below(&row.path) {
+                // A resynced `/` alone stands for a prim in a prototype's
+                // namespace, which the stage still walks. The walk of a
+                // subtree, which sorts before its descendants, stands for
+                // them.
+                if walks
+                    && subtrees.root
+                    && let Some(coverage @ (ObjectCoverage::SubtreeResync | ObjectCoverage::ExactPrimRefresh)) =
+                        row.object
+                    && pcp::is_prototype_namespace(&row.path)
+                    && row.path.is_prim()
+                    && !subtrees.below.covers_below(&row.path)
+                {
+                    let (walk_subtrees, walk_prims) = &mut **prototype_walks.get_or_insert_default();
+                    if !walk_subtrees.last().is_some_and(|walked| row.path.has_prefix(walked)) {
+                        match coverage {
+                            ObjectCoverage::SubtreeResync => walk_subtrees.push(row.path.clone()),
+                            _ => walk_prims.push(row.path.clone()),
+                        }
+                    }
+                }
                 return false;
             }
             if row.object == Some(ObjectCoverage::SubtreeResync) {
@@ -1323,7 +1377,12 @@ impl Payload {
             self.rows.shrink_to_fit();
         }
         self.derived.take();
-        // A root the report names a change of is no discovery.
+        // A root the report names a change of, or a resynced `/` stands for,
+        // is no discovery.
+        if subtrees.root && !subtrees.prototypes_apart {
+            self.discovered.clear();
+            return;
+        }
         self.discovered.sort();
         self.discovered.dedup();
         let rows = &self.rows;
@@ -1339,7 +1398,7 @@ impl Payload {
     /// The `/__Prototype_N` roots the finished payload names a change of, at
     /// any coverage.
     pub(super) fn prototype_roots(&self) -> impl Iterator<Item = &sdf::Path> {
-        self.paths().filter(|path| super::composition::is_prototype_root(path))
+        self.paths().filter(|path| is_prototype_root(path))
     }
 
     /// The subtrees the finished payload resyncs, each standing for
@@ -1352,20 +1411,24 @@ impl Payload {
     }
 
     /// The prims the finished payload resyncs: those standing for their
-    /// subtree, then those recomposed alone.
-    pub(super) fn walk(&self) -> (Vec<sdf::Path>, Vec<sdf::Path>) {
+    /// subtree, then those recomposed alone, the prims in a prototype's
+    /// namespace a resynced `/` stood for in [`finish`](Self::finish)
+    /// included. The first walk takes those: a second names the rows alone.
+    pub(super) fn walk(&mut self) -> (Vec<sdf::Path>, Vec<sdf::Path>) {
         // Each subtree whole, and a prim recomposed alone: a spec of it
         // appeared or vanished, and nothing beneath it is implied.
-        let prims = |coverage| {
+        let prims = |coverage, walks: Vec<sdf::Path>| {
             self.rows
                 .iter()
                 .filter(move |row| row.object == Some(coverage) && (row.path.is_abs_root() || row.path.is_prim()))
                 .map(|row| row.path.clone())
+                .chain(walks)
                 .collect()
         };
+        let (subtrees, prims_alone) = self.prototype_walks.take().map(|walks| *walks).unwrap_or_default();
         (
-            prims(ObjectCoverage::SubtreeResync),
-            prims(ObjectCoverage::ExactPrimRefresh),
+            prims(ObjectCoverage::SubtreeResync, subtrees),
+            prims(ObjectCoverage::ExactPrimRefresh, prims_alone),
         )
     }
 
@@ -1375,7 +1438,7 @@ impl Payload {
     pub(super) fn add_resynced(&mut self, prototypes: Vec<sdf::Path>) {
         let resync = |path| Row::structural(path, ObjectCoverage::SubtreeResync);
         self.rows.extend(prototypes.into_iter().map(resync));
-        self.reduce();
+        self.reduce(false);
     }
 
     /// Leaves a change of a prototype root's info or properties, at the rows
@@ -1449,7 +1512,14 @@ mod tests {
                 .collect(),
             ..pcp::ReportedPaths::default()
         };
-        Payload::finish(reported, outcome, Vec::new(), |path| Some(path.clone()), at_instances)
+        Payload::finish(
+            reported,
+            outcome,
+            Vec::new(),
+            true,
+            |path| Some(path.clone()),
+            at_instances,
+        )
     }
 
     /// The rows as `(path, coverage, asset bit)`.
@@ -1564,21 +1634,44 @@ mod tests {
         );
     }
 
-    /// A prototype root is a namespace of its own as a report reduces its
-    /// rows: `/__Prototype_N` stays beside a resynced `/`, while the
-    /// prototype's own subtree folds into its root as any other.
+    /// A resynced `/` stands for the prototypes, their discoveries too, as a
+    /// commit's or another structural report reduces its rows, while the
+    /// report of a load or unload keeps `/__Prototype_N` beside it, the
+    /// prototype's own subtree folding into its root as any other.
     #[test]
-    fn prototype_root_beside_root() {
-        let resync = Payload::structural(paths(&["/__Prototype_1/A", "/A", "/", "/__Prototype_1"]));
-        assert_eq!(resync.derived().resynced, paths(&["/", "/__Prototype_1"]));
+    fn prototype_root_under_root() {
+        let resyncs = || paths(&["/__Prototype_1/A", "/A", "/", "/__Prototype_1"]);
+        let mut structural = Payload::structural(resyncs());
+        structural.discover(paths(&["/__Prototype_2"]));
+        assert_eq!(structural.derived().resynced, paths(&["/"]));
+        assert!(structural.discovered.is_empty());
+        assert_eq!(
+            Payload::load_rules(resyncs(), Vec::new(), false).derived().resynced,
+            paths(&["/"])
+        );
+        let mut load = Payload::load_rules(resyncs(), Vec::new(), true);
+        load.discover(paths(&["/__Prototype_2"]));
+        assert_eq!(load.derived().resynced, paths(&["/", "/__Prototype_1"]));
+        assert_eq!(load.discovered, paths(&["/__Prototype_2"]));
+        // Beside `/`, a load names a prototype's root alone.
+        let mut load = Payload::load_rules(paths(&["/", "/__Prototype_1/A", "/__Prototype_2"]), Vec::new(), true);
+        assert_eq!(load.derived().resynced, paths(&["/", "/__Prototype_2"]));
+        assert_eq!(load.walk().0, paths(&["/", "/__Prototype_2"]));
 
+        // The prims `/` stands for in the prototypes are still walked, each
+        // reduced in its own namespace, and only once.
         let outcome = pcp::ApplyOutcome {
-            resynced: paths(&["/", "/__Prototype_1"]),
+            resynced: paths(&["/", "/__Prototype_1", "/__Prototype_1/A"]),
+            resynced_prims: paths(&["/__Prototype_1/C", "/__Prototype_2/B"]),
             ..pcp::ApplyOutcome::default()
         };
-        let payload = shaped(&[], &[], outcome);
-        assert_eq!(payload.derived().resynced, paths(&["/", "/__Prototype_1"]));
-        assert_eq!(payload.walk().0, paths(&["/", "/__Prototype_1"]));
+        let mut payload = shaped(&[], &[], outcome);
+        assert_eq!(payload.derived().resynced, paths(&["/"]));
+        let walk = (paths(&["/", "/__Prototype_1"]), paths(&["/__Prototype_2/B"]));
+        assert_eq!(payload.walk(), walk);
+        payload.add_resynced(paths(&["/__Prototype_3"]));
+        assert_eq!(payload.derived().resynced, paths(&["/"]));
+        assert_eq!(payload.walk(), (paths(&["/"]), Vec::new()));
     }
 
     /// A discovery the report names a change of is a change: the label
@@ -1603,7 +1696,7 @@ mod tests {
     /// (stage.cpp:2671-2680). A resync at the same path wins over the rule.
     #[test]
     fn load_rules_ruled_prims() {
-        let payload = Payload::load_rules(paths(&["/A", "/D"]), paths(&["/A/B", "/C", "/C", "/D"]));
+        let payload = Payload::load_rules(paths(&["/A", "/D"]), paths(&["/A/B", "/C", "/C", "/D"]), true);
         assert_eq!(
             rows(&payload),
             [
