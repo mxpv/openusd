@@ -658,8 +658,8 @@ pub(crate) mod tests {
         fn create_spec(&mut self, p: sdf::Path, ty: sdf::SpecType) {
             self.data.create_spec(p, ty);
         }
-        fn erase_spec(&mut self, p: &sdf::Path) {
-            self.data.erase_spec(p);
+        fn erase_spec_as(&mut self, p: &sdf::Path, removal: sdf::Removal) {
+            self.data.erase_spec_as(p, removal);
         }
         fn set_field(&mut self, p: &sdf::Path, field: &str, value: vt::Value) {
             self.data.set_field(p, field, value);

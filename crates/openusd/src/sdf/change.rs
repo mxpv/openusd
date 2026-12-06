@@ -115,6 +115,30 @@ pub enum SpecChange {
     Replaced,
 }
 
+/// How the change list weighs the removal of one spec. A removal weighs the
+/// subtree it takes away as one, before it erases a spec of it (C++
+/// `SdfLayer::_DeleteSpec` with `_IsInertSubtree`), and the overlay carries
+/// the answer to the commit on each spec's tombstone.
+///
+/// The variants are ordered by how much a removal takes from the scene. A
+/// spec removed, recreated and removed again in one edit keeps the greater
+/// weight.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Removal {
+    /// A spec below the root of a removal that is not inert. C++ reports the
+    /// root alone, so the spec records no entry.
+    Covered,
+    /// Weighed at commit from the spec the base holds, on its own: a raw
+    /// [`AbstractData::erase_spec`], and a property's removal.
+    #[default]
+    Alone,
+    /// A spec of an inert subtree, each of which reports its own inert
+    /// removal.
+    Inert,
+    /// The root of a removal that is not inert.
+    NonInert,
+}
+
 bitflags! {
     /// Shape-change bits mirroring `SdfChangeList::Entry`'s bitfield.
     ///
@@ -122,9 +146,8 @@ bitflags! {
     /// scene, so adding or removing it leaves the composition graph topology
     /// unchanged. A created prim is inert when it is an `over` with no type
     /// name (C++ `SdfPrimSpec::_New`); the other fields it authors are
-    /// reported as changed fields. A removed prim is inert when it is an
-    /// `over` holding no field but its specifier and child names (C++
-    /// `SdfLayer::_IsInert`).
+    /// reported as changed fields. A removed prim is inert as the removal
+    /// that took it weighed it with its subtree ([`Removal`]).
     #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
     pub struct ChangeFlags: u16 {
         /// Untyped `over` spec created at a previously-unspecified path.
@@ -386,7 +409,7 @@ impl ChangeList {
                 self.specs.push((path.clone(), spec));
             }
             match patch {
-                Patch::Created { spec, changed } => {
+                Patch::Created { spec, changed, removal } => {
                     // A create over a pre-existing spec replaces it. Its removal
                     // flag records the tear-down, but the fields are the net of
                     // what the base held against what the new spec authors —
@@ -400,7 +423,8 @@ impl ChangeList {
                         false => Vec::new(),
                     };
                     if let Some(ty) = base_type {
-                        entry.flags |= remove_flag(base, path, ty, &base_fields);
+                        let removal = settle_covered(cow, path, removal.unwrap_or_default());
+                        entry.flags |= remove_flag(base, path, ty, removal);
                     }
                     match spec.ty {
                         SpecType::Prim
@@ -458,8 +482,11 @@ impl ChangeList {
                         .filter(|field| *field != FieldKey::Specifier.as_str());
                     note_restored(&mut entry, changed);
                 }
-                Patch::Tombstone { changed } => {
-                    note_removal(&mut entry, base, path);
+                Patch::Tombstone { changed, removal } => {
+                    // The removal that covers a spec reports for it. The
+                    // writes made to it before stand, as C++ records each.
+                    let removal = settle_covered(cow, path, *removal);
+                    note_removal(&mut entry, base, path, removal);
                     note_restored(&mut entry, changed);
                 }
                 Patch::Edited {
@@ -652,17 +679,21 @@ fn list_change<T: Eq + Hash>(old: &[T], new: &[T], flag: ChangeFlags) -> (bool, 
 /// attribute's value fields are not info changes on removal, so surfacing them
 /// would misreport the removal as a changed-info edit on a property that no
 /// longer exists. The pseudo-root and the specs held beneath a property carry
-/// no removal flag and no fields.
+/// no removal flag and no fields, and neither does a spec a significant
+/// removal of an ancestor covers.
 //
 // TODO(perf): the prim path's `list_fields` allocates a `Vec<String>` and clones
 // every field name on the `Data` backend, and `note_field` re-interns each
 // survivor; a borrowing field-name iterator on `AbstractData` would drop the Vec
 // and the clones (the token intern stays, since the backend keys are `String`).
-fn note_removal(entry: &mut ChangeEntry, data: &dyn AbstractData, path: &Path) {
+fn note_removal(entry: &mut ChangeEntry, data: &dyn AbstractData, path: &Path, removal: Removal) {
+    if removal == Removal::Covered {
+        return;
+    }
     match data.spec_type(path) {
         Some(ty @ (SpecType::Prim | SpecType::Variant | SpecType::VariantSet)) => {
             let fields = data.list_fields(path).unwrap_or_default();
-            entry.flags |= remove_flag(data, path, ty, &fields);
+            entry.flags |= remove_flag(data, path, ty, removal);
             for field in fields.iter().filter(|field| *field != FieldKey::Specifier.as_str()) {
                 entry.note(field, FieldChange::Presence);
             }
@@ -700,36 +731,61 @@ fn add_flag(spec: &SpecData) -> ChangeFlags {
     }
 }
 
-/// The removal flag for the spec of type `ty` at `path`, holding `fields`. A
-/// prim, variant or variant set removal is inert when the spec holds no field
-/// but its `specifier` and child names, and is not a `def` or `class` (C++
-/// `SdfLayer::_IsInert`; `Sdf_ChangeManager::DidRemoveSpec` reports a variant
-/// selection path as a prim). The pseudo-root and the specs held beneath a
-/// property carry no removal flag.
-//
-// TODO: C++ `SdfLayer::_DeleteSpec` weighs the whole subtree it removes
-// (`_IsInertSubtree`), so an inert `over` removed with a non-inert descendant
-// is a non-inert removal. Here each removed spec is weighed on its own and the
-// descendant reports its own removal. Weighing the subtree needs the removal
-// to classify it before erasing (`remove_spec`) and carry the result on its
-// tombstone, since the overlay keeps neither the order of removals nor which
-// specs one took together.
-fn remove_flag(data: &dyn AbstractData, path: &Path, ty: SpecType, fields: &[String]) -> ChangeFlags {
+/// `removal` of the spec at `path` as the commit weighs it: a
+/// [`Covered`](Removal::Covered) spec stays covered while the not-inert
+/// removal of an owner above it stands in `cow`'s overlay, every owner
+/// between them removed too. A root that never reached the base leaves no
+/// patch, and a spec it covered reports its own removal,
+/// [`Alone`](Removal::Alone).
+fn settle_covered<T: AbstractData>(cow: &CowData<T>, path: &Path, removal: Removal) -> Removal {
+    if removal != Removal::Covered {
+        return removal;
+    }
+    let mut owner = owner(path);
+    while let Some(path) = owner {
+        match cow.overlay().get(&path).and_then(Patch::removal) {
+            Some(Removal::NonInert) => return Removal::Covered,
+            Some(_) => owner = self::owner(&path),
+            None => break,
+        }
+    }
+    Removal::Alone
+}
+
+/// The spec whose children field lists the spec at `path`: a variant's
+/// variant set (`/A{v=x}` to `/A{v=}`), and any other spec's namespace
+/// parent.
+fn owner(path: &Path) -> Option<Path> {
+    match path.variant_selection() {
+        Some((set, selection)) if !selection.is_empty() => path.parent()?.append_variant_selection(set, "").ok(),
+        _ => path.parent(),
+    }
+}
+
+/// The removal flag for the spec of type `ty` at `path` in `data`, which the
+/// edit removed as `removal` weighs it. A prim, variant or variant set
+/// removal the edit weighed is inert or not as it says
+/// (`Sdf_ChangeManager::DidRemoveSpec` reports a variant selection path as a
+/// prim). One weighed [`Alone`](Removal::Alone) is inert as the spec is,
+/// the children of a prim or variant set aside (C++ `SdfLayer::_IsInert`),
+/// and one that fails to decode is not. The pseudo-root, the specs held
+/// beneath a property and a [`Covered`](Removal::Covered) spec carry no
+/// removal flag.
+fn remove_flag(data: &dyn AbstractData, path: &Path, ty: SpecType, removal: Removal) -> ChangeFlags {
     match ty {
         SpecType::Prim | SpecType::Variant | SpecType::VariantSet => {
-            let inert = super::holds_only_required(fields, true)
-                && !defining(
-                    data.try_field(path, FieldKey::Specifier.as_str())
-                        .ok()
-                        .flatten()
-                        .as_deref(),
-                );
+            let inert = match removal {
+                Removal::Covered => return ChangeFlags::empty(),
+                Removal::Alone => super::is_inert(data, path, Some(ty), true).unwrap_or(false),
+                Removal::Inert => true,
+                Removal::NonInert => false,
+            };
             match inert {
                 true => ChangeFlags::REMOVE_INERT_PRIM,
                 false => ChangeFlags::REMOVE_NON_INERT_PRIM,
             }
         }
-        SpecType::Attribute | SpecType::Relationship => ChangeFlags::REMOVE_PROPERTY,
+        SpecType::Attribute | SpecType::Relationship if removal != Removal::Covered => ChangeFlags::REMOVE_PROPERTY,
         _ => ChangeFlags::empty(),
     }
 }
@@ -779,6 +835,12 @@ mod tests {
     /// Whether the derived entry at `path` carries `flag`.
     fn has_flag(cl: &ChangeList, path: &str, flag: ChangeFlags) -> bool {
         cl.iter().any(|(pp, e)| pp == &p(path) && e.flags.contains(flag))
+    }
+
+    /// Whether the derived entry at `path` records a removal of any kind.
+    fn removes(cl: &ChangeList, path: &str) -> bool {
+        cl.iter()
+            .any(|(pp, e)| pp == &p(path) && e.flags.intersects(ChangeFlags::REMOVE))
     }
 
     fn references(field: &str) -> bool {
@@ -1156,26 +1218,221 @@ mod tests {
         assert!(entry_at(&removed, "/X").changed(FieldKey::TypeName.as_str()));
     }
 
-    /// A removed prim is weighed by its own fields: an `over` holding only
-    /// its specifier and child names is an inert removal, one holding any
-    /// other opinion is not (C++ `SdfLayer::_IsInert`), and a defining child
-    /// removed with it reports itself.
+    /// A removed prim is weighed with its subtree (C++ `SdfLayer::_DeleteSpec`
+    /// with `_IsInertSubtree`). A defining or valued spec beneath an `over`
+    /// makes its removal significant, and the root records it alone. An
+    /// inert subtree records each spec's removal, a property holding only
+    /// the fields it requires among them. A `kind` makes an `over` alone
+    /// significant, and so does a `custom` property beneath it.
     #[test]
-    fn removal_weighs_own_fields() {
+    fn removal_weighs_subtree() {
         let mut base = Data::rooted();
         PrimSpec::over(&mut base, "/A/B").unwrap();
         AttributeSpec::new(&mut base, "/A/B.x", "double", Variability::Varying, false).unwrap();
         PrimSpec::new(&mut base, "/A/C", Specifier::Def, "").unwrap();
         PrimSpec::over(&mut base, "/K").unwrap();
         base.set_field(&p("/K"), FieldKey::Kind.as_str(), Value::token("component"));
+        PrimSpec::over(&mut base, "/M/N").unwrap();
+        AttributeSpec::new(&mut base, "/M/N.x", "double", Variability::Varying, false).unwrap();
+        PrimSpec::over(&mut base, "/U/V").unwrap();
+        AttributeSpec::new(&mut base, "/U/V.y", "double", Variability::Varying, true).unwrap();
+        let cl = derive(base, |c| {
+            for path in ["/A", "/K", "/M", "/U"] {
+                remove_spec(c, &p(path)).unwrap();
+            }
+        });
+        let mut removals: Vec<(&str, ChangeFlags)> = cl
+            .iter()
+            .filter(|(_, e)| e.flags.intersects(ChangeFlags::REMOVE))
+            .map(|(path, e)| (path.as_str(), e.flags))
+            .collect();
+        removals.sort_unstable_by_key(|(path, _)| *path);
+        assert_eq!(
+            removals,
+            [
+                ("/A", ChangeFlags::REMOVE_NON_INERT_PRIM),
+                ("/K", ChangeFlags::REMOVE_NON_INERT_PRIM),
+                ("/M", ChangeFlags::REMOVE_INERT_PRIM),
+                ("/M/N", ChangeFlags::REMOVE_INERT_PRIM),
+                ("/M/N.x", ChangeFlags::REMOVE_PROPERTY),
+                ("/U", ChangeFlags::REMOVE_NON_INERT_PRIM),
+            ]
+        );
+        // Every spec removed is recorded, those a significant removal
+        // covers among them.
+        assert!(
+            cl.specs()
+                .iter()
+                .any(|(path, change)| *path == p("/A/B.x") && *change == SpecChange::Removed)
+        );
+    }
+
+    /// The weight follows the removals the edit made, in order, as C++
+    /// records each `_DeleteSpec`. A defining child removed first records its
+    /// own removal and leaves its parent's inert. A spec removed, recreated
+    /// and removed again keeps the greater weight.
+    #[test]
+    fn removal_weight_history() {
+        let mut base = Data::rooted();
+        PrimSpec::over(&mut base, "/A").unwrap();
+        PrimSpec::new(&mut base, "/A/C", Specifier::Def, "").unwrap();
+        let cl = derive(base.clone(), |c| {
+            remove_spec(c, &p("/A/C")).unwrap();
+            remove_spec(c, &p("/A")).unwrap();
+        });
+        assert!(has_flag(&cl, "/A/C", ChangeFlags::REMOVE_NON_INERT_PRIM));
+        assert!(has_flag(&cl, "/A", ChangeFlags::REMOVE_INERT_PRIM));
+        assert!(!has_flag(&cl, "/A", ChangeFlags::REMOVE_NON_INERT_PRIM));
+
         let cl = derive(base, |c| {
             remove_spec(c, &p("/A")).unwrap();
-            remove_spec(c, &p("/K")).unwrap();
+            PrimSpec::over(c, "/A").unwrap();
+            remove_spec(c, &p("/A")).unwrap();
         });
-        assert!(has_flag(&cl, "/A", ChangeFlags::REMOVE_INERT_PRIM));
-        assert!(has_flag(&cl, "/A/B", ChangeFlags::REMOVE_INERT_PRIM));
-        assert!(has_flag(&cl, "/A/C", ChangeFlags::REMOVE_NON_INERT_PRIM));
-        assert!(has_flag(&cl, "/K", ChangeFlags::REMOVE_NON_INERT_PRIM));
+        assert!(has_flag(&cl, "/A", ChangeFlags::REMOVE_NON_INERT_PRIM));
+        assert!(cl.iter().all(|(path, _)| *path != p("/A/C")));
+    }
+
+    /// A spec erased raw, recreated and then removed keeps the weight of the
+    /// first removal, settled from the base spec. Erasing a spec erased
+    /// already changes nothing. A covered spec whose covering root never
+    /// reached the base reports its own removal.
+    #[test]
+    fn removal_weight_merge() {
+        let mut base = Data::rooted();
+        PrimSpec::new(&mut base, "/A", Specifier::Def, "").unwrap();
+        PrimSpec::new(&mut base, "/A/B", Specifier::Def, "").unwrap();
+        let cl = derive(base.clone(), |c| {
+            c.erase_spec(&p("/A"));
+            PrimSpec::over(c, "/A").unwrap();
+            remove_spec(c, &p("/A")).unwrap();
+        });
+        assert!(has_flag(&cl, "/A", ChangeFlags::REMOVE_NON_INERT_PRIM));
+
+        let cl = derive(base, |c| {
+            remove_spec(c, &p("/A")).unwrap();
+            c.erase_spec(&p("/A/B"));
+        });
+        assert!(!removes(&cl, "/A/B"));
+
+        // `/O/B`, an `over` holding the `def` `/O/B/C`, stands in the base
+        // with no `/O` above it.
+        let mut base = Data::rooted();
+        base.create_spec(p("/O/B"), SpecType::Prim);
+        base.set_field(&p("/O/B"), "primChildren", Value::TokenVec(vec!["C".into()]));
+        base.create_spec(p("/O/B/C"), SpecType::Prim);
+        let def = Value::Specifier(Specifier::Def);
+        base.set_field(&p("/O/B/C"), FieldKey::Specifier.as_str(), def);
+        let cl = derive(base, |c| {
+            PrimSpec::over(c, "/O").unwrap();
+            c.set_field(&p("/O"), "primChildren", Value::TokenVec(vec!["B".into()]));
+            remove_spec(c, &p("/O")).unwrap();
+        });
+        assert!(has_flag(&cl, "/O/B", ChangeFlags::REMOVE_INERT_PRIM));
+        assert!(has_flag(&cl, "/O/B/C", ChangeFlags::REMOVE_NON_INERT_PRIM));
+    }
+
+    /// A covered spec records no removal of its own. A write made to it
+    /// before the removal stands, as C++ records each write.
+    #[test]
+    fn covered_writes_kept() {
+        let mut base = Data::rooted();
+        PrimSpec::new(&mut base, "/A", Specifier::Def, "").unwrap();
+        AttributeSpec::new(&mut base, "/A.x", "double", Variability::Varying, false).unwrap();
+        base.set_field(&p("/A.x"), FieldKey::Default.as_str(), Value::Double(1.0));
+        let cl = derive(base, |c| {
+            c.set_field(&p("/A.x"), FieldKey::Default.as_str(), Value::Double(2.0));
+            remove_spec(c, &p("/A")).unwrap();
+        });
+        assert!(has_flag(&cl, "/A", ChangeFlags::REMOVE_NON_INERT_PRIM));
+        assert!(!removes(&cl, "/A.x"));
+        assert!(entry_at(&cl, "/A.x").changed(FieldKey::Default.as_str()));
+    }
+
+    /// A prim's variant sets are reached as prim children of their name (C++
+    /// `SdfLayer::_IsInertSubtree`), so a defining prim in a variant leaves
+    /// the prim's removal inert, and every spec reports an inert removal. A
+    /// variant set removed on its own is weighed with its variants.
+    #[test]
+    fn variant_set_unweighed() {
+        let mut base = Data::rooted();
+        PrimSpec::over(&mut base, "/A").unwrap();
+        PrimSpec::new(&mut base, "/A{v=x}C", Specifier::Def, "").unwrap();
+        let removed = derive(base.clone(), |c| {
+            remove_spec(c, &p("/A")).unwrap();
+        });
+        for path in ["/A", "/A{v=x}", "/A{v=x}C"] {
+            assert!(has_flag(&removed, path, ChangeFlags::REMOVE_INERT_PRIM), "{path}");
+        }
+        let removed = derive(base, |c| {
+            remove_spec(c, &p("/A{v=}")).unwrap();
+        });
+        assert!(has_flag(&removed, "/A{v=}", ChangeFlags::REMOVE_NON_INERT_PRIM));
+        for path in ["/A{v=x}", "/A{v=x}C"] {
+            assert!(!removes(&removed, path), "{path}");
+        }
+    }
+
+    /// A prim spec named as a variant set is weighed with its subtree where
+    /// its owner's `primChildren` leaves it out (C++
+    /// `SdfLayer::_IsInertSubtree`), so a `def` beneath it makes the removal
+    /// not inert.
+    #[test]
+    fn variant_set_named_prim() {
+        let mut base = Data::rooted();
+        PrimSpec::over(&mut base, "/A").unwrap();
+        PrimSpec::new(&mut base, "/A{v=x}C", Specifier::Over, "").unwrap();
+        base.create_spec(p("/A/v"), SpecType::Prim);
+        base.set_field(&p("/A/v"), "primChildren", Value::TokenVec(vec!["D".into()]));
+        base.create_spec(p("/A/v/D"), SpecType::Prim);
+        let def = Value::Specifier(Specifier::Def);
+        base.set_field(&p("/A/v/D"), FieldKey::Specifier.as_str(), def);
+        let removed = derive(base, |c| {
+            remove_spec(c, &p("/A")).unwrap();
+        });
+        assert!(has_flag(&removed, "/A", ChangeFlags::REMOVE_NON_INERT_PRIM));
+        assert!(!removes(&removed, "/A{v=x}C"));
+
+        // The set's name finds the prim where no variant set spec stands.
+        let mut base = Data::rooted();
+        PrimSpec::over(&mut base, "/A").unwrap();
+        base.set_field(&p("/A"), "variantSetChildren", Value::TokenVec(vec!["v".into()]));
+        base.create_spec(p("/A/v"), SpecType::Prim);
+        let def = Value::Specifier(Specifier::Def);
+        base.set_field(&p("/A/v"), FieldKey::Specifier.as_str(), def);
+        let removed = derive(base.clone(), |c| {
+            remove_spec(c, &p("/A")).unwrap();
+        });
+        assert!(has_flag(&removed, "/A", ChangeFlags::REMOVE_NON_INERT_PRIM));
+        // The prim found is weighed, not removed.
+        assert!(!removes(&removed, "/A/v"));
+
+        // An `over` found by the set's name leaves the removal inert.
+        base.set_field(
+            &p("/A/v"),
+            FieldKey::Specifier.as_str(),
+            Value::Specifier(Specifier::Over),
+        );
+        let removed = derive(base.clone(), |c| {
+            remove_spec(c, &p("/A")).unwrap();
+        });
+        assert!(has_flag(&removed, "/A", ChangeFlags::REMOVE_INERT_PRIM));
+
+        // A prim `/A` lists is weighed as its prim child, a `def` beneath it
+        // included.
+        base.set_field(&p("/A"), "primChildren", Value::TokenVec(vec!["v".into()]));
+        base.set_field(&p("/A/v"), "primChildren", Value::TokenVec(vec!["D".into()]));
+        base.create_spec(p("/A/v/D"), SpecType::Prim);
+        base.set_field(
+            &p("/A/v/D"),
+            FieldKey::Specifier.as_str(),
+            Value::Specifier(Specifier::Def),
+        );
+        let removed = derive(base, |c| {
+            remove_spec(c, &p("/A")).unwrap();
+        });
+        assert!(has_flag(&removed, "/A", ChangeFlags::REMOVE_NON_INERT_PRIM));
+        assert!(!removes(&removed, "/A/v"));
     }
 
     /// Editing relationship targets / attribute connections sets the dedicated

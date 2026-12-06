@@ -146,6 +146,15 @@ pub trait AbstractData: Send + Sync {
         mask_of(fields, |field| self.has_field(path, field))
     }
 
+    /// Whether the spec at `path` holds no field but those among `fields`,
+    /// as [`list_fields`](Self::list_fields) lists them: true where it holds
+    /// none, or no spec is there. A backend answers without listing the
+    /// fields where it can.
+    fn holds_only(&self, path: &Path, fields: &[&str]) -> bool {
+        self.list_fields(path)
+            .is_none_or(|held| held.iter().all(|field| fields.contains(&field.as_str())))
+    }
+
     /// Returns every authored path, sorted lexicographically.
     ///
     /// The order is deterministic and stable across repeated calls. Emitters
@@ -164,8 +173,18 @@ pub trait AbstractData: Send + Sync {
     fn create_spec(&mut self, path: Path, ty: SpecType);
 
     /// Removes the spec at `path` along with all its fields. Mirrors C++
-    /// `SdfAbstractData::EraseSpec`. No-op if no spec exists there.
-    fn erase_spec(&mut self, path: &Path);
+    /// `SdfAbstractData::EraseSpec`. No-op if no spec exists there. The
+    /// change list weighs the removal from the spec alone
+    /// ([`Removal::Alone`](sdf::Removal::Alone)).
+    fn erase_spec(&mut self, path: &Path) {
+        self.erase_spec_as(path, sdf::Removal::Alone);
+    }
+
+    /// Removes the spec at `path` along with all its fields, as
+    /// [`erase_spec`](Self::erase_spec) does, with the weight `removal` the
+    /// change list gives it (C++ `SdfLayerStateDelegateBase::DeleteSpec`'s
+    /// `inert`). Backends that track no changes ignore `removal`.
+    fn erase_spec_as(&mut self, path: &Path, removal: sdf::Removal);
 
     /// Sets (or replaces) `field` on the spec at `path`, preserving authored
     /// field order. Mirrors C++ `SdfAbstractData::Set`. The spec must already
@@ -394,6 +413,12 @@ impl AbstractData for Data {
             .map_or(0, |spec| mask_of(fields, |field| spec.contains(field)))
     }
 
+    fn holds_only(&self, path: &Path, fields: &[&str]) -> bool {
+        self.specs
+            .get(path)
+            .is_none_or(|spec| spec.fields.iter().all(|(field, _)| fields.contains(&field.as_str())))
+    }
+
     fn spec_paths(&self) -> Vec<Path> {
         let mut paths: Vec<Path> = self.specs.keys().cloned().collect();
         paths.sort_by(|a, b| a.as_str().cmp(b.as_str()));
@@ -404,7 +429,7 @@ impl AbstractData for Data {
         self.specs.insert(path, SpecData::new(ty));
     }
 
-    fn erase_spec(&mut self, path: &Path) {
+    fn erase_spec_as(&mut self, path: &Path, _removal: sdf::Removal) {
         self.specs.remove(path);
     }
 
@@ -492,6 +517,10 @@ impl<T: AbstractData + ?Sized> AbstractData for Box<T> {
         (**self).field_mask(path, fields)
     }
 
+    fn holds_only(&self, path: &Path, fields: &[&str]) -> bool {
+        (**self).holds_only(path, fields)
+    }
+
     fn spec_paths(&self) -> Vec<Path> {
         (**self).spec_paths()
     }
@@ -500,8 +529,8 @@ impl<T: AbstractData + ?Sized> AbstractData for Box<T> {
         (**self).create_spec(path, ty);
     }
 
-    fn erase_spec(&mut self, path: &Path) {
-        (**self).erase_spec(path);
+    fn erase_spec_as(&mut self, path: &Path, removal: sdf::Removal) {
+        (**self).erase_spec_as(path, removal);
     }
 
     fn set_field(&mut self, path: &Path, field: &str, value: Value) {
@@ -576,6 +605,10 @@ impl<T: AbstractData + ?Sized> AbstractData for &mut T {
         (**self).field_mask(path, fields)
     }
 
+    fn holds_only(&self, path: &Path, fields: &[&str]) -> bool {
+        (**self).holds_only(path, fields)
+    }
+
     fn spec_paths(&self) -> Vec<Path> {
         (**self).spec_paths()
     }
@@ -584,8 +617,8 @@ impl<T: AbstractData + ?Sized> AbstractData for &mut T {
         (**self).create_spec(path, ty);
     }
 
-    fn erase_spec(&mut self, path: &Path) {
-        (**self).erase_spec(path);
+    fn erase_spec_as(&mut self, path: &Path, removal: sdf::Removal) {
+        (**self).erase_spec_as(path, removal);
     }
 
     fn set_field(&mut self, path: &Path, field: &str, value: Value) {
@@ -665,6 +698,10 @@ impl<T: AbstractData + Clone> AbstractData for Arc<T> {
         (**self).field_mask(path, fields)
     }
 
+    fn holds_only(&self, path: &Path, fields: &[&str]) -> bool {
+        (**self).holds_only(path, fields)
+    }
+
     fn spec_paths(&self) -> Vec<Path> {
         (**self).spec_paths()
     }
@@ -673,9 +710,9 @@ impl<T: AbstractData + Clone> AbstractData for Arc<T> {
         Arc::make_mut(self).create_spec(path, ty);
     }
 
-    fn erase_spec(&mut self, path: &Path) {
+    fn erase_spec_as(&mut self, path: &Path, removal: sdf::Removal) {
         if self.has_spec(path) {
-            Arc::make_mut(self).erase_spec(path);
+            Arc::make_mut(self).erase_spec_as(path, removal);
         }
     }
 
@@ -746,12 +783,17 @@ pub enum Patch {
         /// [`Edited`](Patch::Edited) records them, those of a spec the
         /// create replaced among them.
         changed: HashSet<String>,
+        /// How the change list weighs the removal of the base spec the
+        /// create replaces, where it took the place of a tombstone.
+        removal: Option<sdf::Removal>,
     },
     /// A pre-existing base spec erased in the overlay.
     Tombstone {
         /// Fields a write changed before the erase, as the patch it replaced
         /// recorded them.
         changed: HashSet<String>,
+        /// How the change list weighs the removal.
+        removal: sdf::Removal,
     },
     /// A pre-existing base spec with field-level edits staged over it. Only the
     /// touched fields are stored; untouched fields read through to the base.
@@ -776,6 +818,16 @@ pub enum Patch {
 }
 
 impl Patch {
+    /// The weight of the base spec's removal this patch carries: a
+    /// tombstone's, or that of a create replacing one. An edit carries none.
+    pub(super) fn removal(&self) -> Option<sdf::Removal> {
+        match self {
+            Patch::Created { removal, .. } => *removal,
+            Patch::Tombstone { removal, .. } => Some(*removal),
+            Patch::Edited { .. } => None,
+        }
+    }
+
     /// The fields a write changed while this patch was staged over `base`'s
     /// spec at `path`, which a patch replacing it carries on. A first write
     /// over a base spec, whose change is otherwise found at commit, counts
@@ -783,11 +835,11 @@ impl Patch {
     /// created spec was written into it.
     fn into_changed<D: AbstractData + ?Sized>(self, base: &D, path: &Path) -> HashSet<String> {
         match self {
-            Patch::Created { spec, mut changed } => {
+            Patch::Created { spec, mut changed, .. } => {
                 changed.extend(spec.fields.into_iter().map(|(field, _)| field));
                 changed
             }
-            Patch::Tombstone { changed } => changed,
+            Patch::Tombstone { changed, .. } => changed,
             Patch::Edited { set, mut changed, .. } => {
                 let moved = set
                     .into_iter()
@@ -847,13 +899,16 @@ impl<T: AbstractData> CowData<T> {
     pub fn commit(&mut self) {
         for (path, patch) in self.overlay.drain() {
             match patch {
-                Patch::Created { spec, .. } => {
+                Patch::Created { spec, removal, .. } => {
+                    if let Some(removal) = removal {
+                        self.base.erase_spec_as(&path, removal);
+                    }
                     self.base.create_spec(path.clone(), spec.ty);
                     for (field, value) in spec.fields {
                         self.base.set_field(&path, &field, value);
                     }
                 }
-                Patch::Tombstone { .. } => self.base.erase_spec(&path),
+                Patch::Tombstone { removal, .. } => self.base.erase_spec_as(&path, removal),
                 Patch::Edited { set, erased, .. } => {
                     for (field, value) in set {
                         self.base.set_field(&path, &field, value);
@@ -908,6 +963,20 @@ impl<T: AbstractData> CowData<T> {
         match patch.field(field) {
             Some(value) => Staged::Overlay(value),
             None => Staged::Base,
+        }
+    }
+
+    /// `removal` of the base spec at `path`, with an
+    /// [`Alone`](sdf::Removal::Alone) weight settled to what the commit would
+    /// make of it: inert as the spec is, the children of a prim or variant
+    /// set aside, and not inert where it fails to decode.
+    fn settled(&self, path: &Path, removal: sdf::Removal) -> sdf::Removal {
+        match removal {
+            sdf::Removal::Alone => match sdf::is_inert(&self.base, path, self.base.spec_type(path), true) {
+                Ok(true) => sdf::Removal::Inert,
+                _ => sdf::Removal::NonInert,
+            },
+            removal => removal,
         }
     }
 
@@ -1011,6 +1080,27 @@ impl<T: AbstractData> AbstractData for CowData<T> {
         }
     }
 
+    /// Asks the base when the overlay stages nothing at `path`, or only
+    /// writes there.
+    fn holds_only(&self, path: &Path, fields: &[&str]) -> bool {
+        let within = |field: &String| fields.contains(&field.as_str());
+        match self.staged(path) {
+            None => self.base.holds_only(path, fields),
+            Some(Patch::Tombstone { .. }) => true,
+            Some(Patch::Created { spec, .. }) => spec.fields.iter().all(|(field, _)| within(field)),
+            Some(Patch::Edited { set, erased, .. }) => {
+                set.iter().all(|(field, _)| within(field))
+                    && match erased.is_empty() {
+                        true => self.base.holds_only(path, fields),
+                        false => self
+                            .base
+                            .list_fields(path)
+                            .is_none_or(|held| held.iter().all(|field| erased.contains(field) || within(field))),
+                    }
+            }
+        }
+    }
+
     fn list_fields(&self, path: &Path) -> Option<Vec<String>> {
         match self.staged(path) {
             Some(Patch::Created { spec, .. }) => Some(spec.fields.iter().map(|(k, _)| k.clone()).collect()),
@@ -1064,31 +1154,54 @@ impl<T: AbstractData> AbstractData for CowData<T> {
     }
 
     fn create_spec(&mut self, path: Path, ty: SpecType) {
-        let changed = match self.overlay.remove(&path) {
-            Some(patch) => patch.into_changed(&self.base, &path),
-            None => HashSet::new(),
+        let (changed, removal) = match self.overlay.remove(&path) {
+            Some(patch) => {
+                let removal = patch.removal();
+                (patch.into_changed(&self.base, &path), removal)
+            }
+            None => (HashSet::new(), None),
         };
         self.overlay.insert(
             path,
             Patch::Created {
                 spec: SpecData::new(ty),
                 changed,
+                removal,
             },
         );
     }
 
-    fn erase_spec(&mut self, path: &Path) {
-        if self.base.has_spec(path) {
-            let changed = match self.overlay.remove(path) {
-                Some(patch) => patch.into_changed(&self.base, path),
-                None => HashSet::new(),
-            };
-            self.overlay.insert(path.clone(), Patch::Tombstone { changed });
-        } else {
+    fn erase_spec_as(&mut self, path: &Path, removal: sdf::Removal) {
+        if !self.base.has_spec(path) {
             // A spec that never reached the base needs no tombstone; dropping the
             // staged entry restores the (absent) base view.
             self.overlay.remove(path);
+            return;
         }
+        let (changed, removal) = match self.overlay.remove(path) {
+            // An erased spec is erased already.
+            Some(patch @ Patch::Tombstone { .. }) => {
+                self.overlay.insert(path.clone(), patch);
+                return;
+            }
+            Some(patch) => {
+                // A spec removed, recreated and removed again keeps the
+                // greater weight of its removals. A create over the base spec
+                // with no tombstone before it removed that spec too, weighed
+                // alone, and a weight left to the commit is settled here to
+                // compare.
+                let held = match &patch {
+                    Patch::Created { removal, .. } => Some(removal.unwrap_or_default()),
+                    _ => patch.removal(),
+                };
+                let removal = held.map_or(removal, |held| {
+                    self.settled(path, held).max(self.settled(path, removal))
+                });
+                (patch.into_changed(&self.base, path), removal)
+            }
+            None => (HashSet::new(), removal),
+        };
+        self.overlay.insert(path.clone(), Patch::Tombstone { changed, removal });
     }
 
     fn set_field(&mut self, path: &Path, field: &str, value: Value) {
@@ -1115,7 +1228,7 @@ impl<T: AbstractData> AbstractData for CowData<T> {
             && matches!(self.overlay.get(path), Some(Patch::Edited { reordered, .. }) if !reordered.contains(field))
             && matches!(self.try_field(path, field), Ok(Some(held)) if super::change::permutes(field, &held, &value));
         match self.overlay.get_mut(path).expect("entry ensured above") {
-            Patch::Created { spec, changed } => {
+            Patch::Created { spec, changed, .. } => {
                 if !changed.contains(field) && spec.get(field).is_some_and(|held| *held != value) {
                     changed.insert(field.to_owned());
                 }
@@ -1167,7 +1280,7 @@ impl<T: AbstractData> AbstractData for CowData<T> {
             return Ok(());
         }
         match self.overlay.get_mut(path).expect("entry ensured above") {
-            Patch::Created { spec, changed } => {
+            Patch::Created { spec, changed, .. } => {
                 if !changed.contains(field) && spec.contains(field) {
                     changed.insert(field.to_owned());
                 }
@@ -1199,7 +1312,7 @@ impl<T: AbstractData> AbstractData for CowData<T> {
     /// is copied into the overlay once, by the write of the shorter list.
     fn remove_child(&mut self, path: &Path, field: &str, at: usize) -> Result<(), DataError> {
         let staged = match self.overlay.get_mut(path) {
-            Some(Patch::Created { spec, changed }) => spec.get_mut(field).map(|list| (list, changed)),
+            Some(Patch::Created { spec, changed, .. }) => spec.get_mut(field).map(|list| (list, changed)),
             Some(Patch::Edited { set, changed, .. }) => set
                 .iter_mut()
                 .find(|(f, _)| f == field)
@@ -1243,7 +1356,7 @@ impl<T: AbstractData> AbstractData for CowData<T> {
             return;
         }
         match self.overlay.get_mut(path).expect("entry present") {
-            Patch::Created { spec, changed } => {
+            Patch::Created { spec, changed, .. } => {
                 if spec.get(field).is_some() {
                     changed.insert(field.to_owned());
                 }

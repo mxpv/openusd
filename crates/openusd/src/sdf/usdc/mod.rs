@@ -431,6 +431,22 @@ impl sdf::AbstractData for CrateData {
         Some(names)
     }
 
+    fn holds_only(&self, path: &sdf::Path, fields: &[&str]) -> bool {
+        let Some(spec) = self.data.get(path) else {
+            return true;
+        };
+        // A tombstoned crate field is held no longer.
+        let crate_held = spec.fieldset.is_none_or(|start| {
+            crate_fields(&self.file, start)
+                .all(|(name, _)| fields.contains(&name) || matches!(spec.authored(name), Some(None)))
+        });
+        crate_held
+            && spec
+                .authored
+                .iter()
+                .all(|(field, value)| value.is_none() || fields.contains(&field.as_str()))
+    }
+
     fn spec_paths(&self) -> Vec<sdf::Path> {
         let mut paths: Vec<sdf::Path> = self.data.keys().cloned().collect();
         paths.sort_by(|a, b| a.as_str().cmp(b.as_str()));
@@ -448,7 +464,7 @@ impl sdf::AbstractData for CrateData {
         );
     }
 
-    fn erase_spec(&mut self, path: &sdf::Path) {
+    fn erase_spec_as(&mut self, path: &sdf::Path, _removal: sdf::Removal) {
         self.data.remove(path);
     }
 

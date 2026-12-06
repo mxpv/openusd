@@ -1939,7 +1939,9 @@ def \"Inst\" (
 }
 
 /// Removing a prim from a referenced layer resyncs the mount that reads a
-/// site beneath it, and the mount's row carries the removal.
+/// site beneath it, and the mount's row carries the removal. The defining
+/// `/A/X` makes the removal significant, so `/A` alone records it (C++
+/// `SdfLayer::_DeleteSpec`).
 #[test]
 fn removal_below_mount_attributed() -> Result<()> {
     use usd::ObjectCoverage::SubtreeResync;
@@ -1961,16 +1963,13 @@ fn removal_below_mount_attributed() -> Result<()> {
         e.remove_spec(&sdf::path("/A")?)?;
         Ok(())
     })?;
-    // The removal of `/X` beneath it, which the mount reads exactly, reaches
-    // the mount too.
-    let removal = [("t.usda", "/A/X"), ("t.usda", "/A")];
     assert_eq!(
         *heard.borrow(),
         [vec![row(
             "/A/B",
             Some(SubtreeResync),
-            &removal,
-            &["primChildren", "propertyChildren"]
+            &[("t.usda", "/A")],
+            &["primChildren"]
         )]]
     );
     Ok(())
@@ -2010,12 +2009,13 @@ fn typed_over_removal_resyncs() -> Result<()> {
     Ok(())
 }
 
-/// Removing an untyped `over` weighs its own fields alone: the defining
-/// child and the valued property removed with it report themselves, so the
-/// prim the weaker layer defines loses both.
+/// Removing an untyped `over` weighs it with its subtree: the defining child
+/// and the valued property make the removal significant, and the prim the
+/// weaker layer defines loses both. C++ resyncs `/A` alone
+/// (`SdfLayer::_IsInertSubtree`, layer.cpp:4820, 5010-5065).
 #[test]
 fn over_subtree_removal_covered() -> Result<()> {
-    use usd::ObjectCoverage::{Info, PropertyResync, SubtreeResync};
+    use usd::ObjectCoverage::SubtreeResync;
     let dir = tempfile::tempdir()?;
     fs::write(dir.path().join("base.usda"), "#usda 1.0\ndef \"A\" {}\n")?;
     let root = dir.path().join("root.usda");
@@ -2034,21 +2034,117 @@ fn over_subtree_removal_covered() -> Result<()> {
     })?;
     assert!(!exists(&stage, "/A/B"));
     assert!(!stage.attribute("/A.x")?.is_defined()?);
-    // C++ resyncs `/A` itself, its removal weighed with its subtree
-    // (`SdfLayer::_IsInertSubtree`, layer.cpp:4820, 5010-5065).
     assert_eq!(
         *heard.borrow(),
-        [vec![
-            row(
-                "/A",
-                Some(Info),
-                &[("root.usda", "/A")],
-                &["primChildren", "propertyChildren"]
-            ),
-            row("/A.x", Some(PropertyResync), &[("root.usda", "/A.x")], &[]),
-            row("/A/B", Some(SubtreeResync), &[("root.usda", "/A/B")], &["typeName"]),
-        ]]
+        [vec![row(
+            "/A",
+            Some(SubtreeResync),
+            &[("root.usda", "/A")],
+            &["primChildren", "propertyChildren"]
+        )]]
     );
+    Ok(())
+}
+
+/// A removal weighs the subtree it takes away as one (C++
+/// `SdfLayer::_DeleteSpec`), and the notice follows. 26.08, with a weaker
+/// sublayer defining `/A`: a defining or custom spec under the root makes
+/// the root's removal significant, and an inert subtree reports each spec.
+/// Removing the defining child first leaves the root inert.
+///
+/// C++ names `/A/B` alone for the inert subtree, the property's resync
+/// merged into the prim it recomposes. Ours names `/A/B.x` beside it: the
+/// prim's [`ExactPrimRefresh`](usd::ObjectCoverage::ExactPrimRefresh) row
+/// implies nothing beneath it.
+#[test]
+fn subtree_removal_weighed() -> Result<()> {
+    type Case = (
+        &'static str,
+        &'static [&'static str],
+        &'static [&'static str],
+        &'static [&'static str],
+    );
+    let cases: [Case; 4] = [
+        ("over \"A\" {\n    def \"B\" {}\n}\n", &["/A"], &["/A"], &[]),
+        (
+            "over \"A\" {\n    over \"B\" {\n        int x\n    }\n}\n",
+            &["/A"],
+            &["/A/B", "/A/B.x"],
+            &["/A"],
+        ),
+        (
+            "over \"A\" {\n    over \"B\" {}\n    custom int y\n}\n",
+            &["/A"],
+            &["/A"],
+            &[],
+        ),
+        (
+            "over \"A\" {\n    def \"B\" {}\n}\n",
+            &["/A/B", "/A"],
+            &["/A/B"],
+            &["/A"],
+        ),
+    ];
+    for (body, removed, resynced, info) in cases {
+        let dir = tempfile::tempdir()?;
+        let stage = open_layers(
+            &dir,
+            &[
+                ("base.usda", "def \"A\" {}\n"),
+                ("root.usda", &format!("(\n    subLayers = [@./base.usda@]\n)\n{body}")),
+            ],
+            &["/A"],
+        )?;
+        let (notices, _sink) = capture_notices(&stage);
+        let target = identifier_by_leaf(&stage, "root.usda");
+        stage.edit_layer(&target, |e| {
+            for path in removed {
+                e.remove_spec(&sdf::path(*path)?)?;
+            }
+            Ok(())
+        })?;
+        let notices = notices.borrow();
+        assert_eq!(
+            (notices.resynced.as_slice(), notices.changed_info_only.as_slice()),
+            (paths(resynced).as_slice(), paths(info).as_slice()),
+            "{removed:?} from {body}"
+        );
+        assert!(stage.prim("/A")?.is_valid()?);
+        assert!(!stage.prim("/A/B")?.is_valid()?, "{body}");
+    }
+    Ok(())
+}
+
+/// A variant set beneath a removed `over` is not weighed, as C++
+/// `SdfLayer::_IsInertSubtree` reaches it as a prim child of its name, so a
+/// defining prim in its selected variant leaves the removal inert. The
+/// composed child the variant brought in goes with it all the same.
+#[test]
+fn variant_removal_inert() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = open_layers(
+        &dir,
+        &[
+            (
+                "base.usda",
+                "def \"A\" (\n    variants = {\n        string v = \"x\"\n    }\n    prepend variantSets = \"v\"\n) {}\n",
+            ),
+            (
+                "root.usda",
+                "(\n    subLayers = [@./base.usda@]\n)\n\
+                 over \"A\" {\n    variantSet \"v\" = {\n        \"x\" {\n            def \"C\" {}\n        }\n    }\n}\n",
+            ),
+        ],
+        &["/A", "/A/C"],
+    )?;
+    let target = identifier_by_leaf(&stage, "root.usda");
+    stage.edit_layer(&target, |e| {
+        e.remove_spec(&sdf::path("/A")?)?;
+        Ok(())
+    })?;
+    assert!(stage.prim("/A")?.is_valid()?);
+    assert!(!stage.prim("/A/C")?.is_valid()?);
+    assert!(child_names(&stage, "/A").is_empty());
     Ok(())
 }
 

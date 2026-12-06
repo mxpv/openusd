@@ -393,10 +393,12 @@ fn loadable() -> openusd::Result<()> {
 }
 
 /// Defines 10,000 prims in one edit of the root layer, reads each, then
-/// removes them all in another: the significant tier at its widest.
+/// removes them all in another: the significant tier at its widest. Then
+/// removes 10,000 inert `over` subtrees, and 10,000 `over` subtrees a `def`
+/// deep inside makes significant, each authored and read first.
 fn define() -> openusd::Result<()> {
     const PRIMS: usize = 10_000;
-    println!("define: define {PRIMS} prims in one root-layer edit, read them, then remove them in one");
+    println!("define: define {PRIMS} prims in one root-layer edit, read them, then remove them in one; then subtrees");
     let dir = tempfile::tempdir()?;
     let stage = open(dir.path(), "")?;
     let root = stage.root_layer().identifier().to_owned();
@@ -426,6 +428,42 @@ fn define() -> openusd::Result<()> {
         Ok(())
     })?;
     row(&format!("{PRIMS} prims: remove"), time, 1, tally, &stage);
+    // An `over` with an `over` child holding an attribute of required
+    // fields only is an inert subtree, each spec of which the removal weighs.
+    // One whose child holds a `def` weighs down to it.
+    for (label, leaf) in [
+        ("inert overs", sdf::Specifier::Over),
+        ("overs over a def", sdf::Specifier::Def),
+    ] {
+        stage.edit_layer(&root, |e| {
+            for path in &paths {
+                let child = path.append_child("C")?;
+                sdf::PrimSpec::over(e.data_mut(), child.clone())?;
+                sdf::AttributeSpec::new(
+                    e.data_mut(),
+                    child.append_property("x")?,
+                    "double",
+                    sdf::Variability::Varying,
+                    false,
+                )?;
+                sdf::PrimSpec::new(e.data_mut(), child.append_child("D")?, leaf, "")?;
+            }
+            Ok(())
+        })?;
+        for path in &paths {
+            stage.prim(path.clone())?.is_valid()?;
+        }
+        let (time, tally) = timed(&stage, || {
+            stage.edit_layer(&root, |e| {
+                for path in &paths {
+                    e.remove_spec(path)?;
+                }
+                Ok(())
+            })?;
+            Ok(())
+        })?;
+        row(&format!("{PRIMS} {label}: remove"), time, 1, tally, &stage);
+    }
     Ok(())
 }
 

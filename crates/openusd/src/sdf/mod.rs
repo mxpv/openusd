@@ -48,7 +48,7 @@ pub(crate) use asset_path::{
     AssetExpressionFailure, AssetOutcome, anchor_asset_paths, evaluate_asset_paths, holds_asset_expression,
     resolve_asset_paths,
 };
-pub use change::{ChangeEntry, ChangeFlags, ChangeList, FieldChange, SpecChange};
+pub use change::{ChangeEntry, ChangeFlags, ChangeList, FieldChange, Removal, SpecChange};
 pub use children::ChildEntry;
 pub(crate) use children::{
     Slot, children_fields, is_bookkeeping_field, is_children_field, is_ordered_children, traverse,
@@ -97,7 +97,7 @@ pub use spec::{
     RelationshipSpecMut, RelationshipSpecRef, Spec, SpecData, SpecError, SpecMut, SpecRef, SpecType,
 };
 pub(crate) use spec::{
-    declare_prim, declare_property, holds_only_required, place_at, prim_chain, remove_inert, remove_name_child,
+    declare_prim, declare_property, is_inert, place_at, prim_chain, remove_inert, remove_name_child,
 };
 pub use unit::{Unit, UnitCategory};
 pub use usd_format::UsdFileFormat;

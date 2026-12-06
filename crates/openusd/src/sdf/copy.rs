@@ -833,8 +833,12 @@ impl sdf::AbstractData for Deferred<'_, '_> {
         self.stage.create_spec(path, ty);
     }
 
-    fn erase_spec(&mut self, path: &sdf::Path) {
-        self.stage.erase_spec(path);
+    fn erase_spec_as(&mut self, path: &sdf::Path, removal: sdf::Removal) {
+        self.stage.erase_spec_as(path, removal);
+    }
+
+    fn holds_only(&self, path: &sdf::Path, fields: &[&str]) -> bool {
+        self.stage.holds_only(path, fields)
     }
 
     fn set_field(&mut self, path: &sdf::Path, field: &str, value: vt::Value) {
@@ -1988,8 +1992,8 @@ mod tests {
         fn create_spec(&mut self, p: sdf::Path, ty: SpecType) {
             self.0.create_spec(p, ty);
         }
-        fn erase_spec(&mut self, p: &sdf::Path) {
-            self.0.erase_spec(p);
+        fn erase_spec_as(&mut self, p: &sdf::Path, removal: sdf::Removal) {
+            self.0.erase_spec_as(p, removal);
         }
         fn set_field(&mut self, p: &sdf::Path, field: &str, value: Value) {
             self.0.set_field(p, field, value);

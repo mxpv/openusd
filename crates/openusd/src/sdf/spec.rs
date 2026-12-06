@@ -39,6 +39,7 @@ use std::hash::Hash;
 use std::iter;
 use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
+use std::slice;
 
 use strum::{Display, EnumCount, FromRepr};
 
@@ -1911,13 +1912,20 @@ fn add_to_token_vec(
 /// that fails to decode fails the removal with an [`sdf::AuthoringError`] and
 /// leaves the data as it was.
 ///
-/// Staged in the layer's overlay, each erase yields a `REMOVE_*` flag when the
-/// layer derives its change list at flush, so composition invalidates.
+/// A prim, variant or variant set is weighed with its subtree before the
+/// first erase ([`inert_subtree`]), as C++ `SdfLayer::_DeleteSpec` weighs it:
+/// the root of a removal that is not inert reports it alone
+/// ([`sdf::Removal::NonInert`], the specs beneath it
+/// [`Covered`](sdf::Removal::Covered)), and an inert one reports each spec
+/// inert. A property's removal and the specs beneath it are weighed one at
+/// a time ([`Alone`](sdf::Removal::Alone)). Staged in the layer's overlay,
+/// each erase yields its `REMOVE_*` flag when the layer derives its change
+/// list at flush, so composition invalidates.
 pub(crate) fn remove_spec(data: &mut dyn sdf::AbstractData, path: &sdf::Path) -> Result<bool, sdf::AuthoringError> {
-    let Some(slot) = data
-        .spec_type(path)
-        .and_then(|spec_type| sdf::Slot::of(path, spec_type))
-    else {
+    let Some(spec_type) = data.spec_type(path) else {
+        return Ok(false);
+    };
+    let Some(slot) = sdf::Slot::of(path, spec_type) else {
         return Ok(false);
     };
     let at = slot.index(data, path)?;
@@ -1926,14 +1934,161 @@ pub(crate) fn remove_spec(data: &mut dyn sdf::AbstractData, path: &sdf::Path) ->
         0 => None,
         _ => Some(sdf::traverse(data, path)?),
     };
+    let (removal, below) = match spec_type {
+        sdf::SpecType::Prim | sdf::SpecType::Variant | sdf::SpecType::VariantSet => {
+            match inert_subtree(data, path, subtree.as_deref().unwrap_or(slice::from_ref(path)))? {
+                true => (sdf::Removal::Inert, sdf::Removal::Inert),
+                false => (sdf::Removal::NonInert, sdf::Removal::Covered),
+            }
+        }
+        _ => (sdf::Removal::Alone, sdf::Removal::Alone),
+    };
     if let Some(at) = at {
         data.remove_child(&slot.owner, slot.key.as_str(), at)?;
     }
-    match subtree {
-        None => data.erase_spec(path),
-        Some(subtree) => subtree.iter().for_each(|spec| data.erase_spec(spec)),
+    // The walk reaches the root last.
+    match subtree.as_deref().and_then(<[sdf::Path]>::split_last) {
+        None => data.erase_spec_as(path, removal),
+        Some((root, beneath)) => {
+            for spec in beneath {
+                data.erase_spec_as(spec, below);
+            }
+            data.erase_spec_as(root, removal);
+        }
     }
     Ok(true)
+}
+
+/// Whether removing the spec at `root` with `subtree`, the specs
+/// [`sdf::traverse`] reaches from it, takes nothing from the scene (C++
+/// `SdfLayer::_IsInertSubtree`): the spec is inert, its children aside
+/// ([`is_inert`]), and so is each prim and variant beneath it that C++
+/// weighs, with every property of each.
+///
+/// C++ weighs what its walk reaches. A variant set's variants are found
+/// through its `variantChildren`. A prim's or variant's prims and variant
+/// sets are both found as prim children of their name (`SdfPath::AppendChild`),
+/// so a variant set beneath `root` is weighed only as the prim spec of its
+/// name, and the content of its variants not at all. A spec of `subtree` is
+/// weighed when no variant selection stands between it and `root`, and a
+/// prim spec a variant set's name finds outside `subtree` is weighed with
+/// its own subtree.
+fn inert_subtree(
+    data: &dyn sdf::AbstractData,
+    root: &sdf::Path,
+    subtree: &[sdf::Path],
+) -> Result<bool, sdf::AuthoringError> {
+    let depth = selections(root);
+    for path in subtree {
+        // A target, connection or mapper beneath a property, and a
+        // relational attribute beneath a target, are not weighed.
+        if path.as_str().contains('[') {
+            continue;
+        }
+        // A variant set its owner lists is found by name, its spec or none.
+        if path != root && matches!(path.variant_selection(), Some((_, ""))) && selections(path) == depth + 1 {
+            let Some(found) = variant_set_prim(data, path)? else {
+                continue;
+            };
+            // The prim found is weighed before its children are read, and a
+            // subtree that fails to decode is not inert.
+            let inert = is_inert(data, &found, Some(sdf::SpecType::Prim), true).unwrap_or(false)
+                && match sdf::traverse(data, &found) {
+                    Ok(subtree) => inert_subtree(data, &found, &subtree)?,
+                    Err(_) => false,
+                };
+            if !inert {
+                return Ok(false);
+            }
+            continue;
+        }
+        let ty = data.spec_type(path);
+        let ignore_children = match ty {
+            Some(sdf::SpecType::VariantSet) if path == root => true,
+            Some(sdf::SpecType::Prim | sdf::SpecType::Variant) if selections(path) == depth => true,
+            Some(sdf::SpecType::Attribute | sdf::SpecType::Relationship) if selections(path) == depth => false,
+            _ => continue,
+        };
+        // A spec that fails to decode is weighed as not inert.
+        if !is_inert(data, path, ty, ignore_children).unwrap_or(false) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The prim spec C++ `SdfLayer::_IsInertSubtree` finds for the variant set at
+/// `path`, the prim child of its owner named as the set, where its owner's
+/// `primChildren` does not list it and [`sdf::traverse`] leaves it unreached.
+fn variant_set_prim(data: &dyn sdf::AbstractData, path: &sdf::Path) -> Result<Option<sdf::Path>, sdf::AuthoringError> {
+    let found = path
+        .variant_selection()
+        .zip(path.parent())
+        .and_then(|((set, _), owner)| Some((set, owner.append_child(set).ok()?, owner)));
+    let Some((set, found, owner)) = found.filter(|(_, found, _)| data.spec_type(found) == Some(sdf::SpecType::Prim))
+    else {
+        return Ok(None);
+    };
+    let listed = match try_child_field(data, &owner, sdf::ChildrenKey::PrimChildren)?.as_deref() {
+        Some(vt::Value::TokenVec(names)) => names.iter().any(|name| name.as_str() == set),
+        _ => false,
+    };
+    Ok((!listed).then_some(found))
+}
+
+/// The number of variant selections in `path`, which holds no target.
+fn selections(path: &sdf::Path) -> usize {
+    path.as_str().bytes().filter(|&byte| byte == b'{').count()
+}
+
+/// Whether the spec at `path` brings nothing into the scene (C++
+/// `SdfLayer::_IsInert`, with properties holding only required fields
+/// inert). A spec with no field, or no spec, is inert. A prim, variant,
+/// variant set or property is inert when it holds no field but those its
+/// kind requires: the `specifier` of a prim or variant, and the `custom` and
+/// `variability` of a property, with an attribute's `typeName`. With
+/// `ignore_children`, a prim's `primChildren`, `propertyChildren` and
+/// `variantSetChildren` and a variant set's `variantChildren` are passed
+/// over too. A `custom` property is not inert, nor a `def` or `class` prim,
+/// nor any other kind of spec holding a field. `ty` is the type of the
+/// spec at `path`, `None` where there is none.
+pub(crate) fn is_inert(
+    data: &dyn sdf::AbstractData,
+    path: &sdf::Path,
+    ty: Option<sdf::SpecType>,
+    ignore_children: bool,
+) -> Result<bool, sdf::AuthoringError> {
+    const SPECIFIER: &str = sdf::FieldKey::Specifier.as_str();
+    const CUSTOM: &str = sdf::FieldKey::Custom.as_str();
+    const VARIABILITY: &str = sdf::FieldKey::Variability.as_str();
+    // A prim's `typeName` is no field it requires, so a type fails it here.
+    let allowed: &[&str] = match (ty, ignore_children) {
+        (Some(sdf::SpecType::Prim), true) => &[
+            SPECIFIER,
+            sdf::ChildrenKey::PrimChildren.as_str(),
+            sdf::ChildrenKey::PropertyChildren.as_str(),
+            sdf::ChildrenKey::VariantSetChildren.as_str(),
+        ],
+        (Some(sdf::SpecType::Prim | sdf::SpecType::Variant), _) => &[SPECIFIER],
+        (Some(sdf::SpecType::Attribute), _) => &[CUSTOM, VARIABILITY, sdf::FieldKey::TypeName.as_str()],
+        (Some(sdf::SpecType::Relationship), _) => &[CUSTOM, VARIABILITY],
+        (Some(sdf::SpecType::VariantSet), true) => &[sdf::ChildrenKey::VariantChildren.as_str()],
+        _ => &[],
+    };
+    if !data.holds_only(path, allowed) {
+        return Ok(false);
+    }
+    let value = |field: &str| data.try_field(path, field);
+    Ok(match ty {
+        Some(sdf::SpecType::Attribute | sdf::SpecType::Relationship) => {
+            !matches!(value(CUSTOM)?.as_deref(), Some(vt::Value::Bool(true)))
+        }
+        Some(sdf::SpecType::Prim) => !matches!(
+            value(SPECIFIER)?.as_deref(),
+            Some(vt::Value::Specifier(sdf::Specifier::Def | sdf::Specifier::Class))
+        ),
+        _ => true,
+    })
 }
 
 /// Remove the prim spec child of the spec at `parent` named `name`, with the
@@ -1958,7 +2113,7 @@ pub(crate) fn remove_name_child(
 
 /// Remove the prim spec at `path`, then each ancestor in turn, while it is an
 /// inert `over`: one holding no field besides its specifier, so no children
-/// either, whose specifier is `over` or not authored (C++
+/// either, whose specifier is not `def` or `class` (C++
 /// `SdfLayer::_RemoveInertToRootmost` with `SdfLayer::_IsInert`). A defining
 /// prim, a variant spec or the pseudo-root ends the walk.
 pub(crate) fn remove_inert(data: &mut dyn sdf::AbstractData, path: &sdf::Path) -> Result<(), sdf::AuthoringError> {
@@ -1967,42 +2122,17 @@ pub(crate) fn remove_inert(data: &mut dyn sdf::AbstractData, path: &sdf::Path) -
         let Some(slot) = sdf::Slot::of(&path, sdf::SpecType::Prim) else {
             return Ok(());
         };
-        if !is_inert_prim(data, &path)? {
+        let ty = data.spec_type(&path);
+        if ty != Some(sdf::SpecType::Prim) || !is_inert(data, &path, ty, false)? {
             return Ok(());
         }
         // An inert prim holds no children to erase with it.
         if let Some(at) = slot.index(data, &path)? {
             data.remove_child(&slot.owner, slot.key.as_str(), at)?;
         }
-        data.erase_spec(&path);
+        data.erase_spec_as(&path, sdf::Removal::Inert);
         path = slot.owner;
     }
-}
-
-/// Whether the spec at `path` is a prim holding nothing but a specifier of
-/// `over`, the fallback when it holds none.
-fn is_inert_prim(data: &dyn sdf::AbstractData, path: &sdf::Path) -> Result<bool, sdf::AuthoringError> {
-    let specifier = sdf::FieldKey::Specifier.as_str();
-    if data.spec_type(path) != Some(sdf::SpecType::Prim)
-        || data
-            .list_fields(path)
-            .is_some_and(|fields| !holds_only_required(&fields, false))
-    {
-        return Ok(false);
-    }
-    Ok(matches!(
-        data.try_field(path, specifier)?.as_deref(),
-        None | Some(vt::Value::Specifier(sdf::Specifier::Over))
-    ))
-}
-
-/// Whether a prim holding `fields` holds nothing but the `specifier` every
-/// prim requires, its child names aside when `ignore_children`: the field
-/// test of C++ `SdfLayer::_IsInert`.
-pub(crate) fn holds_only_required(fields: &[String], ignore_children: bool) -> bool {
-    fields
-        .iter()
-        .all(|field| field == sdf::FieldKey::Specifier.as_str() || (ignore_children && sdf::is_children_field(field)))
 }
 
 /// Verify that an authored child-list field is either absent or a `TokenVec`.
