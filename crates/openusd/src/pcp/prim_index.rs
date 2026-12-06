@@ -2860,6 +2860,45 @@ def "Prim" (
         Ok(())
     }
 
+    /// A target `defaultPrim` of `.` anchors to the pseudo-root, where the
+    /// arc lands as the same placeholder with no diagnostic (C++ 26.08: `.`
+    /// converts to `/`, and `_AddArc` makes a node there inert), and `..`
+    /// names nothing. Through a payload too.
+    #[test]
+    fn dot_default_placeholder() -> Result<()> {
+        for (arc, default, unresolved) in [
+            ("references", ".", false),
+            ("payload", ".", false),
+            ("references", "..", true),
+        ] {
+            let root = format!("#usda 1.0\ndef \"Prim\" (\n    {arc} = @target.usda@\n)\n{{\n}}\n");
+            let target = format!("#usda 1.0\n(\n    defaultPrim = \"{default}\"\n)\ndef \"Foo\" {{}}\n");
+            let (index, errors) = build_over("/Prim", &[("root.usda", root.as_str()), ("target.usda", &target)])?;
+            assert!(
+                match unresolved {
+                    true => matches!(errors.as_slice(), [CompositionDiagnostic::UnresolvedDefaultPrim { .. }]),
+                    false => errors.is_empty(),
+                },
+                "{arc} with {default}: {errors:?}"
+            );
+            assert_eq!(placeholders(&index), 1, "{arc} with {default}");
+            assert_eq!(index.all_nodes().count(), 1, "only the prim's own opinion composes");
+        }
+        // An internal reference to `/` of the prim's own stack closes a cycle.
+        let (_, errors) = build_over(
+            "/Prim",
+            &[(
+                "root.usda",
+                "#usda 1.0\n(\n    defaultPrim = \".\"\n)\ndef \"Prim\" (\n    references = <>\n)\n{\n}\n",
+            )],
+        )?;
+        assert!(
+            matches!(errors.as_slice(), [CompositionDiagnostic::ArcCycle(..)]),
+            "expected one cycle, got {errors:?}"
+        );
+        Ok(())
+    }
+
     /// A placeholder an ancestral sub-index deepens counts the specs at its
     /// site: an outer reference whose target only the placeholder's stack
     /// defines resolves, and one it does not define is reported (C++ 26.08).

@@ -660,6 +660,43 @@ fn absent_default_notice() -> Result<()> {
     Ok(())
 }
 
+/// A target `defaultPrim` of `.` anchors to the pseudo-root, as C++
+/// `ConvertDefaultPrimTokenToPath` does, and `..` names nothing. Each move
+/// between an absent default, `.`, `..` and a prim resyncs the dependents of
+/// the old site, or of `/` for none (26.08 probes). Only the prim composes
+/// anything.
+#[test]
+fn dot_default_notice() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = open_default_prim_fixture(&dir, None)?;
+    let (notices, _sink) = capture_notices(&stage);
+    let target = identifier_by_leaf(&stage, "t.usda");
+    let layer = stage.layer(&target)?.expect("target layer is live");
+    for (default, y) in [
+        (".", None),
+        ("Source", Some(1.0)),
+        (".", None),
+        ("..", None),
+        (".", None),
+    ] {
+        notices.replace(Notices::default());
+        // The checked setter refuses `.`, which names no prim.
+        layer.edit(|e| {
+            e.pseudo_root_mut()?.set_default_prim(default);
+            Ok(())
+        })?;
+        assert_eq!(stage.attribute("/Empty.y")?.get::<f64>()?, y, "{default}");
+        let notices = notices.borrow();
+        assert_eq!(notices.resynced, paths(&["/Empty", "/Explicit"]), "{default}");
+        assert!(
+            notices.changed_info_only.is_empty(),
+            "{default}: {:?}",
+            notices.changed_info_only
+        );
+    }
+    Ok(())
+}
+
 /// The same edit on the stage's own root layer, what `Stage::set_default_prim`
 /// always writes, resyncs the whole stage, as C++ does: the fanout from the
 /// pseudo-root reaches the root dependency of `/`. Only the internal reference

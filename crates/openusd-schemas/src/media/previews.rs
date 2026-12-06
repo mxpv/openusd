@@ -61,8 +61,9 @@ impl AssetPreviewsAPI {
     /// of the layer `registry` holds there, or else reads from it (C++
     /// `GetAssetDefaultPreviews(layerPath)`, through `SdfLayer::FindOrOpen`).
     /// The view is on a stage over `registry`, masked as
-    /// [`layer_default_previews`](Self::layer_default_previews) masks it. A
-    /// layer that fails to open is an error, where C++ answers no previews.
+    /// [`layer_default_previews`](Self::layer_default_previews) masks it, and
+    /// is not opened where the layer names no default prim. A layer that fails
+    /// to open is an error, where C++ answers no previews.
     pub fn asset_default_previews(registry: &sdf::LayerRegistry, layer_path: &str) -> Result<Option<Self>> {
         // One cache scope spans the read and the stage open, so a package is
         // opened once.
@@ -70,7 +71,8 @@ impl AssetPreviewsAPI {
         let layer = registry
             .find_or_open(layer_path, None)?
             .ok_or_else(|| openusd::Error::UnresolvedAsset(layer_path.to_owned()))?;
-        let Some(default_prim) = layer.default_prim_path()? else {
+        // The pseudo-root a default of `.` names is no default prim.
+        let Some(default_prim) = layer.default_prim_path()?.filter(|path| !path.is_abs_root()) else {
             return Ok(None);
         };
         // The stage finds the layer the handle holds open.
@@ -80,14 +82,16 @@ impl AssetPreviewsAPI {
 
     /// The previews of the asset `layer` holds: the API on its default prim
     /// (C++ `GetAssetDefaultPreviews(layer)`). `None` where the layer names no
-    /// default prim, or the default prim does not have the API applied. A
+    /// default prim (`.` names the pseudo-root), before any stage opens, or
+    /// where the default prim does not have the API applied. A
     /// stage that fails to open is an error, where C++ answers no previews.
     ///
     /// The view is on a stage of its own, masked to the default prim and its
     /// ancestors, which the view keeps open. `layer` moves into that stage, and
     /// an edit through the view changes it there.
     pub fn layer_default_previews(layer: sdf::Layer) -> Result<Option<Self>> {
-        let Some(default_prim) = layer.default_prim_path() else {
+        // The pseudo-root a default of `.` names is no default prim.
+        let Some(default_prim) = layer.default_prim_path().filter(|path| !path.is_abs_root()) else {
             return Ok(None);
         };
         let stage = masked(&default_prim)?.open_layer(layer)?;
@@ -316,6 +320,22 @@ mod tests {
     fn previews_missing_default_prim() -> Result<()> {
         let (_dir, path) = asset(Some("Missing"))?;
         assert!(AssetPreviewsAPI::asset_default_previews(&sdf::LayerRegistry::default(), &path)?.is_none());
+        Ok(())
+    }
+
+    /// A default of `.` names the pseudo-root, which has no previews.
+    #[test]
+    fn previews_dot_default_prim() -> Result<()> {
+        let (_dir, path) = asset(None)?;
+        let mut layer = sdf::Layer::open(&path)?;
+        // The checked setter refuses `.`, which names no prim.
+        layer.edit(|e| {
+            e.pseudo_root_mut()?.set_default_prim(".");
+            Ok(())
+        })?;
+        layer.export(&path)?;
+        assert!(AssetPreviewsAPI::asset_default_previews(&sdf::LayerRegistry::default(), &path)?.is_none());
+        assert!(AssetPreviewsAPI::layer_default_previews(layer)?.is_none());
         Ok(())
     }
 

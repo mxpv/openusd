@@ -108,7 +108,7 @@ bitflags! {
         /// graph was seeded with from its parent's.
         const TRANSITIVE_DIRECT = 1 << 2;
         /// A reference or payload arc to the pseudo-root of a layer stack
-        /// whose root layer names no usable `defaultPrim` (C++
+        /// whose root layer names no usable `defaultPrim`, or `.` (C++
         /// `_EvalRefOrPayloadArcs`'s dependency placeholder): inert and
         /// culled, and erased by the prim's index, which keeps the
         /// dependency it records.
@@ -300,7 +300,7 @@ impl<'a> Node<'a> {
         self.data().flags.contains(NodeFlags::RELOCATE_SOURCE)
     }
 
-    /// True when this node is an unresolved `defaultPrim` target
+    /// True when this node is a `defaultPrim` target at the pseudo-root
     /// ([`DEFAULT_PLACEHOLDER`](NodeFlags::DEFAULT_PLACEHOLDER)). It is inert,
     /// but its site is a dependency, so an edit in the target layer stack
     /// reaches the prim.
@@ -1604,6 +1604,12 @@ impl PrimIndexGraph {
     /// A [`DEFAULT_PLACEHOLDER`](NodeFlags::DEFAULT_PLACEHOLDER) is erased
     /// wherever it sits and whatever specs its site holds: it composes
     /// nothing, so only its dependency is kept.
+    ///
+    /// TODO: C++ keeps the placeholder in a child's graph at restriction
+    /// depth 0, so a variant selection the target layer authors at the
+    /// child's site still selects (26.08: `/Prim/Child` takes `v=x` from the
+    /// target's `over "Child"`). Carry the placeholder into the child's
+    /// composition seed for variant selection alone.
     pub(crate) fn erasable(&self) -> Vec<bool> {
         let mut erasable: Vec<bool> = (0..self.len())
             .map(|i| {

@@ -300,9 +300,9 @@
 //!
 //! A reference or payload naming no target prim resolves through the target
 //! layer's `defaultPrim` (`prim_indexer`'s `resolve_default_prim`, C++
-//! `_GetDefaultPrimPath`). When the field names no prim, the arc still lands
-//! on the target's pseudo-root as a placeholder that composes nothing, as in
-//! C++. The index erases the node and keeps its dependency, which no child
+//! `_GetDefaultPrimPath`). When the field names no prim, or is `.`, the arc
+//! still lands on the target's pseudo-root as a placeholder that composes
+//! nothing, as in C++. The index erases the node and keeps its dependency, which no child
 //! seeds, so an edit anywhere in the target stack names the referrer,
 //! translated through the arc. Every build that consults the field also
 //! records the layer (`NonSiteDeps::default_prim`).
@@ -795,7 +795,8 @@ pub enum CompositionDiagnostic {
     /// One error rather than three because composition treats the three states
     /// identically — the arc lands on a placeholder that composes nothing —
     /// so a finer diagnostic would draw a distinction nothing downstream acts
-    /// on.
+    /// on. A default of `.` lands on the same placeholder and reports nothing,
+    /// as in C++.
     /// For the same reason the message does not quote the offending value.
     #[error("{arc:?} target @{layer_id}@ defaultPrim does not resolve to a prim (at {site_path})")]
     UnresolvedDefaultPrim {

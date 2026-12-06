@@ -184,21 +184,23 @@ impl<'a, 'f> Indexer<'a, 'f> {
             if target_root.is_valid() {
                 self.output.non_site_deps_mut().default_prim.push(target_root);
             }
-            if let Some(p) = self.resolve_default_prim(target_root)? {
-                (p, false)
+            // An unusable target `defaultPrim` is recoverable: record it, and
+            // keep the arc as a placeholder on the target's pseudo-root (C++
+            // `_EvalRefOrPayloadArcs`). A default of `.` lands there too. The
+            // placeholder composes nothing, and its dependency names this
+            // prim to an edit anywhere in the target stack.
+            let source = if let Some(path) = self.resolve_default_prim(target_root)? {
+                path
             } else {
-                // An unusable target `defaultPrim` is recoverable: record it,
-                // and keep the arc as a placeholder on the target's
-                // pseudo-root that composes nothing (C++
-                // `_EvalRefOrPayloadArcs`), whose dependency names this prim
-                // to an edit anywhere in the target stack.
                 self.errors.report(CompositionDiagnostic::UnresolvedDefaultPrim {
                     layer_id: self.inputs.stack.layer(target_root).identifier().to_owned(),
                     arc,
                     site_path: parent_path.clone(),
                 });
-                (Path::abs_root(), true)
-            }
+                Path::abs_root()
+            };
+            let placeholder = source.is_abs_root();
+            (source, placeholder)
         } else {
             (prim_path.clone(), false)
         };
@@ -260,12 +262,13 @@ impl<'a, 'f> Indexer<'a, 'f> {
             map = map.with_root_identity();
         }
 
-        // The placeholder for an unresolved `defaultPrim` composes nothing
+        // The placeholder at the target's pseudo-root composes nothing
         // (C++ `_AddArc` making a node at the pseudo-root inert), and its arcs
         // are never evaluated. It is culled, so the prim's index erases it and
         // keeps only its dependency
         // ([`PrimIndex::culled_dependencies`](crate::pcp::PrimIndex)), which
-        // no child seeds. Its diagnostic is recorded above.
+        // no child seeds. An unresolved default's diagnostic is recorded
+        // above.
         if placeholder {
             let first_spec = first_spec_layer(self.inputs.stack, target_stack, &source);
             let mut desc = NodeDesc::new(target_stack, rep, source, arc, map);
@@ -361,8 +364,9 @@ impl<'a, 'f> Indexer<'a, 'f> {
     }
 
     /// Resolves `layer`'s `defaultPrim` to the prim path an arc naming no
-    /// target prim composes against (C++ `_GetDefaultPrimPath`), or `None` when
-    /// the field is absent, holds a non-token value, or names no prim.
+    /// target prim composes against (C++ `_GetDefaultPrimPath`), `/` for `.`,
+    /// or `None` when the field is absent, holds a non-token value, or names
+    /// no prim.
     ///
     /// The three cases share one answer deliberately. A caller cannot tell them
     /// apart from the result, and neither can the change machinery, which

@@ -1353,9 +1353,9 @@ impl Layer {
         self.pseudo_root()?.default_prim()
     }
 
-    /// The prim path the layer's `defaultPrim` names, `None` when unauthored
-    /// or when it names no prim (C++ `SdfLayer::GetDefaultPrimAsPath`; see
-    /// [`default_prim_path`]).
+    /// The prim path the layer's `defaultPrim` names, `/` for `.`, `None`
+    /// when unauthored or when it names no prim (C++
+    /// `SdfLayer::GetDefaultPrimAsPath`; see [`default_prim_path`]).
     pub fn default_prim_path(&self) -> Option<Path> {
         default_prim_path(&self.default_prim()?)
     }
@@ -1589,7 +1589,8 @@ impl LayerEdit<'_> {
     /// hatch for round-tripping data verbatim.
     pub fn set_default_prim(&mut self, name: impl Into<String>) -> Result<(), AuthoringError> {
         let name = name.into();
-        if default_prim_path(&name).is_none() {
+        // `.` anchors to `/`, which is no prim.
+        if default_prim_path(&name).is_none_or(|path| path.is_abs_root()) {
             return Err(AuthoringError::InvalidPath {
                 path: Path::abs_root(),
                 reason: "defaultPrim must name a prim",
@@ -1731,11 +1732,12 @@ impl std::fmt::Debug for Layer {
     }
 }
 
-/// The prim path a `defaultPrim` token names, or `None` when it names no prim.
+/// The prim path a `defaultPrim` token names, `/` for `.`, or `None` when it
+/// names no prim.
 ///
 /// Mirrors C++ `SdfLayer::ConvertDefaultPrimTokenToPath`: the token may be
 /// absolute or relative, a relative one is anchored at the pseudo-root, and it
-/// must name a prim. C++ writes a nested default prim absolutely
+/// must name a prim or be `.`. C++ writes a nested default prim absolutely
 /// (`ConvertDefaultPrimPathToToken` emits a bare name only for a root prim), so
 /// accepting both spellings is what lets this port read a C++-authored layer.
 ///
@@ -1744,19 +1746,21 @@ impl std::fmt::Debug for Layer {
 /// "World/Char"  -> Some("/World/Char")
 /// "/World/Char" -> Some("/World/Char")
 /// "World.attr"  -> None
+/// "."           -> Some("/")
 /// "/"           -> None
+/// ".."          -> None
 /// ""            -> None
 /// ```
 ///
-/// The relative anchors `.` and `..` yield `None`. For `..` that matches C++,
-/// which anchors it past the root to an empty path. For `.` it does not: C++
-/// anchors it to `/` and composes a pseudo-root arc that contributes nothing.
-/// The composed result is the same either way, so this port reports the
-/// unusable value instead of resolving it to a target no reference can use.
+/// The reflexive `.` anchors to `/`. `..` and `../…` anchor past the root, so
+/// they name nothing.
 pub fn default_prim_path(token: &str) -> Option<Path> {
+    if token == "." {
+        return Some(Path::abs_root());
+    }
     let path = Path::new(token).ok()?;
-    // No identifier may begin with `.`, so the only prim paths whose text starts
-    // with one are the relative anchors `.`, `..`, and `../…`.
+    // No identifier may begin with `.`, so the only other prim paths whose
+    // text starts with one are `..` and `../…`.
     if !path.is_prim() || path.as_str().starts_with('.') {
         return None;
     }
@@ -2963,8 +2967,7 @@ pub(crate) mod tests {
     }
 
     /// The C++ `ConvertDefaultPrimTokenToPath` contract
-    /// (`pxr/usd/sdf/testenv/testSdfLayer.py`), plus the one documented
-    /// difference: `.` resolves to `/` there and to nothing here.
+    /// (`pxr/usd/sdf/testenv/testSdfLayer.py`), with `.` anchored to `/`.
     #[test]
     fn default_prim_path_forms() {
         for (token, want) in [
@@ -2972,10 +2975,11 @@ pub(crate) mod tests {
             ("/foo/bar", "/foo/bar"),
             ("foo", "/foo"),
             ("foo/bar", "/foo/bar"),
+            (".", "/"),
         ] {
             assert_eq!(default_prim_path(token).as_ref().map(Path::as_str), Some(want));
         }
-        for token in ["/foo.prop", "/", "//", "", "..", "."] {
+        for token in ["/foo.prop", "/", "//", "", "..", "../foo", "./foo"] {
             assert_eq!(default_prim_path(token), None, "{token} names no prim");
         }
     }
@@ -2994,6 +2998,7 @@ pub(crate) mod tests {
         edit_layer(&mut layer, |e| {
             assert!(e.set_default_prim("World.attr").is_err(), "a property names no prim");
             assert!(e.set_default_prim("/").is_err(), "the pseudo-root names no prim");
+            assert!(e.set_default_prim(".").is_err(), "`.` anchors to the pseudo-root");
         });
     }
 
