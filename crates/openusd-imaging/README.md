@@ -67,6 +67,7 @@ filters and chain (`usd_imaging`), and render control (`render`) are here. See
 | `UsdImagingExtentResolvingSceneIndex` | `usd_imaging::extent_resolving::ExtentResolvingSceneIndex` | |
 | `UsdImagingMaterialBindingsResolvingSceneIndex` | `usd_imaging::material_bindings_resolving::MaterialBindingResolvingSceneIndex` | |
 | `UsdImagingRenderSettingsFlatteningSceneIndex` | `usd_imaging::render_settings_flattening::RenderSettingsFlatteningSceneIndex` | |
+| `UsdImagingUsdRenderSettingsSchema` | `usd_imaging::schema::UsdRenderSettingsSchema` | A settings prim's `__usdRenderSettings`, before flattening. Remaining — `UsdImagingUsdRenderProductSchema`, `UsdImagingUsdRenderVarSchema` |
 | `UsdImagingCreateSceneIndices` | `usd_imaging::chain::{standard, standard_with}` | The scene indices UsdImaging stacks over a stage scene index, in its order. Remaining — UsdImaging scene index plugins |
 
 A scene index and its data sources stay on the thread that owns the index.
