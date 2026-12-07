@@ -41,6 +41,7 @@ pub mod primvars;
 pub mod render;
 pub mod render_settings_flattening;
 pub mod rerooting;
+pub mod schema;
 pub mod table;
 pub mod tokens;
 pub mod unloaded_draw_mode;
