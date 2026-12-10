@@ -1208,9 +1208,15 @@ impl Measured {
 /// A one-clip set sourcing `/M` from `asset` over all time.
 fn clip_set(asset: &str) -> vt::Value {
     let set = vt::Dictionary::from([
-        ("assetPaths".to_string(), vt::Value::AssetPathVec(vec![asset.into()])),
+        (
+            "assetPaths".to_string(),
+            vt::Value::AssetPathVec(vec![asset.into()].into()),
+        ),
         ("primPath".to_string(), vt::Value::String("/M".to_string())),
-        ("active".to_string(), vt::Value::Vec2dVec(vec![gf::vec2d(0.0, 0.0)])),
+        (
+            "active".to_string(),
+            vt::Value::Vec2dVec(vec![gf::vec2d(0.0, 0.0)].into()),
+        ),
     ]);
     vt::Value::Dictionary(vt::Dictionary::from([(
         "default".to_string(),

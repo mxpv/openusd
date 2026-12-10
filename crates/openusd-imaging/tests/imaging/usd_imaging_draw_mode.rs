@@ -88,7 +88,7 @@ fn origin_axes() {
             "/world/chair/originCurves",
             "basisCurves/topology/curveIndices"
         ),
-        Some(Value::IntVec(vec![0, 1, 0, 2, 0, 3]))
+        Some(Value::IntVec(vec![0, 1, 0, 2, 0, 3].into()))
     );
     assert_eq!(
         read(index.as_ref(), "/world/chair/originCurves", "basisCurves/topology/wrap"),
@@ -100,12 +100,15 @@ fn origin_axes() {
             "/world/chair/originCurves",
             "primvars/points/primvarValue"
         ),
-        Some(Value::Vec3fVec(vec![
-            v3f(0.0, 0.0, 0.0),
-            v3f(1.0, 0.0, 0.0),
-            v3f(0.0, 1.0, 0.0),
-            v3f(0.0, 0.0, 1.0)
-        ]))
+        Some(Value::Vec3fVec(
+            vec![
+                v3f(0.0, 0.0, 0.0),
+                v3f(1.0, 0.0, 0.0),
+                v3f(0.0, 1.0, 0.0),
+                v3f(0.0, 0.0, 1.0)
+            ]
+            .into()
+        ))
     );
     // Taken from the replaced prim.
     assert!(read(index.as_ref(), "/world/chair/originCurves", "xform/matrix").is_some());
@@ -143,7 +146,7 @@ fn bounds_box() {
     assert_eq!(index.prim(&p(curves)).ty, "basisCurves");
     assert_eq!(
         read(index.as_ref(), curves, "basisCurves/topology/curveVertexCounts"),
-        Some(Value::IntVec(vec![24]))
+        Some(Value::IntVec(vec![24].into()))
     );
     let Some(Value::Vec3fVec(points)) = read(index.as_ref(), curves, "primvars/points/primvarValue") else {
         panic!("bounds points");
@@ -197,7 +200,7 @@ fn untextured_cards() {
     assert_eq!(index.prim(&p("/chair/cardsMesh")).ty, "mesh");
     assert_eq!(
         read(index.as_ref(), "/chair/cardsMesh", "mesh/topology/faceVertexCounts"),
-        Some(Value::IntVec(vec![4; 6]))
+        Some(Value::IntVec(vec![4; 6].into()))
     );
     assert_eq!(
         read(index.as_ref(), "/chair/cardsMesh", "mesh/doubleSided"),
@@ -268,7 +271,7 @@ fn textured_cards() {
     assert_eq!(index.prim(&p("/chair/cardsMesh/subsetXNeg")).ty, "geomSubset");
     assert_eq!(
         read(index.as_ref(), "/chair/cardsMesh/subsetXNeg", "geomSubset/indices"),
-        Some(Value::IntVec(vec![1]))
+        Some(Value::IntVec(vec![1].into()))
     );
     assert_eq!(
         read(index.as_ref(), "/chair/cardsMesh/subsetXNeg", "materialBindings//path"),

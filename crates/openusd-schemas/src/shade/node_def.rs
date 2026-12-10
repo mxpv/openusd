@@ -710,7 +710,7 @@ mod tests {
         let entries: vt::Dictionary = [
             ("flag", vt::Value::Bool(true)),
             ("big", vt::Value::Double(1e20)),
-            ("list", vt::Value::IntVec(vec![1, 2])),
+            ("list", vt::Value::IntVec(vec![1, 2].into())),
             ("color", vt::Value::Vec3f(gf::vec3f(1.0, 0.5, 0.0))),
             ("file", vt::Value::AssetPath(sdf::AssetPath::new("a.png"))),
         ]

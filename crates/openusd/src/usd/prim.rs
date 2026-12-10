@@ -1227,7 +1227,7 @@ impl Prim {
                 .metadata(sdf::FieldKey::PropertyOrder.as_str())
                 .and_then(vt::Value::try_as_token_vec_ref),
         };
-        sdf::order_properties(names, order.map(Vec::as_slice));
+        sdf::order_properties(names, order.map(vt::Array::as_slice));
         Ok(())
     }
 
@@ -3078,7 +3078,7 @@ mod tests {
         assert_eq!(prim.authored_property_names()?, sorted);
 
         let order = vec![Token::from("primvars:skel:weights"), Token::from("points")];
-        prim.set_metadata("propertyOrder", vt::Value::TokenVec(order))?;
+        prim.set_metadata("propertyOrder", vt::Value::TokenVec(order.into()))?;
         // The ordered names move to the front, and the rest keep their sorted
         // order after them.
         let expected = [
@@ -3099,7 +3099,7 @@ mod tests {
     fn namespace_keeps_property_order() -> Result<()> {
         let order = vec![Token::from("primvars:skel:weights"), Token::from("primvars:st")];
         let prim = namespaced()?;
-        prim.set_metadata("propertyOrder", vt::Value::TokenVec(order))?;
+        prim.set_metadata("propertyOrder", vt::Value::TokenVec(order.into()))?;
         let expected = ["primvars:skel:weights", "primvars:st"];
         assert_eq!(names(&prim.attributes_in_namespace("primvars")?), expected);
         assert_eq!(names(&prim.authored_attributes_in_namespace("primvars")?), expected);

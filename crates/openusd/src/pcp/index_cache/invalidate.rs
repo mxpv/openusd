@@ -686,7 +686,7 @@ mod tests {
             data.set_field(
                 &sdf::path("/R").unwrap(),
                 ChildrenKey::PropertyChildren.as_str(),
-                Value::TokenVec(vec![Token::from("x")]),
+                Value::TokenVec(vec![Token::from("x")].into()),
             );
             Ok(())
         })?;
@@ -727,7 +727,7 @@ mod tests {
             e.data_mut().set_field(
                 &sdf::path("/R").unwrap(),
                 ChildrenKey::PropertyChildren.as_str(),
-                Value::TokenVec(vec![Token::from("x")]),
+                Value::TokenVec(vec![Token::from("x")].into()),
             );
             Ok(())
         })?;

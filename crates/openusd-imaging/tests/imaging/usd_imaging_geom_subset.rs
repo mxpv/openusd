@@ -49,7 +49,7 @@ fn subset_prim() {
     );
     assert_eq!(
         read(&index, "/geo/top", "geomSubset/indices"),
-        Some(Value::IntVec(vec![1]))
+        Some(Value::IntVec(vec![1].into()))
     );
     assert!(
         locate(

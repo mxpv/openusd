@@ -712,7 +712,7 @@ where
         let mut at = keep.iter();
         let rest = match list.into_owned() {
             vt::Value::TokenVec(mut names) => {
-                names.retain(|_| at.next().is_some_and(|&keep| keep));
+                names.make_mut().retain(|_| at.next().is_some_and(|&keep| keep));
                 vt::Value::TokenVec(names)
             }
             vt::Value::PathVec(mut targets) => {

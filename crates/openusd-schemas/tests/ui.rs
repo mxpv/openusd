@@ -514,7 +514,7 @@ fn apply_value_labels() -> Result<(), SchemaError> {
     let stage = hints_stage()?;
     for (path, initial) in [
         ("/HintsPrim.attribute", vt::Value::Int(1)),
-        ("/HintsPrim.tokenArrayAttr", vt::Value::TokenVec(Vec::new())),
+        ("/HintsPrim.tokenArrayAttr", vt::Value::TokenVec(Vec::new().into())),
     ] {
         let hints = Hints::new(stage.attribute(path)?);
         assert_eq!(hints.object().get::<vt::Value>()?, Some(initial), "{path}");

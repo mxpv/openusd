@@ -2368,11 +2368,14 @@ class Marker "Marker"
         let allowed = rule.metadata::<vt::Value>("allowedTokens")?;
         assert_eq!(
             allowed,
-            Some(vt::Value::TokenVec(vec![
-                "explicitOnly".into(),
-                "expandPrims".into(),
-                "expandPrimsAndProperties".into(),
-            ]))
+            Some(vt::Value::TokenVec(
+                vec![
+                    "explicitOnly".into(),
+                    "expandPrims".into(),
+                    "expandPrimsAndProperties".into(),
+                ]
+                .into()
+            ))
         );
         Ok(())
     }
@@ -3387,7 +3390,7 @@ class Marker "Marker"
             .attribute_builder("/A.x", "float[]")
             .metadata("interpolation", vt::Value::Token(tf::Token::from("vertex")))
             .metadata("elementSize", vt::Value::Int(2))
-            .set(vt::Value::FloatVec(vec![1.0, 2.0]))
+            .set(vt::Value::FloatVec(vec![1.0, 2.0].into()))
             .build()?;
 
         assert_eq!(commits.get(), 1);
@@ -4601,10 +4604,13 @@ class Marker "Marker"
         let (stage, layer_id) = referenced_target()?;
         stage
             .create_attribute("/World/MyPrim.exprs", sdf::ValueTypeName::PATH_EXPRESSION_ARRAY)?
-            .set(vt::Value::PathExpressionVec(vec![
-                sdf::PathExpression::parse("Child"),
-                sdf::PathExpression::parse("/World/MyPrim"),
-            ]))?;
+            .set(vt::Value::PathExpressionVec(
+                vec![
+                    sdf::PathExpression::parse("Child"),
+                    sdf::PathExpression::parse("/World/MyPrim"),
+                ]
+                .into(),
+            ))?;
         let exprs = layer_field(&live_layer(&stage, &layer_id), "/Source.exprs", "default")
             .expect("authored")
             .try_as_path_expression_vec()

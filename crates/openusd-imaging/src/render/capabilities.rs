@@ -183,7 +183,7 @@ impl Capabilities {
             (t::WRITES_PRODUCTS, value(self.writes_products)),
             (
                 t::MATERIAL_CONTEXTS,
-                value(vt::Value::TokenVec(self.material_contexts.clone())),
+                value(vt::Value::TokenVec(self.material_contexts.clone().into())),
             ),
             (t::AOVS, RetainedVector::new(aovs).into_data_source()),
             (t::SETTINGS, settings(&self.settings)),
@@ -212,7 +212,7 @@ fn settings(descriptors: &[SettingDescriptor]) -> DataSource {
             container.set(t::MAX, value(max.clone()));
         }
         if let SettingType::Enum(choices) = &setting.ty {
-            container.set(t::CHOICES, value(vt::Value::TokenVec(choices.clone())));
+            container.set(t::CHOICES, value(vt::Value::TokenVec(choices.clone().into())));
         }
         container.into_data_source()
     }))
@@ -340,7 +340,7 @@ mod tests {
         assert_eq!(read(&container, "writesProducts"), Some(vt::Value::Bool(true)));
         assert_eq!(
             read(&container, "materialContexts"),
-            Some(vt::Value::TokenVec(vec![tf::Token::new("ri")]))
+            Some(vt::Value::TokenVec(vec![tf::Token::new("ri")].into()))
         );
         let aovs = locate(&container, &Locator::parse("aovs")).unwrap();
         let aov = aovs.as_vector().unwrap().get(0).unwrap();

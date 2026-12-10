@@ -768,7 +768,7 @@ impl PointInstancer {
     /// attribute where the edit target lacks it, as one edit.
     fn set_invisible_ids(&self, ids: Vec<i64>, time: Option<usd::TimeCode>) -> Result<()> {
         self.invisible_ids_attr_builder()
-            .set_at(vt::Value::Int64Vec(ids), time)
+            .set_at(vt::Value::Int64Vec(ids.into()), time)
             .build()?;
         Ok(())
     }
@@ -1681,10 +1681,13 @@ def PointInstancer "TimeSampledAndDefaultIndices"
         assert_eq!(attr, instancer.orientations_attr());
 
         let orientationsf = instancer.create_orientationsf_attr()?;
-        orientationsf.set(vt::Value::QuatfVec(Vec::new()))?;
+        orientationsf.set(vt::Value::QuatfVec(Vec::new().into()))?;
         assert!(!instancer.uses_orientationsf()?.0);
 
-        orientationsf.set_at(vt::Value::QuatfVec(vec![gf::Quatf::IDENTITY]), TimeCode::new(5.0))?;
+        orientationsf.set_at(
+            vt::Value::QuatfVec(vec![gf::Quatf::IDENTITY].into()),
+            TimeCode::new(5.0),
+        )?;
         let (uses, attr) = instancer.uses_orientationsf()?;
         assert!(uses);
         assert_eq!(attr, instancer.orientationsf_attr());

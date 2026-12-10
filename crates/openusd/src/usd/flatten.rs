@@ -168,7 +168,7 @@ impl Stage {
                 &mut data,
                 &parent,
                 sdf::ChildrenKey::PrimChildren.as_str(),
-                vt::Value::TokenVec(names),
+                vt::Value::TokenVec(names.into()),
             );
         }
 
@@ -310,7 +310,7 @@ fn write_prim(
         data.set_field(
             dest,
             sdf::ChildrenKey::PropertyChildren.as_str(),
-            vt::Value::TokenVec(properties),
+            vt::Value::TokenVec(properties.into()),
         );
     }
     Ok(())
@@ -1097,7 +1097,7 @@ mod tests {
                 data.set_field(
                     &sdf::Path::abs_root(),
                     sdf::FieldKey::SubLayers.as_str(),
-                    vt::Value::StringVec(names[1..].to_vec()),
+                    vt::Value::StringVec(names[1..].to_vec().into()),
                 );
             }
             sdf::PrimSpec::new(data, "/Prim", sdf::Specifier::Def, "").expect("prim");
@@ -1872,7 +1872,7 @@ mod tests {
             data.set_field(
                 &sdf::Path::abs_root(),
                 sdf::FieldKey::SubLayers.as_str(),
-                vt::Value::StringVec(vec!["sub.usda".to_owned()]),
+                vt::Value::StringVec(vec!["sub.usda".to_owned()].into()),
             );
             root(data);
         });
@@ -1969,7 +1969,7 @@ mod tests {
             data.set_field(
                 &sdf::Path::abs_root(),
                 sdf::FieldKey::SubLayers.as_str(),
-                vt::Value::StringVec(vec!["sub.usda".to_owned()]),
+                vt::Value::StringVec(vec!["sub.usda".to_owned()].into()),
             );
             data.set_field(
                 &sdf::Path::abs_root(),

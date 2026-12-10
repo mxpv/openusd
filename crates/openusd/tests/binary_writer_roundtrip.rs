@@ -73,7 +73,7 @@ fn compressed_int_array_roundtrips() {
     let mut data = Data::new();
     let root = sdf::Path::abs_root();
     let root_spec = data.create_spec(root.clone(), SpecType::PseudoRoot);
-    root_spec.add(ChildrenKey::PrimChildren, Value::TokenVec(vec!["A".into()]));
+    root_spec.add(ChildrenKey::PrimChildren, Value::TokenVec(vec!["A".into()].into()));
 
     let prim = path("/A").unwrap();
     let prim_spec = data.create_spec(prim.clone(), SpecType::Prim);
@@ -81,19 +81,19 @@ fn compressed_int_array_roundtrips() {
     prim_spec.add(FieldKey::TypeName, Value::Token("Scope".into()));
     prim_spec.add(
         ChildrenKey::PropertyChildren,
-        Value::TokenVec(vec!["short".into(), "long".into()]),
+        Value::TokenVec(vec!["short".into(), "long".into()].into()),
     );
 
     let short_prop = prim.append_property("short").unwrap();
     let short_spec = data.create_spec(short_prop.clone(), SpecType::Attribute);
     short_spec.add(FieldKey::TypeName, Value::Token("int[]".into()));
-    short_spec.add(FieldKey::Default, Value::IntVec(vec![1, 2, 3]));
+    short_spec.add(FieldKey::Default, Value::IntVec(vec![1, 2, 3].into()));
 
     let long: Vec<i32> = (0..1000).collect();
     let long_prop = prim.append_property("long").unwrap();
     let long_spec = data.create_spec(long_prop.clone(), SpecType::Attribute);
     long_spec.add(FieldKey::TypeName, Value::Token("int[]".into()));
-    long_spec.add(FieldKey::Default, Value::IntVec(long.clone()));
+    long_spec.add(FieldKey::Default, Value::IntVec(long.clone().into()));
 
     let mut buf = Vec::new();
     CrateWriter::write(&data as &dyn AbstractData, &mut Cursor::new(&mut buf)).expect("write");
@@ -118,8 +118,8 @@ fn compressed_int_array_roundtrips() {
         .field(&long_prop, "default")
         .unwrap()
         .into_owned();
-    assert_eq!(round_short, Value::IntVec(vec![1, 2, 3]));
-    assert_eq!(round_long, Value::IntVec(long));
+    assert_eq!(round_short, Value::IntVec(vec![1, 2, 3].into()));
+    assert_eq!(round_long, Value::IntVec(long.into()));
 }
 
 /// An unregistered value decodes out of a crate file upstream wrote.
@@ -167,7 +167,7 @@ fn unregistered_values_roundtrip() {
     let mut data = Data::new();
     let root = sdf::Path::abs_root();
     let root_spec = data.create_spec(root.clone(), SpecType::PseudoRoot);
-    root_spec.add(ChildrenKey::PrimChildren, Value::TokenVec(vec!["M".into()]));
+    root_spec.add(ChildrenKey::PrimChildren, Value::TokenVec(vec!["M".into()].into()));
 
     let prim = path("/M").unwrap();
     let prim_spec = data.create_spec(prim.clone(), SpecType::Prim);
@@ -205,18 +205,21 @@ fn asset_array_roundtrips() {
     let mut data = Data::new();
     let root = sdf::Path::abs_root();
     let root_spec = data.create_spec(root.clone(), SpecType::PseudoRoot);
-    root_spec.add(ChildrenKey::PrimChildren, Value::TokenVec(vec!["M".into()]));
+    root_spec.add(ChildrenKey::PrimChildren, Value::TokenVec(vec!["M".into()].into()));
 
     let prim = path("/M").unwrap();
     let prim_spec = data.create_spec(prim.clone(), SpecType::Prim);
     prim_spec.add(FieldKey::Specifier, Value::Specifier(Specifier::Def));
-    prim_spec.add(ChildrenKey::PropertyChildren, Value::TokenVec(vec!["files".into()]));
+    prim_spec.add(
+        ChildrenKey::PropertyChildren,
+        Value::TokenVec(vec!["files".into()].into()),
+    );
 
     let files = prim.append_property("files").unwrap();
     let files_spec = data.create_spec(files.clone(), SpecType::Attribute);
     files_spec.add(FieldKey::TypeName, Value::Token("asset[]".into()));
     let paths = vec![sdf::AssetPath::new("./tex_a.png"), sdf::AssetPath::new("./tex_b.png")];
-    files_spec.add(FieldKey::Default, Value::AssetPathVec(paths.clone()));
+    files_spec.add(FieldKey::Default, Value::AssetPathVec(paths.clone().into()));
 
     let mut buf = Vec::new();
     CrateWriter::write(&data as &dyn AbstractData, &mut Cursor::new(&mut buf)).expect("write");
@@ -226,7 +229,7 @@ fn asset_array_roundtrips() {
         .field(&files, "default")
         .unwrap()
         .into_owned();
-    assert_eq!(value, Value::AssetPathVec(paths));
+    assert_eq!(value, Value::AssetPathVec(paths.into()));
 }
 
 #[test]
@@ -398,26 +401,29 @@ fn quat_write_read_preserves_wxyz_convention() {
         .into_owned();
     assert_eq!(
         arr,
-        Value::QuatfVec(vec![
-            openusd::gf::Quatf {
-                w: 4.2,
-                x: 3.5,
-                y: 2.6,
-                z: 3.6
-            },
-            openusd::gf::Quatf {
-                w: 2.4,
-                x: 5.3,
-                y: 6.3,
-                z: 5.2
-            },
-            openusd::gf::Quatf {
-                w: 7.1,
-                x: 4.3,
-                y: 2.4,
-                z: 6.4
-            },
-        ])
+        Value::QuatfVec(
+            vec![
+                openusd::gf::Quatf {
+                    w: 4.2,
+                    x: 3.5,
+                    y: 2.6,
+                    z: 3.6
+                },
+                openusd::gf::Quatf {
+                    w: 2.4,
+                    x: 5.3,
+                    y: 6.3,
+                    z: 5.2
+                },
+                openusd::gf::Quatf {
+                    w: 7.1,
+                    x: 4.3,
+                    y: 2.4,
+                    z: 6.4
+                },
+            ]
+            .into()
+        )
     );
 
     // fields.usda: quatd quatdSingle = (2.4, 5.3, 6.3, 5.2)
@@ -442,20 +448,23 @@ fn quat_write_read_preserves_wxyz_convention() {
         .into_owned();
     assert_eq!(
         arr,
-        Value::QuatdVec(vec![
-            openusd::gf::Quatd {
-                w: 4.2,
-                x: 3.5,
-                y: 2.6,
-                z: 3.6
-            },
-            openusd::gf::Quatd {
-                w: 7.1,
-                x: 4.3,
-                y: 2.4,
-                z: 6.4
-            },
-        ])
+        Value::QuatdVec(
+            vec![
+                openusd::gf::Quatd {
+                    w: 4.2,
+                    x: 3.5,
+                    y: 2.6,
+                    z: 3.6
+                },
+                openusd::gf::Quatd {
+                    w: 7.1,
+                    x: 4.3,
+                    y: 2.4,
+                    z: 6.4
+                },
+            ]
+            .into()
+        )
     );
 }
 

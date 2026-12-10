@@ -173,7 +173,7 @@ fn model_edits_dirty() {
     let usd = index.stage().unwrap();
     usd.attribute("/set/chair.extentsHint")
         .unwrap()
-        .set(Value::Vec3fVec(vec![gf::Vec3f::default(); 2]))
+        .set(Value::Vec3fVec(vec![gf::Vec3f::default(); 2].into()))
         .unwrap();
     usd.attribute("/set/chair.model:drawMode")
         .unwrap()

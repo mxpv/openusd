@@ -876,7 +876,7 @@ mod tests {
                 for depth in 0..DEPTH {
                     let name = format!("D{depth}");
                     let path = paths[depth].append_child(&name)?;
-                    let children = Value::TokenVec(vec![Token::from(name)]);
+                    let children = Value::TokenVec(vec![Token::from(name)].into());
                     data.set_field(&paths[depth], ChildrenKey::PrimChildren.as_str(), children);
                     data.create_spec(path.clone(), SpecType::Prim);
                     data.set_field(

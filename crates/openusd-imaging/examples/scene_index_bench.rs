@@ -118,7 +118,7 @@ fn run_once(root: &Path, run: usize, samples: &mut [Vec<Measured>]) -> openusd::
     // Reading the asset loads its layer, which every run reads from disk.
     assert_eq!(
         stage.attribute("/I0/Geo.primvars:displayColor")?.get::<vt::Value>()?,
-        Some(vt::Value::Vec3fVec(vec![gf::vec3f(1.0, 0.0, 0.0)])),
+        Some(vt::Value::Vec3fVec(vec![gf::vec3f(1.0, 0.0, 0.0)].into())),
         "each run reads the asset as written"
     );
     let asset = stage
@@ -188,7 +188,7 @@ fn run_once(root: &Path, run: usize, samples: &mut [Vec<Measured>]) -> openusd::
             if let Some(mut color) = e.attribute_mut("/Asset/Geo.primvars:displayColor")? {
                 color.set(
                     sdf::FieldKey::Default.as_str(),
-                    vt::Value::Vec3fVec(vec![gf::vec3f(0.0, 1.0, 0.0)]),
+                    vt::Value::Vec3fVec(vec![gf::vec3f(0.0, 1.0, 0.0)].into()),
                 );
             }
             Ok(())

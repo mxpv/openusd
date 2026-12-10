@@ -81,28 +81,31 @@ impl ClipsAPI {
     /// Ordered clip asset paths for `clip_set` (`assetPaths`), an `asset[]` (C++
     /// `VtArray<SdfAssetPath>`). Empty when unauthored.
     pub fn clip_asset_paths(&self, clip_set: &str) -> Result<Vec<AssetPath>> {
-        Ok(self
+        Ok((self
             .field(clip_set, keys::ASSET_PATHS)?
             .and_then(Value::try_as_asset_path_vec)
             .unwrap_or_default())
+        .into())
     }
 
     /// `(stageTime, clipIndex)` activation pairs for `clip_set` (`active`),
     /// each a `gf::Vec2d`. Empty when unauthored.
     pub fn clip_active(&self, clip_set: &str) -> Result<Vec<gf::Vec2d>> {
-        Ok(self
+        Ok((self
             .field(clip_set, keys::ACTIVE)?
             .and_then(Value::try_as_vec_2d_vec)
             .unwrap_or_default())
+        .into())
     }
 
     /// `(stageTime, clipTime)` timing pairs for `clip_set` (`times`), each a
     /// `gf::Vec2d`. Empty when unauthored.
     pub fn clip_times(&self, clip_set: &str) -> Result<Vec<gf::Vec2d>> {
-        Ok(self
+        Ok((self
             .field(clip_set, keys::TIMES)?
             .and_then(Value::try_as_vec_2d_vec)
             .unwrap_or_default())
+        .into())
     }
 
     /// Prim path queried within each clip for `clip_set` (`primPath`), if authored.
@@ -169,12 +172,12 @@ impl ClipsAPI {
 
     /// Author the `(stageTime, clipIndex)` activation pairs for `clip_set` (`active`).
     pub fn set_clip_active(&self, clip_set: &str, active: Vec<gf::Vec2d>) -> Result<(), StageAuthoringError> {
-        self.set_field(clip_set, keys::ACTIVE, Value::Vec2dVec(active))
+        self.set_field(clip_set, keys::ACTIVE, Value::Vec2dVec(active.into()))
     }
 
     /// Author the `(stageTime, clipTime)` timing pairs for `clip_set` (`times`).
     pub fn set_clip_times(&self, clip_set: &str, times: Vec<gf::Vec2d>) -> Result<(), StageAuthoringError> {
-        self.set_field(clip_set, keys::TIMES, Value::Vec2dVec(times))
+        self.set_field(clip_set, keys::TIMES, Value::Vec2dVec(times.into()))
     }
 
     /// Author the per-clip prim path for `clip_set` (`primPath`).
@@ -384,7 +387,7 @@ mod tests {
             [
                 (
                     keys::TIMES.to_string(),
-                    Value::Vec2dVec(vec![gf::vec2d(0.0, 0.0), gf::vec2d(10.0, 5.0)]),
+                    Value::Vec2dVec(vec![gf::vec2d(0.0, 0.0), gf::vec2d(10.0, 5.0)].into()),
                 ),
                 (
                     keys::MANIFEST_ASSET_PATH.to_string(),

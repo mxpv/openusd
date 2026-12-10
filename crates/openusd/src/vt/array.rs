@@ -1,11 +1,234 @@
-//! The scalar/array pairing of the attribute value kinds (C++ `VtIsArray`,
-//! `VtArray::ElementType`), and what it answers about a [`Value`].
+//! [`Array`] (C++ `VtArray`), the array an attribute value holds, and the
+//! scalar/array pairing of the attribute value kinds (C++ `VtIsArray`,
+//! `VtArray::ElementType`), with what it answers about a [`Value`].
 
-use bytemuck::Zeroable;
+use std::borrow::Borrow;
+use std::fmt;
+use std::ops::Deref;
+use std::slice;
+use std::sync::Arc;
+use std::vec;
+
+use bytemuck::{Pod, Zeroable};
 
 use super::{Value, ValueKind};
 use crate::gf::{self, f16};
-use crate::{sdf, tf};
+use crate::{ar, sdf, tf};
+
+/// The array an attribute value holds (C++ `VtArray`): a slice of `T` that
+/// clones without copying its elements.
+///
+/// The elements are either held by the array, shared between its clones
+/// until one of them changes them ([`make_mut`](Self::make_mut) copies them
+/// out first, as C++ `VtArray` detaches), or read in place from bytes a
+/// [`ar::SharedBuffer`] views ([`view`](Self::view)), such as the elements a
+/// mapped `usdc` layer stores. A view keeps its bytes alive.
+pub struct Array<T>(Repr<T>);
+
+/// Where an [`Array`]'s elements live.
+enum Repr<T> {
+    /// Elements the array holds, shared between its clones.
+    Owned(Arc<Vec<T>>),
+    /// Elements read from `bytes` in place, through `cast`, which
+    /// [`Array::view`] checked succeeds on them.
+    View {
+        bytes: ar::SharedBuffer,
+        cast: fn(&[u8]) -> &[T],
+    },
+}
+
+impl<T> Array<T> {
+    /// An empty array.
+    pub fn new() -> Self {
+        Array(Repr::Owned(Arc::default()))
+    }
+
+    /// The elements as a slice.
+    pub fn as_slice(&self) -> &[T] {
+        match &self.0 {
+            Repr::Owned(items) => items,
+            Repr::View { bytes, cast } => cast(bytes),
+        }
+    }
+
+    /// Whether the elements are read in place from a [`ar::SharedBuffer`].
+    pub fn is_view(&self) -> bool {
+        matches!(self.0, Repr::View { .. })
+    }
+}
+
+impl<T: Pod> Array<T> {
+    /// The elements `bytes` holds, read in place: `None` when the bytes are
+    /// not aligned to `T` or are not a whole number of elements.
+    pub fn view(bytes: ar::SharedBuffer) -> Option<Self> {
+        bytemuck::try_cast_slice::<u8, T>(&bytes).ok()?;
+        Some(Array(Repr::View {
+            bytes,
+            cast: bytemuck::cast_slice::<u8, T>,
+        }))
+    }
+}
+
+impl<T: Clone> Array<T> {
+    /// The elements to change in place, held by this array alone: copied
+    /// out of a view or out of the storage clones share first (C++
+    /// `VtArray::_DetachIfNotUnique`).
+    pub fn make_mut(&mut self) -> &mut Vec<T> {
+        if let Repr::View { .. } = self.0 {
+            self.0 = Repr::Owned(Arc::new(self.as_slice().to_vec()));
+        }
+        match &mut self.0 {
+            Repr::Owned(items) => Arc::make_mut(items),
+            Repr::View { .. } => unreachable!("a view was copied out above"),
+        }
+    }
+
+    /// The elements as a vector, moved out when this array holds them alone
+    /// and copied otherwise.
+    pub fn into_vec(self) -> Vec<T> {
+        match self.0 {
+            Repr::Owned(items) => Arc::try_unwrap(items).unwrap_or_else(|shared| (*shared).clone()),
+            Repr::View { bytes, cast } => cast(&bytes).to_vec(),
+        }
+    }
+}
+
+impl<T> Deref for Array<T> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        self.as_slice()
+    }
+}
+
+impl<T> AsRef<[T]> for Array<T> {
+    fn as_ref(&self) -> &[T] {
+        self
+    }
+}
+
+impl<T> Borrow<[T]> for Array<T> {
+    fn borrow(&self) -> &[T] {
+        self
+    }
+}
+
+impl<T> Clone for Array<T> {
+    fn clone(&self) -> Self {
+        Array(match &self.0 {
+            Repr::Owned(items) => Repr::Owned(Arc::clone(items)),
+            Repr::View { bytes, cast } => Repr::View {
+                bytes: bytes.clone(),
+                cast: *cast,
+            },
+        })
+    }
+}
+
+impl<T> Default for Array<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T: fmt::Debug> fmt::Debug for Array<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.as_slice(), f)
+    }
+}
+
+impl<T> From<Vec<T>> for Array<T> {
+    fn from(items: Vec<T>) -> Self {
+        Array(Repr::Owned(Arc::new(items)))
+    }
+}
+
+impl<T: Clone> From<&[T]> for Array<T> {
+    fn from(items: &[T]) -> Self {
+        items.to_vec().into()
+    }
+}
+
+impl<T, const N: usize> From<[T; N]> for Array<T> {
+    fn from(items: [T; N]) -> Self {
+        Vec::from(items).into()
+    }
+}
+
+impl<T: Clone> From<Array<T>> for Vec<T> {
+    fn from(array: Array<T>) -> Self {
+        array.into_vec()
+    }
+}
+
+impl<T> FromIterator<T> for Array<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(items: I) -> Self {
+        items.into_iter().collect::<Vec<_>>().into()
+    }
+}
+
+impl<'a, T> IntoIterator for &'a Array<T> {
+    type Item = &'a T;
+    type IntoIter = slice::Iter<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.as_slice().iter()
+    }
+}
+
+impl<T: Clone> IntoIterator for Array<T> {
+    type Item = T;
+    type IntoIter = vec::IntoIter<T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.into_vec().into_iter()
+    }
+}
+
+impl<T: PartialEq<U>, U> PartialEq<Array<U>> for Array<T> {
+    fn eq(&self, other: &Array<U>) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl<T: Eq> Eq for Array<T> {}
+
+impl<T: PartialEq<U>, U> PartialEq<Vec<U>> for Array<T> {
+    fn eq(&self, other: &Vec<U>) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl<T: PartialEq<U>, U> PartialEq<[U]> for Array<T> {
+    fn eq(&self, other: &[U]) -> bool {
+        self.as_slice() == other
+    }
+}
+
+impl<T: PartialEq<U>, U> PartialEq<&[U]> for Array<T> {
+    fn eq(&self, other: &&[U]) -> bool {
+        self.as_slice() == *other
+    }
+}
+
+impl<T: PartialEq<U>, U, const N: usize> PartialEq<[U; N]> for Array<T> {
+    fn eq(&self, other: &[U; N]) -> bool {
+        self.as_slice() == other
+    }
+}
+
+impl<T: PartialEq<U>, U> PartialEq<Array<U>> for Vec<T> {
+    fn eq(&self, other: &Array<U>) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<T: serde::Serialize> serde::Serialize for Array<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.as_slice().serialize(serializer)
+    }
+}
 
 /// The scalar/array pairing of the attribute kinds, written once.
 macro_rules! array_pairs {
@@ -47,7 +270,7 @@ macro_rules! array_pairs {
             /// The empty array of an array kind.
             pub(crate) fn empty_array(self) -> Option<Value> {
                 match self {
-                    $(ValueKind::$array => Some(Value::$array(Vec::new())),)*
+                    $(ValueKind::$array => Some(Value::$array(Array::new())),)*
                     _ => None,
                 }
             }
@@ -79,7 +302,7 @@ macro_rules! array_pairs {
                     $(Value::$array(items) => positions
                         .into_iter()
                         .map(|at| items.get(at).cloned())
-                        .collect::<Option<Vec<_>>>()
+                        .collect::<Option<Array<_>>>()
                         .map(Value::$array),)*
                     _ => None,
                 }
@@ -180,40 +403,81 @@ value_init_zeroed! { gf::Mat2d, gf::Mat3d, gf::Mat4d }
 
 #[cfg(test)]
 mod tests {
+    use std::ptr;
+
     use strum::IntoEnumIterator;
 
     use super::*;
     use crate::tf;
 
+    /// The bytes of `values` behind a buffer.
+    fn buffer(values: &[f32]) -> ar::SharedBuffer {
+        ar::tests::recording_source(bytemuck::cast_slice(values).to_vec(), true).0
+    }
+
+    /// A view reads the elements in place. Changing one copies them out and
+    /// leaves the clone taken before the change as it was.
+    #[test]
+    fn view_detaches_on_change() {
+        let mut array = Array::<f32>::view(buffer(&[1.0, 2.0, 3.0])).expect("aligned");
+        assert!(array.is_view());
+        let before = array.clone();
+        array.make_mut()[0] = 9.0;
+        assert!(!array.is_view());
+        assert_eq!(array, [9.0, 2.0, 3.0]);
+        assert_eq!(before, [1.0, 2.0, 3.0]);
+    }
+
+    /// Bytes not aligned to the element, or not a whole number of elements,
+    /// are refused.
+    #[test]
+    fn view_refuses_misfit() {
+        let bytes = buffer(&[1.0, 2.0, 3.0]);
+        assert!(Array::<f32>::view(bytes.slice(1..9).expect("in range")).is_none());
+        assert!(Array::<f32>::view(bytes.slice(0..6).expect("in range")).is_none());
+    }
+
+    /// A clone of a held array shares its elements until one of them changes.
+    #[test]
+    fn clone_shares_until_change() {
+        let mut array = Array::from(vec![1, 2, 3]);
+        let shared = array.clone();
+        assert!(ptr::eq(array.as_slice(), shared.as_slice()));
+        array.make_mut().push(4);
+        assert_eq!(shared, [1, 2, 3]);
+        assert_eq!(array, [1, 2, 3, 4]);
+    }
+
     /// Positions are read in the order given, and one named twice is read
     /// twice.
     #[test]
     fn gather_repeats_elements() {
-        let values = Value::IntVec(vec![10, 20, 30]);
-        assert_eq!(values.gather([2, 0, 0, 1]), Some(Value::IntVec(vec![30, 10, 10, 20])));
-        assert_eq!(values.gather([]), Some(Value::IntVec(Vec::new())));
+        let values = Value::IntVec(vec![10, 20, 30].into());
+        assert_eq!(
+            values.gather([2, 0, 0, 1]),
+            Some(Value::IntVec(vec![30, 10, 10, 20].into()))
+        );
+        assert_eq!(values.gather([]), Some(Value::IntVec(Vec::new().into())));
     }
 
     /// One position past the end fails the whole gather.
     #[test]
     fn gather_out_of_range() {
-        let values = Value::FloatVec(vec![1.0, 2.0]);
+        let values = Value::FloatVec(vec![1.0, 2.0].into());
         assert_eq!(values.gather([0, 2]), None);
-        assert_eq!(Value::FloatVec(Vec::new()).gather([0]), None);
+        assert_eq!(Value::FloatVec(Vec::new().into()).gather([0]), None);
     }
 
     /// A position past the end reads the element type's default, and the
     /// other positions read as `gather` reads them.
     #[test]
     fn gather_or_init_fills() {
-        let values = Value::TokenVec(vec![tf::Token::new("a"), tf::Token::new("b")]);
+        let values = Value::TokenVec(vec![tf::Token::new("a"), tf::Token::new("b")].into());
         assert_eq!(
             values.gather_or_init([1, 2, 0]),
-            Some(Value::TokenVec(vec![
-                tf::Token::new("b"),
-                tf::Token::default(),
-                tf::Token::new("a")
-            ]))
+            Some(Value::TokenVec(
+                vec![tf::Token::new("b"), tf::Token::default(), tf::Token::new("a")].into()
+            ))
         );
         assert_eq!(Value::Int(1).gather_or_init([0]), None);
     }
@@ -222,10 +486,12 @@ mod tests {
     /// `GfMatrix`, not the identity its `Default` is.
     #[test]
     fn gather_or_init_matrix_zero() {
-        let values = Value::Matrix4dVec(vec![gf::Mat4d::default()]);
+        let values = Value::Matrix4dVec(vec![gf::Mat4d::default()].into());
         assert_eq!(
             values.gather_or_init([1, 0]),
-            Some(Value::Matrix4dVec(vec![gf::Mat4d::zeroed(), gf::Mat4d::default()]))
+            Some(Value::Matrix4dVec(
+                vec![gf::Mat4d::zeroed(), gf::Mat4d::default()].into()
+            ))
         );
     }
 

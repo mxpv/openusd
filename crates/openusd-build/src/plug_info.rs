@@ -327,8 +327,14 @@ mod tests {
             let plugins = fields(&text).unwrap_or_else(|error| panic!("{ty}: {error}"));
             plugins[0].fields[0].fallback.clone().expect("a default")
         };
-        assert_eq!(declared("double[]", "[0.0, 1.0]"), vt::Value::DoubleVec(vec![0.0, 1.0]));
-        assert_eq!(declared("float[]", "[0, 1]"), vt::Value::FloatVec(vec![0.0, 1.0]));
+        assert_eq!(
+            declared("double[]", "[0.0, 1.0]"),
+            vt::Value::DoubleVec(vec![0.0, 1.0].into())
+        );
+        assert_eq!(
+            declared("float[]", "[0, 1]"),
+            vt::Value::FloatVec(vec![0.0, 1.0].into())
+        );
         assert_eq!(declared("token[]", r#"["a", "b"]"#), vt::Value::token_vec(["a", "b"]));
         assert_eq!(
             declared("double3", "[0, 1, 0]"),
@@ -336,7 +342,7 @@ mod tests {
         );
         assert_eq!(
             declared("float3[]", "[[0, 1, 0], [1, 0, 0]]"),
-            vt::Value::Vec3fVec(vec![gf::vec3f(0.0, 1.0, 0.0), gf::vec3f(1.0, 0.0, 0.0)])
+            vt::Value::Vec3fVec(vec![gf::vec3f(0.0, 1.0, 0.0), gf::vec3f(1.0, 0.0, 0.0)].into())
         );
         assert_eq!(
             declared("asset", r#""./a.png""#),

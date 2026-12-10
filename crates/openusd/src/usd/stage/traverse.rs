@@ -1312,7 +1312,7 @@ mod tests {
                 edit(
                     "/Asset",
                     sdf::FieldKey::PrimOrder,
-                    vt::Value::TokenVec(vec!["Rig".into(), "Geo".into()]),
+                    vt::Value::TokenVec(vec!["Rig".into(), "Geo".into()].into()),
                 );
                 assert_eq!(
                     walk()?,
@@ -1521,7 +1521,7 @@ def \"P\" (references = @lib.usda@</L>) {
                     e.data_mut().set_field(
                         &sdf::Path::new("/Parent")?,
                         sdf::FieldKey::PrimOrder.as_str(),
-                        vt::Value::TokenVec(vec!["Y".into(), "X".into()]),
+                        vt::Value::TokenVec(vec!["Y".into(), "X".into()].into()),
                     );
                     Ok(())
                 })

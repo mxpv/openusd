@@ -189,7 +189,7 @@ pub trait XformableExt: XformableSchema {
             (false, Some(last)) => order[last + 1..].to_vec(),
         };
         self.xform_op_order_attr_builder()
-            .set(vt::Value::TokenVec(order))
+            .set(vt::Value::TokenVec(order.into()))
             .build()?;
         Ok(())
     }
@@ -609,7 +609,7 @@ impl StackEdit {
         if let Some(order) = self.order {
             Xformable::from_prim_unchecked(prim.clone())
                 .xform_op_order_attr_builder()
-                .set(vt::Value::TokenVec(order))
+                .set(vt::Value::TokenVec(order.into()))
                 .in_edit(edit)
                 .build()?;
         }

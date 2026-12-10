@@ -1319,13 +1319,13 @@ mod tests {
         // with no `/O` above it.
         let mut base = Data::rooted();
         base.create_spec(p("/O/B"), SpecType::Prim);
-        base.set_field(&p("/O/B"), "primChildren", Value::TokenVec(vec!["C".into()]));
+        base.set_field(&p("/O/B"), "primChildren", Value::TokenVec(vec!["C".into()].into()));
         base.create_spec(p("/O/B/C"), SpecType::Prim);
         let def = Value::Specifier(Specifier::Def);
         base.set_field(&p("/O/B/C"), FieldKey::Specifier.as_str(), def);
         let cl = derive(base, |c| {
             PrimSpec::over(c, "/O").unwrap();
-            c.set_field(&p("/O"), "primChildren", Value::TokenVec(vec!["B".into()]));
+            c.set_field(&p("/O"), "primChildren", Value::TokenVec(vec!["B".into()].into()));
             remove_spec(c, &p("/O")).unwrap();
         });
         assert!(has_flag(&cl, "/O/B", ChangeFlags::REMOVE_INERT_PRIM));
@@ -1383,7 +1383,7 @@ mod tests {
         PrimSpec::over(&mut base, "/A").unwrap();
         PrimSpec::new(&mut base, "/A{v=x}C", Specifier::Over, "").unwrap();
         base.create_spec(p("/A/v"), SpecType::Prim);
-        base.set_field(&p("/A/v"), "primChildren", Value::TokenVec(vec!["D".into()]));
+        base.set_field(&p("/A/v"), "primChildren", Value::TokenVec(vec!["D".into()].into()));
         base.create_spec(p("/A/v/D"), SpecType::Prim);
         let def = Value::Specifier(Specifier::Def);
         base.set_field(&p("/A/v/D"), FieldKey::Specifier.as_str(), def);
@@ -1396,7 +1396,7 @@ mod tests {
         // The set's name finds the prim where no variant set spec stands.
         let mut base = Data::rooted();
         PrimSpec::over(&mut base, "/A").unwrap();
-        base.set_field(&p("/A"), "variantSetChildren", Value::TokenVec(vec!["v".into()]));
+        base.set_field(&p("/A"), "variantSetChildren", Value::TokenVec(vec!["v".into()].into()));
         base.create_spec(p("/A/v"), SpecType::Prim);
         let def = Value::Specifier(Specifier::Def);
         base.set_field(&p("/A/v"), FieldKey::Specifier.as_str(), def);
@@ -1420,8 +1420,8 @@ mod tests {
 
         // A prim `/A` lists is weighed as its prim child, a `def` beneath it
         // included.
-        base.set_field(&p("/A"), "primChildren", Value::TokenVec(vec!["v".into()]));
-        base.set_field(&p("/A/v"), "primChildren", Value::TokenVec(vec!["D".into()]));
+        base.set_field(&p("/A"), "primChildren", Value::TokenVec(vec!["v".into()].into()));
+        base.set_field(&p("/A/v"), "primChildren", Value::TokenVec(vec!["D".into()].into()));
         base.create_spec(p("/A/v/D"), SpecType::Prim);
         base.set_field(
             &p("/A/v/D"),
@@ -1642,7 +1642,7 @@ mod tests {
             c.set_field(
                 &p("/P"),
                 ChildrenKey::PrimChildren.as_str(),
-                Value::TokenVec(vec![tf::Token::from("Child")]),
+                Value::TokenVec(vec![tf::Token::from("Child")].into()),
             );
         });
         assert!(cl.entries()[0].1.is_child_bookkeeping());

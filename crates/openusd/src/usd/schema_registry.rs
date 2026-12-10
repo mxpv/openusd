@@ -1367,8 +1367,11 @@ impl SchemaFamily<'_> {
                 data.set_field(
                     &path,
                     sdf::FieldKey::CustomData.as_str(),
-                    vt::Dictionary::from([("apiSchemaOverridePropertyNames".to_owned(), vt::Value::TokenVec(names))])
-                        .into(),
+                    vt::Dictionary::from([(
+                        "apiSchemaOverridePropertyNames".to_owned(),
+                        vt::Value::TokenVec(names.into()),
+                    )])
+                    .into(),
                 );
             }
 
@@ -1400,7 +1403,7 @@ impl SchemaFamily<'_> {
 
             if !decl.fallback_types.is_empty() {
                 let types: Vec<tf::Token> = decl.fallback_types.iter().copied().map(tf::Token::from).collect();
-                fallbacks.insert(decl.identifier.to_owned(), vt::Value::TokenVec(types));
+                fallbacks.insert(decl.identifier.to_owned(), vt::Value::TokenVec(types.into()));
             }
         }
 
@@ -2083,11 +2086,12 @@ impl PendingDefinition {
 fn override_property_names(schematics: &Schematics, class_prim: &sdf::Path) -> Vec<tf::Token> {
     const OVERRIDE_NAMES: &str = "apiSchemaOverridePropertyNames";
 
-    custom_data(schematics.data(), class_prim)
+    (custom_data(schematics.data(), class_prim)
         .and_then(|custom| custom.get(OVERRIDE_NAMES))
         .and_then(vt::Value::try_as_token_vec_ref)
         .cloned()
-        .unwrap_or_default()
+        .unwrap_or_default())
+    .into()
 }
 
 /// Reads one field off a prim in a family's parsed text — a schema's class
@@ -2249,7 +2253,7 @@ fn generated_plug_info(info: &SchemaInfo) -> Vec<&'static str> {
 fn plug_names(value: Option<&vt::Value>, key: &'static str) -> Result<Vec<tf::Token>, SchemaRegistryError> {
     match value {
         None => Ok(Vec::new()),
-        Some(vt::Value::TokenVec(names)) => Ok(names.clone()),
+        Some(vt::Value::TokenVec(names)) => Ok(names.clone().into()),
         Some(vt::Value::StringVec(names)) => Ok(names.iter().map(|name| tf::Token::from(name.as_str())).collect()),
         Some(other) => Err(SchemaRegistryError::PlugInfoNotNameList {
             key,
@@ -2336,9 +2340,10 @@ fn manifest_token(manifest: &sdf::Data, prim: &sdf::Path, attribute: &str) -> Op
 /// Reads a manifest attribute's default value as a token array, treating an
 /// absent attribute as empty.
 fn manifest_token_vec(manifest: &sdf::Data, prim: &sdf::Path, attribute: &str) -> Vec<tf::Token> {
-    manifest_default(manifest, prim, attribute)
+    (manifest_default(manifest, prim, attribute)
         .and_then(|value| value.clone().try_as_token_vec())
-        .unwrap_or_default()
+        .unwrap_or_default())
+    .into()
 }
 
 /// Reads the `default` field of a manifest attribute.
@@ -2847,7 +2852,7 @@ def "ExtraInstanceAPI" (
                 .plug_info(&[Field::new("apiSchemaInstances", || {
                     let one = vt::Dictionary::from([(
                         "apiSchemaCanOnlyApplyTo".to_string(),
-                        vt::Value::TokenVec(vec![tf::Token::new("Mesh")]),
+                        vt::Value::TokenVec(vec![tf::Token::new("Mesh")].into()),
                     )]);
                     vt::Value::Dictionary(vt::Dictionary::from([("one".to_string(), vt::Value::Dictionary(one))]))
                 })])],

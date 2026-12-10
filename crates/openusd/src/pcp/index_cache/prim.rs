@@ -1171,10 +1171,13 @@ mod tests {
                 l.data_mut().set_field(
                     &class,
                     "exprs",
-                    Value::PathExpressionVec(vec![
-                        sdf::PathExpression::parse("child//"),
-                        sdf::PathExpression::parse("/Class/Sets// %_"),
-                    ]),
+                    Value::PathExpressionVec(
+                        vec![
+                            sdf::PathExpression::parse("child//"),
+                            sdf::PathExpression::parse("/Class/Sets// %_"),
+                        ]
+                        .into(),
+                    ),
                 );
                 Ok(())
             })
@@ -1184,10 +1187,13 @@ mod tests {
         let mut cache = fresh_cache();
         assert_eq!(
             cache.resolve_field(&graph.read_view(), &sdf::path("/Inst")?, "exprs")?,
-            Some(Value::PathExpressionVec(vec![
-                sdf::PathExpression::parse("/Inst/child//"),
-                sdf::PathExpression::parse("/Inst/Sets//"),
-            ]))
+            Some(Value::PathExpressionVec(
+                vec![
+                    sdf::PathExpression::parse("/Inst/child//"),
+                    sdf::PathExpression::parse("/Inst/Sets//"),
+                ]
+                .into()
+            ))
         );
         Ok(())
     }
@@ -1238,7 +1244,7 @@ mod tests {
             resolve_stacked(
                 FieldKey::ApiSchemas.as_str(),
                 &[
-                    Value::TokenVec(vec![Token::new("IllTypedAPI")]),
+                    Value::TokenVec(vec![Token::new("IllTypedAPI")].into()),
                     Value::TokenListOp(sdf::ListOp::prepended(vec![Token::new("GoodAPI")])),
                 ]
             )?,
