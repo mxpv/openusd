@@ -593,6 +593,18 @@ impl PrimIndex {
         out.sort_by_cached_key(|&id| rank(id).expect("filtered to ranked nodes"));
     }
 
+    /// Whether this index, as the index of `prim_path`, reads the site
+    /// `(layer, path)`: a node it registers a site for sits there in a stack
+    /// holding `layer`, or a culled node it erased did.
+    pub(crate) fn reads_site(&self, prim_path: &Path, layer: LayerId, path: &Path, graph: &GraphState) -> bool {
+        self.dependency_nodes().any(|node| {
+            node.path() == path && registers_site(node, prim_path) && graph.stack_contains(node.layer_stack_id(), layer)
+        }) || self
+            .culled
+            .iter()
+            .any(|culled| culled.site == *path && graph.stack_contains(culled.layer_stack, layer))
+    }
+
     /// The composed path a change at `changed` lands on for the node `node` —
     /// this index's answer to C++ `_ProcessDependentNode`'s path translation.
     /// `None` when the node's namespace cannot carry the path at all, which is

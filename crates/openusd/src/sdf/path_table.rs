@@ -221,6 +221,31 @@ impl<V> PathTable<V> {
         })
     }
 
+    /// Iterates `(path, &value)` for each value-bearing entry strictly below
+    /// `prefix` with no value-bearing entry between it and `prefix`: the
+    /// first entries met on each branch of the walk down from `prefix`,
+    /// depth-first in deterministic order.
+    ///
+    /// Yields nothing if `prefix` names no node.
+    pub fn nearest_descendants<'a>(&'a self, prefix: &Path) -> impl Iterator<Item = (&'a Path, &'a V)> + use<'a, V> {
+        let children = |node: &'a Node<V>| {
+            node.children
+                .iter()
+                .rev()
+                .filter_map(|child| self.nodes.get_key_value(child))
+        };
+        let mut stack: Vec<(&'a Path, &'a Node<V>)> = self.nodes.get(prefix).into_iter().flat_map(children).collect();
+        iter::from_fn(move || {
+            while let Some((path, node)) = stack.pop() {
+                match &node.value {
+                    Some(value) => return Some((path, value)),
+                    None => stack.extend(children(node)),
+                }
+            }
+            None
+        })
+    }
+
     /// Removes `prefix` and all of its namespace descendants, returning the
     /// removed value-bearing `(path, value)` pairs. Prunes the ancestor chain
     /// above `prefix`.
@@ -401,6 +426,21 @@ mod tests {
         assert!(!t.contains_subtree(&p("/C")));
         t.remove(&p("/A/B"));
         assert!(!t.contains_subtree(&p("/A")));
+    }
+
+    #[test]
+    fn nearest_descendants_stop() {
+        let mut t: PathTable<i32> = PathTable::new();
+        for (path, value) in [("/A", 0), ("/A/B", 1), ("/A/B/C", 2), ("/A/D/E", 3), ("/A/D/E/F", 4)] {
+            t.insert(p(path), value);
+        }
+        let found: Vec<_> = t
+            .nearest_descendants(&p("/A"))
+            .map(|(path, &v)| (path.clone(), v))
+            .collect();
+        assert_eq!(found, vec![(p("/A/B"), 1), (p("/A/D/E"), 3)]);
+        assert_eq!(t.nearest_descendants(&p("/A/D")).count(), 1, "an intermediate prefix");
+        assert_eq!(t.nearest_descendants(&p("/X")).count(), 0);
     }
 
     #[test]
