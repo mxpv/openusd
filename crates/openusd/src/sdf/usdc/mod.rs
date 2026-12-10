@@ -726,7 +726,7 @@ mod tests {
         for p in [&x, &y] {
             layer.create_spec(p.clone(), sdf::SpecType::Attribute);
         }
-        let samples = [0.0, 1.0, 2.5, 4.0].map(|t| (t, vt::Value::FloatVec(vec![t as f32; 3])));
+        let samples = [0.0, 1.0, 2.5, 4.0].map(|t| (t, vt::Value::FloatVec(vec![t as f32; 3].into())));
         layer.set_field(&x, "timeSamples", vt::Value::TimeSamples(samples.to_vec()));
         layer.set_field(&y, "timeSamples", vt::Value::ValueBlock);
         let kinds = sdf::path("/A.kinds")?;
@@ -781,9 +781,9 @@ mod tests {
         // A read at a time decodes the samples that bracket it and no others.
         for time in [-1.0, 0.0, 1.0, 1.5, 2.5, 3.0, 4.0, 9.0] {
             let (lower, upper) = data.bracketing_time_samples(&x, time)?.expect("x holds samples");
-            let mut pair = vec![(lower, vt::Value::FloatVec(vec![lower as f32; 3]))];
+            let mut pair = vec![(lower, vt::Value::FloatVec(vec![lower as f32; 3].into()))];
             if upper != lower {
-                pair.push((upper, vt::Value::FloatVec(vec![upper as f32; 3])));
+                pair.push((upper, vt::Value::FloatVec(vec![upper as f32; 3].into())));
             }
             assert_eq!(
                 data.bracketing_samples(&x, time)?.as_deref(),
@@ -802,12 +802,12 @@ mod tests {
         assert_eq!(data.bracketing_time_samples(&x, 1.5)?, Some((1.0, 2.5)));
         assert_eq!(data.query_time_sample(&x, 2.5)?.as_deref(), Some(&samples[2].1));
 
-        let edit = vt::Value::TimeSamples(vec![(7.0, vt::Value::FloatVec(vec![7.0]))]);
+        let edit = vt::Value::TimeSamples(vec![(7.0, vt::Value::FloatVec(vec![7.0].into()))]);
         data.set_field(&x, "timeSamples", edit);
         assert_eq!(data.bracketing_time_samples(&x, 1.5)?, Some((7.0, 7.0)));
         assert_eq!(
             data.query_time_sample(&x, 7.0)?.as_deref(),
-            Some(&vt::Value::FloatVec(vec![7.0]))
+            Some(&vt::Value::FloatVec(vec![7.0].into()))
         );
         Ok(())
     }
@@ -877,7 +877,8 @@ mod tests {
     }
 
     /// `field_kind` gives the kind decoding gives for a value of every kind
-    /// the writer stores, arrays long enough to compress included.
+    /// the writer stores, arrays long enough to compress included, and every
+    /// array is written aligned.
     #[test]
     fn kinds_of_every_type() -> Result<()> {
         fn many<T: Default + Clone>() -> Vec<T> {
@@ -885,65 +886,65 @@ mod tests {
         }
         let values = vec![
             vt::Value::Bool(true),
-            vt::Value::BoolVec(many()),
+            vt::Value::BoolVec(many().into()),
             vt::Value::Uchar(1),
-            vt::Value::UcharVec(many()),
+            vt::Value::UcharVec(many().into()),
             vt::Value::Int(1),
-            vt::Value::IntVec(many()),
+            vt::Value::IntVec(many().into()),
             vt::Value::Uint(1),
-            vt::Value::UintVec(many()),
+            vt::Value::UintVec(many().into()),
             vt::Value::Int64(1),
-            vt::Value::Int64Vec(many()),
+            vt::Value::Int64Vec(many().into()),
             vt::Value::Uint64(1),
-            vt::Value::Uint64Vec(many()),
+            vt::Value::Uint64Vec(many().into()),
             vt::Value::Half(Default::default()),
-            vt::Value::HalfVec(many()),
+            vt::Value::HalfVec(many().into()),
             vt::Value::Float(1.5),
-            vt::Value::FloatVec(many()),
+            vt::Value::FloatVec(many().into()),
             vt::Value::Double(1.5),
-            vt::Value::DoubleVec(many()),
+            vt::Value::DoubleVec(many().into()),
             vt::Value::String("s".into()),
-            vt::Value::StringVec(vec!["a".into(), "b".into()]),
+            vt::Value::StringVec(vec!["a".into(), "b".into()].into()),
             vt::Value::Token("t".into()),
-            vt::Value::TokenVec(vec!["a".into(), "b".into()]),
+            vt::Value::TokenVec(vec!["a".into(), "b".into()].into()),
             vt::Value::AssetPath("a.usd".into()),
-            vt::Value::AssetPathVec(vec!["a.usd".into(), "b.usd".into()]),
+            vt::Value::AssetPathVec(vec!["a.usd".into(), "b.usd".into()].into()),
             vt::Value::Quath(Default::default()),
             vt::Value::Quatf(Default::default()),
             vt::Value::Quatd(Default::default()),
-            vt::Value::QuathVec(many()),
-            vt::Value::QuatfVec(many()),
-            vt::Value::QuatdVec(many()),
+            vt::Value::QuathVec(many().into()),
+            vt::Value::QuatfVec(many().into()),
+            vt::Value::QuatdVec(many().into()),
             vt::Value::Vec2h(Default::default()),
             vt::Value::Vec2f(gf::vec2f(1.0, 2.0)),
             vt::Value::Vec2d(gf::vec2d(1.5, 2.5)),
             vt::Value::Vec2i(gf::vec2i(1, 2)),
-            vt::Value::Vec2hVec(many()),
-            vt::Value::Vec2fVec(many()),
-            vt::Value::Vec2dVec(many()),
-            vt::Value::Vec2iVec(many()),
+            vt::Value::Vec2hVec(many().into()),
+            vt::Value::Vec2fVec(many().into()),
+            vt::Value::Vec2dVec(many().into()),
+            vt::Value::Vec2iVec(many().into()),
             vt::Value::Vec3h(Default::default()),
             vt::Value::Vec3f(gf::vec3f(1.0, 2.0, 3.0)),
             vt::Value::Vec3d(gf::vec3d(1.5, 2.5, 3.5)),
             vt::Value::Vec3i(gf::vec3i(1, 2, 3)),
-            vt::Value::Vec3hVec(many()),
-            vt::Value::Vec3fVec(many()),
-            vt::Value::Vec3dVec(many()),
-            vt::Value::Vec3iVec(many()),
+            vt::Value::Vec3hVec(many().into()),
+            vt::Value::Vec3fVec(many().into()),
+            vt::Value::Vec3dVec(many().into()),
+            vt::Value::Vec3iVec(many().into()),
             vt::Value::Vec4h(Default::default()),
             vt::Value::Vec4f(Default::default()),
             vt::Value::Vec4d(Default::default()),
             vt::Value::Vec4i(Default::default()),
-            vt::Value::Vec4hVec(many()),
-            vt::Value::Vec4fVec(many()),
-            vt::Value::Vec4dVec(many()),
-            vt::Value::Vec4iVec(many()),
+            vt::Value::Vec4hVec(many().into()),
+            vt::Value::Vec4fVec(many().into()),
+            vt::Value::Vec4dVec(many().into()),
+            vt::Value::Vec4iVec(many().into()),
             vt::Value::Matrix2d(Default::default()),
             vt::Value::Matrix3d(Default::default()),
             vt::Value::Matrix4d(Default::default()),
-            vt::Value::Matrix2dVec(many()),
-            vt::Value::Matrix3dVec(many()),
-            vt::Value::Matrix4dVec(many()),
+            vt::Value::Matrix2dVec(many().into()),
+            vt::Value::Matrix3dVec(many().into()),
+            vt::Value::Matrix4dVec(many().into()),
             vt::Value::Specifier(sdf::Specifier::Over),
             vt::Value::Permission(sdf::Permission::Private),
             vt::Value::Variability(sdf::Variability::Uniform),
@@ -963,17 +964,17 @@ mod tests {
             vt::Value::LayerOffsetVec(many()),
             vt::Value::ValueBlock,
             vt::Value::TimeCode(1.0.into()),
-            vt::Value::TimeCodeVec(many()),
+            vt::Value::TimeCodeVec(many().into()),
             vt::Value::Spline(Default::default()),
             vt::Value::PathExpression(sdf::PathExpression::parse("/a")),
-            vt::Value::PathExpressionVec(vec![sdf::PathExpression::parse("/a")]),
+            vt::Value::PathExpressionVec(vec![sdf::PathExpression::parse("/a")].into()),
             vt::Value::Relocates(vec![(sdf::Path::new("/a")?, sdf::Path::new("/b")?)]),
             vt::Value::UnregisteredValue("value".into()),
             vt::Value::UnregisteredDictionary(Default::default()),
             vt::Value::UnregisteredValueListOp(Default::default()),
             vt::Value::TimeSamples(vec![
                 (1.0, vt::Value::AssetPath("a.usd".into())),
-                (2.0, vt::Value::FloatVec(many())),
+                (2.0, vt::Value::FloatVec(many().into())),
                 (3.0, vt::Value::ValueBlock),
             ]),
         ];
@@ -984,6 +985,13 @@ mod tests {
             layer.set_field(&path, &format!("field{index}"), value.clone());
         }
         let file = CrateWriter::write_file(&layer)?;
+        // Each array starts on an 8-byte boundary, as C++ writes one, so a
+        // reader of the mapped file can read its elements in place.
+        for rep in file.fields.iter().map(|field| field.value_rep) {
+            if rep.is_array() && !rep.is_inlined() && rep.payload() != 0 {
+                assert_eq!(rep.payload() % 8, 0, "{rep:?}");
+            }
+        }
         let data = CrateData::open(file.bytes().clone(), true)?;
         for (index, written) in values.iter().enumerate() {
             let field = format!("field{index}");
@@ -1030,12 +1038,12 @@ mod tests {
 
         assert_eq!(written(vec![])?, version(0, 8, 0));
         assert_eq!(
-            written(vec![vt::Value::Double(1.0), vt::Value::FloatVec(vec![1.0; 32])])?,
+            written(vec![vt::Value::Double(1.0), vt::Value::FloatVec(vec![1.0; 32].into())])?,
             version(0, 8, 0)
         );
         assert_eq!(written(vec![time_code()])?, version(0, 9, 0));
         assert_eq!(
-            written(vec![vt::Value::TimeCodeVec(vec![sdf::TimeCode(1.0)])])?,
+            written(vec![vt::Value::TimeCodeVec(vec![sdf::TimeCode(1.0)].into())])?,
             version(0, 9, 0)
         );
         assert_eq!(
@@ -1071,8 +1079,8 @@ mod tests {
         );
         assert_eq!(
             written(vec![
-                vt::Value::TimeCodeVec(vec![]),
-                vt::Value::PathExpressionVec(vec![]),
+                vt::Value::TimeCodeVec(vec![].into()),
+                vt::Value::PathExpressionVec(vec![].into()),
                 vt::Value::Relocates(vec![]),
             ])?,
             version(0, 8, 0)
@@ -1181,32 +1189,35 @@ mod tests {
 
         let data = read_file(path)?;
 
-        let prim_children: Vec<_> = data
+        let prim_children: Vec<_> = (data
             .field(&sdf::Path::abs_root(), "primChildren")?
             .into_owned()
             .try_as_token_vec()
-            .unwrap();
+            .unwrap())
+        .into();
         assert_eq!(
             prim_children.iter().map(|t| t.as_str()).collect::<Vec<_>>(),
             ["SoC_ElephantWithMonochord"]
         );
 
-        let elephant: Vec<_> = data
+        let elephant: Vec<_> = (data
             .field(&sdf::path("/SoC_ElephantWithMonochord")?, "primChildren")?
             .into_owned()
             .try_as_token_vec()
-            .unwrap();
+            .unwrap())
+        .into();
 
         assert_eq!(
             elephant.iter().map(|t| t.as_str()).collect::<Vec<_>>(),
             ["Materials", "Object", "CharacterAudioSource"]
         );
 
-        let materials: Vec<_> = data
+        let materials: Vec<_> = (data
             .field(&sdf::path("/SoC_ElephantWithMonochord/Materials")?, "primChildren")?
             .into_owned()
             .try_as_token_vec()
-            .unwrap();
+            .unwrap())
+        .into();
 
         assert_eq!(
             materials.iter().map(|t| t.as_str()).collect::<Vec<_>>(),
@@ -1838,14 +1849,20 @@ mod tests {
                 .into_owned())
         };
 
-        assert_eq!(field("empty_strings")?, vt::Value::StringVec(Vec::new()));
-        assert_eq!(field("strings")?, vt::Value::StringVec(vec!["a".into(), "bc".into()]));
-        assert_eq!(field("empty_assets")?, vt::Value::AssetPathVec(Vec::new()));
-        assert_eq!(field("assets")?, vt::Value::AssetPathVec(vec!["x.png".into()]));
-        assert_eq!(field("empty_expressions")?, vt::Value::PathExpressionVec(Vec::new()));
+        assert_eq!(field("empty_strings")?, vt::Value::StringVec(Vec::new().into()));
+        assert_eq!(
+            field("strings")?,
+            vt::Value::StringVec(vec!["a".into(), "bc".into()].into())
+        );
+        assert_eq!(field("empty_assets")?, vt::Value::AssetPathVec(Vec::new().into()));
+        assert_eq!(field("assets")?, vt::Value::AssetPathVec(vec!["x.png".into()].into()));
+        assert_eq!(
+            field("empty_expressions")?,
+            vt::Value::PathExpressionVec(Vec::new().into())
+        );
         assert_eq!(
             field("expressions")?,
-            vt::Value::PathExpressionVec(vec![sdf::PathExpression::parse("/World/*")])
+            vt::Value::PathExpressionVec(vec![sdf::PathExpression::parse("/World/*")].into())
         );
 
         Ok(())

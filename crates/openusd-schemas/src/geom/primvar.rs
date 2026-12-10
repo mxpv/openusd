@@ -251,7 +251,7 @@ impl Primvar {
     pub fn set_indices(&self, indices: Vec<i32>, time: impl Into<Option<usd::TimeCode>>) -> Result<(), SchemaError> {
         self.require_array()?;
         self.indices_builder()
-            .set_at(vt::Value::IntVec(indices), time)
+            .set_at(vt::Value::IntVec(indices.into()), time)
             .build()?;
         Ok(())
     }
@@ -476,7 +476,7 @@ impl Primvar {
             let targets = relationship.forwarded_targets()?;
             let value = match (is_array, targets.as_slice()) {
                 (false, [only]) => Some(vt::Value::String(only.as_str().to_owned())),
-                (true, [first, ..]) => Some(vt::Value::StringVec(vec![first.as_str().to_owned()])),
+                (true, [first, ..]) => Some(vt::Value::StringVec(vec![first.as_str().to_owned()].into())),
                 _ => None,
             };
             return Ok(value.filter(|value| T::accepts_kind(vt::ValueKind::from(value))));
@@ -608,7 +608,7 @@ mod tests {
     fn floats(values: &[f32]) -> Result<Primvar> {
         mesh()?
             .primvar_builder("x", "float[]")
-            .set(vt::Value::FloatVec(values.to_vec()))
+            .set(vt::Value::FloatVec(values.to_vec().into()))
             .build()
     }
 
@@ -973,8 +973,8 @@ mod tests {
         let primvar = mesh()?.create_primvar("x", "float[]")?;
         let (one, two) = (TimeCode::new(1.0), TimeCode::new(2.0));
         let attr = primvar.attribute();
-        attr.set_at(vt::Value::FloatVec(vec![1.0, 2.0]), one)?;
-        attr.set_at(vt::Value::FloatVec(vec![3.0, 4.0]), two)?;
+        attr.set_at(vt::Value::FloatVec(vec![1.0, 2.0].into()), one)?;
+        attr.set_at(vt::Value::FloatVec(vec![3.0, 4.0].into()), two)?;
         primvar.set_indices(vec![1, 0], one)?;
         primvar.set_indices(Vec::new(), two)?;
 
@@ -989,13 +989,13 @@ mod tests {
         let tokens = |names: &[&str]| names.iter().copied().map(tf::Token::from).collect::<Vec<_>>();
         let primvar = mesh()?
             .primvar_builder("t", "token[]")
-            .set(vt::Value::TokenVec(tokens(&["a", "b"])))
+            .set(vt::Value::TokenVec(tokens(&["a", "b"]).into()))
             .indices(vec![1, 1, 0])
             .build()?;
 
         assert_eq!(
             primvar.flattened::<vt::Value>(None)?,
-            Some(vt::Value::TokenVec(tokens(&["b", "b", "a"])))
+            Some(vt::Value::TokenVec(tokens(&["b", "b", "a"]).into()))
         );
         assert_eq!(
             primvar.flattened::<Vec<tf::Token>>(None)?,
@@ -1034,10 +1034,10 @@ mod tests {
     #[test]
     fn flatten_free() {
         let pairs = NonZeroUsize::new(2).expect("two");
-        let values = vt::Value::IntVec(vec![1, 2, 3, 4]);
+        let values = vt::Value::IntVec(vec![1, 2, 3, 4].into());
         assert_eq!(
             Primvar::flatten(values.clone(), &[1, 0, 1], pairs),
-            Ok(vt::Value::IntVec(vec![3, 4, 1, 2, 3, 4]))
+            Ok(vt::Value::IntVec(vec![3, 4, 1, 2, 3, 4].into()))
         );
         assert_eq!(Primvar::flatten(vt::Value::Int(7), &[3], pairs), Ok(vt::Value::Int(7)));
 
@@ -1120,8 +1120,8 @@ mod tests {
         let primvar = mesh()?.create_primvar("x", "float[]")?;
         let at = TimeCode::new;
         let attr = primvar.attribute();
-        attr.set_at(vt::Value::FloatVec(vec![1.0]), at(1.0))?;
-        attr.set_at(vt::Value::FloatVec(vec![2.0]), at(2.0))?;
+        attr.set_at(vt::Value::FloatVec(vec![1.0].into()), at(1.0))?;
+        attr.set_at(vt::Value::FloatVec(vec![2.0].into()), at(2.0))?;
         assert_eq!(primvar.time_sample_times()?, vec![1.0, 2.0]);
 
         primvar.set_indices(vec![0], at(0.0))?;
@@ -1138,7 +1138,7 @@ mod tests {
         let primvar = mesh()?.create_primvar("x", "float[]")?;
         primvar
             .attribute()
-            .set_at(vt::Value::FloatVec(vec![1.0]), TimeCode::new(1.0))?;
+            .set_at(vt::Value::FloatVec(vec![1.0].into()), TimeCode::new(1.0))?;
         primvar.set_indices(vec![0], TimeCode::new(5.0))?;
         assert_eq!(primvar.time_sample_times()?, vec![1.0, 5.0]);
 
@@ -1163,7 +1163,7 @@ mod tests {
     fn single_sample_not_varying() -> Result {
         let primvar = mesh()?.create_primvar("x", "float[]")?;
         let one = TimeCode::new(1.0);
-        primvar.attribute().set_at(vt::Value::FloatVec(vec![1.0]), one)?;
+        primvar.attribute().set_at(vt::Value::FloatVec(vec![1.0].into()), one)?;
         primvar.set_indices(vec![0], one)?;
         assert_eq!(primvar.time_sample_times()?, vec![1.0]);
         assert!(!primvar.might_be_time_varying()?);
@@ -1243,7 +1243,7 @@ mod tests {
     /// A string array primvar reads its first target, one or several.
     #[test]
     fn id_target_array() -> Result {
-        let primvar = id_primvar("string[]", vt::Value::StringVec(vec!["authored".to_owned()]))?;
+        let primvar = id_primvar("string[]", vt::Value::StringVec(vec!["authored".to_owned()].into()))?;
         primvar.set_id_target(&sdf::path("/One")?)?;
         assert_eq!(primvar.get_at::<Vec<String>>(None)?, Some(vec!["/One".to_owned()]));
 

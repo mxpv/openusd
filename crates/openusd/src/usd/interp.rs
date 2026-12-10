@@ -281,12 +281,15 @@ mod tests {
             Some(Value::Double(0.9500000000000001))
         );
 
-        let floats = vec![(0.0, Value::FloatVec(vec![-1.0])), (1.0, Value::FloatVec(vec![1.0]))];
+        let floats = vec![
+            (0.0, Value::FloatVec(vec![-1.0].into())),
+            (1.0, Value::FloatVec(vec![1.0].into())),
+        ];
         let halves = vec![(0.0, Value::Half(gf::f16::NEG_ONE)), (1.0, Value::Half(gf::f16::ONE))];
         let time = 0.50000002;
         assert_eq!(
             evaluate(floats, time, InterpolationType::Linear),
-            Some(Value::FloatVec(vec![4e-8]))
+            Some(Value::FloatVec(vec![4e-8].into()))
         );
         assert_eq!(
             evaluate(halves, time, InterpolationType::Linear),
@@ -299,13 +302,13 @@ mod tests {
         let a = gf::f16::ONE;
         let b = gf::f16::from_f32(0.5);
         let samples = vec![
-            (0.0, Value::Vec2hVec(vec![[a, a].into()])),
-            (10.0, Value::Vec2hVec(vec![[b, b].into()])),
+            (0.0, Value::Vec2hVec(vec![[a, a].into()].into())),
+            (10.0, Value::Vec2hVec(vec![[b, b].into()].into())),
         ];
         let expected = gf::f16::from_f32(0.94970703);
         assert_eq!(
             evaluate(samples, 1.0, InterpolationType::Linear),
-            Some(Value::Vec2hVec(vec![[expected, expected].into()]))
+            Some(Value::Vec2hVec(vec![[expected, expected].into()].into()))
         );
     }
 
@@ -376,12 +379,12 @@ mod tests {
     #[test]
     fn retimed_timecode_array() {
         let samples = vec![
-            (0.0, Value::TimeCodeVec(vec![sdf::TimeCode(1.0)])),
-            (10.0, Value::TimeCodeVec(vec![sdf::TimeCode(0.5)])),
+            (0.0, Value::TimeCodeVec(vec![sdf::TimeCode(1.0)].into())),
+            (10.0, Value::TimeCodeVec(vec![sdf::TimeCode(0.5)].into())),
         ];
         assert_eq!(
             InterpolationType::Linear.evaluate(samples.into(), 0.2, sdf::LayerOffset::new(0.1, 0.1)),
-            Some(Value::TimeCodeVec(vec![sdf::TimeCode(0.19500000000000003)]))
+            Some(Value::TimeCodeVec(vec![sdf::TimeCode(0.19500000000000003)].into()))
         );
     }
 
@@ -390,25 +393,25 @@ mod tests {
         let s = vec![
             (
                 0.0,
-                Value::Vec3fVec(vec![gf::vec3f(0.0, 0.0, 0.0), gf::vec3f(10.0, 0.0, 0.0)]),
+                Value::Vec3fVec(vec![gf::vec3f(0.0, 0.0, 0.0), gf::vec3f(10.0, 0.0, 0.0)].into()),
             ),
             (
                 10.0,
-                Value::Vec3fVec(vec![gf::vec3f(10.0, 0.0, 0.0), gf::vec3f(10.0, 20.0, 0.0)]),
+                Value::Vec3fVec(vec![gf::vec3f(10.0, 0.0, 0.0), gf::vec3f(10.0, 20.0, 0.0)].into()),
             ),
         ];
         let out = evaluate(&s, 5.0, InterpolationType::Linear).unwrap();
         assert_eq!(
             out,
-            Value::Vec3fVec(vec![gf::vec3f(5.0, 0.0, 0.0), gf::vec3f(10.0, 10.0, 0.0)])
+            Value::Vec3fVec(vec![gf::vec3f(5.0, 0.0, 0.0), gf::vec3f(10.0, 10.0, 0.0)].into())
         );
     }
 
     #[test]
     fn linear_quatf_array_slerps_per_element() {
         let s = vec![
-            (0.0, Value::QuatfVec(vec![gf::quatf(1.0, 0.0, 0.0, 0.0)])),
-            (10.0, Value::QuatfVec(vec![gf::quatf(0.0, 1.0, 0.0, 0.0)])),
+            (0.0, Value::QuatfVec(vec![gf::quatf(1.0, 0.0, 0.0, 0.0)].into())),
+            (10.0, Value::QuatfVec(vec![gf::quatf(0.0, 1.0, 0.0, 0.0)].into())),
         ];
         let out = evaluate(&s, 5.0, InterpolationType::Linear).unwrap();
         if let Value::QuatfVec(v) = out {
@@ -426,11 +429,11 @@ mod tests {
         // Spec: when bracketing arrays differ in length, linear is
         // undefined; behaviour matches Held (return the previous sample).
         let s = vec![
-            (0.0, Value::FloatVec(vec![1.0, 2.0, 3.0])),
-            (10.0, Value::FloatVec(vec![4.0, 5.0])),
+            (0.0, Value::FloatVec(vec![1.0, 2.0, 3.0].into())),
+            (10.0, Value::FloatVec(vec![4.0, 5.0].into())),
         ];
         let out = evaluate(&s, 5.0, InterpolationType::Linear).unwrap();
-        assert_eq!(out, Value::FloatVec(vec![1.0, 2.0, 3.0]));
+        assert_eq!(out, Value::FloatVec(vec![1.0, 2.0, 3.0].into()));
     }
 
     #[test]

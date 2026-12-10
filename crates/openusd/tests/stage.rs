@@ -10472,7 +10472,9 @@ fn timecode_values_retimed() -> Result<()> {
         .set(vt::Value::TimeCode(sdf::TimeCode(5.0)))?;
     source
         .create_attribute("many", "timecode[]")?
-        .set(vt::Value::TimeCodeVec(vec![sdf::TimeCode(5.0), sdf::TimeCode(10.0)]))?;
+        .set(vt::Value::TimeCodeVec(
+            vec![sdf::TimeCode(5.0), sdf::TimeCode(10.0)].into(),
+        ))?;
     // A sampled timecode is retimed twice over: the sample's key moves, and so
     // does the time the sample holds.
     source
@@ -10482,7 +10484,9 @@ fn timecode_values_retimed() -> Result<()> {
     reference_with_offset(&stage, sdf::LayerOffset::new(10.0, 2.0))?;
 
     let scalar = Some(vt::Value::TimeCode(sdf::TimeCode(20.0)));
-    let array = Some(vt::Value::TimeCodeVec(vec![sdf::TimeCode(20.0), sdf::TimeCode(30.0)]));
+    let array = Some(vt::Value::TimeCodeVec(
+        vec![sdf::TimeCode(20.0), sdf::TimeCode(30.0)].into(),
+    ));
     assert_eq!(stage.attribute("/Prim.t")?.get::<vt::Value>()?, scalar);
     assert_eq!(stage.attribute("/Prim.many")?.get::<vt::Value>()?, array);
     // A default resolves the same whether or not the read names a time: the
@@ -10681,7 +10685,7 @@ fn timed_read_crate_parity() -> Result<()> {
     assert_eq!(read(crate_stage, "x", 100.0)?, Some(vt::Value::Double(9.0)));
     assert_eq!(
         read(crate_stage, "pts", 15.0)?,
-        Some(vt::Value::FloatVec(vec![5.0, 10.0]))
+        Some(vt::Value::FloatVec(vec![5.0, 10.0].into()))
     );
     Ok(())
 }
@@ -14658,7 +14662,7 @@ fn clip_metadata(prim_path: &str) -> vt::Value {
     let set = HashMap::from([
         (
             "assetPaths".to_string(),
-            vt::Value::AssetPathVec(vec!["./clip.usda".into()]),
+            vt::Value::AssetPathVec(vec!["./clip.usda".into()].into()),
         ),
         (
             "manifestAssetPath".to_string(),
@@ -14667,7 +14671,7 @@ fn clip_metadata(prim_path: &str) -> vt::Value {
         ("primPath".to_string(), vt::Value::String(prim_path.to_string())),
         (
             "active".to_string(),
-            vt::Value::Vec2dVec(vec![openusd::gf::vec2d(0.0, 0.0)]),
+            vt::Value::Vec2dVec(vec![openusd::gf::vec2d(0.0, 0.0)].into()),
         ),
     ]);
     vt::Value::Dictionary(vt::Dictionary::from([(
@@ -15509,7 +15513,7 @@ fn sublayer_stronger_opinion_wins() -> Result<()> {
     // The composed value must come from the stronger layer (blue),
     // not the weaker layer (red). Verify by checking it's not the base red.
     let value = value.unwrap();
-    let base_red = vt::Value::Vec3fVec(vec![gf::vec3f(1.0, 0.0, 0.0)]);
+    let base_red = vt::Value::Vec3fVec(vec![gf::vec3f(1.0, 0.0, 0.0)].into());
     assert_ne!(value, base_red, "stronger layer opinion should win over weaker");
 
     Ok(())
@@ -15566,7 +15570,7 @@ fn inherit_local_opinion_wins() -> Result<()> {
     assert!(value.is_some());
 
     // Verify it's the local red, not the inherited green.
-    let green = vt::Value::Vec3fVec(vec![gf::vec3f(0.0, 0.8, 0.0)]);
+    let green = vt::Value::Vec3fVec(vec![gf::vec3f(0.0, 0.8, 0.0)].into());
     assert_ne!(value.unwrap(), green, "local opinion should win over inherited");
 
     Ok(())
@@ -15605,7 +15609,7 @@ fn specialize_local_opinion_wins() -> Result<()> {
     assert!(value.is_some());
 
     // Local is yellow (0.8, 0.8, 0), source is red (0.8, 0, 0).
-    let red = vt::Value::Vec3fVec(vec![gf::vec3f(0.8, 0.0, 0.0)]);
+    let red = vt::Value::Vec3fVec(vec![gf::vec3f(0.8, 0.0, 0.0)].into());
     assert_ne!(value.unwrap(), red, "local opinion should win over specialized");
 
     Ok(())

@@ -49,7 +49,10 @@ fn setup() -> (common::TempDir, Rc<StageSceneIndex>) {
 fn lazy_reading() {
     let (_dir, index) = setup();
     let mesh = MeshSchema::get(&index.prim(&p("/geo")).data.unwrap()).unwrap();
-    assert_eq!(mesh.topology().unwrap().face_vertex_counts(), Some(vec![3]));
+    assert_eq!(
+        mesh.topology().unwrap().face_vertex_counts(),
+        Some(vec![3]).map(Into::into)
+    );
     let recorder = RecordingObserver::on(index.as_ref());
     index.set_time(TimeCode::new(2.0));
     assert!(recorder.take().is_empty(), "the points were not built");

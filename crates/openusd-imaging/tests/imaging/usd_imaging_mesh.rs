@@ -94,8 +94,8 @@ fn a_quad() {
     let (_dir, index) = setup();
     let mesh = MeshSchema::get(&index.prim(&p("/quad")).data.unwrap()).unwrap();
     let topology = mesh.topology().unwrap();
-    assert_eq!(topology.face_vertex_counts(), Some(vec![4]));
-    assert_eq!(topology.face_vertex_indices(), Some(vec![0, 1, 2, 3]));
+    assert_eq!(topology.face_vertex_counts(), Some(vec![4]).map(Into::into));
+    assert_eq!(topology.face_vertex_indices(), Some(vec![0, 1, 2, 3]).map(Into::into));
     assert_eq!(
         topology.orientation(),
         Some(tf::Token::from("rightHanded")),
@@ -114,8 +114,14 @@ fn unvalued_reads_zero() {
     index.set_stage(stage);
     let data = index.prim(&p("/bare")).data.unwrap();
     let read = |l: &str| locate(&data, &Locator::parse(l)).and_then(|d| d.value());
-    assert_eq!(read("mesh/topology/faceVertexCounts"), Some(Value::IntVec(vec![])));
-    assert_eq!(read("mesh/topology/faceVertexIndices"), Some(Value::IntVec(vec![])));
+    assert_eq!(
+        read("mesh/topology/faceVertexCounts"),
+        Some(Value::IntVec(vec![].into()))
+    );
+    assert_eq!(
+        read("mesh/topology/faceVertexIndices"),
+        Some(Value::IntVec(vec![].into()))
+    );
     assert_eq!(
         read("__usdAttributes/faceVertexIndices/value"),
         None,
@@ -129,13 +135,13 @@ fn creases_and_holes() {
     let creased = MeshSchema::get(&index.prim(&p("/creased")).data.unwrap()).unwrap();
     assert_eq!(creased.subdivision_scheme(), Some(tf::Token::from("catmullClark")));
     let tags = creased.subdivision_tags().unwrap();
-    assert_eq!(tags.crease_indices(), Some(vec![1, 4]));
-    assert_eq!(tags.crease_lengths(), Some(vec![2]));
-    assert_eq!(tags.crease_sharpnesses(), Some(vec![2.5]));
-    assert_eq!(tags.corner_indices(), Some(vec![0]));
+    assert_eq!(tags.crease_indices(), Some(vec![1, 4]).map(Into::into));
+    assert_eq!(tags.crease_lengths(), Some(vec![2]).map(Into::into));
+    assert_eq!(tags.crease_sharpnesses(), Some(vec![2.5]).map(Into::into));
+    assert_eq!(tags.corner_indices(), Some(vec![0]).map(Into::into));
     assert_eq!(tags.interpolate_boundary(), Some(tf::Token::from("edgeOnly")));
     let holed = MeshSchema::get(&index.prim(&p("/holed")).data.unwrap()).unwrap();
-    assert_eq!(holed.topology().unwrap().hole_indices(), Some(vec![1]));
+    assert_eq!(holed.topology().unwrap().hole_indices(), Some(vec![1]).map(Into::into));
     assert_eq!(
         holed.topology().unwrap().orientation(),
         Some(tf::Token::from("leftHanded"))

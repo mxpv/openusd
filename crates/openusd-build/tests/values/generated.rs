@@ -216,7 +216,9 @@ pub const SCHEMAS: &::openusd::usd::SchemaFamily<'static> = &::openusd::usd::Sch
                                 ),
                                 (
                                     ::std::string::String::from("weights"),
-                                    ::openusd::vt::Value::DoubleVec(::std::vec![0.5f64, 1f64]),
+                                    ::openusd::vt::Value::DoubleVec(
+                                        ::std::vec![0.5f64, 1f64].into(),
+                                    ),
                                 ),
                             ]),
                         ),

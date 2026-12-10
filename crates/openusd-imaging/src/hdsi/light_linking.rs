@@ -1093,7 +1093,7 @@ mod tests {
         );
         assert_eq!(
             dep.get(&"affectedDataSourceLocator".into()).and_then(|d| d.value()),
-            Some(vt::Value::TokenVec(vec!["instanceCategories".into()]))
+            Some(vt::Value::TokenVec(vec!["instanceCategories".into()].into()))
         );
     }
 

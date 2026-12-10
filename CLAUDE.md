@@ -34,10 +34,12 @@ source of truth for specifics.
   code.
 
 - **`vt/`** - Value Types (C++ `Vt`): `vt::Value` (C++ `VtValue`), the value
-  an attribute or metadata field holds, and `vt::Dictionary` (C++
-  `VtDictionary`), with the casts out of a value (`FromValue`, `CastError`,
-  and `vt/coerce.rs`, C++ `VtValue::CastToTypeid`), the scalar and array
-  kinds (`vt/array.rs`), and the text C++ streams for one
+  an attribute or metadata field holds, `vt::Array` (C++ `VtArray`), the
+  array one holds, which a mapped `usdc` layer's elements are read in place
+  into, and `vt::Dictionary` (C++ `VtDictionary`), with the casts out of a
+  value (`FromValue`, `CastError`, and `vt/coerce.rs`, C++
+  `VtValue::CastToTypeid`), the scalar and array kinds (`vt/array.rs`), and
+  the text C++ streams for one
   (`vt/stream_out.rs`, C++ `VtStreamOut`).
   `Value` is a closed enum, so it names the `sdf` value types it holds. Start
   at `vt/mod.rs`.

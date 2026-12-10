@@ -797,7 +797,7 @@ impl<'a> PrimAdapter<'a> {
         if self.flags.intersects(Deform::MODIFIES_POINTS) {
             let points = points
                 .into_iter()
-                .map(|(time, points)| (time, vt::Value::Vec3fVec(points)));
+                .map(|(time, points)| (time, vt::Value::Vec3fVec(points.into())));
             outputs.push((
                 tf::Token::new(geom::tokens::POINTS),
                 sdf::ValueTypeName::POINT3F_ARRAY,
@@ -808,7 +808,7 @@ impl<'a> PrimAdapter<'a> {
         if self.flags.intersects(Deform::MODIFIES_NORMALS) {
             let normals = normals
                 .into_iter()
-                .map(|(time, normals)| (time, vt::Value::Vec3fVec(normals)));
+                .map(|(time, normals)| (time, vt::Value::Vec3fVec(normals.into())));
             outputs.push((
                 tf::Token::new(geom::tokens::NORMALS),
                 sdf::ValueTypeName::NORMAL3F_ARRAY,
@@ -819,7 +819,7 @@ impl<'a> PrimAdapter<'a> {
         if self.extent {
             let extents = extents
                 .into_iter()
-                .map(|(time, extent)| (time, vt::Value::Vec3fVec(extent.to_vec())));
+                .map(|(time, extent)| (time, vt::Value::Vec3fVec(extent.to_vec().into())));
             outputs.push((
                 tf::Token::new(geom::tokens::EXTENT),
                 sdf::ValueTypeName::FLOAT3_ARRAY,
@@ -841,7 +841,7 @@ impl<'a> PrimAdapter<'a> {
                 tf::Token::new(geom::tokens::XFORM_OP_ORDER),
                 sdf::ValueTypeName::TOKEN_ARRAY,
                 sdf::Variability::Uniform,
-                vec![(None, vt::Value::TokenVec(order))],
+                vec![(None, vt::Value::TokenVec(order.into()))],
             ));
         }
         outputs
@@ -937,7 +937,7 @@ fn bake_extents(stage: &usd::Stage, layers: &[EditTarget], followups: &[Followup
         let mut values = Vec::new();
         for &time in &followup.extent_times {
             if let Some(extent) = extents.shape_extent(&followup.prim, time, None)? {
-                values.push((time, vt::Value::Vec3fVec(extent.to_vec())));
+                values.push((time, vt::Value::Vec3fVec(extent.to_vec().into())));
             }
         }
         if !values.is_empty() {

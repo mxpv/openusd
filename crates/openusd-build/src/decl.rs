@@ -339,7 +339,10 @@ class "Refined" (
             .expect("the fallback dictionary");
         assert_eq!(
             fallbacks.get("Derived").and_then(vt::Value::try_as_token_vec_ref),
-            Some(&vec![tf::Token::from("OldDerived"), tf::Token::from("OlderDerived")])
+            Some(&vt::Array::from([
+                tf::Token::from("OldDerived"),
+                tf::Token::from("OlderDerived")
+            ]))
         );
     }
 

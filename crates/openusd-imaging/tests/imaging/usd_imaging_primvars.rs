@@ -84,18 +84,15 @@ fn indexed_uvs() {
     let (_dir, index) = setup();
     let st = primvars(&index, "/world/geo").primvar("st").unwrap();
     assert!(st.indexed_primvar_value().is_some());
-    assert_eq!(st.indices(), Some(vec![0, 1, 2, 1]));
+    assert_eq!(st.indices(), Some(vec![0, 1, 2, 1]).map(Into::into));
     assert_eq!(st.interpolation(), Some(tf::Token::from("faceVarying")));
     assert_eq!(st.role(), Some(tf::Token::from("textureCoordinate")));
     let v = |x, y| gf::Vec2f { x, y };
     assert_eq!(
         st.primvar_value().and_then(|v| v.value(0.0)),
-        Some(Value::Vec2fVec(vec![
-            v(0.0, 0.0),
-            v(1.0, 0.0),
-            v(1.0, 1.0),
-            v(1.0, 0.0)
-        ]))
+        Some(Value::Vec2fVec(
+            vec![v(0.0, 0.0), v(1.0, 0.0), v(1.0, 1.0), v(1.0, 0.0)].into()
+        ))
     );
 }
 
@@ -326,7 +323,7 @@ fn element_size_and_precedence() {
     // flattens it.
     assert_eq!(
         pairs.primvar_value().and_then(|v| v.value(0.0)),
-        Some(Value::FloatVec(vec![2.0, 1.0]))
+        Some(Value::FloatVec(vec![2.0, 1.0].into()))
     );
     let normals = schema.primvar("normals").unwrap();
     assert_eq!(
@@ -443,7 +440,7 @@ def BasisCurves "hair"
     let geo = primvars(&index, "/geo");
     assert_eq!(
         geo.primvar("points").unwrap().primvar_value().unwrap().value(0.0),
-        Some(Value::Vec3fVec(vec![gf::Vec3f::default()])),
+        Some(Value::Vec3fVec(vec![gf::Vec3f::default()].into())),
         "primvars:points is never read"
     );
     let data = index.prim(&p("/geo")).data.unwrap();
@@ -600,7 +597,7 @@ def Points "dots"
     let data = index.prim(&p("/dots")).data.unwrap();
     assert_eq!(
         locate(&data, &Locator::parse("primvars/widths/primvarValue")).and_then(|d| d.value()),
-        Some(Value::FloatVec(vec![0.5, 0.25]))
+        Some(Value::FloatVec(vec![0.5, 0.25].into()))
     );
     let recorder = RecordingObserver::on(index.as_ref());
     index
@@ -732,6 +729,6 @@ def BasisCurves "hair" (
     }
     assert_eq!(
         schema.primvar("early").unwrap().primvar_value().unwrap().value(0.0),
-        Some(Value::FloatVec(vec![1.0]))
+        Some(Value::FloatVec(vec![1.0].into()))
     );
 }

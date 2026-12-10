@@ -1274,7 +1274,7 @@ fn clip_metadata(active_index: f64) -> vt::Value {
     let set = HashMap::from([
         (
             "assetPaths".to_string(),
-            vt::Value::AssetPathVec(vec!["./clipA.usda".into(), "./clipB.usda".into()]),
+            vt::Value::AssetPathVec(vec!["./clipA.usda".into(), "./clipB.usda".into()].into()),
         ),
         (
             "manifestAssetPath".to_string(),
@@ -1283,7 +1283,7 @@ fn clip_metadata(active_index: f64) -> vt::Value {
         ("primPath".to_string(), vt::Value::String("/Model".to_string())),
         (
             "active".to_string(),
-            vt::Value::Vec2dVec(vec![gf::vec2d(0.0, active_index)]),
+            vt::Value::Vec2dVec(vec![gf::vec2d(0.0, active_index)].into()),
         ),
     ]);
     vt::Value::Dictionary(vt::Dictionary::from([(

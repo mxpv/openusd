@@ -840,7 +840,7 @@ def "B" {}
         let heard = Rc::new(RefCell::new(Vec::new()));
         let _sink = stage.add_sink(Events(Rc::clone(&heard), true))?;
         stage.root_layer().edit(|e| {
-            let order = vt::Value::TokenVec(vec!["B".into(), "A".into()]);
+            let order = vt::Value::TokenVec(vec!["B".into(), "A".into()].into());
             e.data_mut().set_field(&sdf::Path::abs_root(), "primOrder", order);
             let m = sdf::path("/Lib/P/M")?;
             sdf::PrimSpec::new(e.data_mut(), "/Lib/P/M", sdf::Specifier::Def, "")?;

@@ -454,7 +454,7 @@ fn interface(material: &usd::Prim) -> DataSource {
         .collect();
     container([
         (t::PARAMETERS, parameters),
-        (t::PARAMETER_ORDER, value(vt::Value::TokenVec(order))),
+        (t::PARAMETER_ORDER, value(vt::Value::TokenVec(order.into()))),
     ])
 }
 

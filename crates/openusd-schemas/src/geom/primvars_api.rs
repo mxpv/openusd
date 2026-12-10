@@ -501,7 +501,9 @@ impl<'a> PrimvarBuilder<'a> {
 
         let indices = match self.indexing {
             Indexing::Untouched => None,
-            Indexing::Indexed(indices) => Some(indices_builder(edit, name).set_at(vt::Value::IntVec(indices), time)),
+            Indexing::Indexed(indices) => {
+                Some(indices_builder(edit, name).set_at(vt::Value::IntVec(indices.into()), time))
+            }
             Indexing::Unindexed => Some(indices_builder(edit, name).block()),
         };
         // A builder with no declaration to report holds a failure, which its
@@ -637,7 +639,7 @@ mod tests {
     }
 
     fn floats(values: &[f32]) -> vt::Value {
-        vt::Value::FloatVec(values.to_vec())
+        vt::Value::FloatVec(values.to_vec().into())
     }
 
     /// The attribute path of each primvar, in the order given.
@@ -1482,7 +1484,7 @@ mod tests {
         let s = chain()?;
         let color = s[1]
             .primvar_builder("displayColor", "color3f[]")
-            .set(vt::Value::Vec3fVec(vec![[1.0, 0.0, 0.0].into()]))
+            .set(vt::Value::Vec3fVec(vec![[1.0, 0.0, 0.0].into()].into()))
             .build()?;
 
         assert!(s[4].has_primvar("displayColor")?);

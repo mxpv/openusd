@@ -222,7 +222,7 @@ fn family_edit_locators() {
         (
             "/world/geo",
             "points",
-            Value::Vec3fVec(vec![gf::Vec3f { x: 0.0, y: 0.0, z: 1.0 }; 3]),
+            Value::Vec3fVec(vec![gf::Vec3f { x: 0.0, y: 0.0, z: 1.0 }; 3].into()),
             "primvars/points",
         ),
         (

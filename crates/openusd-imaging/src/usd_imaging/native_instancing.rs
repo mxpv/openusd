@@ -1294,7 +1294,7 @@ impl Container for InstancerTopology {
                             .is_none_or(|v| v != vt::Value::Bool(false))
                     })
                     .collect();
-                Some(value(vt::Value::BoolVec(mask)))
+                Some(value(vt::Value::BoolVec(mask.into())))
             }
             _ => None,
         }

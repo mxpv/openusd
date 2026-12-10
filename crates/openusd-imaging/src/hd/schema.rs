@@ -74,17 +74,17 @@ pub struct MeshTopologySchema(ContainerHandle);
 
 impl MeshTopologySchema {
     /// The number of vertices of each face.
-    pub fn face_vertex_counts(&self) -> Option<Vec<i32>> {
+    pub fn face_vertex_counts(&self) -> Option<vt::Array<i32>> {
         member_value(&self.0, tokens::mesh::FACE_VERTEX_COUNTS)?.try_as_int_vec()
     }
 
     /// The point index of each face's vertices, face after face.
-    pub fn face_vertex_indices(&self) -> Option<Vec<i32>> {
+    pub fn face_vertex_indices(&self) -> Option<vt::Array<i32>> {
         member_value(&self.0, tokens::mesh::FACE_VERTEX_INDICES)?.try_as_int_vec()
     }
 
     /// The faces that are holes.
-    pub fn hole_indices(&self) -> Option<Vec<i32>> {
+    pub fn hole_indices(&self) -> Option<vt::Array<i32>> {
         member_value(&self.0, tokens::mesh::HOLE_INDICES)?.try_as_int_vec()
     }
 
@@ -114,27 +114,27 @@ impl SubdivisionTagsSchema {
     }
 
     /// The points that are sharp corners.
-    pub fn corner_indices(&self) -> Option<Vec<i32>> {
+    pub fn corner_indices(&self) -> Option<vt::Array<i32>> {
         member_value(&self.0, tokens::mesh::CORNER_INDICES)?.try_as_int_vec()
     }
 
     /// The sharpness of each corner.
-    pub fn corner_sharpnesses(&self) -> Option<Vec<f32>> {
+    pub fn corner_sharpnesses(&self) -> Option<vt::Array<f32>> {
         member_value(&self.0, tokens::mesh::CORNER_SHARPNESSES)?.try_as_float_vec()
     }
 
     /// The points of each crease, crease after crease.
-    pub fn crease_indices(&self) -> Option<Vec<i32>> {
+    pub fn crease_indices(&self) -> Option<vt::Array<i32>> {
         member_value(&self.0, tokens::mesh::CREASE_INDICES)?.try_as_int_vec()
     }
 
     /// The number of points of each crease.
-    pub fn crease_lengths(&self) -> Option<Vec<i32>> {
+    pub fn crease_lengths(&self) -> Option<vt::Array<i32>> {
         member_value(&self.0, tokens::mesh::CREASE_LENGTHS)?.try_as_int_vec()
     }
 
     /// The sharpness of each crease, or of each of its edges.
-    pub fn crease_sharpnesses(&self) -> Option<Vec<f32>> {
+    pub fn crease_sharpnesses(&self) -> Option<vt::Array<f32>> {
         member_value(&self.0, tokens::mesh::CREASE_SHARPNESSES)?.try_as_float_vec()
     }
 }
@@ -206,7 +206,7 @@ impl PrimvarSchema {
     }
 
     /// The position in the values of each element.
-    pub fn indices(&self) -> Option<Vec<i32>> {
+    pub fn indices(&self) -> Option<vt::Array<i32>> {
         member_value(&self.0, tokens::primvars::INDICES)?.try_as_int_vec()
     }
 
@@ -465,12 +465,12 @@ impl RenderSettingsSchema {
     }
 
     /// The purposes of the prims that render.
-    pub fn included_purposes(&self) -> Option<Vec<tf::Token>> {
+    pub fn included_purposes(&self) -> Option<vt::Array<tf::Token>> {
         member_value(&self.0, tokens::render::INCLUDED_PURPOSES)?.try_as_token_vec()
     }
 
     /// The material binding purposes to resolve, strongest first.
-    pub fn material_binding_purposes(&self) -> Option<Vec<tf::Token>> {
+    pub fn material_binding_purposes(&self) -> Option<vt::Array<tf::Token>> {
         member_value(&self.0, tokens::render::MATERIAL_BINDING_PURPOSES)?.try_as_token_vec()
     }
 
@@ -641,7 +641,7 @@ mod tests {
         PrimvarSchema(
             RetainedContainer::new([
                 (tokens::primvars::INDEXED_PRIMVAR_VALUE, value(values)),
-                (tokens::primvars::INDICES, value(vt::Value::IntVec(indices))),
+                (tokens::primvars::INDICES, value(vt::Value::IntVec(indices.into()))),
             ])
             .into_handle(),
         )
@@ -679,36 +679,42 @@ mod tests {
 
     #[test]
     fn indexed_one_per_index() {
-        let mut primvar = indexed(vt::Value::FloatVec(vec![1.0, 2.0, 3.0, 4.0]), vec![1, 0, 1]);
-        assert_eq!(flattened(&primvar), Some(vt::Value::FloatVec(vec![2.0, 1.0, 2.0])));
+        let mut primvar = indexed(vt::Value::FloatVec(vec![1.0, 2.0, 3.0, 4.0].into()), vec![1, 0, 1]);
+        assert_eq!(
+            flattened(&primvar),
+            Some(vt::Value::FloatVec(vec![2.0, 1.0, 2.0].into()))
+        );
         // elementSize does not stride the indices.
         primvar = PrimvarSchema(
             RetainedContainer::new([
                 (
                     tokens::primvars::INDEXED_PRIMVAR_VALUE,
-                    value(vt::Value::FloatVec(vec![1.0, 2.0, 3.0, 4.0])),
+                    value(vt::Value::FloatVec(vec![1.0, 2.0, 3.0, 4.0].into())),
                 ),
-                (tokens::primvars::INDICES, value(vt::Value::IntVec(vec![1]))),
+                (tokens::primvars::INDICES, value(vt::Value::IntVec(vec![1].into()))),
                 (tokens::primvars::ELEMENT_SIZE, value(vt::Value::Int(2))),
             ])
             .into_handle(),
         );
-        assert_eq!(flattened(&primvar), Some(vt::Value::FloatVec(vec![2.0])));
+        assert_eq!(flattened(&primvar), Some(vt::Value::FloatVec(vec![2.0].into())));
     }
 
     #[test]
     fn indexed_out_of_range() {
-        let primvar = indexed(vt::Value::FloatVec(vec![1.0]), vec![0, 1, -1]);
-        assert_eq!(flattened(&primvar), Some(vt::Value::FloatVec(vec![1.0, 0.0, 0.0])));
+        let primvar = indexed(vt::Value::FloatVec(vec![1.0].into()), vec![0, 1, -1]);
+        assert_eq!(
+            flattened(&primvar),
+            Some(vt::Value::FloatVec(vec![1.0, 0.0, 0.0].into()))
+        );
         let zero = gf::Mat4d::from([[0.0; 4]; 4]);
-        let primvar = indexed(vt::Value::Matrix4dVec(vec![gf::Mat4d::default()]), vec![2]);
-        assert_eq!(flattened(&primvar), Some(vt::Value::Matrix4dVec(vec![zero])));
+        let primvar = indexed(vt::Value::Matrix4dVec(vec![gf::Mat4d::default()].into()), vec![2]);
+        assert_eq!(flattened(&primvar), Some(vt::Value::Matrix4dVec(vec![zero].into())));
     }
 
     #[test]
     fn indexed_empty_indices() {
-        let primvar = indexed(vt::Value::FloatVec(vec![1.0, 2.0]), Vec::new());
-        assert_eq!(flattened(&primvar), Some(vt::Value::FloatVec(vec![1.0, 2.0])));
+        let primvar = indexed(vt::Value::FloatVec(vec![1.0, 2.0].into()), Vec::new());
+        assert_eq!(flattened(&primvar), Some(vt::Value::FloatVec(vec![1.0, 2.0].into())));
     }
 
     #[test]
@@ -719,9 +725,9 @@ mod tests {
 
     #[test]
     fn indexed_sdf_array_unchanged() {
-        let times = vt::Value::TimeCodeVec(vec![1.0.into(), 2.0.into()]);
+        let times = vt::Value::TimeCodeVec(vec![1.0.into(), 2.0.into()].into());
         assert_eq!(flattened(&indexed(times.clone(), vec![1, 0])), Some(times));
-        let assets = vt::Value::AssetPathVec(vec![sdf::AssetPath::new("a.png"), sdf::AssetPath::new("b.png")]);
+        let assets = vt::Value::AssetPathVec(vec![sdf::AssetPath::new("a.png"), sdf::AssetPath::new("b.png")].into());
         assert_eq!(flattened(&indexed(assets.clone(), vec![1])), Some(assets));
     }
 
@@ -731,9 +737,9 @@ mod tests {
             RetainedContainer::new([
                 (
                     tokens::primvars::INDEXED_PRIMVAR_VALUE,
-                    value(vt::Value::FloatVec(vec![1.0])),
+                    value(vt::Value::FloatVec(vec![1.0].into())),
                 ),
-                (tokens::primvars::INDICES, value(vt::Value::FloatVec(vec![0.0]))),
+                (tokens::primvars::INDICES, value(vt::Value::FloatVec(vec![0.0].into()))),
             ])
             .into_handle(),
         );
@@ -743,37 +749,40 @@ mod tests {
     #[test]
     fn flattened_merges_times() {
         let values = RetainedSampled::samples([
-            (0.0, vt::Value::FloatVec(vec![1.0, 2.0])),
-            (1.0, vt::Value::FloatVec(vec![3.0, 4.0])),
+            (0.0, vt::Value::FloatVec(vec![1.0, 2.0].into())),
+            (1.0, vt::Value::FloatVec(vec![3.0, 4.0].into())),
         ]);
         let primvar = PrimvarSchema(
             RetainedContainer::new([
                 (tokens::primvars::INDEXED_PRIMVAR_VALUE, values.into_data_source()),
-                (tokens::primvars::INDICES, value(vt::Value::IntVec(vec![1]))),
+                (tokens::primvars::INDICES, value(vt::Value::IntVec(vec![1].into()))),
             ])
             .into_handle(),
         );
         let flat = primvar.primvar_value().expect("indexed primvar flattens");
         assert_eq!(flat.sample_times(0.0, 1.0), Some(vec![0.0, 1.0]));
-        assert_eq!(flat.value(1.0), Some(vt::Value::FloatVec(vec![4.0])));
+        assert_eq!(flat.value(1.0), Some(vt::Value::FloatVec(vec![4.0].into())));
     }
 
     #[test]
     fn indexed_value_fallback() {
         let plain = PrimvarSchema(
-            RetainedContainer::new([(tokens::primvars::PRIMVAR_VALUE, value(vt::Value::IntVec(vec![7])))])
-                .into_handle(),
+            RetainedContainer::new([(
+                tokens::primvars::PRIMVAR_VALUE,
+                value(vt::Value::IntVec(vec![7].into())),
+            )])
+            .into_handle(),
         );
         assert!(!plain.is_indexed());
         assert_eq!(
             plain.indexed_primvar_value().and_then(|v| v.value(0.0)),
-            Some(vt::Value::IntVec(vec![7]))
+            Some(vt::Value::IntVec(vec![7].into()))
         );
-        let primvar = indexed(vt::Value::IntVec(vec![5, 6]), vec![1]);
+        let primvar = indexed(vt::Value::IntVec(vec![5, 6].into()), vec![1]);
         assert!(primvar.is_indexed());
         assert_eq!(
             primvar.indexed_primvar_value().and_then(|v| v.value(0.0)),
-            Some(vt::Value::IntVec(vec![5, 6]))
+            Some(vt::Value::IntVec(vec![5, 6].into()))
         );
     }
 }

@@ -259,9 +259,10 @@ impl Hints<usd::Attribute> {
     /// The order the value labels are shown in, empty where it is not
     /// authored (C++ `UsdUIAttributeHints::GetValueLabelsOrder`).
     pub fn value_labels_order(&self) -> Result<Vec<tf::Token>> {
-        Ok(self
+        Ok((self
             .hint(VALUE_LABELS_ORDER, vt::Value::try_as_token_vec)?
             .unwrap_or_default())
+        .into())
     }
 
     /// Author the order the value labels are shown in (C++
