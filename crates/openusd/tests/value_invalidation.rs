@@ -337,6 +337,49 @@ def "Ref" (
     Ok(())
 }
 
+/// A prim reading a referenced site only through its parent's reference picks
+/// up a spec first authored at that site, and a value authored in it. No
+/// registration of the prim's own names the site. The change reaches the
+/// prim through its parent's.
+#[test]
+fn ancestral_spec_add_reaches() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("root.usda"),
+        r#"#usda 1.0
+
+def "Source"
+{
+}
+
+def "Ref" (
+    references = </Source>
+)
+{
+    def "Inner"
+    {
+        double x = 1
+    }
+}
+"#,
+    )?;
+
+    let stage = Stage::open(dir.path().join("root.usda").to_str().unwrap())?;
+    assert_eq!(stage.attribute("/Ref/Inner.x")?.get::<f64>()?, Some(1.0));
+
+    stage.override_prim("/Source/Inner")?;
+    stage
+        .create_attribute("/Source/Inner.y", "double")?
+        .set(vt::Value::Double(5.0))?;
+
+    assert_eq!(
+        stage.attribute("/Ref/Inner.y")?.get::<f64>()?,
+        Some(5.0),
+        "the child composes the spec its parent's reference reaches"
+    );
+    Ok(())
+}
+
 /// A relocate renames a referenced prim in the referrer's namespace, so the
 /// composed path an edit lands at is not the authored path with the arc's root
 /// swapped in. The value tier follows the rename through the dependent's own
