@@ -616,10 +616,12 @@ fn read_spec(data: &sdf::Data, path: &sdf::Path) -> sdf::SpecData {
 
 /// The child names a spec lists under `key`, in authored order.
 pub(super) fn child_names(data: &sdf::Data, path: &sdf::Path, key: sdf::ChildrenKey) -> Vec<tf::Token> {
-    data.spec(path)
+    (data
+        .spec(path)
         .and_then(|spec| spec.get(key.as_str()))
         .and_then(|value| value.clone().try_as_token_vec())
-        .unwrap_or_default()
+        .unwrap_or_default())
+    .into()
 }
 
 /// The fields a weaker spec contributes over a stronger one, or `None` when it
@@ -672,7 +674,7 @@ fn merge_over(strong: Option<&vt::Value>, weak: vt::Value) -> vt::Value {
             let mut merged = strong.clone();
             for token in weak {
                 if !merged.contains(&token) {
-                    merged.push(token);
+                    merged.make_mut().push(token);
                 }
             }
             vt::Value::TokenVec(merged)

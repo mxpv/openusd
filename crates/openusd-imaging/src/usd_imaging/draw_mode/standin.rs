@@ -548,7 +548,7 @@ impl Sampled for BoundsPoints {
                 }
             }
         }
-        Some(vt::Value::Vec3fVec(points))
+        Some(vt::Value::Vec3fVec(points.into()))
     }
 
     fn sample_times(&self, start: f32, end: f32) -> Option<Vec<f32>> {
@@ -582,12 +582,9 @@ impl Container for CurvesPrimvars {
                 }))
             } else {
                 let p = |x, y, z| gf::Vec3f { x, y, z };
-                value(vt::Value::Vec3fVec(vec![
-                    p(0.0, 0.0, 0.0),
-                    p(1.0, 0.0, 0.0),
-                    p(0.0, 1.0, 0.0),
-                    p(0.0, 0.0, 1.0),
-                ]))
+                value(vt::Value::Vec3fVec(
+                    vec![p(0.0, 0.0, 0.0), p(1.0, 0.0, 0.0), p(0.0, 1.0, 0.0), p(0.0, 0.0, 1.0)].into(),
+                ))
             };
             return Some(primvar(points, primvars::VERTEX, primvars::POINT));
         }
@@ -1115,7 +1112,7 @@ impl Sampled for CardsPoints {
     fn value(&self, offset: f32) -> Option<vt::Value> {
         let data = self.cache.data();
         if data.card_geometry == draw_mode::FROM_TEXTURE {
-            return Some(vt::Value::Vec3fVec(data.points.clone()));
+            return Some(vt::Value::Vec3fVec(data.points.clone().into()));
         }
         let [min, max] = extent_corners(&self.source);
         let (min, max) = (corner(&min, offset), corner(&max, offset));
@@ -1164,7 +1161,7 @@ impl Container for CardsPrimvars {
                 primvars::POINT,
             )),
             draw_mode::CARDS_UV => Some(primvar(
-                value(vt::Value::Vec2fVec(self.cache.data().uvs.clone())),
+                value(vt::Value::Vec2fVec(self.cache.data().uvs.clone().into())),
                 primvars::VERTEX,
                 "",
             )),

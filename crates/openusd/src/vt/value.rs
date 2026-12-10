@@ -2,6 +2,8 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
 use crate::gf::f16;
+
+use super::Array;
 use strum::{Display, EnumDiscriminants, EnumIs, EnumIter, EnumTryAs, IntoStaticStr};
 
 use crate::gf;
@@ -44,40 +46,40 @@ pub enum Value {
     None,
 
     Bool(bool),
-    BoolVec(Vec<bool>),
+    BoolVec(Array<bool>),
 
     Uchar(u8),
-    UcharVec(Vec<u8>),
+    UcharVec(Array<u8>),
 
     Int(i32),
-    IntVec(Vec<i32>),
+    IntVec(Array<i32>),
 
     Uint(u32),
-    UintVec(Vec<u32>),
+    UintVec(Array<u32>),
 
     Int64(i64),
-    Int64Vec(Vec<i64>),
+    Int64Vec(Array<i64>),
 
     Uint64(u64),
-    Uint64Vec(Vec<u64>),
+    Uint64Vec(Array<u64>),
 
     Half(f16),
-    HalfVec(Vec<f16>),
+    HalfVec(Array<f16>),
 
     Float(f32),
-    FloatVec(Vec<f32>),
+    FloatVec(Array<f32>),
 
     Double(f64),
-    DoubleVec(Vec<f64>),
+    DoubleVec(Array<f64>),
 
     String(String),
-    StringVec(Vec<String>),
+    StringVec(Array<String>),
 
     Token(tf::Token),
-    TokenVec(Vec<tf::Token>),
+    TokenVec(Array<tf::Token>),
 
     AssetPath(AssetPath),
-    AssetPathVec(Vec<AssetPath>),
+    AssetPathVec(Array<AssetPath>),
 
     /// The value of an `opaque` or `group` attribute (C++ `SdfOpaqueValue`).
     /// Such an attribute never authors a value: this variant exists so the
@@ -89,43 +91,43 @@ pub enum Value {
     Quath(gf::Quath),
     Quatf(gf::Quatf),
     Quatd(gf::Quatd),
-    QuathVec(Vec<gf::Quath>),
-    QuatfVec(Vec<gf::Quatf>),
-    QuatdVec(Vec<gf::Quatd>),
+    QuathVec(Array<gf::Quath>),
+    QuatfVec(Array<gf::Quatf>),
+    QuatdVec(Array<gf::Quatd>),
 
     Vec2h(gf::Vec2h),
     Vec2f(gf::Vec2f),
     Vec2d(gf::Vec2d),
     Vec2i(gf::Vec2i),
-    Vec2hVec(Vec<gf::Vec2h>),
-    Vec2fVec(Vec<gf::Vec2f>),
-    Vec2dVec(Vec<gf::Vec2d>),
-    Vec2iVec(Vec<gf::Vec2i>),
+    Vec2hVec(Array<gf::Vec2h>),
+    Vec2fVec(Array<gf::Vec2f>),
+    Vec2dVec(Array<gf::Vec2d>),
+    Vec2iVec(Array<gf::Vec2i>),
 
     Vec3h(gf::Vec3h),
     Vec3f(gf::Vec3f),
     Vec3d(gf::Vec3d),
     Vec3i(gf::Vec3i),
-    Vec3hVec(Vec<gf::Vec3h>),
-    Vec3fVec(Vec<gf::Vec3f>),
-    Vec3dVec(Vec<gf::Vec3d>),
-    Vec3iVec(Vec<gf::Vec3i>),
+    Vec3hVec(Array<gf::Vec3h>),
+    Vec3fVec(Array<gf::Vec3f>),
+    Vec3dVec(Array<gf::Vec3d>),
+    Vec3iVec(Array<gf::Vec3i>),
 
     Vec4h(gf::Vec4h),
     Vec4f(gf::Vec4f),
     Vec4d(gf::Vec4d),
     Vec4i(gf::Vec4i),
-    Vec4hVec(Vec<gf::Vec4h>),
-    Vec4fVec(Vec<gf::Vec4f>),
-    Vec4dVec(Vec<gf::Vec4d>),
-    Vec4iVec(Vec<gf::Vec4i>),
+    Vec4hVec(Array<gf::Vec4h>),
+    Vec4fVec(Array<gf::Vec4f>),
+    Vec4dVec(Array<gf::Vec4d>),
+    Vec4iVec(Array<gf::Vec4i>),
 
     Matrix2d(gf::Mat2d),
     Matrix3d(gf::Mat3d),
     Matrix4d(gf::Mat4d),
-    Matrix2dVec(Vec<gf::Mat2d>),
-    Matrix3dVec(Vec<gf::Mat3d>),
-    Matrix4dVec(Vec<gf::Mat4d>),
+    Matrix2dVec(Array<gf::Mat2d>),
+    Matrix3dVec(Array<gf::Mat3d>),
+    Matrix4dVec(Array<gf::Mat4d>),
 
     Specifier(Specifier),
     Permission(Permission),
@@ -184,9 +186,9 @@ pub enum Value {
     UnregisteredDictionary(Dictionary),
 
     TimeCode(TimeCode),
-    TimeCodeVec(Vec<TimeCode>),
+    TimeCodeVec(Array<TimeCode>),
     PathExpression(PathExpression),
-    PathExpressionVec(Vec<PathExpression>),
+    PathExpressionVec(Array<PathExpression>),
 }
 
 #[cfg(feature = "serde")]
@@ -444,8 +446,9 @@ macro_rules! impl_try_from_value {
     // Unwrap the matching variant, then convert each element via `Into` — used
     // by the `gf`-vector-array conversions (`Vec<Vec3f>` → `Vec<[f32; 3]>`).
     ($target:ty, $kind:ident, $label:literal, map_into) => {
-        impl_try_from_value!($target, $kind, $label, |v: Vec<_>| v
-            .into_iter()
+        impl_try_from_value!($target, $kind, $label, |v: Array<_>| v
+            .iter()
+            .copied()
             .map(Into::into)
             .collect());
     };
@@ -471,6 +474,22 @@ macro_rules! impl_try_from_value {
                 kind == ValueKind::$kind
             }
         }
+    };
+}
+
+/// An attribute array's conversions: into a [`Value`] from a vector, and out
+/// of one as an [`Array`] or, copied out where it is shared or a view, as a
+/// vector.
+macro_rules! impl_array_value {
+    ($elem:ty, $kind:ident, $label:literal) => {
+        impl From<Vec<$elem>> for Value {
+            fn from(items: Vec<$elem>) -> Self {
+                Value::$kind(items.into())
+            }
+        }
+
+        impl_try_from_value!(Array<$elem>, $kind, $label);
+        impl_try_from_value!(Vec<$elem>, $kind, $label, Array::into_vec);
     };
 }
 
@@ -516,33 +535,33 @@ impl_try_from_value!(gf::Mat3d, Matrix3d, "gf::Mat3d");
 impl_try_from_value!(gf::Mat4d, Matrix4d, "gf::Mat4d");
 
 // gf array types.
-impl_try_from_value!(Vec<gf::Vec2f>, Vec2fVec, "Vec2fVec");
-impl_try_from_value!(Vec<gf::Vec2d>, Vec2dVec, "Vec2dVec");
-impl_try_from_value!(Vec<gf::Vec2i>, Vec2iVec, "Vec2iVec");
-impl_try_from_value!(Vec<gf::Vec2h>, Vec2hVec, "Vec2hVec");
-impl_try_from_value!(Vec<gf::Vec3f>, Vec3fVec, "Vec3fVec");
-impl_try_from_value!(Vec<gf::Vec3d>, Vec3dVec, "Vec3dVec");
-impl_try_from_value!(Vec<gf::Vec3i>, Vec3iVec, "Vec3iVec");
-impl_try_from_value!(Vec<gf::Vec3h>, Vec3hVec, "Vec3hVec");
-impl_try_from_value!(Vec<gf::Vec4f>, Vec4fVec, "Vec4fVec");
-impl_try_from_value!(Vec<gf::Vec4d>, Vec4dVec, "Vec4dVec");
-impl_try_from_value!(Vec<gf::Vec4i>, Vec4iVec, "Vec4iVec");
-impl_try_from_value!(Vec<gf::Vec4h>, Vec4hVec, "Vec4hVec");
-impl_try_from_value!(Vec<gf::Quatf>, QuatfVec, "QuatfVec");
-impl_try_from_value!(Vec<gf::Quatd>, QuatdVec, "QuatdVec");
-impl_try_from_value!(Vec<gf::Quath>, QuathVec, "QuathVec");
-impl_try_from_value!(Vec<gf::Mat2d>, Matrix2dVec, "Matrix2dVec");
-impl_try_from_value!(Vec<gf::Mat3d>, Matrix3dVec, "Matrix3dVec");
-impl_try_from_value!(Vec<gf::Mat4d>, Matrix4dVec, "Matrix4dVec");
+impl_array_value!(gf::Vec2f, Vec2fVec, "Vec2fVec");
+impl_array_value!(gf::Vec2d, Vec2dVec, "Vec2dVec");
+impl_array_value!(gf::Vec2i, Vec2iVec, "Vec2iVec");
+impl_array_value!(gf::Vec2h, Vec2hVec, "Vec2hVec");
+impl_array_value!(gf::Vec3f, Vec3fVec, "Vec3fVec");
+impl_array_value!(gf::Vec3d, Vec3dVec, "Vec3dVec");
+impl_array_value!(gf::Vec3i, Vec3iVec, "Vec3iVec");
+impl_array_value!(gf::Vec3h, Vec3hVec, "Vec3hVec");
+impl_array_value!(gf::Vec4f, Vec4fVec, "Vec4fVec");
+impl_array_value!(gf::Vec4d, Vec4dVec, "Vec4dVec");
+impl_array_value!(gf::Vec4i, Vec4iVec, "Vec4iVec");
+impl_array_value!(gf::Vec4h, Vec4hVec, "Vec4hVec");
+impl_array_value!(gf::Quatf, QuatfVec, "QuatfVec");
+impl_array_value!(gf::Quatd, QuatdVec, "QuatdVec");
+impl_array_value!(gf::Quath, QuathVec, "QuathVec");
+impl_array_value!(gf::Mat2d, Matrix2dVec, "Matrix2dVec");
+impl_array_value!(gf::Mat3d, Matrix3dVec, "Matrix3dVec");
+impl_array_value!(gf::Mat4d, Matrix4dVec, "Matrix4dVec");
 
 // Single-variant string and asset extraction. Coercing `token` → `string`
 // is [`Value::cast`]'s job.
 impl_try_from_value!(String, String, "String");
 impl_try_from_value!(tf::Token, Token, "Token");
-impl_try_from_value!(Vec<tf::Token>, TokenVec, "TokenVec");
-impl_try_from_value!(Vec<String>, StringVec, "StringVec");
+impl_array_value!(tf::Token, TokenVec, "TokenVec");
+impl_array_value!(String, StringVec, "StringVec");
 impl_try_from_value!(AssetPath, AssetPath, "AssetPath");
-impl_try_from_value!(Vec<AssetPath>, AssetPathVec, "AssetPathVec");
+impl_array_value!(AssetPath, AssetPathVec, "AssetPathVec");
 
 // List ops, relocations, time samples, and layer offsets — composite payloads
 // read through the typed spec accessors.
@@ -553,17 +572,17 @@ impl_try_from_value!(Vec<LayerOffset>, LayerOffsetVec, "LayerOffsetVec");
 
 // Exact scalar arrays (`float[]`, `int[]`, …). Flattening a single vector
 // into a scalar array is a coercion, so it lives in [`Value::cast`].
-impl_try_from_value!(Vec<bool>, BoolVec, "BoolVec");
-impl_try_from_value!(Vec<u8>, UcharVec, "UcharVec");
-impl_try_from_value!(Vec<i32>, IntVec, "IntVec");
-impl_try_from_value!(Vec<u32>, UintVec, "UintVec");
-impl_try_from_value!(Vec<i64>, Int64Vec, "Int64Vec");
-impl_try_from_value!(Vec<u64>, Uint64Vec, "Uint64Vec");
-impl_try_from_value!(Vec<f16>, HalfVec, "HalfVec");
-impl_try_from_value!(Vec<f32>, FloatVec, "FloatVec");
-impl_try_from_value!(Vec<f64>, DoubleVec, "DoubleVec");
-impl_try_from_value!(Vec<TimeCode>, TimeCodeVec, "TimeCodeVec");
-impl_try_from_value!(Vec<PathExpression>, PathExpressionVec, "PathExpressionVec");
+impl_array_value!(bool, BoolVec, "BoolVec");
+impl_array_value!(u8, UcharVec, "UcharVec");
+impl_array_value!(i32, IntVec, "IntVec");
+impl_array_value!(u32, UintVec, "UintVec");
+impl_array_value!(i64, Int64Vec, "Int64Vec");
+impl_array_value!(u64, Uint64Vec, "Uint64Vec");
+impl_array_value!(f16, HalfVec, "HalfVec");
+impl_array_value!(f32, FloatVec, "FloatVec");
+impl_array_value!(f64, DoubleVec, "DoubleVec");
+impl_array_value!(TimeCode, TimeCodeVec, "TimeCodeVec");
+impl_array_value!(PathExpression, PathExpressionVec, "PathExpressionVec");
 
 // `gf` vector/quaternion variants as fixed-size arrays, via the type's `Into`.
 // Coercing across element precisions is [`Value::cast`]'s job.
@@ -894,9 +913,9 @@ impl FromValueCast for tf::Token {
 impl FromValueCast for Vec<String> {
     fn cast_from(value: Value) -> Result<Self, CastError> {
         match value {
-            Value::StringVec(v) => Ok(v),
-            Value::TokenVec(v) => Ok(v.into_iter().map(String::from).collect()),
-            Value::AssetPathVec(v) => Ok(v.into_iter().map(|a| a.authored_path).collect()),
+            Value::StringVec(v) => Ok(v.into_vec()),
+            Value::TokenVec(v) => Ok(v.iter().map(|t| t.as_str().to_owned()).collect()),
+            Value::AssetPathVec(v) => Ok(v.iter().map(|a| a.authored_path.clone()).collect()),
             other => Err(CastError::mismatch::<Vec<String>>((&other).into())),
         }
     }
@@ -980,9 +999,9 @@ impl FromValueCast for gf::Vec3f {
 impl FromValueCast for Vec<f32> {
     fn cast_from(value: Value) -> Result<Self, CastError> {
         match value {
-            Value::FloatVec(v) => Ok(v),
-            Value::DoubleVec(v) => Ok(v.into_iter().map(|d| d as f32).collect()),
-            Value::HalfVec(v) => Ok(v.into_iter().map(f32::from).collect()),
+            Value::FloatVec(v) => Ok(v.into_vec()),
+            Value::DoubleVec(v) => Ok(v.iter().map(|&d| d as f32).collect()),
+            Value::HalfVec(v) => Ok(v.iter().map(|&h| f32::from(h)).collect()),
             Value::Vec2f(v) => Ok(vec![v.x, v.y]),
             Value::Vec3f(v) => Ok(vec![v.x, v.y, v.z]),
             Value::Vec4f(v) => Ok(vec![v.x, v.y, v.z, v.w]),
@@ -994,14 +1013,14 @@ impl FromValueCast for Vec<f32> {
 impl FromValueCast for Vec<gf::Vec3f> {
     fn cast_from(value: Value) -> Result<Self, CastError> {
         match value {
-            Value::Vec3fVec(v) => Ok(v),
+            Value::Vec3fVec(v) => Ok(v.into_vec()),
             Value::Vec3dVec(v) => Ok(v
-                .into_iter()
-                .map(|d| gf::vec3f(d.x as f32, d.y as f32, d.z as f32))
+                .iter()
+                .map(|&d| gf::vec3f(d.x as f32, d.y as f32, d.z as f32))
                 .collect()),
             Value::Vec3hVec(v) => Ok(v
-                .into_iter()
-                .map(|h| gf::vec3f(f32::from(h.x), f32::from(h.y), f32::from(h.z)))
+                .iter()
+                .map(|&h| gf::vec3f(f32::from(h.x), f32::from(h.y), f32::from(h.z)))
                 .collect()),
             other => Err(CastError::mismatch::<Vec<gf::Vec3f>>((&other).into())),
         }
@@ -1011,11 +1030,11 @@ impl FromValueCast for Vec<gf::Vec3f> {
 impl FromValueCast for Vec<gf::Quatf> {
     fn cast_from(value: Value) -> Result<Self, CastError> {
         match value {
-            Value::QuatfVec(v) => Ok(v),
-            Value::QuatdVec(v) => Ok(v.into_iter().map(gf::Quatd::to_f32).collect()),
+            Value::QuatfVec(v) => Ok(v.into_vec()),
+            Value::QuatdVec(v) => Ok(v.iter().map(|&q| q.to_f32()).collect()),
             Value::QuathVec(v) => Ok(v
-                .into_iter()
-                .map(|h| gf::quatf(f32::from(h.w), f32::from(h.x), f32::from(h.y), f32::from(h.z)))
+                .iter()
+                .map(|&h| gf::quatf(f32::from(h.w), f32::from(h.x), f32::from(h.y), f32::from(h.z)))
                 .collect()),
             other => Err(CastError::mismatch::<Vec<gf::Quatf>>((&other).into())),
         }
@@ -1280,9 +1299,9 @@ mod tests {
     /// that it is not an array at all.
     #[test]
     fn len_of_arrays() {
-        assert_eq!(Value::FloatVec(vec![1.0, 2.0]).array_len(), Some(2));
-        assert_eq!(Value::Vec3fVec(Vec::new()).array_len(), Some(0));
-        assert_eq!(Value::TokenVec(vec![tf::Token::from("a")]).array_len(), Some(1));
+        assert_eq!(Value::FloatVec(vec![1.0, 2.0].into()).array_len(), Some(2));
+        assert_eq!(Value::Vec3fVec(Vec::new().into()).array_len(), Some(0));
+        assert_eq!(Value::TokenVec(vec![tf::Token::from("a")].into()).array_len(), Some(1));
         // An array no attribute holds still answers, the table it is missing
         // from being about attribute values.
         assert_eq!(Value::PathVec(vec![Path::abs_root()]).array_len(), Some(1));
@@ -1298,7 +1317,10 @@ mod tests {
     #[test]
     fn kind_of_value() {
         assert_eq!(ValueKind::from(&Value::Float(1.0)), ValueKind::Float);
-        assert_eq!(ValueKind::from(&Value::Vec3fVec(Vec::new())), ValueKind::Vec3fVec);
+        assert_eq!(
+            ValueKind::from(&Value::Vec3fVec(Vec::new().into())),
+            ValueKind::Vec3fVec
+        );
         assert_eq!(ValueKind::from(&Value::Opaque), ValueKind::Opaque);
         assert_eq!(<&'static str>::from(ValueKind::Vec3f), "Vec3f");
         assert_eq!(ValueKind::Opaque.to_string(), "Opaque");
@@ -1367,7 +1389,7 @@ mod tests {
             "/B/Kids// %/B/Sets:heroes"
         );
 
-        let vec = Value::PathExpressionVec(vec![sdf::PathExpression::parse("/A/X")]);
+        let vec = Value::PathExpressionVec(vec![sdf::PathExpression::parse("/A/X")].into());
         assert!(vec.has_embedded_paths());
         assert_eq!(
             vec.remap_paths(remap).try_as_path_expression_vec().unwrap()[0].to_string(),
@@ -1433,22 +1455,40 @@ mod tests {
     fn try_from_vec() {
         // Exact extraction takes the array variant only; flattening a single
         // vector into a scalar array is `cast`, not `try_from`.
-        assert_eq!(Vec::<f32>::try_from(Value::FloatVec(vec![1.0])).unwrap(), vec![1.0]);
+        assert_eq!(
+            Vec::<f32>::try_from(Value::FloatVec(vec![1.0].into())).unwrap(),
+            vec![1.0]
+        );
         assert!(Vec::<f32>::try_from(Value::Vec3f(gf::vec3f(1.0, 2.0, 3.0))).is_err());
 
-        assert_eq!(Vec::<f64>::try_from(Value::DoubleVec(vec![1.0])).unwrap(), vec![1.0]);
+        assert_eq!(
+            Vec::<f64>::try_from(Value::DoubleVec(vec![1.0].into())).unwrap(),
+            vec![1.0]
+        );
         assert!(Vec::<f64>::try_from(Value::Vec2d(gf::vec2d(1.0, 2.0))).is_err());
 
-        assert_eq!(Vec::<i32>::try_from(Value::IntVec(vec![1, 2])).unwrap(), vec![1, 2]);
-        assert_eq!(Vec::<u32>::try_from(Value::UintVec(vec![3])).unwrap(), vec![3]);
-        assert_eq!(Vec::<i64>::try_from(Value::Int64Vec(vec![-4])).unwrap(), vec![-4]);
-        assert_eq!(Vec::<u64>::try_from(Value::Uint64Vec(vec![5])).unwrap(), vec![5]);
-        assert_eq!(Vec::<u8>::try_from(Value::UcharVec(vec![6])).unwrap(), vec![6]);
-        assert_eq!(Vec::<bool>::try_from(Value::BoolVec(vec![true])).unwrap(), vec![true]);
-        let half = f16::from_f32(0.5);
-        assert_eq!(Vec::<f16>::try_from(Value::HalfVec(vec![half])).unwrap(), vec![half]);
         assert_eq!(
-            Vec::<TimeCode>::try_from(Value::TimeCodeVec(vec![TimeCode(3.0)])).unwrap(),
+            Vec::<i32>::try_from(Value::IntVec(vec![1, 2].into())).unwrap(),
+            vec![1, 2]
+        );
+        assert_eq!(Vec::<u32>::try_from(Value::UintVec(vec![3].into())).unwrap(), vec![3]);
+        assert_eq!(
+            Vec::<i64>::try_from(Value::Int64Vec(vec![-4].into())).unwrap(),
+            vec![-4]
+        );
+        assert_eq!(Vec::<u64>::try_from(Value::Uint64Vec(vec![5].into())).unwrap(), vec![5]);
+        assert_eq!(Vec::<u8>::try_from(Value::UcharVec(vec![6].into())).unwrap(), vec![6]);
+        assert_eq!(
+            Vec::<bool>::try_from(Value::BoolVec(vec![true].into())).unwrap(),
+            vec![true]
+        );
+        let half = f16::from_f32(0.5);
+        assert_eq!(
+            Vec::<f16>::try_from(Value::HalfVec(vec![half].into())).unwrap(),
+            vec![half]
+        );
+        assert_eq!(
+            Vec::<TimeCode>::try_from(Value::TimeCodeVec(vec![TimeCode(3.0)].into())).unwrap(),
             vec![TimeCode(3.0)]
         );
 
@@ -1464,7 +1504,8 @@ mod tests {
         let scalar = AssetPath::try_from(Value::AssetPath("./tex.png".into())).unwrap();
         assert_eq!(scalar, AssetPath::new("./tex.png"));
 
-        let array = Vec::<AssetPath>::try_from(Value::AssetPathVec(vec!["a.png".into(), "b.png".into()])).unwrap();
+        let array =
+            Vec::<AssetPath>::try_from(Value::AssetPathVec(vec!["a.png".into(), "b.png".into()].into())).unwrap();
         assert_eq!(array, vec![AssetPath::new("a.png"), AssetPath::new("b.png")]);
 
         // A plain string is not an asset path.
@@ -1474,7 +1515,7 @@ mod tests {
         assert_eq!(Value::from(scalar), Value::AssetPath("./tex.png".into()));
         assert_eq!(
             Value::from(array),
-            Value::AssetPathVec(vec!["a.png".into(), "b.png".into()])
+            Value::AssetPathVec(vec!["a.png".into(), "b.png".into()].into())
         );
     }
 
@@ -1530,7 +1571,7 @@ mod tests {
             tf::Token::new("s")
         );
         assert_eq!(
-            Value::TokenVec(vec!["a".into(), "b".into()])
+            Value::TokenVec(vec!["a".into(), "b".into()].into())
                 .cast::<Vec<String>>()
                 .unwrap(),
             vec!["a".to_string(), "b".to_string()]
@@ -1564,15 +1605,15 @@ mod tests {
         // component order kept, and a non-quaternion array does not.
         let doubles = vec![gf::quatd(1.0, 2.0, 3.0, 4.0)];
         assert_eq!(
-            Value::QuatdVec(doubles).cast::<Vec<gf::Quatf>>().unwrap(),
+            Value::QuatdVec(doubles.into()).cast::<Vec<gf::Quatf>>().unwrap(),
             vec![gf::quatf(1.0, 2.0, 3.0, 4.0)]
         );
         let halves = vec![gf::quath(gf::f16::ONE, gf::f16::ZERO, gf::f16::ZERO, gf::f16::ZERO)];
         assert_eq!(
-            Value::QuathVec(halves).cast::<Vec<gf::Quatf>>().unwrap(),
+            Value::QuathVec(halves.into()).cast::<Vec<gf::Quatf>>().unwrap(),
             vec![gf::quatf(1.0, 0.0, 0.0, 0.0)]
         );
-        assert!(Value::FloatVec(vec![1.0]).cast::<Vec<gf::Quatf>>().is_err());
+        assert!(Value::FloatVec(vec![1.0].into()).cast::<Vec<gf::Quatf>>().is_err());
     }
 
     #[test]

@@ -709,10 +709,10 @@ mod tests {
         let scalar = Value::TimeCode(TimeCode(5.0));
         assert_eq!(offset.apply_to_value(&scalar), Some(Value::TimeCode(TimeCode(20.0))));
 
-        let array = Value::TimeCodeVec(vec![TimeCode(5.0), TimeCode(10.0)]);
+        let array = Value::TimeCodeVec(vec![TimeCode(5.0), TimeCode(10.0)].into());
         assert_eq!(
             offset.apply_to_value(&array),
-            Some(Value::TimeCodeVec(vec![TimeCode(20.0), TimeCode(30.0)]))
+            Some(Value::TimeCodeVec(vec![TimeCode(20.0), TimeCode(30.0)].into()))
         );
 
         // A plain number is not a time coordinate, whatever it holds.

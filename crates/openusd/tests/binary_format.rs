@@ -86,7 +86,7 @@ fn vec_f64(v: &Value) -> Vec<f64> {
     match v {
         Value::HalfVec(a) => a.iter().map(|x| x.to_f64()).collect(),
         Value::FloatVec(a) => a.iter().map(|&x| x as f64).collect(),
-        Value::DoubleVec(a) => a.clone(),
+        Value::DoubleVec(a) => a.clone().into(),
         Value::TimeCodeVec(a) => a.iter().map(|t| t.value()).collect(),
         other => panic!("not a scalar float array: {other:?}"),
     }
@@ -184,7 +184,7 @@ fn scalar_str(v: &Value) -> String {
 
 fn str_vec(v: &Value) -> Vec<String> {
     match v {
-        Value::StringVec(a) => a.clone(),
+        Value::StringVec(a) => a.clone().into(),
         Value::TokenVec(a) => a.iter().map(|t| t.as_str().to_string()).collect(),
         Value::AssetPathVec(a) => a.iter().map(|p| p.authored_path.clone()).collect(),
         Value::PathExpressionVec(a) => a.iter().map(|e| e.to_string()).collect(),
@@ -287,7 +287,7 @@ fn bool_values() {
     assert_eq!(value(&data, "/root.single", "default"), Value::Bool(true));
     assert_eq!(
         value(&data, "/root.array", "default"),
-        Value::BoolVec(vec![false, false, true, false, false])
+        Value::BoolVec(vec![false, false, true, false, false].into())
     );
     assert_eq!(
         value(&data, "/root.array", "variability"),
@@ -301,7 +301,7 @@ fn uchar_values() {
     assert_eq!(value(&data, "/root.single", "default"), Value::Uchar(255));
     assert_eq!(
         value(&data, "/root.array", "default"),
-        Value::UcharVec(vec![0, 1, 2, 3, 4, 255])
+        Value::UcharVec(vec![0, 1, 2, 3, 4, 255].into())
     );
 }
 
@@ -311,7 +311,7 @@ fn int_values() {
     assert_eq!(value(&data, "/root.single", "default"), Value::Int(-2147483647));
     assert_eq!(
         value(&data, "/root.array", "default"),
-        Value::IntVec(vec![-2147483647, 0, 1, 2, 3, 4, 2147483647])
+        Value::IntVec(vec![-2147483647, 0, 1, 2, 3, 4, 2147483647].into())
     );
 }
 
@@ -321,7 +321,7 @@ fn uint_values() {
     assert_eq!(value(&data, "/root.single", "default"), Value::Uint(4294967295));
     assert_eq!(
         value(&data, "/root.array", "default"),
-        Value::UintVec(vec![0, 1, 2, 3, 4, 4294967295])
+        Value::UintVec(vec![0, 1, 2, 3, 4, 4294967295].into())
     );
 }
 
@@ -334,7 +334,7 @@ fn int64_values() {
     );
     assert_eq!(
         value(&data, "/root.array", "default"),
-        Value::Int64Vec(vec![-9223372036854775807, 0, 1, 2, 3, 4, 9223372036854775807])
+        Value::Int64Vec(vec![-9223372036854775807, 0, 1, 2, 3, 4, 9223372036854775807].into())
     );
 }
 
@@ -347,7 +347,7 @@ fn uint64_values() {
     );
     assert_eq!(
         value(&data, "/root.array", "default"),
-        Value::Uint64Vec(vec![0, 1, 2, 3, 4, 18446744073709551615])
+        Value::Uint64Vec(vec![0, 1, 2, 3, 4, 18446744073709551615].into())
     );
 }
 
@@ -547,7 +547,10 @@ fn variants_values() {
         .expect("variantSelection is not a selection map");
     assert_eq!(selection.get("foo").map(String::as_str), Some("eggs"));
 
-    assert_eq!(value(&data, "/", "primChildren"), Value::TokenVec(vec!["root".into()]));
+    assert_eq!(
+        value(&data, "/", "primChildren"),
+        Value::TokenVec(vec!["root".into()].into())
+    );
     assert_eq!(value(&data, "/root", "specifier"), Value::Specifier(Specifier::Def));
 
     let names = value(&data, "/root", "variantSetNames")
@@ -600,7 +603,7 @@ fn vectors_values() {
 
     assert_eq!(
         value(&data, "/", "subLayers"),
-        Value::StringVec(vec!["foo.usda".into(), "bar.usda".into(), "baz.usda".into()])
+        Value::StringVec(vec!["foo.usda".into(), "bar.usda".into(), "baz.usda".into()].into())
     );
     assert_eq!(
         value(&data, "/", "subLayerOffsets"),

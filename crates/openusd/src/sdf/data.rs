@@ -1403,7 +1403,7 @@ fn push_entry(spec: &mut SpecData, field: &str, entry: sdf::ChildEntry) {
 /// alone when it holds no list of `entry`'s kind.
 fn push_into(list: &mut Value, entry: sdf::ChildEntry) {
     match (list, entry) {
-        (Value::TokenVec(names), sdf::ChildEntry::Name(name)) => names.push(name),
+        (Value::TokenVec(names), sdf::ChildEntry::Name(name)) => names.make_mut().push(name),
         (Value::PathVec(targets), sdf::ChildEntry::Path(target)) => targets.push(target),
         (list, entry) => *list = pushed(None, entry),
     }
@@ -1414,14 +1414,14 @@ fn push_into(list: &mut Value, entry: sdf::ChildEntry) {
 fn pushed(list: Option<Value>, entry: sdf::ChildEntry) -> Value {
     match (list, entry) {
         (Some(Value::TokenVec(mut names)), sdf::ChildEntry::Name(name)) => {
-            names.push(name);
+            names.make_mut().push(name);
             Value::TokenVec(names)
         }
         (Some(Value::PathVec(mut targets)), sdf::ChildEntry::Path(target)) => {
             targets.push(target);
             Value::PathVec(targets)
         }
-        (_, sdf::ChildEntry::Name(name)) => Value::TokenVec(vec![name]),
+        (_, sdf::ChildEntry::Name(name)) => Value::TokenVec(vec![name].into()),
         (_, sdf::ChildEntry::Path(target)) => Value::PathVec(vec![target]),
     }
 }
@@ -1431,7 +1431,7 @@ fn pushed(list: Option<Value>, entry: sdf::ChildEntry) -> Value {
 fn remove_entry(list: &mut Value, at: usize) -> Option<usize> {
     match list {
         Value::TokenVec(names) if at < names.len() => {
-            names.remove(at);
+            names.make_mut().remove(at);
             Some(names.len())
         }
         Value::PathVec(targets) if at < targets.len() => {
@@ -1601,7 +1601,7 @@ mod tests {
         data.create_spec(root.clone(), SpecType::Prim);
         data.spec_mut(&root)
             .unwrap()
-            .add("primChildren", Value::TokenVec(vec!["child".into()]));
+            .add("primChildren", Value::TokenVec(vec!["child".into()].into()));
 
         assert!(data.has_spec(&root));
         assert_eq!(data.spec_type(&root), Some(SpecType::Prim));
@@ -1609,7 +1609,7 @@ mod tests {
         assert_eq!(data.list_fields(&root).unwrap(), vec!["primChildren".to_string()]);
 
         let value = data.field(&root, "primChildren").unwrap().into_owned();
-        assert_eq!(value, Value::TokenVec(vec!["child".into()]));
+        assert_eq!(value, Value::TokenVec(vec!["child".into()].into()));
     }
 
     /// Bit `i` of the mask stands for the `i`th field asked about.
@@ -1620,10 +1620,10 @@ mod tests {
         data.create_spec(root.clone(), SpecType::Prim);
         data.spec_mut(&root)
             .unwrap()
-            .add("references", Value::TokenVec(Vec::new()));
+            .add("references", Value::TokenVec(Vec::new().into()));
         data.spec_mut(&root)
             .unwrap()
-            .add("specializes", Value::TokenVec(Vec::new()));
+            .add("specializes", Value::TokenVec(Vec::new().into()));
 
         let fields = ["references", "payload", "specializes"];
         assert_eq!(data.field_mask(&root, &fields), 0b101);
@@ -1662,7 +1662,7 @@ mod tests {
         let root = path("/Root").unwrap();
         source.create_spec(root.clone(), SpecType::Prim);
         let root_spec = source.spec_mut(&root).unwrap();
-        root_spec.add("primChildren", Value::TokenVec(vec!["child".into()]));
+        root_spec.add("primChildren", Value::TokenVec(vec!["child".into()].into()));
         root_spec.add("kind", Value::Token("component".into()));
 
         let child = path("/Root/child").unwrap();

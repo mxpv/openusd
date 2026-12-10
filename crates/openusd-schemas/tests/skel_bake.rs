@@ -84,7 +84,7 @@ fn authored(stage: &Stage, layer: &str, path: &str) -> (Option<Vec<Vec3f>>, Samp
     let Some(spec) = layer.attribute(path).expect("attribute path") else {
         return (None, Vec::new());
     };
-    let array = |value: Value| value.try_as_vec_3f_vec().expect("vector array");
+    let array = |value: Value| value.try_as_vec_3f_vec().expect("vector array").into_vec();
     let samples = spec.time_samples().unwrap_or_default();
     (
         spec.default().map(array),

@@ -792,7 +792,7 @@ where
         S: Into<String>,
     {
         let paths: Vec<String> = paths.into_iter().map(Into::into).collect();
-        self.set(sdf::FieldKey::SubLayers.as_str(), vt::Value::StringVec(paths));
+        self.set(sdf::FieldKey::SubLayers.as_str(), vt::Value::StringVec(paths.into()));
     }
 
     /// Replace this layer's namespace relocations with `relocates`. An empty list
@@ -823,7 +823,7 @@ where
         let path = path.into();
         let mut paths = self.sublayer_paths().unwrap_or_default();
         paths.push(path);
-        self.set(sdf::FieldKey::SubLayers.as_str(), vt::Value::StringVec(paths));
+        self.set(sdf::FieldKey::SubLayers.as_str(), vt::Value::StringVec(paths.into()));
     }
 
     /// Insert a sublayer asset path and its layer offset at `pos` (clamped to
@@ -838,7 +838,7 @@ where
         let pos = pos.min(paths.len());
         paths.insert(pos, path.into());
         offsets.insert(pos, offset);
-        self.set(sdf::FieldKey::SubLayers.as_str(), vt::Value::StringVec(paths));
+        self.set(sdf::FieldKey::SubLayers.as_str(), vt::Value::StringVec(paths.into()));
         self.set(
             sdf::FieldKey::SubLayerOffsets.as_str(),
             vt::Value::LayerOffsetVec(offsets),
@@ -861,7 +861,7 @@ where
         offsets.remove(idx);
         match paths.is_empty() {
             true => self.erase(sdf::FieldKey::SubLayers.as_str()),
-            false => self.set(sdf::FieldKey::SubLayers.as_str(), vt::Value::StringVec(paths)),
+            false => self.set(sdf::FieldKey::SubLayers.as_str(), vt::Value::StringVec(paths.into())),
         }
         self.set(
             sdf::FieldKey::SubLayerOffsets.as_str(),
@@ -1356,7 +1356,10 @@ where
         S: Into<tf::Token>,
     {
         let tokens: Vec<tf::Token> = tokens.into_iter().map(Into::into).collect();
-        self.set(sdf::FieldKey::AllowedTokens.as_str(), vt::Value::TokenVec(tokens));
+        self.set(
+            sdf::FieldKey::AllowedTokens.as_str(),
+            vt::Value::TokenVec(tokens.into()),
+        );
     }
 
     /// The `connectionPaths` list as it is edited (C++
@@ -1888,7 +1891,7 @@ fn add_to_token_vec(
     // A list the backend decoded for this read is extended and written back;
     // one it holds is appended to in place.
     if let Some(Cow::Owned(vt::Value::TokenVec(mut held))) = names {
-        held.push(name.into());
+        held.make_mut().push(name.into());
         data.set_field(owner_path, key.as_str(), vt::Value::TokenVec(held));
     } else {
         data.push_child(owner_path, key.as_str(), sdf::ChildEntry::from(name))?;
@@ -2896,7 +2899,7 @@ pub(crate) mod tests {
                 .expect("decodes")
                 .map(|value| value.into_owned().try_as_token_vec().expect("a name list"))
         };
-        let tokens = |names: &[&str]| Some(names.iter().map(|n| tf::Token::from(*n)).collect::<Vec<_>>());
+        let tokens = |names: &[&str]| Some(names.iter().map(|n| tf::Token::from(*n)).collect::<vt::Array<_>>());
         let mut data = Data::rooted();
         PrimSpecMut::new(&mut data, "/A", sdf::Specifier::Def, "Xform")?;
         PrimSpecMut::new(&mut data, "/A/X", sdf::Specifier::Def, "")?;

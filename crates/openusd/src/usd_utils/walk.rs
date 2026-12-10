@@ -217,7 +217,7 @@ pub(super) fn visit_asset_paths(
             let mut value = data.field(&path, &field)?.into_owned();
             let emptied = match &mut value {
                 Value::StringVec(sublayers) => {
-                    let removed = walk.sublayers(sublayers)?;
+                    let removed = walk.sublayers(sublayers.make_mut())?;
                     let offsets = FieldKey::SubLayerOffsets.as_str();
                     if !removed.is_empty()
                         && let Ok(Value::LayerOffsetVec(all)) =
@@ -382,7 +382,7 @@ impl Walk<'_> {
             Value::AssetPathVec(assets) => {
                 let had = !assets.is_empty();
                 let keep_empty = self.mode.keep_empty_paths_in_arrays;
-                self.retain(assets, |walk, asset| Ok(walk.asset(asset)? && !keep_empty))?;
+                self.retain(assets.make_mut(), |walk, asset| Ok(walk.asset(asset)? && !keep_empty))?;
                 had && assets.is_empty()
             }
             Value::Dictionary(entries) | Value::UnregisteredDictionary(entries) => self.dictionary(entries, None)?,
@@ -538,18 +538,23 @@ pub(crate) mod tests {
         let points = vec![gf::vec3f(1.0, 2.0, 3.0); 20];
         let attributes = [
             ("/A.file", "asset", "default", Value::AssetPath("./file.png".into())),
-            ("/A.extent", "float3[]", "default", Value::Vec3fVec(points.clone())),
+            (
+                "/A.extent",
+                "float3[]",
+                "default",
+                Value::Vec3fVec(points.clone().into()),
+            ),
             (
                 "/A.points",
                 "point3f[]",
                 "timeSamples",
-                Value::TimeSamples(vec![(1.0, Value::Vec3fVec(points)), (2.0, Value::ValueBlock)]),
+                Value::TimeSamples(vec![(1.0, Value::Vec3fVec(points.into())), (2.0, Value::ValueBlock)]),
             ),
             (
                 "/A.textures",
                 "asset[]",
                 "timeSamples",
-                Value::TimeSamples(vec![(1.0, Value::AssetPathVec(vec!["./tex.png".into()]))]),
+                Value::TimeSamples(vec![(1.0, Value::AssetPathVec(vec!["./tex.png".into()].into()))]),
             ),
             (
                 "/A.stray",

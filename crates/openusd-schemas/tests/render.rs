@@ -186,11 +186,9 @@ fn render_pass_roundtrip() -> Result<()> {
     let stage = memory()?;
     let p = Pass::define(&stage, "/Render/Passes/beauty")?;
     p.create_pass_type_attr()?.set(vt::Value::token("prman"))?;
-    p.create_command_attr()?.set(Value::StringVec(vec![
-        "prman".into(),
-        "-t:0".into(),
-        "{fileName}".into(),
-    ]))?;
+    p.create_command_attr()?.set(Value::StringVec(
+        vec!["prman".into(), "-t:0".into(), "{fileName}".into()].into(),
+    ))?;
     p.create_file_name_attr()?
         .set(Value::AssetPath("./beauty.rib".into()))?;
     p.create_render_source_rel()?.add_target("/Render/Settings")?;
@@ -199,7 +197,7 @@ fn render_pass_roundtrip() -> Result<()> {
     assert_eq!(p.pass_type_attr().get::<Token>()?.as_deref(), Some("prman"));
     assert_eq!(
         p.command_attr().get::<Value>()?.and_then(|v| v.try_as_string_vec()),
-        Some(vec!["prman".to_string(), "-t:0".to_string(), "{fileName}".to_string()])
+        Some(vec!["prman".to_string(), "-t:0".to_string(), "{fileName}".to_string()]).map(Into::into)
     );
     assert_eq!(p.render_source_rel().targets()?, vec![sdf::path("/Render/Settings")?]);
     Ok(())
@@ -236,7 +234,7 @@ fn render_settings_roundtrip() -> Result<()> {
     s.create_camera_rel()?.add_target("/World/Cam")?;
     s.create_products_rel()?.add_target("/Render/Products/beauty")?;
     s.create_included_purposes_attr()?
-        .set(Value::TokenVec(vec!["default".into(), "render".into()]))?;
+        .set(Value::TokenVec(vec!["default".into(), "render".into()].into()))?;
     s.create_rendering_color_space_attr()?
         .set(vt::Value::token("lin_rec709"))?;
 

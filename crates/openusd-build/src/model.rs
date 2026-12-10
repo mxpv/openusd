@@ -570,7 +570,7 @@ pub fn is_root(name: &tf::Token) -> bool {
 /// An `allowedTokens` value as the tokens it lists.
 pub fn allowed_tokens(value: Option<&vt::Value>) -> Vec<tf::Token> {
     match value {
-        Some(vt::Value::TokenVec(tokens)) => tokens.clone(),
+        Some(vt::Value::TokenVec(tokens)) => tokens.clone().into(),
         _ => Vec::new(),
     }
 }

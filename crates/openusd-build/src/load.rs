@@ -402,7 +402,7 @@ impl CustomData {
             return Vec::new();
         };
         if let Some(tokens) = value.try_as_token_vec_ref() {
-            return tokens.clone();
+            return tokens.clone().into();
         }
         value
             .try_as_string_vec_ref()

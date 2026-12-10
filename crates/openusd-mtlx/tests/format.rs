@@ -403,7 +403,7 @@ fn split_warnings(path: &Path) -> Result<(String, Vec<String>)> {
         Ok(())
     })?;
     let text = layer.borrow().export_to_string()?;
-    Ok((text, warnings))
+    Ok((text, warnings.into()))
 }
 
 /// A document reads the documents it includes, each found from the one

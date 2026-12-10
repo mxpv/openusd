@@ -135,7 +135,7 @@ fn constant_primvars_are_inherited() {
     );
     assert_eq!(
         primvars.primvar("tint").unwrap().primvar_value().unwrap().value(0.0),
-        Some(Value::Vec3fVec(vec![gf::Vec3f { x: 1.0, y: 0.0, z: 0.0 }]))
+        Some(Value::Vec3fVec(vec![gf::Vec3f { x: 1.0, y: 0.0, z: 0.0 }].into()))
     );
 }
 

@@ -1662,7 +1662,7 @@ fn get_value(data: &dyn AbstractData, path: &Path, field: &str) -> Option<Value>
 /// empty when unset.
 fn children(data: &dyn AbstractData, path: &Path, key: ChildrenKey) -> Vec<Token> {
     match get_value(data, path, key.as_str()) {
-        Some(Value::TokenVec(v)) => v,
+        Some(Value::TokenVec(v)) => v.into(),
         _ => Vec::new(),
     }
 }
@@ -2159,7 +2159,7 @@ def "Mesh"
         let mut data = Data::new();
         let root = Path::abs_root();
         let root_spec = data.create_spec(root.clone(), SpecType::PseudoRoot);
-        root_spec.add(ChildrenKey::PrimChildren, Value::TokenVec(vec!["Foo".into()]));
+        root_spec.add(ChildrenKey::PrimChildren, Value::TokenVec(vec!["Foo".into()].into()));
 
         let foo = path("/Foo").unwrap();
         let foo_spec = data.create_spec(foo, SpecType::Prim);
@@ -2175,7 +2175,7 @@ def "Mesh"
     fn writes_fallback_over() {
         let mut data = Data::new();
         data.create_spec(Path::abs_root(), SpecType::PseudoRoot)
-            .add(ChildrenKey::PrimChildren, Value::TokenVec(vec!["Foo".into()]));
+            .add(ChildrenKey::PrimChildren, Value::TokenVec(vec!["Foo".into()].into()));
         data.create_spec(path("/Foo").unwrap(), SpecType::Prim);
 
         let text = TextWriter::write_to_string(&data as &dyn AbstractData).unwrap();
@@ -2259,7 +2259,7 @@ def "Mesh"
     fn dict_entry_type_names() {
         let mut data = Data::new();
         data.create_spec(Path::abs_root(), SpecType::PseudoRoot)
-            .add(ChildrenKey::PrimChildren, Value::TokenVec(vec!["P".into()]));
+            .add(ChildrenKey::PrimChildren, Value::TokenVec(vec!["P".into()].into()));
         let prim = data.create_spec(path("/P").unwrap(), SpecType::Prim);
         prim.add(FieldKey::Specifier, Value::Specifier(Specifier::Def));
         let mut sub = HashMap::new();
@@ -2307,7 +2307,10 @@ def "Mesh"
         );
         assert_eq!(
             samples("/Anim.indices"),
-            vec![(0.0, Value::IntVec(vec![1, 2, 3])), (1.0, Value::IntVec(Vec::new()))]
+            vec![
+                (0.0, Value::IntVec(vec![1, 2, 3].into())),
+                (1.0, Value::IntVec(Vec::new().into()))
+            ]
         );
         assert_eq!(
             samples("/Anim.velocity"),

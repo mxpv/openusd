@@ -353,7 +353,7 @@ mod tests {
     fn sample_data() -> sdf::Data {
         let mut data = sdf::Data::new();
         let ps = data.create_spec(sdf::Path::abs_root(), SpecType::PseudoRoot);
-        ps.add("primChildren", vt::Value::TokenVec(vec!["Foo".into()]));
+        ps.add("primChildren", vt::Value::TokenVec(vec!["Foo".into()].into()));
         let foo = sdf::path("/Foo").unwrap();
         let sp = data.create_spec(foo, SpecType::Prim);
         sp.add("specifier", vt::Value::Specifier(sdf::Specifier::Def));

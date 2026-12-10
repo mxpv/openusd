@@ -160,7 +160,7 @@ fn new_index_time_zero() {
     assert_eq!(index.time(), TimeCode::new(0.0));
     assert_eq!(
         instance_indices(&index),
-        [Value::IntVec(vec![0]), Value::IntVec(vec![1])],
+        [Value::IntVec(vec![0].into()), Value::IntVec(vec![1].into())],
         "the samples at frame 0, not the (absent) default"
     );
     let recorder = RecordingObserver::on(index.as_ref());
@@ -170,6 +170,6 @@ fn new_index_time_zero() {
     assert!(!recorder.take().is_empty());
     assert_eq!(
         instance_indices(&index),
-        [Value::IntVec(vec![]), Value::IntVec(vec![0, 1])]
+        [Value::IntVec(vec![].into()), Value::IntVec(vec![0, 1].into())]
     );
 }

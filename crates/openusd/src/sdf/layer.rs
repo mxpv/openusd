@@ -2519,7 +2519,7 @@ pub(crate) mod tests {
             .field(&Path::new("/World.size")?, "default")
             .expect("decoded on demand")
             .into_owned();
-        assert_eq!(size, Value::FloatVec(vec![1.0; 64]));
+        assert_eq!(size, Value::FloatVec(vec![1.0; 64].into()));
         assert_eq!(world_kind(&Layer::open(path.to_string_lossy())?), component);
         assert_eq!(fs::read_dir(dir.path())?.count(), 1, "no temporary file remains");
         Ok(())
@@ -2696,7 +2696,7 @@ pub(crate) mod tests {
             .field(&Path::new("/World.size")?, "default")
             .expect("still decodes from its view")
             .into_owned();
-        assert_eq!(size, Value::FloatVec(vec![1.0; 64]));
+        assert_eq!(size, Value::FloatVec(vec![1.0; 64].into()));
         assert_eq!(world_kind(&Layer::open(path.to_string_lossy())?), component);
         Ok(())
     }
@@ -3140,7 +3140,7 @@ pub(crate) mod tests {
         let mut data = sdf::Data::new();
         let root = sdf::Path::abs_root();
         let ps = data.create_spec(root, SpecType::PseudoRoot);
-        ps.add("primChildren", vt::Value::TokenVec(vec!["Foo".into()]));
+        ps.add("primChildren", vt::Value::TokenVec(vec!["Foo".into()].into()));
         let foo = sdf::path("/Foo")?;
         let sp = data.create_spec(foo, SpecType::Prim);
         sp.add("specifier", vt::Value::Specifier(sdf::Specifier::Def));
@@ -3175,7 +3175,7 @@ pub(crate) mod tests {
         let mut data = sdf::Data::new();
         let root = sdf::Path::abs_root();
         let ps = data.create_spec(root, SpecType::PseudoRoot);
-        ps.add("primChildren", vt::Value::TokenVec(vec!["Bar".into()]));
+        ps.add("primChildren", vt::Value::TokenVec(vec!["Bar".into()].into()));
         let bar = sdf::path("/Bar")?;
         let sp = data.create_spec(bar.clone(), SpecType::Prim);
         sp.add("specifier", vt::Value::Specifier(sdf::Specifier::Def));
@@ -3331,7 +3331,7 @@ pub(crate) mod tests {
 
         let mut data = sdf::Data::new();
         let ps = data.create_spec(sdf::Path::abs_root(), SpecType::PseudoRoot);
-        ps.add("primChildren", vt::Value::TokenVec(vec!["Foo".into()]));
+        ps.add("primChildren", vt::Value::TokenVec(vec!["Foo".into()].into()));
         let sp = data.create_spec(sdf::path("/Foo")?, SpecType::Prim);
         sp.add("specifier", vt::Value::Specifier(sdf::Specifier::Def));
 

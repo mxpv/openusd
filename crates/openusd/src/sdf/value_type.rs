@@ -1135,7 +1135,7 @@ mod tests {
         assert_eq!(ValueTypeName::FLOAT3.default_value(), Some(Value::vec3f(0.0, 0.0, 0.0)));
         assert_eq!(
             ValueTypeName::FLOAT3_ARRAY.default_value(),
-            Some(Value::Vec3fVec(Vec::new()))
+            Some(Value::Vec3fVec(Vec::new().into()))
         );
         assert_eq!(
             ValueTypeName::TOKEN.default_value(),

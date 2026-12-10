@@ -522,7 +522,7 @@ fn interface_and_config() {
         assert_eq!(gain.as_vector().unwrap().len(), 0);
         assert_eq!(
             value(&net, &["interface", "parameterOrder"]),
-            Some(Value::TokenVec(Vec::new()))
+            Some(Value::TokenVec(Vec::new().into()))
         );
         // The interface gives the connected input its value.
         assert_eq!(
@@ -557,7 +557,7 @@ def Material "m"
     // The material's `propertyOrder`, its inputs only, by base name.
     assert_eq!(
         value(&net, &["interface", "parameterOrder"]),
-        Some(Value::TokenVec(vec![Token::from("b"), Token::from("a")]))
+        Some(Value::TokenVec(vec![Token::from("b"), Token::from("a")].into()))
     );
 }
 

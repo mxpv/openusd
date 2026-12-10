@@ -1475,7 +1475,7 @@ mod tests {
                 path: sdf::path("/W")?,
                 spec_type: sdf::SpecType::Prim,
                 field: "primChildren".into(),
-                value: vt::Value::TokenVec(vec!["b".into(), "a".into()]),
+                value: vt::Value::TokenVec(vec!["b".into(), "a".into()].into()),
             }],
             mapping: None,
         };
@@ -1662,7 +1662,7 @@ mod tests {
                 .data()
                 .field(&sdf::path("/A")?, "propertyChildren")?
                 .into_owned();
-            Ok(names.try_as_token_vec().expect("property children"))
+            Ok(names.try_as_token_vec().expect("property children").into())
         };
         let source = ReplayStage::from(in_memory_stage()?);
         rename(&source)?;
@@ -3051,7 +3051,7 @@ mod tests {
         stage.define_prim("/W/a")?;
         let w = sdf::path("/W")?;
         let key = sdf::ChildrenKey::PrimChildren.as_str();
-        for list in [vt::Value::token_vec(["a", "a"]), vt::Value::TokenVec(Vec::new())] {
+        for list in [vt::Value::token_vec(["a", "a"]), vt::Value::TokenVec(Vec::new().into())] {
             stage.edit_layer(&root, |layer| {
                 layer.data_mut().set_field(&w, key, list.clone());
                 Ok(())

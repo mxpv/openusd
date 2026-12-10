@@ -69,10 +69,13 @@ fn hint_edit_dirties_extent() {
     let recorder = RecordingObserver::on(index.as_ref());
     usd.attribute("/model.extentsHint")
         .unwrap()
-        .set(Value::Vec3fVec(vec![
-            gf::Vec3f { x: 0.0, y: 0.0, z: 0.0 },
-            gf::Vec3f { x: 3.0, y: 3.0, z: 3.0 },
-        ]))
+        .set(Value::Vec3fVec(
+            vec![
+                gf::Vec3f { x: 0.0, y: 0.0, z: 0.0 },
+                gf::Vec3f { x: 3.0, y: 3.0, z: 3.0 },
+            ]
+            .into(),
+        ))
         .unwrap();
     stage_index.apply_pending_updates();
     let notices = recorder.take();

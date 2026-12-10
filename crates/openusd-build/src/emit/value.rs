@@ -37,7 +37,7 @@ macro_rules! gf_array {
                 quote! { ::openusd::gf::$ctor(#(#components),*) }
             })
             .collect();
-        quote! { ::openusd::vt::Value::$variant(::std::vec![#(#items),*]) }
+        quote! { ::openusd::vt::Value::$variant(::std::vec![#(#items),*].into()) }
     }};
 }
 
@@ -86,7 +86,7 @@ pub(super) fn value_expr(value: &vt::Value) -> Result<TokenStream, vt::ValueKind
         vt::Value::StringVec(texts) => {
             let texts = texts.iter().map(String::as_str);
             quote! {
-                ::openusd::vt::Value::StringVec(::std::vec![#(::std::string::String::from(#texts)),*])
+                ::openusd::vt::Value::StringVec(::std::vec![#(::std::string::String::from(#texts)),*].into())
             }
         }
         vt::Value::Token(token) => {
@@ -96,7 +96,7 @@ pub(super) fn value_expr(value: &vt::Value) -> Result<TokenStream, vt::ValueKind
         vt::Value::TokenVec(tokens) => {
             let tokens = tokens.iter().map(tf::Token::as_str);
             quote! {
-                ::openusd::vt::Value::TokenVec(::std::vec![#(::openusd::tf::Token::new(#tokens)),*])
+                ::openusd::vt::Value::TokenVec(::std::vec![#(::openusd::tf::Token::new(#tokens)),*].into())
             }
         }
         vt::Value::AssetPath(path) => {
@@ -104,28 +104,28 @@ pub(super) fn value_expr(value: &vt::Value) -> Result<TokenStream, vt::ValueKind
             quote! { ::openusd::vt::Value::AssetPath(::openusd::sdf::AssetPath::new(#path)) }
         }
 
-        vt::Value::BoolVec(values) => quote! { ::openusd::vt::Value::BoolVec(::std::vec![#(#values),*]) },
-        vt::Value::UcharVec(values) => quote! { ::openusd::vt::Value::UcharVec(::std::vec![#(#values),*]) },
-        vt::Value::IntVec(values) => quote! { ::openusd::vt::Value::IntVec(::std::vec![#(#values),*]) },
-        vt::Value::UintVec(values) => quote! { ::openusd::vt::Value::UintVec(::std::vec![#(#values),*]) },
-        vt::Value::Int64Vec(values) => quote! { ::openusd::vt::Value::Int64Vec(::std::vec![#(#values),*]) },
-        vt::Value::Uint64Vec(values) => quote! { ::openusd::vt::Value::Uint64Vec(::std::vec![#(#values),*]) },
+        vt::Value::BoolVec(values) => quote! { ::openusd::vt::Value::BoolVec(::std::vec![#(#values),*].into()) },
+        vt::Value::UcharVec(values) => quote! { ::openusd::vt::Value::UcharVec(::std::vec![#(#values),*].into()) },
+        vt::Value::IntVec(values) => quote! { ::openusd::vt::Value::IntVec(::std::vec![#(#values),*].into()) },
+        vt::Value::UintVec(values) => quote! { ::openusd::vt::Value::UintVec(::std::vec![#(#values),*].into()) },
+        vt::Value::Int64Vec(values) => quote! { ::openusd::vt::Value::Int64Vec(::std::vec![#(#values),*].into()) },
+        vt::Value::Uint64Vec(values) => quote! { ::openusd::vt::Value::Uint64Vec(::std::vec![#(#values),*].into()) },
         vt::Value::HalfVec(values) => {
             let values = values.iter().map(|value| half(*value));
-            quote! { ::openusd::vt::Value::HalfVec(::std::vec![#(#values),*]) }
+            quote! { ::openusd::vt::Value::HalfVec(::std::vec![#(#values),*].into()) }
         }
         vt::Value::FloatVec(values) => {
             let values = values.iter().map(|value| float(*value));
-            quote! { ::openusd::vt::Value::FloatVec(::std::vec![#(#values),*]) }
+            quote! { ::openusd::vt::Value::FloatVec(::std::vec![#(#values),*].into()) }
         }
         vt::Value::DoubleVec(values) => {
             let values = values.iter().map(|value| double(*value));
-            quote! { ::openusd::vt::Value::DoubleVec(::std::vec![#(#values),*]) }
+            quote! { ::openusd::vt::Value::DoubleVec(::std::vec![#(#values),*].into()) }
         }
         vt::Value::AssetPathVec(paths) => {
             let paths = paths.iter().map(|path| path.authored_path.as_str());
             quote! {
-                ::openusd::vt::Value::AssetPathVec(::std::vec![#(::openusd::sdf::AssetPath::new(#paths)),*])
+                ::openusd::vt::Value::AssetPathVec(::std::vec![#(::openusd::sdf::AssetPath::new(#paths)),*].into())
             }
         }
 
@@ -178,7 +178,7 @@ pub(super) fn value_expr(value: &vt::Value) -> Result<TokenStream, vt::ValueKind
         vt::Value::TimeCodeVec(values) => {
             let values = values.iter().map(|value| double(value.value()));
             quote! {
-                ::openusd::vt::Value::TimeCodeVec(::std::vec![#(::openusd::sdf::TimeCode(#values)),*])
+                ::openusd::vt::Value::TimeCodeVec(::std::vec![#(::openusd::sdf::TimeCode(#values)),*].into())
             }
         }
         vt::Value::PathExpression(expression) => {
@@ -191,7 +191,7 @@ pub(super) fn value_expr(value: &vt::Value) -> Result<TokenStream, vt::ValueKind
             let texts = expressions.iter().map(ToString::to_string);
             quote! {
                 ::openusd::vt::Value::PathExpressionVec(
-                    ::std::vec![#(::openusd::sdf::PathExpression::parse(#texts)),*],
+                    ::std::vec![#(::openusd::sdf::PathExpression::parse(#texts)),*].into(),
                 )
             }
         }
@@ -252,7 +252,7 @@ fn matrices<'a>(cells: impl Iterator<Item = &'a [f64]>, variant: &str, matrix: &
         quote! { ::openusd::gf::#name([#(#cells),*]) }
     });
     let variant = ident(variant);
-    quote! { ::openusd::vt::Value::#variant(::std::vec![#(#items),*]) }
+    quote! { ::openusd::vt::Value::#variant(::std::vec![#(#items),*].into()) }
 }
 
 /// A dictionary as the map that rebuilds it.
