@@ -22,7 +22,7 @@ use std::slice;
 use crate::sdf::{self, Path};
 use crate::tf;
 
-use super::dependencies::{Dependencies, Registration};
+use super::dependencies::{Dependencies, Registration, ancestral_sites};
 use super::diagnostics::Diagnostics;
 use super::instancing::RetiredPrototype;
 use super::layer_graph::{GraphState, LayerRead, LayerView};
@@ -490,7 +490,7 @@ impl IndexStore {
     /// back, and files each later one as it is made.
     pub(super) fn resume_filing(&mut self) {
         if let Some(batch) = self.unfiled.take() {
-            self.deps.add_all(batch);
+            file_all(&mut self.deps, &self.entries, batch);
         }
     }
 
@@ -499,9 +499,26 @@ impl IndexStore {
         if let Some(batch) = &mut self.unfiled
             && !batch.is_empty()
         {
-            self.deps.add_all(mem::take(batch));
+            file_all(&mut self.deps, &self.entries, mem::take(batch));
         }
         &mut self.deps
+    }
+
+    /// Registers what the nearest cached descendants of each of `dropped`
+    /// read through their namespace ancestors ([`Dependencies::promote`]),
+    /// which the dropped index's registrations reached. Runs with every
+    /// registration filed.
+    fn promote_descendants(&mut self, dropped: &[Path]) {
+        debug_assert!(
+            self.unfiled.as_ref().is_none_or(Vec::is_empty),
+            "promotion runs on filed registrations"
+        );
+        for path in dropped {
+            for (descendant, entry) in self.entries.nearest_descendants(path) {
+                self.deps
+                    .promote(descendant, || ancestral_sites(descendant, &entry.index));
+            }
+        }
     }
 
     /// Caches `prim` at `path` with the `context` its children inherit,
@@ -515,7 +532,7 @@ impl IndexStore {
         path: &Path,
         prim: Cacheable,
         context: CompositionContext,
-        registration: Registration,
+        mut registration: Registration,
     ) -> bool {
         // Owner counts pair one increment per entry with one decrement at its
         // removal; a silent overwrite would double-count.
@@ -545,9 +562,11 @@ impl IndexStore {
                 built: revision,
             },
         );
-        match &mut self.unfiled {
-            Some(batch) => batch.push((path.clone(), registration)),
-            None => self.deps.add(path, registration),
+        if let Some(batch) = &mut self.unfiled {
+            batch.push((path.clone(), registration));
+        } else {
+            add_ancestry(&self.entries, path, &mut registration);
+            self.deps.add(path, registration);
         }
         settled
     }
@@ -674,6 +693,7 @@ impl IndexStore {
             }
         }
         self.deps_mut().remove_all(&victims);
+        self.promote_descendants(&victims);
     }
 
     /// Drops each of `prefixes` and every namespace descendant, retracting the
@@ -805,14 +825,33 @@ impl IndexStore {
         path: &Path,
         rescan: &mut SpecRescan,
     ) {
-        for prim in self.deps_mut().exact_lookup(graph, layer, path) {
+        let exact = self.deps_mut().exact_lookup(graph, layer, path);
+        // The prims reached through a site above this one: an ancestor's
+        // registration names the prims reading this site through their
+        // namespace ancestors, and the arcs a culled ancestor node erased.
+        let above = self.translated_ancestor_dependents(graph, layer, path);
+        let reads = |prim: &Path| {
+            self.entries
+                .get(prim)
+                .is_some_and(|entry| entry.index.reads_site(prim, layer, path, graph))
+        };
+        let holding: Vec<Path> = above.iter().filter(|prim| reads(prim)).cloned().collect();
+        let mut seen = sdf::PathSet::default();
+        let reached = exact
+            .into_iter()
+            .chain(holding)
+            .filter(|prim| seen.insert(prim.clone()));
+        for prim in reached.collect::<Vec<_>>() {
             // The prim at the site's own spelling is a dependent of it only
             // where the site is a stage path (its layer in the root stack) or
-            // the prim's graph registers it.
+            // the prim's graph reads it.
             if rescan.report {
                 let spelled = prim == *path
                     && !rescan.in_root_stack(graph, layer)
-                    && !self.dependencies().registers(graph, layer, path, &prim);
+                    && !self
+                        .entries
+                        .get(&prim)
+                        .is_some_and(|entry| entry.index.reads_site(&prim, layer, path, graph));
                 match spelled {
                     true => rescan.spelled.insert(prim.clone()),
                     false => rescan.dependents.insert(prim.clone()),
@@ -863,7 +902,7 @@ impl IndexStore {
         if !graph.layer(layer).data().has_spec(path) {
             return;
         }
-        for prim in self.translated_ancestor_dependents(graph, layer, path) {
+        for prim in above {
             if rescan.report {
                 rescan.dependents.insert(prim.clone());
             }
@@ -1220,6 +1259,7 @@ impl IndexStore {
     pub(super) fn retire(&mut self, path: &Path) -> Vec<Path> {
         if let Some(entry) = self.entries.remove(path) {
             self.deps_mut().remove_all(slice::from_ref(path));
+            self.promote_descendants(slice::from_ref(path));
             self.release_stacks(owned_stacks(&entry.index));
         }
         let retired = self.evicted.remove_subtree(path);
@@ -1590,6 +1630,28 @@ fn failed_assets(entry: &PrimEntry) -> impl Iterator<Item = &str> {
     })
 }
 
+/// Files `batch` in `deps`, each prim with what
+/// [`add_ancestry`] adds to its registration.
+fn file_all(deps: &mut Dependencies, entries: &sdf::PathTable<PrimEntry>, mut batch: Vec<(Path, Registration)>) {
+    for (path, registration) in &mut batch {
+        add_ancestry(entries, path, registration);
+    }
+    deps.add_all(batch);
+}
+
+/// Adds to `registration` the sites the index cached at `path` reads only
+/// through its namespace ancestors ([`Registration::add_ancestry`]) when its
+/// parent has no cached entry: no cached ancestor's registration reaches
+/// them then. A root prim reads nothing through the pseudo-root.
+fn add_ancestry(entries: &sdf::PathTable<PrimEntry>, path: &Path, registration: &mut Registration) {
+    let orphan = path
+        .parent()
+        .is_some_and(|parent| !parent.is_abs_root() && !entries.contains_key(&parent));
+    if let Some(entry) = entries.get(path).filter(|_| orphan) {
+        registration.add_ancestry(path, &entry.index);
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1598,7 +1660,7 @@ pub(crate) mod tests {
 
     use crate::pcp::layer_graph::ExternalStack;
     use crate::pcp::mapping::MapFunction;
-    use crate::pcp::prim_graph::{ArcType, NodeDesc};
+    use crate::pcp::prim_graph::{ArcType, NodeDesc, NodeFlags};
     use crate::pcp::prim_index::CompositionContext;
 
     fn p(s: &str) -> Path {
@@ -1613,13 +1675,16 @@ pub(crate) mod tests {
     }
 
     /// A node whose map carries `source -> target`, so a synthetic index can
-    /// name exactly what a site translates to.
+    /// name exactly what a site translates to. It is a reference authored at
+    /// the prim, which makes it a direct dependency of the prim.
     fn node(g: &LayerGraph, layer: LayerId, site: &Path, map: MapFunction) -> NodeDesc {
         let stack = match g.external_stack_id(layer, LayerStackId::ROOT) {
             ExternalStack::Ready(id) => id,
             ExternalStack::Demand => panic!("no minted stack for test layer {layer:?}"),
         };
-        NodeDesc::new(stack, layer, site.clone(), ArcType::Reference, map)
+        let mut desc = NodeDesc::new(stack, layer, site.clone(), ArcType::Reference, map);
+        desc.flags |= NodeFlags::TRANSITIVE_DIRECT;
+        desc
     }
 
     /// Registers `index` at `path` so the lookups can join it back.
@@ -1690,6 +1755,57 @@ pub(crate) mod tests {
             store.translated_ancestor_dependents(&g, l0, &p("/Source")).is_empty(),
             "the site itself is `exact_lookup`'s to report"
         );
+    }
+
+    /// The index of `/Ref/Child` below a `/Ref` referencing `/Source`. Its one
+    /// node reads `/Source/Child` through the parent's reference and is not a
+    /// direct dependency of the child.
+    fn ancestral_child(g: &LayerGraph, layer: LayerId) -> PrimIndex {
+        let mut desc = node(g, layer, &p("/Source/Child"), renaming("/Source/Child", "/Ref/Child"));
+        desc.flags -= NodeFlags::TRANSITIVE_DIRECT;
+        let mut index = PrimIndex::default();
+        index.push_node(desc);
+        index
+    }
+
+    /// A child reading a site through its parent's reference files no site
+    /// of its own and is reached through the parent's. Once the parent drops
+    /// alone, the child files the site itself and stays reachable.
+    #[test]
+    fn ancestral_promoted_on_drop() {
+        let (g, l0, mut store) = ref_reading_source([renaming("/Source", "/Ref")]);
+        let child = p("/Ref/Child");
+        register(&mut store, &g, &child, ancestral_child(&g, l0));
+        let site = p("/Source/Child");
+        assert_eq!(store.graph_ancestor_lookup(&g, l0, &site), vec![child.clone()]);
+        assert!(
+            store.dependencies().exact_lookup(&g, l0, &site).is_empty(),
+            "the parent's registration reaches the child"
+        );
+
+        store.remove_all([&p("/Ref")]);
+        assert_eq!(store.graph_ancestor_lookup(&g, l0, &site), vec![child.clone()]);
+        assert_eq!(
+            store.dependencies().exact_lookup(&g, l0, &site),
+            vec![child.clone()],
+            "the child files the site its parent reached"
+        );
+        store.remove_all([&child]);
+        assert!(store.graph_ancestor_lookup(&g, l0, &site).is_empty());
+    }
+
+    /// A child cached below an uncached parent files the sites it reads
+    /// through its ancestors itself.
+    #[test]
+    fn orphan_files_ancestry() {
+        let g = graph(1);
+        let l0 = g.all_ids()[0];
+        let mut store = IndexStore::default();
+        let child = p("/Ref/Child");
+        register(&mut store, &g, &child, ancestral_child(&g, l0));
+        let site = p("/Source/Child");
+        assert_eq!(store.dependencies().exact_lookup(&g, l0, &site), vec![child.clone()]);
+        assert_eq!(store.graph_ancestor_lookup(&g, l0, &site), vec![child]);
     }
 
     /// Every matching node is translated, distinct results survive, and two

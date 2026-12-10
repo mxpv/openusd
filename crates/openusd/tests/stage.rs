@@ -547,6 +547,32 @@ fn batch_rescan_other_layer() -> Result<()> {
     Ok(())
 }
 
+/// Removing an inert spec at a site a prim reads only through its parent's
+/// reference rescans the prim in place: its prim stack loses the spec.
+#[test]
+fn ancestral_rescan_spec_remove() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("root.usda"),
+        "#usda 1.0\ndef \"Source\" {\n    over \"Inner\" {}\n}\n\
+         def \"Ref\" (references = </Source>) {\n    def \"Inner\" {}\n}\n",
+    )?;
+    let stage = Stage::open(dir.path().join("root.usda").to_str().unwrap())?;
+    let stack = |stage: &Stage| -> Result<Vec<sdf::Path>> {
+        Ok(stage
+            .prim("/Ref/Inner")?
+            .prim_stack()?
+            .into_iter()
+            .map(|site| site.path)
+            .collect())
+    };
+    assert_eq!(stack(&stage)?, [sdf::path("/Ref/Inner")?, sdf::path("/Source/Inner")?]);
+
+    assert!(stage.remove_prim("/Source/Inner")?);
+    assert_eq!(stack(&stage)?, [sdf::path("/Ref/Inner")?]);
+    Ok(())
+}
+
 /// A borrowed layer the stage stops composing leaves the stage at once and
 /// stays readable through its guard. The registry frees it once the guard
 /// drops.
