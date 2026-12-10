@@ -1772,14 +1772,14 @@ mod tests {
     fn supplied_of_kind() {
         let values = [
             Value::Double(1.0),
-            Value::FloatVec(vec![1.0]),
+            Value::FloatVec(vec![1.0].into()),
             Value::ValueBlock,
             Value::None,
             Value::String("/a".into()),
             Value::Token("/a".into()),
             Value::Dictionary(vt::Dictionary::default()),
             Value::PathExpression(sdf::PathExpression::parse("/a")),
-            Value::PathExpressionVec(Vec::new()),
+            Value::PathExpressionVec(Vec::new().into()),
         ];
         for value in values {
             let whole = Supplied::classify(&value, &|value| value);
@@ -1959,7 +1959,10 @@ mod tests {
     /// query about *when* a value changes off the values of animated geometry.
     #[test]
     fn dense_sample_is_not_carried() {
-        assert!(matches!(supplies(Value::DoubleVec(vec![1.0; 128])), Supplied::Opaque));
+        assert!(matches!(
+            supplies(Value::DoubleVec(vec![1.0; 128].into())),
+            Supplied::Opaque
+        ));
     }
 
     /// A sample holds backwards from where it begins, so a weaker source names
@@ -1997,7 +2000,7 @@ mod tests {
             dict("a"),
             expr("/a// %_"),
             expr("/a//"),
-            Value::PathExpressionVec(vec![sdf::PathExpression::parse("/a//")]),
+            Value::PathExpressionVec(vec![sdf::PathExpression::parse("/a//")].into()),
             Value::Int(7),
             Value::String("/a//".to_string()),
             Value::String("/a// %_".to_string()),
@@ -2031,7 +2034,7 @@ mod tests {
             dict("a"),
             expr("/a// %_"),
             expr("/a//"),
-            Value::PathExpressionVec(vec![sdf::PathExpression::parse("/a// %_")]),
+            Value::PathExpressionVec(vec![sdf::PathExpression::parse("/a// %_")].into()),
             Value::Int(7),
             Value::String("/a//".to_string()),
         ];

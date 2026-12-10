@@ -112,7 +112,9 @@ impl Vector for InstanceIndices {
             }
         }
         let k = index + lo;
-        Some(value(vt::Value::IntVec(self.used.get(&k).cloned().unwrap_or_default())))
+        Some(value(vt::Value::IntVec(
+            self.used.get(&k).cloned().unwrap_or_default().into(),
+        )))
     }
 }
 
@@ -126,7 +128,7 @@ struct Mask {
 impl Sampled for Mask {
     fn value(&self, _offset: f32) -> Option<vt::Value> {
         let mask = self.instancer.mask_at(self.globals.time(), None).unwrap_or_default();
-        Some(vt::Value::BoolVec(mask))
+        Some(vt::Value::BoolVec(mask.into()))
     }
 
     fn sample_times(&self, _start: f32, _end: f32) -> Option<Vec<f32>> {
@@ -222,7 +224,7 @@ impl Container for Topology {
 fn ints(value: Option<vt::Value>) -> Vec<i64> {
     match value {
         Some(vt::Value::IntVec(v)) => v.into_iter().map(i64::from).collect(),
-        Some(vt::Value::Int64Vec(v)) => v,
+        Some(vt::Value::Int64Vec(v)) => v.into(),
         _ => Vec::new(),
     }
 }

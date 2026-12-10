@@ -265,6 +265,17 @@ impl<'w, W: Write + Seek> Packer<'w, W> {
         Ok(self.out.stream_position()?)
     }
 
+    /// Pads the stream to an 8-byte boundary and returns that offset, where
+    /// an array begins: its elements then sit aligned to any element type,
+    /// which lets a reader of the mapped file read them in place (C++
+    /// `_WriteUncompressedArray`).
+    fn array_start(&mut self) -> Result<u64, FormatError> {
+        let pos = self.pos()?;
+        let padding = pos.next_multiple_of(8) - pos;
+        self.write_bytes(&[0; 8][..padding as usize])?;
+        Ok(pos + padding)
+    }
+
     fn write_pod<T: Pod>(&mut self, v: &T) -> Result<(), FormatError> {
         self.out.write_all(bytes_of(v))?;
         Ok(())
@@ -792,7 +803,7 @@ impl<'w, W: Write + Seek> Packer<'w, W> {
     where
         T: Pod,
     {
-        let off = self.pos()?;
+        let off = self.array_start()?;
         self.write_count(count as u64)?;
         self.write_bytes(bytemuck::cast_slice(bytes))?;
         Ok(rep_heap(ty, off, true))
@@ -805,7 +816,7 @@ impl<'w, W: Write + Seek> Packer<'w, W> {
     where
         T: Pod + PrimInt + 'static + AsPrimitive<i64>,
     {
-        let off = self.pos()?;
+        let off = self.array_start()?;
         self.write_count(v.len() as u64)?;
         if v.len() >= super::MIN_COMPRESSED_ARRAY_SIZE {
             let encoded = coding::encode_ints(v);
@@ -820,7 +831,7 @@ impl<'w, W: Write + Seek> Packer<'w, W> {
     }
 
     fn write_array_le_half(&mut self, v: &[f16]) -> Result<ValueRep, FormatError> {
-        let off = self.pos()?;
+        let off = self.array_start()?;
         self.write_count(v.len() as u64)?;
         for h in v {
             self.write_pod(&h.to_bits())?;
@@ -829,7 +840,7 @@ impl<'w, W: Write + Seek> Packer<'w, W> {
     }
 
     fn write_array_f32(&mut self, v: &[f32]) -> Result<ValueRep, FormatError> {
-        let off = self.pos()?;
+        let off = self.array_start()?;
         self.write_count(v.len() as u64)?;
         for f in v {
             self.write_pod(f)?;
@@ -843,7 +854,7 @@ impl<'w, W: Write + Seek> Packer<'w, W> {
         len: usize,
         values: impl Iterator<Item = f64>,
     ) -> Result<ValueRep, FormatError> {
-        let off = self.pos()?;
+        let off = self.array_start()?;
         self.write_count(len as u64)?;
         for f in values {
             self.write_pod(&f)?;
@@ -854,7 +865,7 @@ impl<'w, W: Write + Seek> Packer<'w, W> {
     /// Write a quat array reordering each element from internal `(w, x, y, z)`
     /// to Pixar's on-disk `[x, y, z, w]` layout.
     fn write_gf_quat_f32_wxyz(&mut self, ty: Type, v: &[gf::Quatf]) -> Result<ValueRep, FormatError> {
-        let off = self.pos()?;
+        let off = self.array_start()?;
         self.write_count(v.len() as u64)?;
         for q in v {
             self.write_pod(&q.x)?;
@@ -868,7 +879,7 @@ impl<'w, W: Write + Seek> Packer<'w, W> {
     /// Write a quat array reordering each element from internal `(w, x, y, z)`
     /// to Pixar's on-disk `[x, y, z, w]` layout.
     fn write_gf_quat_f64_wxyz(&mut self, ty: Type, v: &[gf::Quatd]) -> Result<ValueRep, FormatError> {
-        let off = self.pos()?;
+        let off = self.array_start()?;
         self.write_count(v.len() as u64)?;
         for q in v {
             self.write_pod(&q.x)?;
@@ -882,7 +893,7 @@ impl<'w, W: Write + Seek> Packer<'w, W> {
     /// Write a quat array reordering each element from internal `(w, x, y, z)`
     /// to Pixar's on-disk `[x, y, z, w]` layout.
     fn write_gf_quat_half_wxyz(&mut self, ty: Type, v: &[gf::Quath]) -> Result<ValueRep, FormatError> {
-        let off = self.pos()?;
+        let off = self.array_start()?;
         self.write_count(v.len() as u64)?;
         for q in v {
             self.write_pod(&q.x.to_bits())?;
@@ -897,7 +908,7 @@ impl<'w, W: Write + Seek> Packer<'w, W> {
     /// `ty` and flagged `array` — the payload is the same either way, and only
     /// the rep says whether this is `token[]` or a `TfTokenVector`.
     fn write_token_vec(&mut self, ty: Type, array: bool, v: &[tf::Token]) -> Result<ValueRep, FormatError> {
-        let off = self.pos()?;
+        let off = self.array_start()?;
         self.write_count(v.len() as u64)?;
         for t in v {
             let idx = self.tokens.intern(t.to_string());
@@ -908,7 +919,7 @@ impl<'w, W: Write + Seek> Packer<'w, W> {
 
     /// The same for strings, telling `string[]` from a vector of strings.
     fn write_string_vec<S: AsRef<str>>(&mut self, ty: Type, array: bool, v: &[S]) -> Result<ValueRep, FormatError> {
-        let off = self.pos()?;
+        let off = self.array_start()?;
         self.write_count(v.len() as u64)?;
         for s in v {
             let sidx = self.intern_string(s.as_ref());
@@ -1023,7 +1034,7 @@ impl<'w, W: Write + Seek> Packer<'w, W> {
     }
 
     fn write_path_vec(&mut self, v: &[Path]) -> Result<ValueRep, FormatError> {
-        let off = self.pos()?;
+        let off = self.array_start()?;
         self.write_count(v.len() as u64)?;
         for p in v {
             let idx = self.intern_path(p.clone());
@@ -1033,7 +1044,7 @@ impl<'w, W: Write + Seek> Packer<'w, W> {
     }
 
     fn write_layer_offset_vec(&mut self, v: &[LayerOffset]) -> Result<ValueRep, FormatError> {
-        let off = self.pos()?;
+        let off = self.array_start()?;
         self.write_count(v.len() as u64)?;
         for o in v {
             self.write_pod(o)?;
@@ -1042,7 +1053,7 @@ impl<'w, W: Write + Seek> Packer<'w, W> {
     }
 
     fn write_variant_selection_map(&mut self, m: &HashMap<String, String>) -> Result<ValueRep, FormatError> {
-        let off = self.pos()?;
+        let off = self.array_start()?;
         self.write_count(m.len() as u64)?;
         let mut keys: Vec<&String> = m.keys().collect();
         keys.sort();
@@ -1056,7 +1067,7 @@ impl<'w, W: Write + Seek> Packer<'w, W> {
     }
 
     fn write_relocates(&mut self, v: &[(Path, Path)]) -> Result<ValueRep, FormatError> {
-        let off = self.pos()?;
+        let off = self.array_start()?;
         self.write_count(v.len() as u64)?;
         for (src, tgt) in v {
             let sidx = self.intern_path(src.clone());

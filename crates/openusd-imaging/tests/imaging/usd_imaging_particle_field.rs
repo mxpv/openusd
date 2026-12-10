@@ -137,7 +137,7 @@ fn derived_types_served() {
     // Gaussian splat schema over any particle field).
     assert_eq!(
         value(&index, "/world/base", "positions"),
-        Some(Value::Vec3hVec(vec![v3h(1.0, 2.0, 3.0)]))
+        Some(Value::Vec3hVec(vec![v3h(1.0, 2.0, 3.0)].into()))
     );
 }
 
@@ -154,14 +154,17 @@ fn float_only() {
     assert_eq!(positions.role(), Some(Token::from("point")));
     assert_eq!(
         positions.primvar_value().unwrap().value(0.0),
-        Some(Value::Vec3fVec(vec![v3(0.0, 1.0, 2.0), v3(-0.5, 0.25, 4.0)]))
+        Some(Value::Vec3fVec(vec![v3(0.0, 1.0, 2.0), v3(-0.5, 0.25, 4.0)].into()))
     );
     assert!(matches!(
         value(&index, path, "orientations"),
         Some(Value::QuatfVec(q)) if q.len() == 2 && q[1].w == 0.5
     ));
     assert!(matches!(value(&index, path, "scales"), Some(Value::Vec3fVec(s)) if s[1] == v3(1.0, 2.0, 0.0625)));
-    assert_eq!(value(&index, path, "opacities"), Some(Value::FloatVec(vec![0.5, 0.75])));
+    assert_eq!(
+        value(&index, path, "opacities"),
+        Some(Value::FloatVec(vec![0.5, 0.75].into()))
+    );
 
     let degree = primvars(&index, path)
         .primvar("radiance:sphericalHarmonicsDegree")
@@ -193,7 +196,7 @@ fn half_only_twins() {
     assert_eq!(positions.role(), Some(Token::from("point")), "point3h is a point");
     assert_eq!(
         positions.primvar_value().unwrap().value(0.0),
-        Some(Value::Vec3hVec(vec![v3h(0.0, 1.0, 2.0), v3h(-0.5, 0.25, 4.0)]))
+        Some(Value::Vec3hVec(vec![v3h(0.0, 1.0, 2.0), v3h(-0.5, 0.25, 4.0)].into()))
     );
     assert!(matches!(value(&index, path, "orientations"), Some(Value::QuathVec(q)) if q.len() == 2));
     assert!(matches!(value(&index, path, "scales"), Some(Value::Vec3hVec(s)) if s.len() == 2));
@@ -217,12 +220,12 @@ fn float_wins() {
     let path = "/world/both";
     assert_eq!(
         value(&index, path, "positions"),
-        Some(Value::Vec3fVec(vec![v3(0.0, 1.0, 2.0)]))
+        Some(Value::Vec3fVec(vec![v3(0.0, 1.0, 2.0)].into()))
     );
     // An empty float array holds nothing: the half one answers.
     assert_eq!(
         value(&index, path, "opacities"),
-        Some(Value::HalfVec(vec![gf::f16::from_f32(0.25)]))
+        Some(Value::HalfVec(vec![gf::f16::from_f32(0.25)].into()))
     );
 }
 
@@ -249,7 +252,7 @@ fn usdc_written_by_openusd() {
         assert_eq!(index.prim(&p(path)).ty, "particleField");
         assert_eq!(
             value(&index, path, "positions"),
-            Some(Value::Vec3fVec(vec![v3(0.0, 1.0, 2.0), v3(-0.5, 0.25, 4.0)])),
+            Some(Value::Vec3fVec(vec![v3(0.0, 1.0, 2.0), v3(-0.5, 0.25, 4.0)].into())),
             "{path}"
         );
         assert_eq!(
@@ -259,14 +262,17 @@ fn usdc_written_by_openusd() {
             )),
             "{path}"
         );
-        assert_eq!(value(&index, path, "opacities"), Some(Value::FloatVec(vec![0.5, 0.75])));
+        assert_eq!(
+            value(&index, path, "opacities"),
+            Some(Value::FloatVec(vec![0.5, 0.75].into()))
+        );
         assert!(matches!(value(&index, path, "orientations"), Some(Value::QuatfVec(_))));
         assert!(matches!(value(&index, path, "scales"), Some(Value::Vec3fVec(_))));
     }
     let path = "/halfOnly";
     assert_eq!(
         value(&index, path, "positions"),
-        Some(Value::Vec3hVec(vec![v3h(0.0, 1.0, 2.0), v3h(-0.5, 0.25, 4.0)]))
+        Some(Value::Vec3hVec(vec![v3h(0.0, 1.0, 2.0), v3h(-0.5, 0.25, 4.0)].into()))
     );
     assert_eq!(
         value(&index, path, "radiance:sphericalHarmonicsCoefficients"),
@@ -281,7 +287,9 @@ fn usdc_written_by_openusd() {
     assert!(matches!(value(&index, path, "scales"), Some(Value::Vec3hVec(s)) if s[1] == v3h(1.0, 2.0, 0.0625)));
     assert_eq!(
         value(&index, path, "opacities"),
-        Some(Value::HalfVec(vec![gf::f16::from_f32(0.5), gf::f16::from_f32(0.75)]))
+        Some(Value::HalfVec(
+            vec![gf::f16::from_f32(0.5), gf::f16::from_f32(0.75)].into()
+        ))
     );
     for path in ["/floatOnly", "/halfOnly", "/both"] {
         assert_eq!(
@@ -312,12 +320,14 @@ fn dirtied(notices: &[Notice], path: &str) -> Vec<String> {
 fn another_value(attribute: &str) -> Value {
     let h = gf::f16::from_f32;
     match attribute {
-        "positions" | "scales" | "radiance:sphericalHarmonicsCoefficients" => Value::Vec3fVec(vec![v3(5.0, 5.0, 5.0)]),
-        "positionsh" | "scalesh" | "radiance:sphericalHarmonicsCoefficientsh" => {
-            Value::Vec3hVec(vec![v3h(5.0, 5.0, 5.0)])
+        "positions" | "scales" | "radiance:sphericalHarmonicsCoefficients" => {
+            Value::Vec3fVec(vec![v3(5.0, 5.0, 5.0)].into())
         }
-        "orientationsh" => Value::QuathVec(vec![gf::quath(h(0.0), h(1.0), h(0.0), h(0.0))]),
-        "opacitiesh" => Value::HalfVec(vec![h(0.125)]),
+        "positionsh" | "scalesh" | "radiance:sphericalHarmonicsCoefficientsh" => {
+            Value::Vec3hVec(vec![v3h(5.0, 5.0, 5.0)].into())
+        }
+        "orientationsh" => Value::QuathVec(vec![gf::quath(h(0.0), h(1.0), h(0.0), h(0.0))].into()),
+        "opacitiesh" => Value::HalfVec(vec![h(0.125)].into()),
         _ => unreachable!("{attribute}"),
     }
 }
@@ -398,7 +408,7 @@ fn float_twin_switches() {
     assert!(dirtied(&recorder.take(), "/world/halfOnly").contains(&"primvars/positions".to_owned()));
     assert_eq!(
         value(&index, "/world/halfOnly", "positions"),
-        Some(Value::Vec3fVec(vec![v3(7.0, 7.0, 7.0)]))
+        Some(Value::Vec3fVec(vec![v3(7.0, 7.0, 7.0)].into()))
     );
 }
 
@@ -412,7 +422,7 @@ fn time_dirties_positions() {
     }
     assert_eq!(
         value(&index, "/world/moving", "positions"),
-        Some(Value::Vec3fVec(vec![v3(0.0, 0.0, 0.0)]))
+        Some(Value::Vec3fVec(vec![v3(0.0, 0.0, 0.0)].into()))
     );
     let recorder = RecordingObserver::on(index.as_ref());
     index.set_time(TimeCode::new(2.0));
@@ -425,7 +435,7 @@ fn time_dirties_positions() {
     );
     assert_eq!(
         value(&index, "/world/moving", "positions"),
-        Some(Value::Vec3fVec(vec![v3(0.0, 0.0, 1.0)]))
+        Some(Value::Vec3fVec(vec![v3(0.0, 0.0, 1.0)].into()))
     );
 }
 

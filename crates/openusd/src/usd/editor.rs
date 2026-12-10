@@ -2996,7 +2996,7 @@ mod tests {
             e.data_mut().set_field(
                 &sdf::Path::abs_root(),
                 FieldKey::SubLayers.as_str(),
-                vt::Value::StringVec(vec!["model.usda".into()]),
+                vt::Value::StringVec(vec!["model.usda".into()].into()),
             );
             sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
             e.data_mut().set_field(
@@ -3334,7 +3334,7 @@ mod tests {
             e.data_mut().set_field(
                 &sdf::Path::abs_root(),
                 FieldKey::SubLayers.as_str(),
-                vt::Value::StringVec(vec!["model_sub.usda".into()]),
+                vt::Value::StringVec(vec!["model_sub.usda".into()].into()),
             );
             sdf::PrimSpec::new(e.data_mut(), "/Model", Specifier::Def, "Xform").unwrap();
             sdf::PrimSpec::new(e.data_mut(), "/Model/A", Specifier::Def, "").unwrap();
@@ -3405,7 +3405,7 @@ mod tests {
             e.data_mut().set_field(
                 &sdf::Path::abs_root(),
                 FieldKey::SubLayers.as_str(),
-                vt::Value::StringVec(vec!["model_sub.usda".into()]),
+                vt::Value::StringVec(vec!["model_sub.usda".into()].into()),
             );
             sdf::PrimSpec::new(e.data_mut(), "/Model", Specifier::Def, "Xform").unwrap();
             sdf::PrimSpec::new(e.data_mut(), "/Model/A", Specifier::Def, "").unwrap();
@@ -3456,7 +3456,7 @@ mod tests {
                 e.data_mut().set_field(
                     &sdf::Path::abs_root(),
                     FieldKey::SubLayers.as_str(),
-                    vt::Value::StringVec(vec!["sub.usda".into()]),
+                    vt::Value::StringVec(vec!["sub.usda".into()].into()),
                 );
                 sdf::PrimSpec::new(e.data_mut(), "/A", Specifier::Def, "Xform").unwrap();
             });
@@ -3645,7 +3645,7 @@ mod tests {
             e.data_mut().set_field(
                 &sdf::Path::abs_root(),
                 FieldKey::SubLayers.as_str(),
-                vt::Value::StringVec(vec!["model_sub.usda".into()]),
+                vt::Value::StringVec(vec!["model_sub.usda".into()].into()),
             );
             sdf::PrimSpec::new(e.data_mut(), "/Model", Specifier::Def, "Xform").unwrap();
             sdf::PrimSpec::new(e.data_mut(), "/Model/A", Specifier::Def, "").unwrap();
@@ -4902,7 +4902,7 @@ mod tests {
             e.data_mut().set_field(
                 &sdf::Path::abs_root(),
                 FieldKey::SubLayers.as_str(),
-                vt::Value::StringVec(vec!["sub.usda".into()]),
+                vt::Value::StringVec(vec!["sub.usda".into()].into()),
             );
             sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
             e.data_mut().set_field(
@@ -4951,7 +4951,7 @@ mod tests {
             e.data_mut().set_field(
                 &sdf::Path::abs_root(),
                 FieldKey::SubLayers.as_str(),
-                vt::Value::StringVec(vec!["sub.usda".into()]),
+                vt::Value::StringVec(vec!["sub.usda".into()].into()),
             );
             sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
             e.data_mut().set_field(
@@ -5124,7 +5124,7 @@ mod tests {
             e.data_mut().set_field(
                 &sdf::Path::abs_root(),
                 FieldKey::SubLayers.as_str(),
-                vt::Value::StringVec(vec!["sub.usda".into()]),
+                vt::Value::StringVec(vec!["sub.usda".into()].into()),
             );
             sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
             e.data_mut().set_field(
@@ -5252,7 +5252,7 @@ mod tests {
             e.data_mut().set_field(
                 &sdf::Path::abs_root(),
                 FieldKey::SubLayers.as_str(),
-                vt::Value::StringVec(vec!["sub.usda".into()]),
+                vt::Value::StringVec(vec!["sub.usda".into()].into()),
             );
             sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
             e.data_mut().set_field(
@@ -5294,7 +5294,7 @@ mod tests {
             e.data_mut().set_field(
                 &sdf::Path::abs_root(),
                 FieldKey::SubLayers.as_str(),
-                vt::Value::StringVec(vec!["sub.usda".into()]),
+                vt::Value::StringVec(vec!["sub.usda".into()].into()),
             );
             sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
             e.data_mut().set_field(
@@ -5531,7 +5531,7 @@ mod tests {
             e.data_mut().set_field(
                 &sdf::Path::abs_root(),
                 FieldKey::SubLayers.as_str(),
-                vt::Value::StringVec(vec!["sub.usda".into(), "sub.usda".into()]),
+                vt::Value::StringVec(vec!["sub.usda".into(), "sub.usda".into()].into()),
             );
             sdf::PrimSpec::new(e.data_mut(), "/A", Specifier::Def, "").unwrap();
         });

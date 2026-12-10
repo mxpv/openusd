@@ -3,7 +3,7 @@
 use std::{any::type_name, collections::HashMap, hash::Hash, mem, str};
 
 use crate::gf::f16;
-use bytemuck::{AnyBitPattern, NoUninit, Pod, bytes_of, cast_slice_mut, pod_read_unaligned};
+use bytemuck::{AnyBitPattern, NoUninit, Pod, bytes_of, cast_slice_mut, pod_read_unaligned, try_cast_slice};
 use num_traits::{AsPrimitive, Float, PrimInt};
 
 use super::coding;
@@ -40,6 +40,10 @@ const MAX_DECOMPRESSED_BYTES: usize = if usize::BITS > 32 { 4 << 30 } else { usi
 /// measured. A cold open of a scene of many layers, with the threshold
 /// moved either way, would say where it belongs.
 const MIN_ADVISED_BYTES: usize = 1 << 20;
+
+/// The smallest array, in bytes, a decode reads in place from a mapped file
+/// (C++ `MinZeroCopyArrayBytes`); a smaller one is copied out.
+const MIN_VIEW_BYTES: usize = 2048;
 
 // Maximum supported USDC crate version: 0.13.0 added tangent algorithms to
 // spline knots. The versions that introduced the value types before it are
@@ -147,6 +151,9 @@ struct Loader<'a> {
 struct Decoder<'a> {
     file: &'a CrateFile,
     stream: Stream<'a>,
+    /// The file mapping `stream` reads, at the same offsets. Arrays are read
+    /// in place from it. `None` when the stream reads bytes held in memory.
+    mapping: Option<&'a ar::SharedBuffer>,
     unpacking: Vec<ValueRep>,
 }
 
@@ -658,10 +665,11 @@ impl<'a> Stream<'a> {
         if count == 0 {
             return Ok(Vec::new());
         }
-        let bytes = count
-            .checked_mul(mem::size_of::<T>())
-            .ok_or_else(|| ReadError::corrupt(format!("vector of {count} elements overflows")))?;
-        let raw = self.take(bytes).ctx("vec")?;
+        let raw = self.take(array_bytes::<T>(count)?).ctx("vec")?;
+        if let Ok(items) = try_cast_slice::<u8, T>(raw) {
+            return Ok(items.to_vec());
+        }
+        // Elements the stream does not align to `T`, copied byte by byte.
         let mut vec = vec![T::zeroed(); count];
         cast_slice_mut(&mut vec).copy_from_slice(raw);
         Ok(vec)
@@ -720,9 +728,14 @@ impl<'a> Stream<'a> {
 impl<'a> Decoder<'a> {
     /// A decoder over `file`'s bytes, at their start.
     fn new(file: &'a CrateFile) -> Self {
+        let mapping = match &file.bytes {
+            ar::AssetBuffer::Shared(view) if view.is_mapping() => Some(view),
+            _ => None,
+        };
         Decoder {
             file,
             stream: Stream::new(&file.bytes),
+            mapping,
             unpacking: Vec::new(),
         }
     }
@@ -838,73 +851,71 @@ impl<'a> Decoder<'a> {
         Ok((count, compressed))
     }
 
-    fn read_ints<T: PrimInt + Pod + Default>(&mut self, value: ValueRep) -> Result<Vec<T>, ReadError>
+    fn read_ints<T: PrimInt + Pod + Default>(&mut self, value: ValueRep) -> Result<vt::Array<T>, ReadError>
     where
         i64: AsPrimitive<T>,
     {
         let (count, compressed) = self.unpack_array_len(value, ArrayKind::Ints)?;
 
         if count == 0 {
-            return Ok(Vec::default());
+            return Ok(vt::Array::new());
         }
 
         if compressed {
-            self.stream.read_encoded_ints(count)
+            Ok(self.stream.read_encoded_ints(count)?.into())
         } else {
-            self.stream.read_vec(count)
+            self.read_elements(count)
         }
     }
 
-    fn read_floats<T: Float + Default + Pod>(&mut self, value: ValueRep) -> Result<Vec<T>, ReadError> {
+    fn read_floats<T: Float + Default + Pod>(&mut self, value: ValueRep) -> Result<vt::Array<T>, ReadError> {
         use num_traits::cast;
         corrupt!(!value.is_inlined());
 
         let (count, compressed) = self.unpack_array_len(value, ArrayKind::Floats)?;
 
-        let vec = if compressed {
-            let code = self.stream.read_pod::<u8>()?;
-
-            match code {
-                // Compressed integers. Pixar's `_ReadCompressedInts` runs the
-                // LZ4 block through `Usd_IntegerCompression` decoding after
-                // decompression, so the payload must be integer-decoded
-                // (`read_encoded_ints`), not reinterpreted as raw `i32`s
-                // straight out of LZ4.
-                b'i' => {
-                    let ints: Vec<i32> = self.stream.read_encoded_ints(count)?;
-                    ints.into_iter().map(|i| cast(i).unwrap()).collect()
-                }
-                // Lookup table and indexes
-                b't' => {
-                    let lut_size = self.stream.read_pod::<u32>()? as usize;
-                    let lut: Vec<T> = self.stream.read_vec(lut_size)?;
-
-                    let indexes: Vec<u32> = self.stream.read_encoded_ints(count)?;
-                    corrupt!(
-                        indexes.len() == count,
-                        "Read invalid number of indexes to decompress doubles array"
-                    );
-
-                    let mut output = vec![T::zero(); count];
-                    for (i, index) in indexes.into_iter().enumerate() {
-                        output[i] = *lut.get(index as usize).ok_or_else(|| {
-                            ReadError::corrupt(format!("lookup index {index} is outside a {}-entry table", lut.len()))
-                        })?;
-                    }
-
-                    output
-                }
-                _ => {
-                    return Err(ReadError::corrupt(format!(
-                        "Invalid compressed double array code: {code}"
-                    )));
-                }
+        if !compressed {
+            return self.read_elements(count);
+        }
+        let code = self.stream.read_pod::<u8>()?;
+        let vec: Vec<T> = match code {
+            // Compressed integers. Pixar's `_ReadCompressedInts` runs the
+            // LZ4 block through `Usd_IntegerCompression` decoding after
+            // decompression, so the payload must be integer-decoded
+            // (`read_encoded_ints`), not reinterpreted as raw `i32`s
+            // straight out of LZ4.
+            b'i' => {
+                let ints: Vec<i32> = self.stream.read_encoded_ints(count)?;
+                ints.into_iter().map(|i| cast(i).unwrap()).collect()
             }
-        } else {
-            self.stream.read_vec(count)?
+            // Lookup table and indexes
+            b't' => {
+                let lut_size = self.stream.read_pod::<u32>()? as usize;
+                let lut: Vec<T> = self.stream.read_vec(lut_size)?;
+
+                let indexes: Vec<u32> = self.stream.read_encoded_ints(count)?;
+                corrupt!(
+                    indexes.len() == count,
+                    "Read invalid number of indexes to decompress doubles array"
+                );
+
+                let mut output = vec![T::zero(); count];
+                for (i, index) in indexes.into_iter().enumerate() {
+                    output[i] = *lut.get(index as usize).ok_or_else(|| {
+                        ReadError::corrupt(format!("lookup index {index} is outside a {}-entry table", lut.len()))
+                    })?;
+                }
+
+                output
+            }
+            _ => {
+                return Err(ReadError::corrupt(format!(
+                    "Invalid compressed double array code: {code}"
+                )));
+            }
         };
 
-        Ok(vec)
+        Ok(vec.into())
     }
 
     fn read_list_op<T: Clone + PartialEq + Hash>(
@@ -947,9 +958,9 @@ impl<'a> Decoder<'a> {
         &mut self,
         value: ValueRep,
         lookup: impl Fn(&Self, usize) -> Result<T, ReadError>,
-    ) -> Result<Vec<T>, ReadError> {
+    ) -> Result<vt::Array<T>, ReadError> {
         let indices = self.read_array::<u32>(value)?;
-        indices.into_iter().map(|index| lookup(self, index as usize)).collect()
+        indices.iter().map(|&index| lookup(self, index as usize)).collect()
     }
 
     fn read_string_vec(&mut self) -> Result<Vec<String>, ReadError> {
@@ -1106,21 +1117,30 @@ impl<'a> Decoder<'a> {
 
     /// Reads an array of plain values, `U` laid out as the on-disk element:
     /// a scalar, a `[T; N]` group, or a `repr(C)` gf type.
-    ///
-    /// TODO(perf): the one copy left per array read, which zero-fills the
-    /// vector before copying into it. C++ aligns every array payload to 8
-    /// bytes, so for a file it wrote `bytemuck::try_cast_slice` over the
-    /// taken bytes followed by `to_vec` would copy once with no fill (the
-    /// crate writer here does not align, so the fill stays as the fallback).
-    /// C++ goes further and hands out arrays of at least 2048 bytes as views
-    /// into the mapped file when their address is aligned to the element
-    /// (`USDC_ENABLE_ZERO_COPY_ARRAYS`), copying them out only when the file
-    /// is replaced; that needs a `vt::Value` array form over an
-    /// `ar::SharedBuffer` view.
-    fn read_array<U: NoUninit + AnyBitPattern>(&mut self, value: ValueRep) -> Result<Vec<U>, ReadError> {
+    fn read_array<U: Pod>(&mut self, value: ValueRep) -> Result<vt::Array<U>, ReadError> {
         corrupt!(value.is_array());
         let (count, _) = self.unpack_array_len(value, ArrayKind::Other)?;
-        self.stream.read_vec::<U>(count)
+        self.read_elements(count)
+    }
+
+    /// Reads `count` plain elements at the stream's position. Elements of a
+    /// mapped file that fill at least [`MIN_VIEW_BYTES`] at an address
+    /// aligned to `T` are read in place, as a view of the mapping (C++
+    /// `_ReadUncompressedArray` under `USDC_ENABLE_ZERO_COPY_ARRAYS`); any
+    /// others are copied out.
+    fn read_elements<T: Pod>(&mut self, count: usize) -> Result<vt::Array<T>, ReadError> {
+        let start = self.stream.position();
+        let len = array_bytes::<T>(count)?;
+        if len >= MIN_VIEW_BYTES
+            && let Some(view) = self
+                .mapping
+                .and_then(|mapping| mapping.slice(start..start.checked_add(len)?))
+                .and_then(vt::Array::view)
+        {
+            self.stream.take(len).ctx("array")?;
+            return Ok(view);
+        }
+        Ok(self.stream.read_vec(count)?.into())
     }
 
     /// Decodes a time-samples value's sample times and the reps of their
@@ -1147,6 +1167,7 @@ impl<'a> Decoder<'a> {
         let times = self
             .nested_value(times_rep)?
             .try_as_double_vec()
+            .map(vt::Array::into_vec)
             .ok_or_else(|| ReadError::corrupt("Failed to read time samples"))?;
 
         // Restore position
@@ -1202,7 +1223,7 @@ impl<'a> Decoder<'a> {
             // Bool and chars
             //
             Type::Bool if value.is_array() => {
-                vt::Value::BoolVec(self.read_array::<u8>(value)?.into_iter().map(|v| v != 0).collect())
+                vt::Value::BoolVec(self.read_array::<u8>(value)?.iter().map(|&v| v != 0).collect())
             }
 
             Type::Bool => {
@@ -1263,7 +1284,7 @@ impl<'a> Decoder<'a> {
                 corrupt!(!value.is_inlined());
 
                 self.stream.seek(value.payload())?;
-                vt::Value::StringVec(self.read_string_vec()?)
+                vt::Value::StringVec(self.read_string_vec()?.into())
             }
 
             Type::String if value.is_array() => {
@@ -1491,7 +1512,7 @@ impl<'a> Decoder<'a> {
 
                 self.stream.seek(value.payload())?;
 
-                vt::Value::TokenVec(self.read_token_vec()?)
+                vt::Value::TokenVec(self.read_token_vec()?.into())
             }
 
             Type::PathVector => {
@@ -1854,6 +1875,13 @@ fn section_named<'a>(sections: &'a [Section], name: &str) -> Option<&'a Section>
 
 /// Looks up `table[index]`, reporting an out-of-range index — a corrupt
 /// crate — as the error the caller propagates instead of panicking.
+/// The byte length of `count` elements of `T`, refused when it overflows.
+fn array_bytes<T>(count: usize) -> Result<usize, ReadError> {
+    count
+        .checked_mul(mem::size_of::<T>())
+        .ok_or_else(|| ReadError::corrupt(format!("array of {count} elements overflows")))
+}
+
 fn indexed<'a, T>(table: &'a [T], index: usize, what: &'static str) -> Result<&'a T, ReadError> {
     table
         .get(index)
@@ -1872,16 +1900,16 @@ fn checked_path_slot(paths: &[sdf::Path], slot: usize) -> Result<(), ReadError> 
 /// `Value::Quat*` is always `(real, i, j, k)` regardless of whether the value
 /// came from USDC or USDA. Pixar's `GfQuat<T>` declares `_imaginary:
 /// GfVec3<T>` before `T _real`, so on-disk bytes are `[x, y, z, w]`.
-fn xyzw_to_wxyz_quatf(v: Vec<[f32; 4]>) -> Vec<gf::Quatf> {
-    v.into_iter().map(|q| gf::quatf(q[3], q[0], q[1], q[2])).collect()
+fn xyzw_to_wxyz_quatf(v: vt::Array<[f32; 4]>) -> vt::Array<gf::Quatf> {
+    v.iter().map(|q| gf::quatf(q[3], q[0], q[1], q[2])).collect()
 }
 
-fn xyzw_to_wxyz_quatd(v: Vec<[f64; 4]>) -> Vec<gf::Quatd> {
-    v.into_iter().map(|q| gf::quatd(q[3], q[0], q[1], q[2])).collect()
+fn xyzw_to_wxyz_quatd(v: vt::Array<[f64; 4]>) -> vt::Array<gf::Quatd> {
+    v.iter().map(|q| gf::quatd(q[3], q[0], q[1], q[2])).collect()
 }
 
-fn xyzw_to_wxyz_quath(v: Vec<[f16; 4]>) -> Vec<gf::Quath> {
-    v.into_iter().map(|q| gf::quath(q[3], q[0], q[1], q[2])).collect()
+fn xyzw_to_wxyz_quath(v: vt::Array<[f16; 4]>) -> vt::Array<gf::Quath> {
+    v.iter().map(|q| gf::quath(q[3], q[0], q[1], q[2])).collect()
 }
 
 fn to_vec<T: From<i8>, const N: usize>(data: [i8; N]) -> [T; N] {
@@ -2070,6 +2098,7 @@ mod tests {
         let mut decoder = Decoder {
             file: &file,
             stream: Stream::new(&block),
+            mapping: None,
             unpacking: Vec::new(),
         };
         let error = decoder.decode(samples).expect_err("a self-referencing time sample");
@@ -2153,7 +2182,11 @@ mod tests {
     fn int_array_compression_threshold() -> Result<()> {
         for (len, compressed) in [(4, false), (15, false), (16, true), (40, true)] {
             let values: Vec<i32> = (0..len).collect();
-            let file = CrateFile::open(attribute_crate("ids", "int[]", vt::Value::IntVec(values.clone()))?)?;
+            let file = CrateFile::open(attribute_crate(
+                "ids",
+                "int[]",
+                vt::Value::IntVec(values.clone().into()),
+            )?)?;
             let rep = file
                 .fields
                 .iter()
@@ -2161,7 +2194,35 @@ mod tests {
                 .find(|rep| rep.is_array() && rep.ty().is_ok_and(|ty| ty == Type::Int))
                 .expect("the integer array");
             assert_eq!(rep.is_compressed(), compressed, "{len} elements");
-            assert_eq!(file.value(rep)?, vt::Value::IntVec(values), "{len} elements");
+            assert_eq!(file.value(rep)?, vt::Value::IntVec(values.into()), "{len} elements");
+        }
+        Ok(())
+    }
+
+    /// A point array of at least [`MIN_VIEW_BYTES`] from a mapped file reads
+    /// in place. A shorter one, and one from bytes held in memory, are
+    /// copied out. Each reads back the points written.
+    #[test]
+    fn mapped_array_view() -> Result<()> {
+        let at_least = MIN_VIEW_BYTES.div_ceil(mem::size_of::<gf::Vec3f>());
+        for (len, mapping, view) in [
+            (at_least, true, true),
+            (at_least - 1, true, false),
+            (at_least, false, false),
+        ] {
+            let points: Vec<gf::Vec3f> = (0..len).map(|i| gf::vec3f(i as f32, 0.5, 1.0)).collect();
+            let bytes = attribute_crate("points", "point3f[]", vt::Value::Vec3fVec(points.clone().into()))?;
+            let (buffer, _) = ar::tests::recording_source(bytes, mapping);
+            let file = CrateFile::open(buffer)?;
+            let rep = file
+                .fields
+                .iter()
+                .map(|field| field.value_rep)
+                .find(|rep| rep.is_array() && rep.ty().is_ok_and(|ty| ty == Type::Vec3f))
+                .expect("the point array");
+            let points_read = file.value(rep)?.try_as_vec_3f_vec().expect("a point array");
+            assert_eq!(points_read.is_view(), view, "{len} points, mapping {mapping}");
+            assert_eq!(points_read, points);
         }
         Ok(())
     }
@@ -2169,7 +2230,7 @@ mod tests {
     /// A crate long enough for its bytes to be advised when it is opened:
     /// one attribute holding an array past [`MIN_ADVISED_BYTES`].
     fn long_crate() -> Result<Vec<u8>> {
-        let weights = vt::Value::FloatVec(vec![0.5; MIN_ADVISED_BYTES / 4 + 1]);
+        let weights = vt::Value::FloatVec(vec![0.5; MIN_ADVISED_BYTES / 4 + 1].into());
         attribute_crate("weights", "float[]", weights)
     }
 

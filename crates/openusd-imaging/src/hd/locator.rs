@@ -48,13 +48,13 @@ impl Locator {
     /// `HdTypedSampledDataSource<HdDataSourceLocator>`. openusd's `vt::Value`
     /// has no locator variant: a locator is carried as its elements.
     pub fn to_value(&self) -> vt::Value {
-        vt::Value::TokenVec(self.0.clone())
+        vt::Value::TokenVec(self.0.clone().into())
     }
 
     /// The locator a value holds, as [`to_value`](Locator::to_value) writes
     /// it.
     pub fn from_value(value: vt::Value) -> Option<Self> {
-        value.try_as_token_vec().map(Self)
+        value.try_as_token_vec().map(|tokens| Self(tokens.into_vec()))
     }
 
     /// Whether `self` begins with `prefix`: `prefix` covers it.

@@ -55,7 +55,7 @@ fn indices(index: &dyn SceneIndex, path: &sdf::Path) -> Vec<Vec<i32>> {
     let vector = vector.as_vector().unwrap().clone();
     (0..vector.len())
         .map(|i| match vector.get(i).unwrap().value() {
-            Some(Value::IntVec(v)) => v,
+            Some(Value::IntVec(v)) => v.into_vec(),
             other => panic!("{other:?}"),
         })
         .collect()
@@ -78,7 +78,7 @@ fn pebbles_and_invisible_ids() {
     assert_eq!(indices(stage_index.as_ref(), &scatter), [vec![0, 2], vec![1]]);
     assert_eq!(
         read(stage_index.as_ref(), &scatter, "instancerTopology/mask"),
-        Some(Value::BoolVec(vec![true, false, true]))
+        Some(Value::BoolVec(vec![true, false, true].into()))
     );
     let Some(Value::Vec3fVec(translations)) = read(
         stage_index.as_ref(),
@@ -384,7 +384,7 @@ fn inactive_ids_masked() {
     );
     assert_eq!(
         read(stage_index.as_ref(), &a, "instancerTopology/mask"),
-        Some(Value::BoolVec(vec![true, false, false])),
+        Some(Value::BoolVec(vec![true, false, false].into())),
         "invisible 1 and inactive 2 are masked out"
     );
 }
@@ -402,7 +402,7 @@ fn inactive_prototype_pruned() {
     assert_eq!(indices(stage_index.as_ref(), &b), [vec![0, 2]]);
     assert_eq!(
         read(stage_index.as_ref(), &b, "instancerTopology/mask"),
-        Some(Value::BoolVec(vec![true, false, true, false]))
+        Some(Value::BoolVec(vec![true, false, true, false].into()))
     );
 }
 
@@ -456,10 +456,10 @@ fn stray_prototype_index() {
     let vector = vector.as_vector().unwrap().clone();
     assert_eq!(vector.len(), 2_000_000_001);
     let at = |i: usize| vector.get(i).and_then(|d| d.value());
-    assert_eq!(at(0), Some(Value::IntVec(vec![0, 2])));
-    assert_eq!(at(1), Some(Value::IntVec(vec![])));
-    assert_eq!(at(1_999_999_999), Some(Value::IntVec(vec![])));
-    assert_eq!(at(2_000_000_000), Some(Value::IntVec(vec![1])));
+    assert_eq!(at(0), Some(Value::IntVec(vec![0, 2].into())));
+    assert_eq!(at(1), Some(Value::IntVec(vec![].into())));
+    assert_eq!(at(1_999_999_999), Some(Value::IntVec(vec![].into())));
+    assert_eq!(at(2_000_000_000), Some(Value::IntVec(vec![1].into())));
     assert_eq!(at(2_000_000_001), None);
     // Index 1 is fully inactive: pruned from both, the out-of-range index 3
     // kept after the unused 2, as UsdImaging.

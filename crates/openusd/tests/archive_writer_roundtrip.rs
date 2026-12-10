@@ -112,7 +112,7 @@ fn emitted_archive_roundtrips_through_openusd() {
     let mut data = sdf::Data::new();
     let root = sdf::Path::abs_root();
     let ps = data.create_spec(root.clone(), sdf::SpecType::PseudoRoot);
-    ps.add("primChildren", vt::Value::TokenVec(vec!["Foo".into()]));
+    ps.add("primChildren", vt::Value::TokenVec(vec!["Foo".into()].into()));
     let foo = sdf::path("/Foo").unwrap();
     let sp = data.create_spec(foo.clone(), sdf::SpecType::Prim);
     sp.add("specifier", vt::Value::Specifier(sdf::Specifier::Def));

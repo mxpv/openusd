@@ -232,11 +232,13 @@ fn settings_dependencies() {
     );
     assert_eq!(
         read(camera, "dependedOnDataSourceLocator"),
-        Some(Value::TokenVec(vec!["__usdRenderSettings".into(), "camera".into()]))
+        Some(Value::TokenVec(
+            vec!["__usdRenderSettings".into(), "camera".into()].into()
+        ))
     );
     assert_eq!(
         read(camera, "affectedDataSourceLocator"),
-        Some(Value::TokenVec(vec!["renderSettings".into(), "camera".into()]))
+        Some(Value::TokenVec(vec!["renderSettings".into(), "camera".into()].into()))
     );
 }
 

@@ -597,7 +597,7 @@ class Widget "Widget"
 
     // An authored order, even an empty one, is the prim's own and hides the
     // schema's.
-    prim.set_metadata("propertyOrder", vt::Value::TokenVec(Vec::new()))
+    prim.set_metadata("propertyOrder", vt::Value::TokenVec(Vec::new().into()))
         .expect("authors");
     assert_eq!(prim.property_names().expect("lists"), ["a", "b"]);
 }

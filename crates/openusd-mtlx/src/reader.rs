@@ -1078,7 +1078,7 @@ impl<'d> Context<'d> {
             entries.push(("colorSpace".to_owned(), vt::Value::String(space.to_owned())));
         }
         if !self.warnings.is_empty() {
-            let mtlx: vt::Dictionary = [("warnings".to_owned(), vt::Value::StringVec(self.warnings))].into();
+            let mtlx: vt::Dictionary = [("warnings".to_owned(), vt::Value::StringVec(self.warnings.into()))].into();
             entries.push(("mtlx".to_owned(), vt::Value::Dictionary(mtlx)));
         }
         if !entries.is_empty() {
@@ -1360,12 +1360,12 @@ fn parse_value(text: &str, mtype: &str) -> Option<vt::Value> {
         // widened for the `matrix3d` or `matrix4d` C++ writes.
         "matrix33" => vt::Value::Matrix3d(gf::Mat3d(components::<9>(text)?.map(f64::from))),
         "matrix44" => vt::Value::Matrix4d(gf::Mat4d(components::<16>(text)?.map(f64::from))),
-        "floatarray" => vt::Value::FloatVec(floats()?),
+        "floatarray" => vt::Value::FloatVec(floats()?.into()),
         "integerarray" => vt::Value::IntVec(elements().map(leading_int).collect::<Option<_>>()?),
         "stringarray" | "geomnamearray" => vt::Value::StringVec(elements().map(str::to_owned).collect()),
-        "color3array" | "vector3array" => vt::Value::Vec3fVec(chunks::<3, _>(floats()?)?),
-        "color4array" | "vector4array" => vt::Value::Vec4fVec(chunks::<4, _>(floats()?)?),
-        "vector2array" => vt::Value::Vec2fVec(chunks::<2, _>(floats()?)?),
+        "color3array" | "vector3array" => vt::Value::Vec3fVec(chunks::<3, _>(floats()?)?.into()),
+        "color4array" | "vector4array" => vt::Value::Vec4fVec(chunks::<4, _>(floats()?)?.into()),
+        "vector2array" => vt::Value::Vec2fVec(chunks::<2, _>(floats()?)?.into()),
         _ => return None,
     })
 }
@@ -1444,7 +1444,7 @@ mod tests {
         assert_eq!(parse_value("2147483648", "integer"), None);
         assert_eq!(
             parse_value("a b, c", "stringarray"),
-            Some(vt::Value::StringVec(vec!["a b".into(), "c".into()]))
+            Some(vt::Value::StringVec(vec!["a b".into(), "c".into()].into()))
         );
         assert_eq!(parse_value("1, 2", "vector3"), None);
     }

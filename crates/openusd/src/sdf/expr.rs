@@ -648,17 +648,17 @@ fn eval_array(elements: &[Expr], ctx: &mut EvalContext<'_>) -> EvalResult {
         }
         match (&mut list, result.value) {
             (None, Some(EvaluationValue::Value(vt::Value::String(s)))) => {
-                list = Some(vt::Value::StringVec(vec![s]));
+                list = Some(vt::Value::StringVec(vec![s].into()));
             }
             (None, Some(EvaluationValue::Value(vt::Value::Int64(n)))) => {
-                list = Some(vt::Value::Int64Vec(vec![n]));
+                list = Some(vt::Value::Int64Vec(vec![n].into()));
             }
             (None, Some(EvaluationValue::Value(vt::Value::Bool(b)))) => {
-                list = Some(vt::Value::BoolVec(vec![b]));
+                list = Some(vt::Value::BoolVec(vec![b].into()));
             }
-            (Some(vt::Value::StringVec(v)), Some(EvaluationValue::Value(vt::Value::String(s)))) => v.push(s),
-            (Some(vt::Value::Int64Vec(v)), Some(EvaluationValue::Value(vt::Value::Int64(n)))) => v.push(n),
-            (Some(vt::Value::BoolVec(v)), Some(EvaluationValue::Value(vt::Value::Bool(b)))) => v.push(b),
+            (Some(vt::Value::StringVec(v)), Some(EvaluationValue::Value(vt::Value::String(s)))) => v.make_mut().push(s),
+            (Some(vt::Value::Int64Vec(v)), Some(EvaluationValue::Value(vt::Value::Int64(n)))) => v.make_mut().push(n),
+            (Some(vt::Value::BoolVec(v)), Some(EvaluationValue::Value(vt::Value::Bool(b)))) => v.make_mut().push(b),
             (_, other) => errors.push(format!(
                 "Unexpected value of type {} in list at element {i}",
                 result_type_name(&other)
@@ -847,7 +847,7 @@ fn eval_func(func: Func, args: &[Expr], ctx: &mut EvalContext<'_>) -> EvalResult
                 Some(EvaluationValue::Value(vt::Value::String(s))) => normalize_index(index, s.chars().count())
                     .map(|i| vt::Value::String(s.chars().nth(i).expect("index is in range").to_string())),
                 Some(EvaluationValue::Value(vt::Value::StringVec(mut v))) => {
-                    normalize_index(index, v.len()).map(|i| vt::Value::String(v.swap_remove(i)))
+                    normalize_index(index, v.len()).map(|i| vt::Value::String(v.make_mut().swap_remove(i)))
                 }
                 Some(EvaluationValue::Value(vt::Value::Int64Vec(v))) => {
                     normalize_index(index, v.len()).map(|i| vt::Value::Int64(v[i]))
@@ -1666,9 +1666,9 @@ mod tests {
             vt::Value::String("string".to_string()),
             vt::Value::Int64(42),
             vt::Value::Bool(true),
-            vt::Value::StringVec(vec!["foo".into(), "bar".into()]),
-            vt::Value::Int64Vec(vec![1, 2, 3]),
-            vt::Value::BoolVec(vec![true, false]),
+            vt::Value::StringVec(vec!["foo".into(), "bar".into()].into()),
+            vt::Value::Int64Vec(vec![1, 2, 3].into()),
+            vt::Value::BoolVec(vec![true, false].into()),
         ];
         for value in cases {
             let vars = make_vars(&[("FOO", value.clone())]);
@@ -1684,8 +1684,8 @@ mod tests {
         let vars = make_vars(&[("FOO", vt::Value::Int(7))]);
         assert_eq!(eval_value("${FOO}", &vars), vt::Value::Int64(7));
 
-        let vars = make_vars(&[("FOO", vt::Value::IntVec(vec![1, 2]))]);
-        assert_eq!(eval_value("${FOO}", &vars), vt::Value::Int64Vec(vec![1, 2]));
+        let vars = make_vars(&[("FOO", vt::Value::IntVec(vec![1, 2].into()))]);
+        assert_eq!(eval_value("${FOO}", &vars), vt::Value::Int64Vec(vec![1, 2].into()));
     }
 
     #[test]
@@ -1784,21 +1784,27 @@ mod tests {
     fn eval_lists() {
         let vars = make_vars(&[("FOO", vt::Value::Int64(2))]);
         assert_eq!(eval("[]", &vars), Some(EvaluationValue::EmptyList));
-        assert_eq!(eval_value("[1, 2, 3]", &vars), vt::Value::Int64Vec(vec![1, 2, 3]));
-        assert_eq!(eval_value("[1, ${FOO}, 3]", &vars), vt::Value::Int64Vec(vec![1, 2, 3]));
+        assert_eq!(
+            eval_value("[1, 2, 3]", &vars),
+            vt::Value::Int64Vec(vec![1, 2, 3].into())
+        );
+        assert_eq!(
+            eval_value("[1, ${FOO}, 3]", &vars),
+            vt::Value::Int64Vec(vec![1, 2, 3].into())
+        );
         assert_eq!(
             eval_value(r#"['a', 'b']"#, &vars),
-            vt::Value::StringVec(vec!["a".into(), "b".into()])
+            vt::Value::StringVec(vec!["a".into(), "b".into()].into())
         );
         assert_eq!(
             eval_value("[True, False]", &vars),
-            vt::Value::BoolVec(vec![true, false])
+            vt::Value::BoolVec(vec![true, false].into())
         );
 
         let vars = make_vars(&[("FOO", vt::Value::String("a".to_string()))]);
         assert_eq!(
             eval_value(r#"['${FOO}a', 'b']"#, &vars),
-            vt::Value::StringVec(vec!["aa".into(), "b".into()])
+            vt::Value::StringVec(vec!["aa".into(), "b".into()].into())
         );
     }
 
@@ -1826,7 +1832,7 @@ mod tests {
             eval_errors("[${L}]", &vars),
             vec!["Unexpected value of type list in list at element 0"]
         );
-        let vars = make_vars(&[("L", vt::Value::IntVec(vec![1, 2]))]);
+        let vars = make_vars(&[("L", vt::Value::IntVec(vec![1, 2].into()))]);
         assert_eq!(
             eval_errors("[${L}]", &vars),
             vec!["Unexpected value of type list in list at element 0"]
@@ -2133,7 +2139,7 @@ mod tests {
 
     #[test]
     fn eval_contains() {
-        let vars = make_vars(&[("L", vt::Value::IntVec(vec![]))]);
+        let vars = make_vars(&[("L", vt::Value::IntVec(vec![].into()))]);
         assert_eq!(eval_value("contains([], 1)", &vars), vt::Value::Bool(false));
         assert_eq!(eval_value("contains(${L}, 1)", &vars), vt::Value::Bool(false));
 

@@ -102,7 +102,7 @@ impl PrimInfo {
                     .prim_definition()
                     .map(|d| d.applied_api_schemas().to_vec())
                     .unwrap_or_default();
-                (!schemas.is_empty()).then(|| value(vt::Value::TokenVec(schemas)))
+                (!schemas.is_empty()).then(|| value(vt::Value::TokenVec(schemas.into())))
             }
             t::KIND => prim.kind().ok().flatten().map(|kind| value(vt::Value::Token(kind))),
             t::VARIANT_SELECTIONS => {

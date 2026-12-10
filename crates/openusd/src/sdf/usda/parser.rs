@@ -174,7 +174,7 @@ impl<'a> Parser<'a> {
                         types::parse_sublayers(&mut this.cursor).context("Unable to parse subLayers")?;
                     // An empty list authors nothing, as in C++.
                     if !sublayers.is_empty() {
-                        root.add(FieldKey::SubLayers, vt::Value::StringVec(sublayers));
+                        root.add(FieldKey::SubLayers, vt::Value::StringVec(sublayers.into()));
                         root.add(FieldKey::SubLayerOffsets, vt::Value::LayerOffsetVec(offsets));
                     }
                 }
@@ -248,7 +248,10 @@ impl<'a> Parser<'a> {
 
         spec.add(FieldKey::Specifier, vt::Value::Specifier(specifier));
         if !properties.order.is_empty() {
-            spec.add(ChildrenKey::PropertyChildren, vt::Value::TokenVec(properties.order));
+            spec.add(
+                ChildrenKey::PropertyChildren,
+                vt::Value::TokenVec(properties.order.into()),
+            );
         }
         if !variant_sets.is_empty() {
             spec.add(ChildrenKey::VariantSetChildren, vt::Value::token_vec(variant_sets));
@@ -384,7 +387,10 @@ impl<'a> Parser<'a> {
                 variant_spec.add(ChildrenKey::PrimChildren, vt::Value::token_vec(children));
             }
             if !properties.order.is_empty() {
-                variant_spec.add(ChildrenKey::PropertyChildren, vt::Value::TokenVec(properties.order));
+                variant_spec.add(
+                    ChildrenKey::PropertyChildren,
+                    vt::Value::TokenVec(properties.order.into()),
+                );
             }
             if !variant_sets.is_empty() {
                 variant_spec.add(ChildrenKey::VariantSetChildren, vt::Value::token_vec(variant_sets));
@@ -1482,7 +1488,7 @@ def Mesh "M"
         assert_eq!(primvar.get("irIsInvertible"), Some(&vt::Value::Bool(true)));
         assert_eq!(
             primvar.get("payloadAssetDependencies"),
-            Some(&vt::Value::AssetPathVec(Vec::new()))
+            Some(&vt::Value::AssetPathVec(Vec::new().into()))
         );
 
         let other = data.get(&sdf::path("/M.primvars:v").unwrap()).unwrap();
@@ -2741,7 +2747,7 @@ def Xform "Anim"
             vec![(1.0, vt::Value::Float(4.0)), (2.0, vt::Value::ValueBlock)]
         );
         assert_eq!(samples("/P.t"), vec![(1.0, vt::Value::token("on"))]);
-        assert_eq!(samples("/P.i"), vec![(1.0, vt::Value::IntVec(vec![3]))]);
+        assert_eq!(samples("/P.i"), vec![(1.0, vt::Value::IntVec(vec![3].into()))]);
         assert!(parse_error("#usda 1.0\ndef \"P\" {\n    int[] i.timeSamples = { 1: 3 }\n}\n").contains("array type"));
     }
 
@@ -2867,7 +2873,7 @@ def Scope "Root" {
             spec.get(FieldKey::TypeName.as_str()),
             Some(&vt::Value::Token("int[]".into()))
         );
-        assert_eq!(spec.get("default"), Some(&vt::Value::IntVec(vec![5, 6, 7])));
+        assert_eq!(spec.get("default"), Some(&vt::Value::IntVec(vec![5, 6, 7].into())));
     }
 
     /// `over` with a type name should parse the type and prim name.
@@ -2913,11 +2919,9 @@ def "P" {
         );
         assert_eq!(
             data.get(&sdf::path("/P.beats").unwrap()).unwrap().get("default"),
-            Some(&vt::Value::TimeCodeVec(vec![
-                sdf::TimeCode(0.0),
-                sdf::TimeCode(12.0),
-                sdf::TimeCode(24.0)
-            ])),
+            Some(&vt::Value::TimeCodeVec(
+                vec![sdf::TimeCode(0.0), sdf::TimeCode(12.0), sdf::TimeCode(24.0)].into()
+            )),
         );
     }
 

@@ -192,7 +192,7 @@ fn three_instances_one_asset() {
     assert_eq!(locations, [p("/world/a"), p("/world/b"), p("/world/c")]);
     assert_eq!(
         read(index, &instancer, "instancerTopology/mask"),
-        Some(Value::BoolVec(vec![true, true, true]))
+        Some(Value::BoolVec(vec![true, true, true].into()))
     );
     assert_eq!(
         read(index, &geo, "instancedBy/paths"),
@@ -518,7 +518,7 @@ def Scope "Looks"
         assert_eq!(instancer_of(chain.as_ref(), "/world/c"), instancer);
         assert_eq!(
             read(chain.as_ref(), &instancer, "instancerTopology/mask"),
-            Some(Value::BoolVec(vec![true, false, true]))
+            Some(Value::BoolVec(vec![true, false, true].into()))
         );
     }
 
@@ -658,7 +658,7 @@ def Scope "Looks"
         let instancer = instancer_of(chain.as_ref(), "/world/a");
         let data = chain.prim(&instancer).data.unwrap();
         let held = locate(&data, &Locator::parse("primvars/weight/primvarValue")).unwrap();
-        assert_eq!(held.value(), Some(Value::FloatVec(vec![1.0, 2.0])));
+        assert_eq!(held.value(), Some(Value::FloatVec(vec![1.0, 2.0].into())));
         stage_index
             .stage()
             .unwrap()
@@ -667,7 +667,11 @@ def Scope "Looks"
             .set(3.0f32)
             .unwrap();
         stage_index.apply_pending_updates();
-        assert_eq!(held.value(), Some(Value::FloatVec(vec![1.0, 3.0])), "read per query");
+        assert_eq!(
+            held.value(),
+            Some(Value::FloatVec(vec![1.0, 3.0].into())),
+            "read per query"
+        );
     }
 
     #[test]
@@ -923,7 +927,7 @@ def Xform "world"
     );
     let indices = locate(&data, &Locator::new(["instancerTopology", "instanceIndices"])).unwrap();
     let indices = indices.as_vector().unwrap().get(0).unwrap().value();
-    assert_eq!(indices, Some(Value::IntVec(vec![0, 1])), "and so do its indices");
+    assert_eq!(indices, Some(Value::IntVec(vec![0, 1].into())), "and so do its indices");
 }
 
 /// A payload holding two instances of `rock`, a prototype of its own.

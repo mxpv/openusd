@@ -560,7 +560,7 @@ mod tests {
         let mesh = container([("topology", container([("faceVertexCounts", value(vec![4i32]))]))]);
         let prim = RetainedContainer::new([("mesh", mesh)]).into_handle();
         let counts = locate(&prim, &Locator::parse("mesh/topology/faceVertexCounts")).and_then(|d| d.value());
-        assert_eq!(counts, Some(vt::Value::IntVec(vec![4])));
+        assert_eq!(counts, Some(vt::Value::IntVec(vec![4].into())));
         assert!(locate(&prim, &Locator::parse("mesh/missing")).is_none());
         assert!(
             locate(&prim, &Locator::default())

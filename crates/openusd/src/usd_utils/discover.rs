@@ -1255,7 +1255,7 @@ def "N" (
             edit.data_mut().set_field(
                 &sdf::Path::abs_root(),
                 FieldKey::SubLayers.as_str(),
-                Value::StringVec(vec!["./extra.usda".into()]),
+                Value::StringVec(vec!["./extra.usda".into()].into()),
             );
             Ok(())
         })?;

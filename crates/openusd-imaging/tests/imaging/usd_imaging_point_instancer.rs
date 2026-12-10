@@ -65,7 +65,7 @@ fn inactive_prototypes_pruned() {
 
     // Both layers' ids compose: `a` and `c` have every instance inactive.
     assert_eq!(read(&index, "prototypes"), Value::PathVec(vec![p("/pi/b")]));
-    assert_eq!(instance_indices(&index), [Value::IntVec(vec![1, 2])]);
+    assert_eq!(instance_indices(&index), [Value::IntVec(vec![1, 2].into())]);
 
     // Instance 3 moves to `b`. `c` has no instance left and only `a` is
     // pruned, with `prototypes` dirtied beside the indices. The indices run
@@ -76,7 +76,7 @@ fn inactive_prototypes_pruned() {
         .unwrap()
         .attribute("/pi.protoIndices")
         .unwrap()
-        .set(Value::IntVec(vec![0, 1, 1, 1]))
+        .set(Value::IntVec(vec![0, 1, 1, 1].into()))
         .unwrap();
     index.apply_pending_updates();
     let notices = recorder.take();
@@ -88,5 +88,5 @@ fn inactive_prototypes_pruned() {
         "{notices:?}"
     );
     assert_eq!(read(&index, "prototypes"), Value::PathVec(vec![p("/pi/b"), p("/pi/c")]));
-    assert_eq!(instance_indices(&index), [Value::IntVec(vec![1, 2, 3])]);
+    assert_eq!(instance_indices(&index), [Value::IntVec(vec![1, 2, 3].into())]);
 }

@@ -2629,9 +2629,9 @@ pub(crate) mod tests {
             let mut set = HashMap::new();
             set.insert(
                 keys::ASSET_PATHS.to_string(),
-                Value::AssetPathVec(vec!["a.usd".into(), "b.usd".into()]),
+                Value::AssetPathVec(vec!["a.usd".into(), "b.usd".into()].into()),
             );
-            set.insert(keys::ACTIVE.to_string(), Value::Vec2dVec(active));
+            set.insert(keys::ACTIVE.to_string(), Value::Vec2dVec(active.into()));
             ClipSet::parse_set("default", &set)
         };
 
@@ -2657,10 +2657,10 @@ pub(crate) mod tests {
             let mut set = HashMap::new();
             set.insert(
                 keys::ASSET_PATHS.to_string(),
-                Value::AssetPathVec(vec!["a.usd".into(), "b.usd".into()]),
+                Value::AssetPathVec(vec!["a.usd".into(), "b.usd".into()].into()),
             );
-            set.insert(keys::ACTIVE.to_string(), Value::Vec2dVec(active));
-            set.insert(keys::TIMES.to_string(), Value::Vec2dVec(times));
+            set.insert(keys::ACTIVE.to_string(), Value::Vec2dVec(active.into()));
+            set.insert(keys::TIMES.to_string(), Value::Vec2dVec(times.into()));
             ClipSet::parse_set("default", &set)
         };
         let active = knots(&[(0.0, 0.0), (10.0, 1.0)]);
@@ -2676,7 +2676,7 @@ pub(crate) mod tests {
         let mut set = HashMap::new();
         set.insert(
             keys::ASSET_PATHS.to_string(),
-            Value::AssetPathVec(vec!["explicit.usd".into()]),
+            Value::AssetPathVec(vec!["explicit.usd".into()].into()),
         );
         set.insert(
             keys::TEMPLATE_ASSET_PATH.to_string(),

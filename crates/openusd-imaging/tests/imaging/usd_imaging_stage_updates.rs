@@ -450,7 +450,7 @@ def Xform "world"
     stage
         .prim("/world")
         .unwrap()
-        .set_metadata("primOrder", vt::Value::TokenVec(vec!["b".into(), "a".into()]))
+        .set_metadata("primOrder", vt::Value::TokenVec(vec!["b".into(), "a".into()].into()))
         .unwrap();
     index.apply_pending_updates();
     assert_eq!(index.children(&p("/world")), [p("/world/b"), p("/world/a")]);
@@ -487,7 +487,7 @@ def Xform "world"
             path: p("/world"),
             spec_type: sdf::SpecType::Prim,
             field: "primChildren".into(),
-            value: vt::Value::TokenVec(vec!["b".into(), "a".into()]),
+            value: vt::Value::TokenVec(vec!["b".into(), "a".into()].into()),
         }],
         mapping: None,
     };

@@ -32,7 +32,7 @@ use num_traits::{NumCast, ToPrimitive};
 use crate::gf::f16;
 
 use super::value::{cast_numeric, finite_checked, vec2_as_f64, vec3_as_f64, vec4_as_f64, widen};
-use super::{CastError, Value, ValueKind};
+use super::{Array, CastError, Value, ValueKind};
 use crate::sdf::{AssetPath, TimeCode};
 
 impl Value {
@@ -236,7 +236,7 @@ fn array<T: NumCast + ToPrimitive>(
     elements: Option<Vec<f64>>,
     actual: &'static str,
     no_conversion: impl FnOnce() -> CastError,
-) -> Result<Vec<T>, CastError> {
+) -> Result<Array<T>, CastError> {
     elements
         .ok_or_else(no_conversion)?
         .into_iter()
@@ -250,7 +250,7 @@ fn vector_array<T, V, const N: usize>(
     elements: Option<Vec<[f64; N]>>,
     actual: &'static str,
     no_conversion: impl FnOnce() -> CastError,
-) -> Result<Vec<V>, CastError>
+) -> Result<Array<V>, CastError>
 where
     T: NumCast + ToPrimitive + Copy + Default,
     V: From<[T; N]>,
@@ -268,9 +268,9 @@ macro_rules! vec_array {
     ($name:ident, $n:literal, $h:ident, $f:ident, $d:ident) => {
         fn $name(value: Value) -> Option<Vec<[f64; $n]>> {
             Some(match value {
-                Value::$h(v) => v.into_iter().map(|e| widen(<[f16; $n]>::from(e))).collect(),
-                Value::$f(v) => v.into_iter().map(|e| widen(<[f32; $n]>::from(e))).collect(),
-                Value::$d(v) => v.into_iter().map(<[f64; $n]>::from).collect(),
+                Value::$h(v) => v.iter().map(|&e| widen(<[f16; $n]>::from(e))).collect(),
+                Value::$f(v) => v.iter().map(|&e| widen(<[f32; $n]>::from(e))).collect(),
+                Value::$d(v) => v.iter().map(|&e| <[f64; $n]>::from(e)).collect(),
                 _ => return None,
             })
         }
@@ -285,9 +285,9 @@ vec_array!(quat_array, 4, QuathVec, QuatfVec, QuatdVec);
 /// The `f64` elements of a floating-point scalar array.
 fn scalar_array(value: Value) -> Option<Vec<f64>> {
     Some(match value {
-        Value::HalfVec(v) => v.into_iter().map(Into::into).collect(),
-        Value::FloatVec(v) => v.into_iter().map(Into::into).collect(),
-        Value::DoubleVec(v) => v,
+        Value::HalfVec(v) => v.iter().map(|&e| e.into()).collect(),
+        Value::FloatVec(v) => v.iter().map(|&e| e.into()).collect(),
+        Value::DoubleVec(v) => v.into_vec(),
         _ => return None,
     })
 }
@@ -344,8 +344,8 @@ mod tests {
             Ok(Value::Quatf(gf::Quatf::IDENTITY))
         );
         assert_eq!(
-            Value::QuatfVec(vec![gf::Quatf::IDENTITY]).coerce_to_kind(ValueKind::QuatdVec),
-            Ok(Value::QuatdVec(vec![gf::Quatd::IDENTITY])),
+            Value::QuatfVec(vec![gf::Quatf::IDENTITY].into()).coerce_to_kind(ValueKind::QuatdVec),
+            Ok(Value::QuatdVec(vec![gf::Quatd::IDENTITY].into())),
             "an array converts element-wise like its scalar"
         );
         // Nothing normalizes an authored quaternion, so a component out of
@@ -420,20 +420,20 @@ mod tests {
     #[test]
     fn coerce_kind_elementwise() {
         assert_eq!(
-            Value::DoubleVec(vec![1.5, 2.5]).coerce_to_kind(ValueKind::FloatVec),
-            Ok(Value::FloatVec(vec![1.5, 2.5]))
+            Value::DoubleVec(vec![1.5, 2.5].into()).coerce_to_kind(ValueKind::FloatVec),
+            Ok(Value::FloatVec(vec![1.5, 2.5].into()))
         );
         let one = f16::from_f32(1.0);
         assert_eq!(
-            Value::Vec3dVec(vec![gf::vec3d(1.0, 1.0, 1.0)]).coerce_to_kind(ValueKind::Vec3hVec),
-            Ok(Value::Vec3hVec(vec![gf::vec3h(one, one, one)]))
+            Value::Vec3dVec(vec![gf::vec3d(1.0, 1.0, 1.0)].into()).coerce_to_kind(ValueKind::Vec3hVec),
+            Ok(Value::Vec3hVec(vec![gf::vec3h(one, one, one)].into()))
         );
         assert!(matches!(
-            Value::IntVec(vec![1]).coerce_to_kind(ValueKind::FloatVec),
+            Value::IntVec(vec![1].into()).coerce_to_kind(ValueKind::FloatVec),
             Err(CastError::TypeMismatch { .. })
         ));
         assert!(matches!(
-            Value::Vec3iVec(vec![gf::vec3i(1, 1, 1)]).coerce_to_kind(ValueKind::Vec3fVec),
+            Value::Vec3iVec(vec![gf::vec3i(1, 1, 1)].into()).coerce_to_kind(ValueKind::Vec3fVec),
             Err(CastError::TypeMismatch { .. })
         ));
     }
@@ -453,7 +453,7 @@ mod tests {
             Err(CastError::TypeMismatch { .. })
         ));
         assert!(matches!(
-            Value::FloatVec(vec![1.0]).coerce_to_kind(ValueKind::Float),
+            Value::FloatVec(vec![1.0].into()).coerce_to_kind(ValueKind::Float),
             Err(CastError::TypeMismatch { .. })
         ));
     }
@@ -485,12 +485,12 @@ mod tests {
     #[test]
     fn array_cast_overflow() {
         assert!(matches!(
-            Value::DoubleVec(vec![1.0, 1e300]).coerce_to_kind(ValueKind::FloatVec),
+            Value::DoubleVec(vec![1.0, 1e300].into()).coerce_to_kind(ValueKind::FloatVec),
             Err(CastError::OutOfRange { .. })
         ));
         assert_eq!(
-            Value::DoubleVec(vec![1.5, 2.0]).coerce_to_kind(ValueKind::FloatVec),
-            Ok(Value::FloatVec(vec![1.5, 2.0]))
+            Value::DoubleVec(vec![1.5, 2.0].into()).coerce_to_kind(ValueKind::FloatVec),
+            Ok(Value::FloatVec(vec![1.5, 2.0].into()))
         );
     }
 }
