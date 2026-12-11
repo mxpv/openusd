@@ -2237,7 +2237,7 @@ def \"A\" {
         let dependencies = all_dependencies(&stage, &root)?;
         assert!(dependencies.unresolved.is_empty(), "{:?}", dependencies.unresolved);
         for texture in ["stone.png", "wood.png"] {
-            let expected = fs::canonicalize(base.join("scene/tex").join(texture))?;
+            let expected = base.join("scene/tex").join(texture);
             assert!(
                 dependencies.assets.iter().any(|asset| Path::new(asset) == expected),
                 "{texture}: {:?}",

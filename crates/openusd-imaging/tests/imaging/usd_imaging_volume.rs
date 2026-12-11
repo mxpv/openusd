@@ -1,6 +1,5 @@
 use crate::common;
 
-use std::fs;
 use std::path::Path;
 
 use common::{p, stage};
@@ -78,7 +77,7 @@ fn volumes_and_fields() {
     };
     assert_eq!(file.as_str(), "smoke.vdb");
     let resolved = Path::new(file.resolved_path().unwrap());
-    assert_eq!(resolved.parent().unwrap(), fs::canonicalize(dir.path()).unwrap());
+    assert_eq!(resolved.parent().unwrap(), dir.path());
 }
 
 #[test]

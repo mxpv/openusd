@@ -545,8 +545,8 @@ struct Identifiers(Answers<String>);
 /// `resolver`, the one the [`Dispatcher`] routes it to, anchored at
 /// `anchor`. Within a [`CacheScope`], each path a resolver with a
 /// [`cache_id`](Resolver::cache_id) for it identifies at one anchor is
-/// identified once: the default resolver reads the filesystem for each, a
-/// `canonicalize` apiece.
+/// identified once: the default resolver asks the filesystem whether a
+/// search path names a file beside the anchor.
 fn identify_routed(
     resolver: &dyn Resolver,
     asset_path: &str,

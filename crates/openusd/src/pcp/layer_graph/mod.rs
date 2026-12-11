@@ -1270,10 +1270,9 @@ impl LayerGraph {
     }
 
     /// Resolves `asset_path` as authored in `anchor`, anchoring it through the
-    /// resolver to a canonical identifier, then looking that up exactly (C++
+    /// resolver to an identifier, then looking that up exactly (C++
     /// `SdfLayer::FindRelativeToLayer`). The resolver owns anchoring and
-    /// canonicalization, so a `..` path or a symlinked leaf resolves to the
-    /// same canonical identifier the load path
+    /// normalization, so a `..` path resolves to the identifier the load path
     /// (`LayerRegistry::open_sublayers`) interned the layer under — the lookup
     /// is an exact registry hit that agrees with the load path by construction.
     ///

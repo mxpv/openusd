@@ -1387,7 +1387,7 @@ def \"Sub\" {}
             dir.path().join("lib.usda"),
             "#usda 1.0\ndef \"S\" {\n    def \"Child\" {}\n}\n",
         )?;
-        let absolute = dir.path().join("lib.usda").canonicalize()?;
+        let absolute = dir.path().join("lib.usda");
         let absolute = absolute.to_str().expect("utf-8 path").to_owned();
         let stage = Stage::builder()
             .resolver(ar::DefaultResolver::with_search_paths([dir.path()]))
@@ -1422,7 +1422,7 @@ def \"Sub\" {}
     fn two_spellings_one_layer() -> Result<()> {
         let dir = tempfile::tempdir()?;
         fs::write(dir.path().join("sub.usda"), "#usda 1.0\ndef \"Sub\" {}\n")?;
-        let absolute = dir.path().join("sub.usda").canonicalize()?;
+        let absolute = dir.path().join("sub.usda");
         let absolute = absolute.to_str().expect("utf-8 path").to_owned();
         for (first, second) in [("sub.usda", absolute.as_str()), (absolute.as_str(), "sub.usda")] {
             let stage = Stage::builder()

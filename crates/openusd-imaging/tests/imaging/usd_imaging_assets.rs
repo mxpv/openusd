@@ -74,7 +74,7 @@ fn relative_textures_resolve() {
     let skin = file(&index, "udim");
     assert_eq!(
         Path::new(skin.resolved_path().unwrap()),
-        fs::canonicalize(&assets).unwrap().join("tex/skin.<UDIM>.exr").as_path(),
+        assets.join("tex/skin.<UDIM>.exr").as_path(),
         "a UDIM set resolves beside its first tile's layer, not the root"
     );
 }

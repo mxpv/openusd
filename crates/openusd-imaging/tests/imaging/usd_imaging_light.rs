@@ -1,6 +1,5 @@
 use crate::common;
 
-use std::fs;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -262,7 +261,7 @@ fn dome_texture_and_pole() {
     };
     assert_eq!(texture.as_str(), "sky.exr");
     let resolved = Path::new(texture.resolved_path().unwrap());
-    assert_eq!(resolved.parent().unwrap(), fs::canonicalize(dir.path()).unwrap());
+    assert_eq!(resolved.parent().unwrap(), dir.path());
     assert_eq!(param(&light, "poleAxis"), Some(Value::Token(Token::from("Z"))));
     let names: Vec<String> = light.names().iter().map(ToString::to_string).collect();
     assert_eq!(

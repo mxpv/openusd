@@ -74,14 +74,15 @@ impl Resolver for FileResolver {
     }
 
     fn resolve(&self, asset_path: &str, _context: &ResolverContext) -> Option<ResolvedPath> {
-        let path = file_uri_host_path(asset_path)?.canonicalize().ok()?;
-        file_uri(&path).map(ResolvedPath::new)
+        let path = file_uri_host_path(asset_path)?;
+        path.exists()
+            .then(|| file_uri(&lexically_normalize(&path)).map(ResolvedPath::new))?
     }
 
-    /// The URI of the file in its parent directory as the filesystem finds
-    /// that directory, so a `..` after a link climbs from the link's target.
+    /// The URI of the file, normalized without asking the filesystem (C++
+    /// `TfNormPath`).
     fn resolve_for_new_asset(&self, asset_path: &str) -> Option<ResolvedPath> {
-        file_uri(&real_path(file_uri_host_path(asset_path)?)).map(ResolvedPath::new)
+        file_uri(&lexically_normalize(&file_uri_host_path(asset_path)?)).map(ResolvedPath::new)
     }
 
     /// A `file` URI in its normalized spelling.
@@ -486,7 +487,7 @@ mod tests {
             uri_of(&dir.path().join("sub dir/c.usda"))
         );
         let missing = files.create_identifier("../missing.usda", Some(&resolved), ResolverContext::empty());
-        let parent = file_uri(&dir.path().canonicalize().unwrap().join("missing.usda")).unwrap();
+        let parent = file_uri(&dir.path().join("missing.usda")).unwrap();
         assert_eq!(missing, parent, "a `..` path to no file keeps the scheme");
         let new = files
             .resolve_for_new_asset(&uri.replace("a%20b", "new"))
@@ -549,8 +550,9 @@ mod tests {
         );
     }
 
-    /// A new asset at a `file` URI whose `..` follows a link is placed where
-    /// the filesystem climbs to, from the link's target.
+    /// A new asset at a `file` URI whose `..` follows a link is placed beside
+    /// the link: the `..` removes the link's name, as C++ `TfNormPath`
+    /// removes it.
     #[cfg(unix)]
     #[test]
     fn file_uri_new_link() {
@@ -562,7 +564,7 @@ mod tests {
         let files = FileResolver::new(DefaultResolver::new());
         let uri = format!("{}/../new.usda", file_uri(&base.join("work/link")).unwrap());
         let new = files.resolve_for_new_asset(&uri).expect("a new asset has a location");
-        assert_eq!(new.as_str(), file_uri(&base.join("library/new.usda")).unwrap());
+        assert_eq!(new.as_str(), file_uri(&base.join("work/new.usda")).unwrap());
     }
 
     /// A [`FileResolver`] identifies a search path authored in a layer at a
@@ -594,7 +596,7 @@ mod tests {
             files.create_identifier("look.usda", Some(&root), ResolverContext::empty()),
             uri_of(&dir.path().join("lib/look.usda"))
         );
-        let shot = dir.path().join("shot").canonicalize().unwrap();
+        let shot = dir.path().join("shot");
         assert_eq!(
             files.create_identifier("./look.usda", Some(&root), ResolverContext::empty()),
             file_uri(&shot.join("look.usda")).unwrap()
@@ -656,8 +658,9 @@ mod tests {
         assert!(files.is_context_dependent_path("a[1]"));
     }
 
-    /// A file a link names keeps its `file` URI where the link's target
-    /// would read as a package-relative path, so its identifier resolves.
+    /// A file a link names is identified by the link's path, as C++ does,
+    /// though the link's target would read as a package-relative path, and
+    /// the identifier reads the target.
     #[cfg(unix)]
     #[test]
     fn file_uri_link_bracket() {
@@ -671,7 +674,7 @@ mod tests {
             base.join("friendly").to_string_lossy().into_owned(),
         ] {
             let identifier = resolver.create_identifier(&path, None, ResolverContext::empty());
-            assert_eq!(identifier, uri_of(&base.join("texture[1]")), "{path}");
+            assert_eq!(identifier, base.join("friendly").to_str().unwrap(), "{path}");
             let resolved = resolver
                 .resolve(&identifier, ResolverContext::empty())
                 .expect("the identifier resolves");
@@ -802,7 +805,7 @@ mod tests {
 
         let empty = ResolverContext::new();
         let beside = resolver.create_identifier("look.usda", Some(&root), &empty);
-        let shot = dir.path().join("shot").canonicalize().unwrap();
+        let shot = dir.path().join("shot");
         assert_eq!(beside, file_uri(&shot.join("look.usda")).unwrap());
         assert_eq!(resolver.resolve(&beside, &empty), None);
         assert_eq!(asked.load(AtomicOrdering::Relaxed), 0);

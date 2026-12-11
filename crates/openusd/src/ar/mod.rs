@@ -425,9 +425,9 @@ pub(crate) mod tests {
         ResolvedPath::new(path.as_ref().to_str().expect("a UTF-8 path"))
     }
 
-    /// The `file` URI of the existing `path`.
+    /// The `file` URI of `path`, made absolute without following links.
     pub(crate) fn uri_of(path: &Path) -> String {
-        file_uri(&path.canonicalize().unwrap()).expect("the path has a URI")
+        file_uri(&path::absolute(path).unwrap()).expect("the path has a URI")
     }
 
     /// A scheme resolver serving `mem://` locations that caches every one but

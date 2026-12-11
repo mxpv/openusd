@@ -218,8 +218,7 @@ def Shader "Source"
 
     let asset = shader.node_def().source_asset("osl")?.expect("OSL source asset");
     assert_eq!(asset.authored_path, "./shader.osl");
-    let resolved = source_path.canonicalize()?;
-    assert_eq!(asset.resolved_path(), Some(resolved.to_string_lossy().as_ref()));
+    assert_eq!(asset.resolved_path(), Some(source_path.to_string_lossy().as_ref()));
     Ok(())
 }
 

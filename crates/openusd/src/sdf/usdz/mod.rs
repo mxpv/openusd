@@ -821,7 +821,7 @@ def \"Root\" {}
         )?;
         assert!(root.reload(true)?);
         assert!(root.read(|layer| layer.data().has_spec(&sdf::path("/New").unwrap()))?);
-        let held = registry.package_files(&path.canonicalize()?.to_string_lossy())?;
+        let held = registry.package_files(&path.to_string_lossy())?;
         assert_eq!(
             held.expect("the layer holds its package").files,
             ["root.usda", "x.usda"]
@@ -1043,7 +1043,7 @@ def \"Root\" {}
             &path,
             package(&[("a.usda", b"#usda 1.0\n"), ("b.usda", b"#usda 1.0\n")]),
         )?;
-        let canonical = path.canonicalize()?.to_string_lossy().into_owned();
+        let canonical = path.to_string_lossy().into_owned();
         let registry = sdf::LayerRegistry::new(Box::new(ar::DefaultResolver::new()));
         let open = |entry: &str| -> Result<sdf::LayerHandle> {
             let path = ar::join_package_relative_path(path.to_str().unwrap(), entry);
@@ -1086,7 +1086,7 @@ def \"Root\" {}
         let empty: &[u8] = b"#usda 1.0\n";
         let (_dir, path, registry, handles) =
             package_layers(&[("a.usda", empty), ("b.usda", empty)], &["a.usda", "b.usda"])?;
-        let canonical = path.canonicalize()?.to_string_lossy().into_owned();
+        let canonical = path.to_string_lossy().into_owned();
         handles[1].add_sink(Veto)?;
 
         sdf::layer::tests::rewrite(

@@ -649,8 +649,8 @@ pub(crate) mod tests {
 
     /// The identifier of the stage's layer whose identifier ends with `name`.
     pub(super) fn layer_named(stage: &Stage, name: &str) -> String {
-        // The identifier canonicalizes the path, which may spell it another way
-        // (a `\\?\` prefix on Windows).
+        // The identifier normalizes the path, which may spell it another way
+        // than the test does.
         stage
             .layer_identifiers()
             .into_iter()

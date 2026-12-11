@@ -317,9 +317,6 @@ impl vt::Value {
 /// the author to have been wrong about. `anchor` is the location a relative
 /// path resolves against; `None` leaves that to the resolver's own default, as
 /// it does for a value authored in an anonymous layer.
-///
-/// TODO(perf): each asset read re-runs `Resolver::resolve` (a filesystem hit);
-/// a per-(anchor, path) resolution cache would avoid repeating it.
 pub(crate) fn resolve_asset_paths(
     registry: &sdf::LayerRegistry,
     anchor: Option<&ar::ResolvedPath>,
