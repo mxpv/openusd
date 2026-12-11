@@ -184,8 +184,9 @@ impl Resolver for DefaultResolver {
     /// Tries the path against the search directories of the
     /// [`DefaultResolverContext`] in `context`, then the resolver's own, as
     /// C++ searches the bound context's before its default search path, then
-    /// the current working directory. A file whose canonical path is not
-    /// UTF-8 has no location.
+    /// the current working directory. The location is the path the file is
+    /// found at, normalized without following links (C++ `TfAbsPath`), and
+    /// a file found under a search directory that is not UTF-8 has none.
     fn resolve(&self, asset_path: &str, context: &ResolverContext) -> Option<ResolvedPath> {
         if asset_path.is_empty() {
             return None;
@@ -194,7 +195,9 @@ impl Resolver for DefaultResolver {
 
         // If the path is absolute, just check existence.
         if rel_path.is_absolute() {
-            return rel_path.canonicalize().ok().and_then(file_location_of);
+            return rel_path
+                .exists()
+                .then(|| file_location_of(lexically_normalize(rel_path)))?;
         }
 
         // The first of the context's search directories, the resolver's,
@@ -209,7 +212,7 @@ impl Resolver for DefaultResolver {
             .map(|dir| dir.join(rel_path))
             .chain(iter::once_with(|| env::current_dir().ok().map(|cwd| cwd.join(rel_path))).flatten())
             .find(|candidate| candidate.exists())?;
-        candidate.canonicalize().ok().and_then(file_location_of)
+        file_location_of(lexically_normalize(&candidate))
     }
 
     fn resolve_for_new_asset(&self, asset_path: &str) -> Option<ResolvedPath> {
@@ -395,29 +398,15 @@ fn file_identifier(path: &Path) -> Option<String> {
     Some(kept_uri(path).unwrap_or_else(|| text.to_owned()))
 }
 
-/// The `file` URI identifying the file at `path`: its [`real_path`], in
-/// `dir` where the path is relative or rooted on no drive (so on that
+/// The `file` URI identifying the file at `path`, [`lexically_normalize`]d:
+/// in `dir` where the path is relative or rooted on no drive (so on that
 /// directory's drive), else on the current drive.
 pub(super) fn uri_identifier(path: PathBuf, dir: Option<&Path>) -> Option<String> {
     let path = match dir {
         Some(dir) => dir.join(path),
         None => path::absolute(path).ok()?,
     };
-    file_uri(&real_path(path))
-}
-
-/// The absolute `path` as the filesystem finds it: the file's canonical
-/// path, else its parent's joined with its name, else `path` with its `.`
-/// segments dropped. A `..` stays until a directory the filesystem finds,
-/// so it climbs from the target of a link before it.
-pub(super) fn real_path(path: PathBuf) -> PathBuf {
-    if let Ok(found) = path.canonicalize() {
-        return found;
-    }
-    match (path.parent().map(Path::canonicalize), path.file_name()) {
-        (Some(Ok(dir)), Some(name)) => dir.join(name),
-        _ => lexically_normalize(&path),
-    }
+    file_uri(&lexically_normalize(&path))
 }
 
 /// Opens the file at `path` as an asset over a read-only mapping of it, or
@@ -452,12 +441,26 @@ fn open_mapped(path: &Path) -> io::Result<Box<dyn Asset>> {
     }
 }
 
-/// Lexically normalizes `path`: drops `.` components (including a leading one)
-/// and collapses redundant separators, with no filesystem access. `..` is
-/// preserved, since collapsing it lexically could change meaning across
-/// symlinks. C++ `TfNormPath` collapses it.
+/// Lexically normalizes `path`, with no filesystem access (C++
+/// `TfNormPath`): drops `.` components (including a leading one), collapses
+/// redundant separators, and removes each `..` with the name before it. A
+/// `..` with no name before it stays, and one at the root is dropped.
 pub(super) fn lexically_normalize(path: &Path) -> PathBuf {
-    path.components().filter(|c| !matches!(c, Component::CurDir)).collect()
+    let mut normal = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match normal.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    normal.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => normal.push(component),
+            },
+            _ => normal.push(component),
+        }
+    }
+    normal
 }
 
 /// The characters that separate the segments of an authored asset path, on
@@ -492,8 +495,8 @@ pub(super) fn is_search_path(asset_path: &str) -> bool {
 /// The relative `asset_path` with `/` between its segments, its `.` segments
 /// dropped and its repeated or trailing separators collapsed: `tex\a.png`,
 /// `./tex/a.png` and `tex//a.png` all become `tex/a.png`, as C++ `_NormPath`
-/// collapses them. `..` segments stay, for the reason [`lexically_normalize`]
-/// keeps them. A path already in this spelling is borrowed.
+/// collapses them. `..` segments stay. A path already in this spelling is
+/// borrowed.
 fn normalize_asset_path(asset_path: &str) -> Cow<'_, str> {
     let dropped = |segment: &str| segment.is_empty() || segment == ".";
     if !asset_path.contains('\\') && !asset_path.split('/').any(dropped) {
@@ -553,14 +556,19 @@ enum Lookup {
 }
 
 impl Lookup {
-    /// The identifier of the file at the absolute `path`: its
-    /// [`canonical_identifier`] for an asset that may exist, and for a new
-    /// one the spelling of its [`real_path`], which is the identifier the
-    /// file has once it is written.
+    /// The identifier of the file at the absolute `path`, its
+    /// [`lexically_normalize`]d spelling (C++ `TfNormPath`). A name that
+    /// would read as a package-relative path is spelled as a `file` URI
+    /// ([`kept_uri`]) for a new asset, and for one that may exist where the
+    /// file does. `None` where the spelling is not UTF-8.
     fn identifier(self, path: PathBuf) -> Option<String> {
+        let path = lexically_normalize(&path);
         match self {
-            Lookup::Search => canonical_identifier(path),
-            Lookup::New => file_identifier(&real_path(path)),
+            Lookup::Search => match kept_uri(&path) {
+                Some(uri) if path.exists() => Some(uri),
+                _ => utf8(path),
+            },
+            Lookup::New => file_identifier(&path),
         }
     }
 }
@@ -619,35 +627,12 @@ fn identify(asset_path: &str, anchor: Option<&Path>, lookup: Lookup) -> String {
 fn anchor_in(dir: &Path, path: &Path, asset_path: &str, lookup: Lookup) -> String {
     let anchored = dir.join(path);
     if matches!(lookup, Lookup::Search) && is_search_path(asset_path) {
-        return match anchored.canonicalize() {
-            // A file beside the layer whose path is not UTF-8 keeps the
-            // spelling that names it there, which has no location.
-            Ok(found) => file_identifier(&found)
-                .or_else(|| utf8(lexically_normalize(&anchored)))
-                .unwrap_or_else(|| asset_path.to_owned()),
-            Err(_) => path.to_string_lossy().into_owned(),
+        return match anchored.exists() {
+            true => lookup.identifier(anchored).unwrap_or_else(|| asset_path.to_owned()),
+            false => path.to_string_lossy().into_owned(),
         };
     }
     lookup.identifier(anchored).unwrap_or_else(|| asset_path.to_owned())
-}
-
-/// Renders `path` as a stable layer identifier: its filesystem-canonical
-/// spelling (collapsing equivalent spellings and following symlinks) as a
-/// [`file_identifier`] where it resolves to a UTF-8 path, else the
-/// [`lexically_normalize`]d path, or `None` where that is not UTF-8.
-///
-/// `.` components are dropped either way, matching C++
-/// [`ArResolver::CreateIdentifier`], which normalizes via `TfNormPath` without
-/// touching the filesystem. So a target authored `./foo.usda` produces the same
-/// identifier as `foo.usda` even when it is an in-memory layer that cannot be
-/// canonicalized, and the registry's exact-identifier lookup still finds it.
-///
-/// [`ArResolver::CreateIdentifier`]: https://openusd.org/release/api/class_ar_resolver.html
-fn canonical_identifier(path: PathBuf) -> Option<String> {
-    path.canonicalize()
-        .ok()
-        .and_then(|found| file_identifier(&found))
-        .or_else(|| utf8(lexically_normalize(&path)))
 }
 
 /// `path` as text, or `None` where it is not UTF-8 and so has no spelling
@@ -697,7 +682,7 @@ mod tests {
     use std::ffi::OsStr;
     #[cfg(all(unix, not(target_os = "macos")))]
     use std::os::unix::ffi::OsStrExt;
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
 
     use crate::ar::tests::*;
@@ -782,7 +767,7 @@ mod tests {
         let cwd = env::current_dir().unwrap();
         assert_eq!(
             resolver.create_identifier("./missing.usda", None, ResolverContext::empty()),
-            canonical_identifier(cwd.join("missing.usda")).unwrap()
+            cwd.join("missing.usda").to_str().unwrap()
         );
     }
 
@@ -797,11 +782,11 @@ mod tests {
         assert!(id.contains("ar.rs"));
     }
 
-    /// A `.`-relative asset path that cannot be canonicalized (the target does
-    /// not exist on disk, as for an in-memory layer) still has its `.` components
-    /// dropped lexically, matching C++ `ArResolver::CreateIdentifier`'s
-    /// `TfNormPath`. So `./sub.usda` and `sub.usda` yield the same identifier and
-    /// the registry's exact-identifier lookup resolves an in-memory sublayer.
+    /// A `.`-relative asset path whose target does not exist on disk, as for
+    /// an in-memory layer, has its `.` components dropped, as C++
+    /// `ArResolver::CreateIdentifier` drops them through `TfNormPath`. So
+    /// `./sub.usda` and `sub.usda` yield the same identifier and the
+    /// registry's exact-identifier lookup resolves an in-memory sublayer.
     #[test]
     fn resolver_create_identifier_dot_relative() {
         let resolver = DefaultResolver::new();
@@ -809,7 +794,7 @@ mod tests {
         assert_eq!(
             resolver.create_identifier("./sub.usda", Some(&anchor), ResolverContext::empty()),
             resolver.create_identifier("sub.usda", Some(&anchor), ResolverContext::empty()),
-            "a leading `./` normalizes away when the target cannot be canonicalized"
+            "a leading `./` normalizes away"
         );
     }
 
@@ -977,29 +962,52 @@ mod tests {
         );
     }
 
-    /// A file whose canonical path is not UTF-8 has no location: a search
-    /// that finds it first resolves to nothing, as does an identifier, which
-    /// keeps the authored path. macOS refuses such a file name.
+    /// A file found under a search directory whose path is not UTF-8 has
+    /// no location: a search that finds it first resolves to nothing. macOS
+    /// refuses such a directory name.
     #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn non_utf8_unresolved() {
-        let first = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join(OsStr::from_bytes(b"odd\xff"));
+        fs::create_dir(&first).unwrap();
+        fs::write(first.join("model.usda"), b"odd").unwrap();
         let second = tempfile::tempdir().unwrap();
-        let odd = first.path().join(OsStr::from_bytes(b"odd\xff.usda"));
-        fs::write(&odd, b"odd").unwrap();
-        symlink(&odd, first.path().join("model.usda")).unwrap();
         fs::write(second.path().join("model.usda"), b"plain").unwrap();
-        let resolver = DefaultResolver::with_search_paths([first.path(), second.path()]);
+        let resolver = DefaultResolver::with_search_paths([first.as_path(), second.path()]);
         assert_eq!(
             resolver.resolve("model.usda", ResolverContext::empty()),
             None,
             "the first directory holds it"
         );
+    }
 
-        let alias = first.path().join("model.usda");
-        let identifier = resolver.create_identifier(alias.to_str().unwrap(), None, ResolverContext::empty());
-        assert_eq!(identifier, alias.to_str().unwrap());
-        assert!(resolver.resolve(&identifier, ResolverContext::empty()).is_none());
+    /// A file named through a link keeps the link's spelling as its
+    /// identifier and its location, and reads the link's target: the
+    /// identifier is normalized without asking the filesystem, as C++
+    /// `TfNormPath` normalizes it, and the location is where the file was
+    /// found, as C++ `TfAbsPath` gives it.
+    #[cfg(unix)]
+    #[test]
+    fn link_keeps_spelling() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("real")).unwrap();
+        fs::write(dir.path().join("real/model.usda"), b"model").unwrap();
+        symlink(dir.path().join("real"), dir.path().join("link")).unwrap();
+        let resolver = DefaultResolver::new();
+        let anchor = location(dir.path().join("link/root.usda"));
+        let identifier = resolver.create_identifier("./model.usda", Some(&anchor), ResolverContext::empty());
+        assert_eq!(identifier, dir.path().join("link/model.usda").to_str().unwrap());
+        let resolved = resolver
+            .resolve(&identifier, ResolverContext::empty())
+            .expect("the link resolves");
+        assert_eq!(resolved.as_str(), identifier);
+        assert_eq!(resolver.open_asset(&resolved).unwrap().read_all().unwrap(), b"model");
+        assert_eq!(
+            resolver.create_identifier("../real/model.usda", Some(&anchor), ResolverContext::empty()),
+            dir.path().join("real/model.usda").to_str().unwrap(),
+            "`..` removes the link's name"
+        );
     }
 
     #[test]
@@ -1172,10 +1180,10 @@ mod tests {
         let existing = resolver.create_identifier("shared.usda", Some(&anchor), ResolverContext::empty());
         assert_eq!(existing, "shared.usda");
         let new = resolver.create_identifier_for_new_asset("shared.usda", Some(&anchor));
-        let beside = layers.path().canonicalize().unwrap().join("shared.usda");
+        let beside = layers.path().join("shared.usda");
         assert_eq!(Path::new(&new), beside);
         let unanchored = resolver.create_identifier_for_new_asset("shared.usda", None);
-        let cwd = env::current_dir().unwrap().canonicalize().unwrap();
+        let cwd = env::current_dir().unwrap();
         assert_eq!(Path::new(&unanchored), cwd.join("shared.usda"));
     }
 
@@ -1242,7 +1250,7 @@ mod tests {
         fs::write(extra.path().join("Cargo.toml"), "").unwrap();
         let resolver = DefaultResolver::with_search_paths([own.path()]);
         let context = ResolverContext::new().with(DefaultResolverContext::new([extra.path()]));
-        let at = |path: PathBuf| file_location_of(path.canonicalize().unwrap());
+        let at = |path: PathBuf| file_location_of(path);
 
         assert_eq!(resolver.resolve("extra.usda", ResolverContext::empty()), None);
         assert_eq!(

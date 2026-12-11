@@ -125,7 +125,7 @@ pub fn watched_layers(stage: &usd::Stage) -> Vec<PathBuf> {
     let layers = stage.used_layers();
     iter::once(&root)
         .chain(layers.iter().filter(|layer| **layer != root))
-        .filter_map(|layer| layer.resolved_path().map(watched_path))
+        .filter_map(|layer| layer.resolved_path().map(PathBuf::from))
         .collect()
 }
 
@@ -223,19 +223,6 @@ impl Global {
             library,
             prefix: self.prefix.clone().unwrap_or_else(|| names::proper_case(library)),
         })
-    }
-}
-
-/// A resolved path as a build script reports it.
-///
-/// Resolving canonicalizes, which on Windows spells a path verbatim
-/// (`\?\D:\...`). Nothing a consumer configured matches that spelling, and
-/// cargo reads these back, so a verbatim disk path is unwrapped. A verbatim UNC
-/// path is left alone: there the prefix is part of the path, not a decoration.
-fn watched_path(resolved: &str) -> PathBuf {
-    match resolved.strip_prefix(r"\?\") {
-        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
-        _ => PathBuf::from(resolved),
     }
 }
 

@@ -101,7 +101,7 @@ fn resolved_path_populated() {
             "}\n",
         ),
     );
-    let canonical = tex.canonicalize().unwrap().to_string_lossy().into_owned();
+    let resolved = tex.to_string_lossy().into_owned();
 
     // Scalar `asset`: authored path preserved, resolved path filled in.
     let asset = stage
@@ -111,7 +111,7 @@ fn resolved_path_populated() {
         .unwrap()
         .expect("asset value");
     assert_eq!(asset.as_str(), "./tex.png");
-    assert_eq!(asset.resolved_path(), Some(canonical.as_str()));
+    assert_eq!(asset.resolved_path(), Some(resolved.as_str()));
 
     // `asset[]`: each element resolved against the same layer; a missing
     // target stays unresolved.
@@ -122,7 +122,7 @@ fn resolved_path_populated() {
         .unwrap()
         .expect("asset array value");
     assert_eq!(files.len(), 2);
-    assert_eq!(files[0].resolved_path(), Some(canonical.as_str()));
+    assert_eq!(files[0].resolved_path(), Some(resolved.as_str()));
     assert_eq!(files[1].as_str(), "./missing.png");
     assert_eq!(files[1].resolved_path(), None);
 
@@ -133,7 +133,7 @@ fn resolved_path_populated() {
         .get_at::<sdf::AssetPath>(openusd::usd::TimeCode::new(0.0))
         .unwrap()
         .expect("asset value at time");
-    assert_eq!(at_time.resolved_path(), Some(canonical.as_str()));
+    assert_eq!(at_time.resolved_path(), Some(resolved.as_str()));
 }
 
 /// Resolution owns the derived resolved path: an authored value that carries a
@@ -179,7 +179,7 @@ fn expression_evaluated_and_resolved() {
             "}\n",
         ),
     );
-    let canonical = tex.canonicalize().unwrap().to_string_lossy().into_owned();
+    let resolved = tex.to_string_lossy().into_owned();
 
     let asset = stage
         .attribute("/M.inputs:file")
@@ -191,7 +191,7 @@ fn expression_evaluated_and_resolved() {
     assert_eq!(asset.as_str(), "`\"./${NAME}.png\"`");
     assert_eq!(asset.evaluated_path(), Some("./tex.png"));
     assert_eq!(asset.asset_path(), "./tex.png");
-    assert_eq!(asset.resolved_path(), Some(canonical.as_str()));
+    assert_eq!(asset.resolved_path(), Some(resolved.as_str()));
 }
 
 /// A malformed asset-path expression is reported, not dropped silently — the
@@ -2091,7 +2091,7 @@ fn mute_by_either_spelling() {
     let sub = library.join("lib/sub.usda");
     fs::write(&sub, SUBLAYER).expect("write sublayer");
     let stage = open_with_search_paths(&scene, &[&library]);
-    let real_path = sub.canonicalize().expect("real path").to_string_lossy().into_owned();
+    let real_path = sub.to_string_lossy().into_owned();
 
     assert_eq!(double_at(&stage, "/P.y"), Some(3.0));
     assert!(

@@ -2152,9 +2152,9 @@ pub(crate) mod tests {
         Ok(())
     }
 
-    /// A layer opened by any spelling of its path keeps the canonical
-    /// identifier, so it stays one identity and `save` finds the file it loaded
-    /// from. Every other load path canonicalizes first; this one must too.
+    /// A layer opened by a spelling of its path with a `.` step keeps the
+    /// normalized identifier, so it stays one identity and `save` finds the
+    /// file it loaded from.
     #[test]
     fn open_canonicalizes_identifier() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -2167,8 +2167,8 @@ pub(crate) mod tests {
 
         assert_eq!(
             layer.identifier(),
-            path.canonicalize()?.to_string_lossy(),
-            "the identifier is the canonical one, not the spelling passed in"
+            path.to_string_lossy(),
+            "the identifier is the normalized one, not the spelling passed in"
         );
         layer
             .save()
