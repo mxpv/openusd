@@ -63,7 +63,7 @@ that broader spec behavior can be considered fully covered.
 | Feature | Spec | Status | Version | Notes |
 |---|---|---|---|---|
 | Resource identifiers (URI) | `9.2` | :white_check_mark: | `0.1.1` | Asset paths via `sdf::AssetPath` (`asset` / `asset[]`) |
-| Relative resource identifiers (anchored) | `9.4.1` | :white_check_mark: | `0.2.0` | `sdf::Layer::absolute_path`<br>Remaining — file format arguments (`:SDF_FORMAT_ARGS:`) are anchored as part of the path |
+| Relative resource identifiers (anchored) | `9.4.1` | :white_check_mark: | `main` | `sdf::Layer::absolute_path`, normalized without following links, as C++ `TfNormPath`<br>Remaining — file format arguments (`:SDF_FORMAT_ARGS:`) are anchored as part of the path |
 | Non-anchored identifiers (search paths) | `9.4.2` | :white_check_mark: | `0.2.0` | `DefaultResolver` with search paths |
 | Resolving identifiers to locations | `9.5` | :white_check_mark: | `main` | `Resolver` trait; a path opening with a URI scheme goes to the resolver declaring it (`usd::StageBuilder::uri_resolver`); a layer saves and exports through its resolver (`ar::Resolver::open_asset_for_write`) |
 | Resolving extensions | `9.6` | :white_check_mark: | `main` | `.usd` / `.usda` / `.usdc` / `.usdz` dispatch; formats added at run time through `sdf::LayerRegistry::add_format`, a package format with its reader (`sdf::FileFormat::package_resolver`) |

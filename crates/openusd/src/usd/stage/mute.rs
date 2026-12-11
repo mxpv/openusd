@@ -602,7 +602,7 @@ mod tests {
     fn freed_mute_both_spellings() -> Result<()> {
         let dir = tempfile::tempdir()?;
         fs::write(dir.path().join("sub.usda"), "#usda 1.0\ndef \"Sub\" {}\n")?;
-        let absolute = dir.path().join("sub.usda").canonicalize()?;
+        let absolute = dir.path().join("sub.usda");
         let absolute = absolute.to_str().expect("utf-8 path").to_owned();
         for unmute_by in ["sub.usda", absolute.as_str()] {
             let stage = Stage::builder()
@@ -737,7 +737,7 @@ mod tests {
     fn freed_mute_rejoin() -> Result<()> {
         let dir = tempfile::tempdir()?;
         fs::write(dir.path().join("sub.usda"), "#usda 1.0\ndef \"Sub\" {}\n")?;
-        let absolute = dir.path().join("sub.usda").canonicalize()?;
+        let absolute = dir.path().join("sub.usda");
         let absolute = absolute.to_str().expect("utf-8 path").to_owned();
         let stage = Stage::builder()
             .resolver(ar::DefaultResolver::with_search_paths([dir.path()]))

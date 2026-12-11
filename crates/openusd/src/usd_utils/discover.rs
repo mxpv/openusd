@@ -1193,7 +1193,7 @@ def "N" (
     }
 
     fn relative(dir: &Path, paths: &[String]) -> Vec<String> {
-        let base = format!("{}{}", fs::canonicalize(dir).unwrap().display(), MAIN_SEPARATOR);
+        let base = format!("{}{}", dir.display(), MAIN_SEPARATOR);
         let mut paths: Vec<_> = paths
             .iter()
             .map(|path| path.replace(&base, "").replace('\\', "/"))
