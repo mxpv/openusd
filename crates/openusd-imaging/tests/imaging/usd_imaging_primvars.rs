@@ -2,7 +2,6 @@ use crate::common;
 
 use openusd_imaging::hd::data_source::locate;
 use std::collections::HashMap;
-use std::fs;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -191,16 +190,12 @@ def Mesh "geo"
             .try_as_asset_path()
             .expect("an asset path")
     };
-    let canonical = fs::canonicalize(dir.path()).unwrap();
     for name in ["albedo", "expression"] {
         let asset = asset(name);
         let resolved = asset.resolved_path().unwrap();
         assert!(resolved.ends_with("albedo.<UDIM>.png"), "{name}: {resolved}");
         let resolved = Path::new(resolved);
-        assert!(
-            resolved.starts_with(&canonical) || resolved.starts_with(dir.path()),
-            "{name}: {resolved:?}"
-        );
+        assert!(resolved.starts_with(dir.path()), "{name}: {resolved:?}");
     }
     assert!(asset("missing").resolved_path().is_none_or(str::is_empty));
 }

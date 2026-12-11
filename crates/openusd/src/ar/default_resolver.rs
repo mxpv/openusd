@@ -682,7 +682,7 @@ mod tests {
     use std::ffi::OsStr;
     #[cfg(all(unix, not(target_os = "macos")))]
     use std::os::unix::ffi::OsStrExt;
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
 
     use crate::ar::tests::*;
