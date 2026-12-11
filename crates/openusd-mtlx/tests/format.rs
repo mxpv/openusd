@@ -10,7 +10,7 @@
 use std::env;
 use std::fs;
 use std::io;
-use std::path::{MAIN_SEPARATOR, Path, PathBuf};
+use std::path::{self, MAIN_SEPARATOR, Path, PathBuf};
 use std::time::Duration;
 
 use openusd::{ar, sdf, usd, usd_utils, vt};
@@ -356,7 +356,7 @@ fn cpp_baselines() -> Result {
         // nodedef, by its absolute path; the baseline names it from the
         // document's directory, where C++ ran its test.
         let directory = document.parent().expect("a directory");
-        let anchor = format!("@{}{MAIN_SEPARATOR}", fs::canonicalize(directory)?.display());
+        let anchor = format!("@{}{MAIN_SEPARATOR}", path::absolute(directory)?.display());
         let text: String = text
             .lines()
             .map(|line| match line.contains("info:mtlx:sourceAsset =") {
