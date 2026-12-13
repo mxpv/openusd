@@ -129,6 +129,9 @@ impl Drop for StructuralRead {
 pub(super) struct Stream<'a> {
     bytes: &'a [u8],
     pos: usize,
+    /// The file mapping `bytes` reads, at the same offsets, which arrays are
+    /// read in place from. `None` for bytes held in memory.
+    mapping: Option<&'a ar::SharedBuffer>,
 }
 
 /// The structural sections as [`CrateFile::open`] reads them: a cursor into
@@ -151,9 +154,6 @@ struct Loader<'a> {
 struct Decoder<'a> {
     file: &'a CrateFile,
     stream: Stream<'a>,
-    /// The file mapping `stream` reads, at the same offsets. Arrays are read
-    /// in place from it. `None` when the stream reads bytes held in memory.
-    mapping: Option<&'a ar::SharedBuffer>,
     unpacking: Vec<ValueRep>,
 }
 
@@ -578,7 +578,24 @@ impl<'a> Loader<'a> {
 impl<'a> Stream<'a> {
     /// A cursor at the start of `bytes`.
     pub(super) fn new(bytes: &'a [u8]) -> Self {
-        Stream { bytes, pos: 0 }
+        Stream {
+            bytes,
+            pos: 0,
+            mapping: None,
+        }
+    }
+
+    /// A cursor at the start of `buffer`, which reads arrays in place when
+    /// the buffer is a file mapping.
+    fn over(buffer: &'a ar::AssetBuffer) -> Self {
+        let mapping = match buffer {
+            ar::AssetBuffer::Shared(view) if view.is_mapping() => Some(view),
+            _ => None,
+        };
+        Stream {
+            mapping,
+            ..Stream::new(buffer)
+        }
     }
 
     /// The current offset, for [`rewind`](Self::rewind) to return to.
@@ -666,13 +683,26 @@ impl<'a> Stream<'a> {
             return Ok(Vec::new());
         }
         let raw = self.take(array_bytes::<T>(count)?).ctx("vec")?;
-        if let Ok(items) = try_cast_slice::<u8, T>(raw) {
-            return Ok(items.to_vec());
+        Ok(copy_out(raw, count))
+    }
+
+    /// Reads `count` plain elements. Elements of a mapped file that fill at
+    /// least [`MIN_VIEW_BYTES`] at an address aligned to `T` are read in
+    /// place, as a view of the mapping (C++ `_ReadUncompressedArray` under
+    /// `USDC_ENABLE_ZERO_COPY_ARRAYS`); any others are copied out.
+    fn read_elements<T: Pod>(&mut self, count: usize) -> Result<vt::Array<T>, ReadError> {
+        let start = self.pos;
+        let len = array_bytes::<T>(count)?;
+        let raw = self.take(len).ctx("array")?;
+        if len >= MIN_VIEW_BYTES
+            && let Some(view) = self
+                .mapping
+                .and_then(|mapping| mapping.slice(start..start + len))
+                .and_then(vt::Array::view)
+        {
+            return Ok(view);
         }
-        // Elements the stream does not align to `T`, copied byte by byte.
-        let mut vec = vec![T::zeroed(); count];
-        cast_slice_mut(&mut vec).copy_from_slice(raw);
-        Ok(vec)
+        Ok(copy_out(raw, count).into())
     }
 
     /// Reads a lz4 compressed data and returns decompressed raw bytes.
@@ -728,14 +758,9 @@ impl<'a> Stream<'a> {
 impl<'a> Decoder<'a> {
     /// A decoder over `file`'s bytes, at their start.
     fn new(file: &'a CrateFile) -> Self {
-        let mapping = match &file.bytes {
-            ar::AssetBuffer::Shared(view) if view.is_mapping() => Some(view),
-            _ => None,
-        };
         Decoder {
             file,
-            stream: Stream::new(&file.bytes),
-            mapping,
+            stream: Stream::over(&file.bytes),
             unpacking: Vec::new(),
         }
     }
@@ -864,7 +889,7 @@ impl<'a> Decoder<'a> {
         if compressed {
             Ok(self.stream.read_encoded_ints(count)?.into())
         } else {
-            self.read_elements(count)
+            self.stream.read_elements(count)
         }
     }
 
@@ -875,7 +900,7 @@ impl<'a> Decoder<'a> {
         let (count, compressed) = self.unpack_array_len(value, ArrayKind::Floats)?;
 
         if !compressed {
-            return self.read_elements(count);
+            return self.stream.read_elements(count);
         }
         let code = self.stream.read_pod::<u8>()?;
         let vec: Vec<T> = match code {
@@ -1120,27 +1145,7 @@ impl<'a> Decoder<'a> {
     fn read_array<U: Pod>(&mut self, value: ValueRep) -> Result<vt::Array<U>, ReadError> {
         corrupt!(value.is_array());
         let (count, _) = self.unpack_array_len(value, ArrayKind::Other)?;
-        self.read_elements(count)
-    }
-
-    /// Reads `count` plain elements at the stream's position. Elements of a
-    /// mapped file that fill at least [`MIN_VIEW_BYTES`] at an address
-    /// aligned to `T` are read in place, as a view of the mapping (C++
-    /// `_ReadUncompressedArray` under `USDC_ENABLE_ZERO_COPY_ARRAYS`); any
-    /// others are copied out.
-    fn read_elements<T: Pod>(&mut self, count: usize) -> Result<vt::Array<T>, ReadError> {
-        let start = self.stream.position();
-        let len = array_bytes::<T>(count)?;
-        if len >= MIN_VIEW_BYTES
-            && let Some(view) = self
-                .mapping
-                .and_then(|mapping| mapping.slice(start..start.checked_add(len)?))
-                .and_then(vt::Array::view)
-        {
-            self.stream.take(len).ctx("array")?;
-            return Ok(view);
-        }
-        Ok(self.stream.read_vec(count)?.into())
+        self.stream.read_elements(count)
     }
 
     /// Decodes a time-samples value's sample times and the reps of their
@@ -1868,6 +1873,17 @@ fn section_named<'a>(sections: &'a [Section], name: &str) -> Option<&'a Section>
     sections.iter().find(|s| s.name() == name)
 }
 
+/// `count` elements of `T` copied out of `raw`, which holds their bytes.
+fn copy_out<T: NoUninit + AnyBitPattern>(raw: &[u8], count: usize) -> Vec<T> {
+    if let Ok(items) = try_cast_slice::<u8, T>(raw) {
+        return items.to_vec();
+    }
+    // Elements the stream does not align to `T`, copied byte by byte.
+    let mut vec = vec![T::zeroed(); count];
+    cast_slice_mut(&mut vec).copy_from_slice(raw);
+    vec
+}
+
 /// The byte length of `count` elements of `T`, refused when it overflows.
 fn array_bytes<T>(count: usize) -> Result<usize, ReadError> {
     count
@@ -2093,7 +2109,6 @@ mod tests {
         let mut decoder = Decoder {
             file: &file,
             stream: Stream::new(&block),
-            mapping: None,
             unpacking: Vec::new(),
         };
         let error = decoder.decode(samples).expect_err("a self-referencing time sample");
