@@ -522,7 +522,7 @@ fn influences(indices: Option<&Primvar>, weights: Option<&Primvar>) -> Result<Op
 fn joint_weights(weights: &Primvar, time: Option<TimeCode>) -> Result<Option<Vec<f32>>, SchemaError> {
     Ok(match weights.flattened::<vt::Value>(time)? {
         Some(vt::Value::FloatVec(weights)) => Some(weights.into()),
-        Some(vt::Value::DoubleVec(weights)) => Some(weights.into_iter().map(|weight| weight as f32).collect()),
+        Some(vt::Value::DoubleVec(weights)) => Some(weights.iter().map(|&weight| weight as f32).collect()),
         _ => None,
     })
 }

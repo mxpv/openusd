@@ -446,11 +446,9 @@ macro_rules! impl_try_from_value {
     // Unwrap the matching variant, then convert each element via `Into` — used
     // by the `gf`-vector-array conversions (`Vec<Vec3f>` → `Vec<[f32; 3]>`).
     ($target:ty, $kind:ident, $label:literal, map_into) => {
-        impl_try_from_value!($target, $kind, $label, |v: Array<_>| v
-            .iter()
-            .copied()
-            .map(Into::into)
-            .collect());
+        impl_try_from_value!($target, $kind, $label, |v: Array<_>| -> $target {
+            v.map(|&e| Into::into(e)).into_vec()
+        });
     };
     // Unwrap the matching variant, then map it through `$transform` — used by
     // the `gf`-vector-to-fixed-array conversions (`Vec3f` → `[f32; 3]`).
