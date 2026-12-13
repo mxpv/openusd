@@ -58,19 +58,20 @@ impl DefaultResolver {
     ///
     /// # Safety
     ///
-    /// A mapped file must not be modified, by this process or any other,
-    /// while anything read from it is alive: a layer, a package index, or an
-    /// [`AssetBuffer`] view. The caller guarantees that for every file this
-    /// resolver serves. The library upholds its half by never writing into a
-    /// file it holds a view of: [`Layer::save`](crate::sdf::Layer::save)
-    /// writes beside the file and renames over it, which unlinks the mapped
-    /// file and leaves its bytes as they are. On Windows the mapped file is
-    /// opened with write sharing denied, which keeps other handles from
-    /// opening it for writing meanwhile and refuses to open a file a handle
-    /// already has open for writing, and with delete sharing allowed, which
-    /// lets a rename over it go through. Neither establishes the guarantee.
-    /// If it is broken, a read faults the process when the file has shrunk
-    /// and is undefined behaviour otherwise.
+    /// A mapped file must not be modified, by this process or any other, while
+    /// anything read from it is alive: a layer, a package index, an
+    /// [`AssetBuffer`] view, or a [`vt::Array`](crate::vt::Array) read in place
+    /// from it. Such an array can outlive its layer and its stage. The caller
+    /// guarantees that for every file this resolver serves. The library upholds
+    /// its half by never writing into a file it holds a view of:
+    /// [`Layer::save`](crate::sdf::Layer::save) writes beside the file and
+    /// renames over it, which unlinks the mapped file and leaves its bytes as
+    /// they are. On Windows the mapped file is opened with write sharing
+    /// denied, which keeps other handles from opening it for writing meanwhile
+    /// and refuses to open a file a handle already has open for writing, and
+    /// with delete sharing allowed, which lets a rename over it go through.
+    /// Neither establishes the guarantee. If it is broken, a read faults the
+    /// process when the file has shrunk and is undefined behaviour otherwise.
     #[cfg(feature = "mmap")]
     // Declaring the opt-in `unsafe` is what puts the promise on the caller;
     // the method itself does nothing unsafe, which is why the crate's ban on
