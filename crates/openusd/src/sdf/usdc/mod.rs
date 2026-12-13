@@ -889,6 +889,9 @@ mod tests {
             vt::Value::BoolVec(many().into()),
             vt::Value::Uchar(1),
             vt::Value::UcharVec(many().into()),
+            // An odd-sized payload, then an integer array too short to compress.
+            vt::Value::UcharVec(vec![1, 2, 3].into()),
+            vt::Value::IntVec(vec![1, 2, 3].into()),
             vt::Value::Int(1),
             vt::Value::IntVec(many().into()),
             vt::Value::Uint(1),
@@ -985,10 +988,10 @@ mod tests {
             layer.set_field(&path, &format!("field{index}"), value.clone());
         }
         let file = CrateWriter::write_file(&layer)?;
-        // Each array starts on an 8-byte boundary, as C++ writes one, so a
-        // reader of the mapped file can read its elements in place.
+        // Each uncompressed array starts on an 8-byte boundary, as C++ writes
+        // one. A reader of the mapped file can then read its elements in place.
         for rep in file.fields.iter().map(|field| field.value_rep) {
-            if rep.is_array() && !rep.is_inlined() && rep.payload() != 0 {
+            if rep.is_array() && !rep.is_compressed() && !rep.is_inlined() && rep.payload() != 0 {
                 assert_eq!(rep.payload() % 8, 0, "{rep:?}");
             }
         }
