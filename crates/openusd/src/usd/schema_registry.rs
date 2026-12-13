@@ -2253,7 +2253,7 @@ fn generated_plug_info(info: &SchemaInfo) -> Vec<&'static str> {
 fn plug_names(value: Option<&vt::Value>, key: &'static str) -> Result<Vec<tf::Token>, SchemaRegistryError> {
     match value {
         None => Ok(Vec::new()),
-        Some(vt::Value::TokenVec(names)) => Ok(names.clone().into()),
+        Some(vt::Value::TokenVec(names)) => Ok(names.to_vec()),
         Some(vt::Value::StringVec(names)) => Ok(names.iter().map(|name| tf::Token::from(name.as_str())).collect()),
         Some(other) => Err(SchemaRegistryError::PlugInfoNotNameList {
             key,

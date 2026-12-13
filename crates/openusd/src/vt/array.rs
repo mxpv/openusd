@@ -100,7 +100,7 @@ impl<T: Clone> Array<T> {
     /// and copied otherwise.
     pub fn into_vec(self) -> Vec<T> {
         match self.0 {
-            Repr::Owned(items) => Arc::try_unwrap(items).unwrap_or_else(|shared| (*shared).clone()),
+            Repr::Owned(items) => Arc::unwrap_or_clone(items),
             Repr::View { bytes, cast } => cast(&bytes).to_vec(),
         }
     }

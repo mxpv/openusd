@@ -362,11 +362,11 @@ impl PrimvarsAPI {
 ///     let prim = edit.prim(mesh.path().clone())?;
 ///     PrimvarBuilder::in_edit(&prim, "st", "texCoord2f[]")
 ///         .interpolation(Interpolation::FaceVarying)
-///         .set(vt::Value::Vec2fVec(vec![gf::vec2f(0.0, 0.0), gf::vec2f(1.0, 1.0)]))
+///         .set(vt::Value::Vec2fVec(vec![gf::vec2f(0.0, 0.0), gf::vec2f(1.0, 1.0)].into()))
 ///         .indices(vec![0, 1, 0])
 ///         .build()?;
 ///     PrimvarBuilder::in_edit(&prim, "displayOpacity", "float[]")
-///         .set(vt::Value::FloatVec(vec![0.5]))
+///         .set(vt::Value::FloatVec(vec![0.5].into()))
 ///         .build()?;
 ///     Ok::<_, SchemaError>(())
 /// })?;
@@ -639,7 +639,7 @@ mod tests {
     }
 
     fn floats(values: &[f32]) -> vt::Value {
-        vt::Value::FloatVec(values.to_vec().into())
+        vt::Value::FloatVec(values.into())
     }
 
     /// The attribute path of each primvar, in the order given.

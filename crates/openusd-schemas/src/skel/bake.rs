@@ -819,7 +819,7 @@ impl<'a> PrimAdapter<'a> {
         if self.extent {
             let extents = extents
                 .into_iter()
-                .map(|(time, extent)| (time, vt::Value::Vec3fVec(extent.to_vec().into())));
+                .map(|(time, extent)| (time, vt::Value::Vec3fVec(extent.into())));
             outputs.push((
                 tf::Token::new(geom::tokens::EXTENT),
                 sdf::ValueTypeName::FLOAT3_ARRAY,
@@ -937,7 +937,7 @@ fn bake_extents(stage: &usd::Stage, layers: &[EditTarget], followups: &[Followup
         let mut values = Vec::new();
         for &time in &followup.extent_times {
             if let Some(extent) = extents.shape_extent(&followup.prim, time, None)? {
-                values.push((time, vt::Value::Vec3fVec(extent.to_vec().into())));
+                values.push((time, vt::Value::Vec3fVec(extent.into())));
             }
         }
         if !values.is_empty() {
