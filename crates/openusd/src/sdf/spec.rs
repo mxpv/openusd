@@ -1964,19 +1964,103 @@ pub(crate) fn weigh(
 }
 
 /// Erase `subtree`, the specs [`sdf::traverse`] reaches from a root and the
-/// root last, with the `weights` [`weigh`] gives them: the root as the first
-/// and each spec beneath it as the second.
+/// root last, with the `weights` [`weigh`] gives them ([`weighed`]).
 pub(crate) fn erase_weighed(
     data: &mut dyn sdf::AbstractData,
     subtree: &[sdf::Path],
-    (removal, below): (sdf::Removal, sdf::Removal),
+    weights: (sdf::Removal, sdf::Removal),
 ) {
-    if let Some((root, beneath)) = subtree.split_last() {
-        for spec in beneath {
-            data.erase_spec_as(spec, below);
-        }
-        data.erase_spec_as(root, removal);
+    for (spec, removal) in weighed(subtree, weights) {
+        data.erase_spec_as(spec, removal);
     }
+}
+
+/// Weigh the removal of each spec `doomed` holds, about to be erased from
+/// `data` together, as C++ `SdfLayer::_DeleteSpec` weighs a subtree it
+/// erases ([`weigh`]). Each spec enters weighed
+/// [`Alone`](sdf::Removal::Alone), and a spec of a group weighed leaves
+/// with its weight in the group. Every read is of `data` as it stands,
+/// before any of the specs is erased.
+///
+/// The specs group under each prim, variant or variant set among them whose
+/// owner is not doomed, or does not list it. A group is weighed when every
+/// spec the walk from its root reaches in `data` is doomed. A group holding
+/// a spec that is not, or whose walk fails to read, is left out, as is a
+/// root holding no children: each of their specs stays
+/// [`Alone`](sdf::Removal::Alone), which the commit settles as the spec
+/// itself is inert or not. A spec of a group that fails to decode makes it
+/// not inert, as it does a removal ([`weigh`]).
+pub(crate) fn weigh_removals(data: &dyn sdf::AbstractData, doomed: &mut sdf::PathMap<sdf::Removal>) {
+    let group = |root: &sdf::Path, ty: sdf::SpecType, doomed: &mut sdf::PathMap<sdf::Removal>| {
+        if sdf::children_fields(data, root) == 0 {
+            return;
+        }
+        let within = |path: &sdf::Path| doomed.contains_key(path) || !data.has_spec(path);
+        let Ok(Some(group)) = sdf::traverse_within(data, root, within) else {
+            return;
+        };
+        let Ok(pair) = weigh(data, root, ty, &group) else {
+            return;
+        };
+        for (path, removal) in weighed(&group, pair) {
+            if let Some(weight) = doomed.get_mut(path) {
+                *weight = removal;
+            }
+        }
+    };
+    // Each prim, variant or variant set, with where its owner lists it when
+    // that owner is doomed too: a group under a spec of another kind, a
+    // property's, stays alone throughout.
+    let (nested, roots): (Vec<_>, Vec<_>) = doomed
+        .keys()
+        .filter_map(|path| {
+            let ty @ (sdf::SpecType::Prim | sdf::SpecType::Variant | sdf::SpecType::VariantSet) =
+                data.spec_type(path)?
+            else {
+                return None;
+            };
+            let slot = sdf::Slot::of(path, ty).filter(|slot| doomed.contains_key(&slot.owner));
+            Some((path.clone(), ty, slot.map(|slot| (slot.owner, slot.key))))
+        })
+        .partition(|(_, _, slot)| slot.is_some());
+    for (root, ty, _) in &roots {
+        group(root, *ty, doomed);
+    }
+    // A nested spec no walk reached, still alone, roots a group of its own
+    // where its owner does not list it; one its owner lists sits in a group
+    // left out. Each owner's list is read once, and one that fails to read
+    // lists every spec.
+    let mut lists: HashMap<(sdf::Path, sdf::ChildrenKey), Option<sdf::PathSet>> = HashMap::new();
+    for (root, ty, slot) in nested {
+        let Some((owner, key)) = slot else {
+            continue;
+        };
+        if doomed.get(&root) != Some(&sdf::Removal::Alone) {
+            continue;
+        }
+        let listed = lists.entry((owner, key)).or_insert_with_key(|(owner, key)| {
+            let list = data.try_field(owner, key.as_str()).ok()?;
+            let entries = list.and_then(|list| key.entries(owner, &list)).unwrap_or_default();
+            Some(entries.iter().filter_map(|entry| key.child(owner, entry)).collect())
+        });
+        if listed.as_ref().is_some_and(|listed| !listed.contains(&root)) {
+            group(&root, ty, doomed);
+        }
+    }
+}
+
+/// Each spec of `subtree`, the specs [`sdf::traverse`] reaches from a root
+/// and the root last, with its weight among the `weights` [`weigh`] gives
+/// them: the root the first and each spec beneath it the second.
+fn weighed(
+    subtree: &[sdf::Path],
+    (removal, below): (sdf::Removal, sdf::Removal),
+) -> impl Iterator<Item = (&sdf::Path, sdf::Removal)> {
+    let last = subtree.len().saturating_sub(1);
+    subtree
+        .iter()
+        .enumerate()
+        .map(move |(at, spec)| (spec, if at == last { removal } else { below }))
 }
 
 /// Whether removing the spec at `root` with `subtree`, the specs

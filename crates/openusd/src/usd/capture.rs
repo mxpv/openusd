@@ -24,7 +24,7 @@ use std::rc::Rc;
 use crate::Result;
 use crate::{pcp, sdf};
 
-use super::diff::{apply_exact, forward_edits, inverse_diff};
+use super::diff::{Removals, apply_exact, forward_edits, inverse_diff};
 use super::sink::{CommittedChange, PendingChange, ReplayId, TxnObserver};
 use super::stage::{Stage, StageAuthoringError};
 use super::{Diff, Edit};
@@ -258,7 +258,7 @@ impl UndoStage {
                 .commit_layers_txn(&ids, transaction.mapping.as_ref(), Some(id), |realized, edits| {
                     for (edit, &id) in edits.iter_mut().zip(realized) {
                         if let Some(inverse) = transaction.layers.iter().find(|inverse| inverse.layer == id) {
-                            apply_exact(edit, &inverse.edits).map_err(StageAuthoringError::from)?;
+                            apply_exact(edit, &inverse.edits, Removals::Weighed).map_err(StageAuthoringError::from)?;
                         }
                     }
                     Ok(())
@@ -2744,6 +2744,7 @@ mod tests {
                 path: sdf::path("/A{v=s}")?,
                 spec_type: sdf::SpecType::Variant,
                 fields: vec![kind.into()],
+                removal: sdf::Removal::Alone,
             }],
             mapping: Some(producer.map_function().clone()),
         };
@@ -3033,12 +3034,288 @@ mod tests {
                     path: sdf::path("/A{v=s}")?,
                     spec_type: sdf::SpecType::Variant,
                     fields: vec![kind.into()],
+                    removal: sdf::Removal::Alone,
                 },
             ],
             mapping: Some(producer.map_function().clone()),
         };
         destination.apply_diff(&diff, ApplyMode::CurrentEditTarget)?;
         assert_eq!(layer_field(&destination, "/A", kind)?, Some(vt::Value::token("group")));
+        Ok(())
+    }
+
+    /// Change flags, by path.
+    type Flags = Vec<(String, sdf::ChangeFlags)>;
+
+    /// The flags of each entry every commit to `stage`'s root layer reports,
+    /// by path.
+    fn layer_flags(stage: &Stage) -> Result<Rc<RefCell<Flags>>> {
+        let flags = Rc::new(RefCell::new(Vec::new()));
+        let seen = Rc::clone(&flags);
+        stage.root_layer().add_sink(move |_: &str, changes: &sdf::ChangeList| {
+            let entries = changes
+                .iter()
+                .map(|(path, entry)| (path.as_str().to_owned(), entry.flags));
+            seen.borrow_mut().extend(entries);
+        })?;
+        Ok(flags)
+    }
+
+    /// The `flags` reported since the last call, sorted by path.
+    fn taken(flags: &RefCell<Flags>) -> Flags {
+        let mut taken = flags.take();
+        taken.sort_by(|a, b| a.0.cmp(&b.0));
+        taken
+    }
+
+    /// The removal flags among the `flags` reported since the last call, by
+    /// path.
+    fn removals(flags: &RefCell<Flags>) -> Flags {
+        let removed = taken(flags).into_iter();
+        let removed = removed.map(|(path, flags)| (path, flags & sdf::ChangeFlags::REMOVE));
+        removed.filter(|(_, flags)| !flags.is_empty()).collect()
+    }
+
+    /// Author `over A { def C }`.
+    fn over_holding_def(layer: &mut sdf::LayerEdit<'_>) -> Result<(), sdf::AuthoringError> {
+        sdf::PrimSpec::new(layer.data_mut(), "/A", sdf::Specifier::Over, "")?;
+        sdf::PrimSpec::new(layer.data_mut(), "/A/C", sdf::Specifier::Def, "")?;
+        Ok(())
+    }
+
+    /// The removal flags undoing `edit` reports, made to the root layer of a
+    /// stage holding `prim` when given.
+    fn undo_removals(
+        prim: Option<&str>,
+        edit: impl FnOnce(&mut sdf::LayerEdit<'_>) -> Result<(), sdf::AuthoringError>,
+    ) -> Result<Flags> {
+        let stage = UndoStage::from(in_memory_stage()?);
+        if let Some(prim) = prim {
+            stage.define_prim(prim)?;
+        }
+        let root = stage.root_layer().identifier().to_string();
+        stage.edit_layer(&root, edit)?;
+        let flags = layer_flags(&stage)?;
+        assert!(stage.undo()?);
+        Ok(removals(&flags))
+    }
+
+    /// Run `edit` on a stage holding `over A { def C }`, undo it and replay
+    /// it. Gives the removal flags of the edit, the flags of its undo, and
+    /// the removal flags of its replay.
+    fn replayed(
+        edit: impl FnOnce(&mut sdf::LayerEdit<'_>) -> Result<(), sdf::AuthoringError>,
+    ) -> Result<(Flags, Flags, Flags)> {
+        let stage = UndoStage::from(in_memory_stage()?);
+        let replay = ReplayStage::from((*stage).clone());
+        let root = stage.root_layer().identifier().to_string();
+        stage.edit_layer(&root, over_holding_def)?;
+        let flags = layer_flags(&stage)?;
+        replay.clear();
+        stage.edit_layer(&root, edit)?;
+        let diffs = replay.diff();
+        let removed = removals(&flags);
+        assert!(stage.undo()?);
+        let undone = taken(&flags);
+        for diff in &diffs {
+            stage.apply_diff(diff, ApplyMode::SourceLayer)?;
+        }
+        Ok((removed, undone, removals(&flags)))
+    }
+
+    /// Undoing the creation of `over A { def C }` removes the subtree it
+    /// created as one, which is not inert: `/A` reports it alone.
+    #[test]
+    fn undo_weighs_created_group() -> Result<()> {
+        let non_inert = sdf::ChangeFlags::REMOVE_NON_INERT_PRIM;
+        assert_eq!(undo_removals(None, over_holding_def)?, [("/A".to_owned(), non_inert)]);
+        Ok(())
+    }
+
+    /// A replayed removal of `over A { def C }` reports what the removal
+    /// did, `/A` alone not inert, and undoing it reports the two specs
+    /// added.
+    #[test]
+    fn redo_removal_weighs() -> Result<()> {
+        let a = sdf::path("/A")?;
+        let (removed, undone, replayed) = replayed(|layer| layer.remove_spec(&a).map(|_| ()))?;
+        assert_eq!(removed, [("/A".to_owned(), sdf::ChangeFlags::REMOVE_NON_INERT_PRIM)]);
+        assert_eq!(
+            undone,
+            [
+                ("/".to_owned(), sdf::ChangeFlags::empty()),
+                ("/A".to_owned(), sdf::ChangeFlags::ADD_INERT_PRIM),
+                ("/A/C".to_owned(), sdf::ChangeFlags::ADD_NON_INERT_PRIM),
+            ]
+        );
+        assert_eq!(replayed, removed);
+        Ok(())
+    }
+
+    /// A child removed before its parent in one edit keeps its own weight
+    /// when the edit is replayed: the parent left inert, the child not.
+    #[test]
+    fn redo_keeps_two_weights() -> Result<()> {
+        let (a, c) = (sdf::path("/A")?, sdf::path("/A/C")?);
+        let (removed, _, replayed) = replayed(|layer| {
+            layer.remove_spec(&c)?;
+            layer.remove_spec(&a).map(|_| ())
+        })?;
+        assert_eq!(
+            removed,
+            [
+                ("/A".to_owned(), sdf::ChangeFlags::REMOVE_INERT_PRIM),
+                ("/A/C".to_owned(), sdf::ChangeFlags::REMOVE_NON_INERT_PRIM),
+            ]
+        );
+        assert_eq!(replayed, removed);
+        Ok(())
+    }
+
+    /// Records the inverse of each layer edit a stage commits, as an undo
+    /// stage derives it.
+    struct Inverses(Rc<RefCell<Vec<Vec<Edit>>>>);
+
+    impl StageSink for Inverses {
+        fn before_commit(&self, _: &Stage, change: &PendingChange<'_>) {
+            self.0.borrow_mut().push(inverse_diff(change).expect("the inverse"));
+        }
+    }
+
+    /// An undo weighs its removals against the layer it lands on: the
+    /// inverse of creating `over A { over C }`, applied once `/A/C` is a
+    /// `def`, reports `/A` alone not inert.
+    #[test]
+    fn undo_weighs_changed_layer() -> Result<()> {
+        let stage = in_memory_stage()?;
+        let root = stage.root_layer().identifier().to_string();
+        let inverses = Rc::new(RefCell::new(Vec::new()));
+        let sink = stage.add_sink(Inverses(Rc::clone(&inverses)))?;
+        let c = sdf::path("/A/C")?;
+        stage.edit_layer(&root, |layer| {
+            sdf::PrimSpec::new(layer.data_mut(), &c, sdf::Specifier::Over, "")?;
+            Ok::<_, sdf::AuthoringError>(())
+        })?;
+        drop(sink);
+        let inverse = inverses.take().pop().expect("the creation's inverse");
+        stage.edit_layer(&root, |layer| {
+            let def = vt::Value::Specifier(sdf::Specifier::Def);
+            layer.data_mut().set_field(&c, sdf::FieldKey::Specifier.as_str(), def);
+            Ok::<_, sdf::AuthoringError>(())
+        })?;
+        let flags = layer_flags(&stage)?;
+        stage.edit_layer(&root, |layer| apply_exact(layer, &inverse, Removals::Weighed))?;
+        let non_inert = sdf::ChangeFlags::REMOVE_NON_INERT_PRIM;
+        assert_eq!(removals(&flags), [("/A".to_owned(), non_inert)]);
+        Ok(())
+    }
+
+    /// Undoing the creation of `over A` whose variant holds a `def` reports
+    /// what removing that subtree reports. C++ `_IsInertSubtree` looks a
+    /// prim's variant set up as the prim child of the set's name, which `/A`
+    /// does not hold, and the `def` inside the variant leaves `/A` inert.
+    #[test]
+    fn undo_variant_group() -> Result<()> {
+        let author = |layer: &mut sdf::LayerEdit<'_>| {
+            sdf::PrimSpec::new(layer.data_mut(), "/A{v=x}C", sdf::Specifier::Def, "")?;
+            Ok(())
+        };
+        let undone = undo_removals(None, author)?;
+        let stage = in_memory_stage()?;
+        let root = stage.root_layer().identifier().to_string();
+        stage.edit_layer(&root, author)?;
+        let flags = layer_flags(&stage)?;
+        let a = sdf::path("/A")?;
+        stage.edit_layer(&root, |layer| layer.remove_spec(&a).map(|_| ()))?;
+        let removed = removals(&flags);
+        assert!(removed.contains(&("/A".to_owned(), sdf::ChangeFlags::REMOVE_INERT_PRIM)));
+        assert_eq!(undone, removed);
+        Ok(())
+    }
+
+    /// A replayed inert removal judges the spec the layer holds: `over C`,
+    /// made a `def` after its removal was recorded, reports a removal that
+    /// is not inert.
+    #[test]
+    fn replay_settles_inert() -> Result<()> {
+        let stage = in_memory_stage()?;
+        let replay = ReplayStage::from(stage.clone());
+        let root = stage.root_layer().identifier().to_string();
+        let c = sdf::path("/A/C")?;
+        stage.edit_layer(&root, |layer| {
+            sdf::PrimSpec::new(layer.data_mut(), &c, sdf::Specifier::Over, "")?;
+            Ok::<_, sdf::AuthoringError>(())
+        })?;
+        replay.clear();
+        stage.edit_layer(&root, |layer| layer.remove_spec(&sdf::path("/A")?).map(|_| ()))?;
+        let removal = replay.diff();
+        stage.edit_layer(&root, over_holding_def)?;
+        let flags = layer_flags(&stage)?;
+        for diff in &removal {
+            stage.apply_diff(diff, ApplyMode::SourceLayer)?;
+        }
+        assert_eq!(
+            removals(&flags),
+            [
+                ("/A".to_owned(), sdf::ChangeFlags::REMOVE_INERT_PRIM),
+                ("/A/C".to_owned(), sdf::ChangeFlags::REMOVE_NON_INERT_PRIM),
+            ]
+        );
+        Ok(())
+    }
+
+    /// Undoing an edit that replaced `def A` with `over A { def C }` weighs
+    /// the removal of the replacing subtree as one: `/A` alone not inert.
+    #[test]
+    fn undo_replaced_group() -> Result<()> {
+        let a = sdf::path("/A")?;
+        let removed = undo_removals(Some("/A"), |layer| {
+            layer.data_mut().erase_spec(&a);
+            sdf::PrimSpec::new(layer.data_mut(), "/A/C", sdf::Specifier::Def, "")?;
+            Ok(())
+        })?;
+        assert_eq!(removed, [("/A".to_owned(), sdf::ChangeFlags::REMOVE_NON_INERT_PRIM)]);
+        Ok(())
+    }
+
+    /// A created spec its created owner does not list is the root of a
+    /// subtree of its own: undoing the creation of `over A` and of the
+    /// unlisted `over A/B { def C }` reports `/A` inert and `/A/B` not.
+    #[test]
+    fn undo_unlisted_group() -> Result<()> {
+        let a = sdf::path("/A")?;
+        let removed = undo_removals(None, |layer| {
+            sdf::PrimSpec::new(layer.data_mut(), "/A/B/C", sdf::Specifier::Def, "")?;
+            layer
+                .data_mut()
+                .erase_field(&a, sdf::ChildrenKey::PrimChildren.as_str());
+            Ok(())
+        })?;
+        assert_eq!(
+            removed,
+            [
+                ("/A".to_owned(), sdf::ChangeFlags::REMOVE_INERT_PRIM),
+                ("/A/B".to_owned(), sdf::ChangeFlags::REMOVE_NON_INERT_PRIM),
+            ]
+        );
+        Ok(())
+    }
+
+    /// A replaced spec whose subtree holds a spec the undo keeps is weighed
+    /// on its own: `over A` is inert, its kept `def B` aside.
+    #[test]
+    fn undo_partial_group() -> Result<()> {
+        let a = sdf::path("/A")?;
+        let removed = undo_removals(Some("/A/B"), |layer| {
+            let data = layer.data_mut();
+            data.create_spec(a.clone(), sdf::SpecType::Prim);
+            let over = vt::Value::Specifier(sdf::Specifier::Over);
+            data.set_field(&a, sdf::FieldKey::Specifier.as_str(), over);
+            let children = vt::Value::token_vec(["B"]);
+            data.set_field(&a, sdf::ChildrenKey::PrimChildren.as_str(), children);
+            Ok(())
+        })?;
+        assert_eq!(removed, [("/A".to_owned(), sdf::ChangeFlags::REMOVE_INERT_PRIM)]);
         Ok(())
     }
 

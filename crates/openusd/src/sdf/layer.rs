@@ -550,6 +550,7 @@ impl Layer {
             layer_identifier: &self.content.identifier,
             base: &**self.content.data.base(),
             overlay: self.content.data.overlay(),
+            staged: &self.content.data,
             change_list: &self.changes,
             generation: txn.id.get(),
         }
@@ -1254,6 +1255,8 @@ pub struct PendingLayerChange<'a> {
     pub base: &'a dyn AbstractData,
     /// The staged changes keyed by path — the new values, as [`Patch`]es.
     pub overlay: &'a sdf::PathMap<Patch>,
+    /// The layer as the edit leaves it: the overlay read over the base.
+    pub staged: &'a dyn AbstractData,
     /// The composition record derived from this layer's overlay. A sink that
     /// needs to retain it past the callback clones it ([`ChangeList`] is
     /// [`Clone`]).

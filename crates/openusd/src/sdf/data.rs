@@ -820,7 +820,7 @@ pub enum Patch {
 impl Patch {
     /// The weight of the base spec's removal this patch carries: a
     /// tombstone's, or that of a create replacing one. An edit carries none.
-    pub(super) fn removal(&self) -> Option<sdf::Removal> {
+    pub(crate) fn removal(&self) -> Option<sdf::Removal> {
         match self {
             Patch::Created { removal, .. } => *removal,
             Patch::Tombstone { removal, .. } => Some(*removal),

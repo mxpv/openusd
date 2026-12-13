@@ -398,6 +398,18 @@ impl<'a> Slot<'a> {
 /// listed twice is reached once. Every child path is longer than its
 /// parent's, and the walk ends.
 pub(crate) fn traverse(data: &dyn sdf::AbstractData, root: &sdf::Path) -> Result<Vec<sdf::Path>, sdf::DataError> {
+    Ok(traverse_within(data, root, |_| true)?.unwrap_or_default())
+}
+
+/// The specs [`traverse`] reaches from the spec at `root`, in its order, or
+/// `None` once it reaches one that `within` refuses. `within` sees each path
+/// as the walk first reaches it, `root` first, before the walk reads its
+/// children fields.
+pub(crate) fn traverse_within(
+    data: &dyn sdf::AbstractData,
+    root: &sdf::Path,
+    mut within: impl FnMut(&sdf::Path) -> bool,
+) -> Result<Option<Vec<sdf::Path>>, sdf::DataError> {
     let mut order = Vec::new();
     // Each path, with whether its children are already on the stack.
     let mut stack = vec![(root.clone(), false)];
@@ -405,6 +417,9 @@ pub(crate) fn traverse(data: &dyn sdf::AbstractData, root: &sdf::Path) -> Result
     // The children of one spec seen so far, kept across specs for its room.
     let mut seen = sdf::PathSet::default();
     while let Some((path, expanded)) = stack.pop() {
+        if !expanded && !within(&path) {
+            return Ok(None);
+        }
         let held = if expanded { 0 } else { children_fields(data, &path) };
         if held == 0 {
             order.push(path);
@@ -434,7 +449,7 @@ pub(crate) fn traverse(data: &dyn sdf::AbstractData, root: &sdf::Path) -> Result
         stack.push((path, true));
         stack.extend(children.drain(..).rev().map(|child| (child, false)));
     }
-    Ok(order)
+    Ok(Some(order))
 }
 
 /// Which children fields the spec at `path` holds, one bit each in the order

@@ -117,6 +117,11 @@ pub enum Edit {
         /// destination spec of that kind; it refuses one of another kind
         /// it cannot author over.
         replaces: Option<sdf::SpecType>,
+        /// How the edit weighed its removal of the spec it replaced, where
+        /// it erased that spec before the create ([`sdf::Patch::Created`]).
+        /// An exact replay erases the spec it replaces with this weight; a
+        /// retargeting replay ignores it.
+        removal: Option<sdf::Removal>,
     },
     /// The edit authored one field of a pre-existing spec, a children field
     /// among them. An exact replay writes it as it is, onto a spec the
@@ -147,10 +152,11 @@ pub enum Edit {
         field: tf::Token,
     },
     /// The edit removed the spec record at `path`. An exact replay erases
-    /// that one record: a removal of a subtree lists each spec it removed. A
-    /// retargeting replay removes the destination's spec of `spec_type` and
-    /// leaves one of another kind; a prim's removal that lands on a variant,
-    /// and a variant's own removal, erase only the opinions `fields` names.
+    /// that one record with the edit's weight, `removal`: a removal of a
+    /// subtree lists each spec it removed. A retargeting replay removes the
+    /// destination's spec of `spec_type` and leaves one of another kind; a
+    /// prim's removal that lands on a variant, and a variant's own removal,
+    /// erase only the opinions `fields` names.
     RemoveSpec {
         /// The removed spec's path.
         path: sdf::Path,
@@ -160,6 +166,11 @@ pub enum Edit {
         /// children fields aside, read from its record before the edit.
         /// Empty for a spec of another kind.
         fields: Vec<tf::Token>,
+        /// How the edit weighed the removal, with the subtree it took away
+        /// ([`sdf::Patch::Tombstone`]). An undo's inverse records
+        /// [`Alone`](sdf::Removal::Alone) and weighs the removal as it
+        /// applies.
+        removal: sdf::Removal,
     },
     /// The edit changed the children field `field` of a spec it kept, as
     /// `change` records it. An exact replay applies the change to the list
@@ -515,17 +526,13 @@ pub enum ApplyMode<'a> {
 /// put back ([`field_edits`]). The edits are ordered so an owner comes before
 /// what it lists ([`owners_first`]).
 pub(super) fn forward_edits(change: &PendingChange<'_>) -> Result<Vec<Edit>> {
-    let base = change.base;
-    let staged = Staged {
-        base,
-        overlay: change.overlay,
-    };
+    let (base, staged) = (change.base, change.staged);
     let mut edits = Vec::new();
     let mut places = Places::default();
     for (path, spec_change) in change.change_list.specs() {
         match spec_change {
             sdf::SpecChange::Created | sdf::SpecChange::Replaced => {
-                let Some(sdf::Patch::Created { spec, .. }) = change.overlay.get(path) else {
+                let Some(sdf::Patch::Created { spec, removal, .. }) = change.overlay.get(path) else {
                     continue;
                 };
                 let replaces = match spec_change {
@@ -544,8 +551,9 @@ pub(super) fn forward_edits(change: &PendingChange<'_>) -> Result<Vec<Edit>> {
                     path: path.clone(),
                     spec_type: spec.ty,
                     fields,
-                    place: places.of(&|owner, key| staged.field(owner, key), path, spec.ty)?,
+                    place: places.of(&|owner, key| staged.try_field(owner, key), path, spec.ty)?,
                     replaces,
+                    removal: *removal,
                 });
             }
             sdf::SpecChange::Removed => {
@@ -554,6 +562,11 @@ pub(super) fn forward_edits(change: &PendingChange<'_>) -> Result<Vec<Edit>> {
                         path: path.clone(),
                         spec_type,
                         fields: opinions(spec_type, base.list_fields(path).unwrap_or_default().iter()),
+                        removal: change
+                            .overlay
+                            .get(path)
+                            .and_then(sdf::Patch::removal)
+                            .unwrap_or_default(),
                     });
                 }
             }
@@ -562,37 +575,12 @@ pub(super) fn forward_edits(change: &PendingChange<'_>) -> Result<Vec<Edit>> {
     field_edits(
         change,
         &|path| staged.spec_type(path),
-        &|path, field| staged.field(path, field),
+        &|path, field| staged.try_field(path, field),
         &|path, field| base.try_field(path, field),
         &mut edits,
     )?;
     edits.sort_by_cached_key(owners_first);
     Ok(edits)
-}
-
-/// The layer a staged edit leaves: its overlay's patches over its base.
-struct Staged<'a> {
-    base: &'a dyn sdf::AbstractData,
-    overlay: &'a sdf::PathMap<sdf::Patch>,
-}
-
-impl<'a> Staged<'a> {
-    /// The type of the spec at `path` once the edit lands.
-    fn spec_type(&self, path: &sdf::Path) -> Option<sdf::SpecType> {
-        match self.overlay.get(path) {
-            Some(sdf::Patch::Created { spec, .. }) => Some(spec.ty),
-            Some(sdf::Patch::Tombstone { .. }) => None,
-            _ => self.base.spec_type(path),
-        }
-    }
-
-    /// The value `field` of the spec at `path` holds once the edit lands.
-    fn field(&self, path: &sdf::Path, field: &str) -> Result<Option<Cow<'a, vt::Value>>, sdf::DataError> {
-        match self.overlay.get(path).and_then(|patch| patch.field(field)) {
-            Some(value) => Ok(value.map(Cow::Borrowed)),
-            None => self.base.try_field(path, field),
-        }
-    }
 }
 
 /// A reader of one field of one spec, before or after an edit.
@@ -698,11 +686,7 @@ fn owners_first(edit: &Edit) -> (usize, bool) {
 /// partial — and therefore unsafe — inverse is never recorded. The caller
 /// attaches the transaction's mapping once (all its layers share one).
 pub(super) fn inverse_diff(change: &PendingChange<'_>) -> Result<Vec<Edit>> {
-    let base = change.base;
-    let staged = Staged {
-        base,
-        overlay: change.overlay,
-    };
+    let (base, staged) = (change.base, change.staged);
     let mut edits = Vec::new();
     let mut places = Places::default();
     for (path, spec_change) in change.change_list.specs() {
@@ -717,6 +701,7 @@ pub(super) fn inverse_diff(change: &PendingChange<'_>) -> Result<Vec<Edit>> {
                         path: path.clone(),
                         spec_type: spec.ty,
                         fields: opinions(spec.ty, spec.fields.iter().map(|(field, _)| field)),
+                        removal: sdf::Removal::Alone,
                     });
                 }
             }
@@ -731,7 +716,7 @@ pub(super) fn inverse_diff(change: &PendingChange<'_>) -> Result<Vec<Edit>> {
         change,
         &|path| base.spec_type(path),
         &|path, field| base.try_field(path, field),
-        &|path, field| staged.field(path, field),
+        &|path, field| staged.try_field(path, field),
         &mut edits,
     )?;
     edits.sort_by_cached_key(owners_first);
@@ -765,6 +750,7 @@ fn spec_create_edit(
         fields,
         place: places.of(&|owner, key| data.try_field(owner, key), path, spec_type)?,
         replaces,
+        removal: None,
     })
 }
 
@@ -888,7 +874,9 @@ impl Stage {
                 })?;
                 // The replay writes at the diff's layer-namespace paths, and
                 // carries the diff's own mapping as its provenance.
-                self.author_on_layer(layer_id, diff.mapping.as_ref(), |layer| apply_exact(layer, &diff.edits))
+                self.author_on_layer(layer_id, diff.mapping.as_ref(), |layer| {
+                    apply_exact(layer, &diff.edits, Removals::Recorded)
+                })
             }
             ApplyMode::CurrentEditTarget => {
                 let layer_id = self.edit_target_layer_id()?;
@@ -902,6 +890,18 @@ impl Stage {
     }
 }
 
+/// How [`apply_exact`] weighs the removals of the records it erases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Removals {
+    /// With the weight the edit gave each removal, a diff's own
+    /// ([`replay_weight`]).
+    Recorded,
+    /// Against the layer the edits land on, as it stands before the first
+    /// of them writes ([`sdf::weigh_removals`]), the weights they record
+    /// aside: an undo's, whose inverse records none.
+    Weighed,
+}
+
 /// Apply `edits` to `layer` as records, at their recorded layer-namespace
 /// paths: the exact mirror of [`ApplyMode::ExactLayer`], and the primitive
 /// [`UndoStage`](super::UndoStage) replays a transaction's per-layer inverse
@@ -909,13 +909,43 @@ impl Stage {
 ///
 /// A [`Create`](Edit::Create) replaces the one record at its path
 /// ([`sdf::AbstractData::create_spec`]) and writes its fields; a
-/// [`RemoveSpec`](Edit::RemoveSpec) erases that one record; a field edit is
+/// [`RemoveSpec`](Edit::RemoveSpec) erases that one record. Each erases a
+/// record with the weight `removals` gives its removal
+/// ([`sdf::AbstractData::erase_spec_as`]). A field edit is
 /// written as it is, children fields included, and a
 /// [`Relist`](Edit::Relist) applied to the list the layer holds. A field
 /// written on a spec the layer does not hold is an
 /// [`InvalidPath`](sdf::AuthoringError::InvalidPath).
-pub(super) fn apply_exact(layer: &mut sdf::LayerEdit<'_>, edits: &[Edit]) -> Result<(), sdf::AuthoringError> {
+pub(super) fn apply_exact(
+    layer: &mut sdf::LayerEdit<'_>,
+    edits: &[Edit],
+    removals: Removals,
+) -> Result<(), sdf::AuthoringError> {
     let data = layer.data_mut();
+    // Each record a removal erases, or a create replaces, that the layer
+    // holds, with its weight, for an undo's.
+    let mut weights = sdf::PathMap::default();
+    if removals == Removals::Weighed {
+        for edit in edits {
+            let path = match edit {
+                Edit::RemoveSpec { path, .. } => path,
+                Edit::Create {
+                    path,
+                    replaces: Some(_),
+                    ..
+                } if data.has_spec(path) => path,
+                _ => continue,
+            };
+            weights.insert(path.clone(), sdf::Removal::Alone);
+        }
+        sdf::weigh_removals(&*data, &mut weights);
+    }
+    // The weight to erase the record at `path` with, the edit having weighed
+    // it `recorded`, or `None` for a record left to `create_spec`.
+    let weight = |path: &sdf::Path, recorded: Option<sdf::Removal>| match removals {
+        Removals::Recorded => recorded.map(replay_weight),
+        Removals::Weighed => weights.get(path).copied(),
+    };
     let missing = |path: &sdf::Path| sdf::AuthoringError::InvalidPath {
         path: path.clone(),
         reason: "an exact replay writes a field of a spec the layer does not hold",
@@ -926,8 +956,12 @@ pub(super) fn apply_exact(layer: &mut sdf::LayerEdit<'_>, edits: &[Edit]) -> Res
                 path,
                 spec_type,
                 fields,
+                removal,
                 ..
             } => {
+                if let Some(removal) = weight(path, *removal) {
+                    data.erase_spec_as(path, removal);
+                }
                 data.create_spec(path.clone(), *spec_type);
                 for FieldValue { field, value } in fields {
                     data.set_field(path, field.as_str(), value.clone());
@@ -940,7 +974,9 @@ pub(super) fn apply_exact(layer: &mut sdf::LayerEdit<'_>, edits: &[Edit]) -> Res
                 data.set_field(path, field.as_str(), value.clone());
             }
             Edit::EraseField { path, field } => data.erase_field(path, field.as_str()),
-            Edit::RemoveSpec { path, .. } => data.erase_spec(path),
+            Edit::RemoveSpec { path, removal, .. } => {
+                data.erase_spec_as(path, weight(path, Some(*removal)).unwrap_or_default());
+            }
             Edit::Relist { path, field, change } => {
                 if !data.has_spec(path) {
                     return Err(missing(path));
@@ -950,6 +986,18 @@ pub(super) fn apply_exact(layer: &mut sdf::LayerEdit<'_>, edits: &[Edit]) -> Res
         }
     }
     Ok(())
+}
+
+/// The weight an exact replay erases a spec with, the edit having weighed
+/// its removal `removal`. An inert removal is weighed
+/// [`Alone`](sdf::Removal::Alone), and the commit judges the spec the layer
+/// holds: another edit may have made it defining since. A removal that is
+/// not inert, and a spec it covers, keep their weight.
+fn replay_weight(removal: sdf::Removal) -> sdf::Removal {
+    match removal {
+        sdf::Removal::Inert => sdf::Removal::Alone,
+        removal => removal,
+    }
 }
 
 /// Apply `change` to the children field `field` of the spec at `path` in
@@ -1586,6 +1634,7 @@ pub(crate) mod tests {
             path: sdf::path(path).expect("a valid path"),
             spec_type,
             fields: Vec::new(),
+            removal: sdf::Removal::Alone,
         })
         .to_vec();
         edits.sort_by_cached_key(owners_first);
@@ -1711,6 +1760,7 @@ pub(crate) mod tests {
             fields: Vec::new(),
             place,
             replaces: None,
+            removal: None,
         })
     }
 
@@ -1771,6 +1821,7 @@ pub(crate) mod tests {
                 path: size,
                 spec_type: sdf::SpecType::Attribute,
                 fields: Vec::new(),
+                removal: sdf::Removal::Alone,
             },
         ];
         assert_eq!(diffs[0].edits, edits);
@@ -2071,6 +2122,7 @@ pub(crate) mod tests {
                 }],
                 place: None,
                 replaces: None,
+                removal: None,
             }],
             mapping: None,
         };
@@ -2427,6 +2479,7 @@ pub(crate) mod tests {
                     fields: Vec::new(),
                     place: None,
                     replaces: None,
+                    removal: None,
                 },
                 Edit::Create {
                     path: sdf::path("/B.x")?,
@@ -2434,6 +2487,7 @@ pub(crate) mod tests {
                     fields: Vec::new(),
                     place: None,
                     replaces: None,
+                    removal: None,
                 },
             ],
             mapping: None,

@@ -431,6 +431,7 @@ impl Stage {
             layer_identifier: change.layer_identifier,
             base: change.base,
             overlay: change.overlay,
+            staged: change.staged,
             change_list: change.change_list,
             mapping,
             generation: change.generation,

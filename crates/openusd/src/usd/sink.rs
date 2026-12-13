@@ -724,6 +724,9 @@ pub struct PendingChange<'a> {
     /// The staged changes keyed by path — the new values, as
     /// [`Patch`](sdf::Patch)es over [`base`](Self::base).
     pub overlay: &'a sdf::PathMap<sdf::Patch>,
+    /// The layer as the edit leaves it: the [`overlay`](Self::overlay) read
+    /// over the [`base`](Self::base).
+    pub staged: &'a dyn sdf::AbstractData,
     /// The change index derived for this layer's staged edit, keyed in the
     /// layer's own namespace — which specs and fields the edit touched.
     pub change_list: &'a sdf::ChangeList,

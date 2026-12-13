@@ -20,7 +20,10 @@
 //! - `loadable` asks for every loadable prim and the load set of a stage of
 //!   payloads that each nest one, with nothing loaded and everything loaded.
 //! - `define` defines 10,000 prims in one edit of the root layer
-//!   ([`Stage::edit_layer`]), reads each, then removes them in another.
+//!   ([`Stage::edit_layer`]), reads each, then removes them in another;
+//!   then authors and removes 10,000 subtrees. It runs with the
+//!   `--listeners` given; under an [`UndoStage`] it also undoes each
+//!   authoring of subtrees, and authors them again.
 //! - `prune` removes the attribute of each of 10,000 prims in one edit of the
 //!   root layer.
 //!
@@ -137,7 +140,7 @@ fn main() -> openusd::Result<()> {
         loadable()?;
     }
     if runs("define") {
-        define()?;
+        define(listeners)?;
     }
     if runs("prune") {
         prune()?;
@@ -394,13 +397,14 @@ fn loadable() -> openusd::Result<()> {
 
 /// Defines 10,000 prims in one edit of the root layer, reads each, then
 /// removes them all in another: the significant tier at its widest. Then
-/// removes 10,000 inert `over` subtrees, and 10,000 `over` subtrees a `def`
-/// deep inside makes significant, each authored and read first.
-fn define() -> openusd::Result<()> {
+/// authors and removes 10,000 inert `over` subtrees, and 10,000 `over`
+/// subtrees a `def` deep inside makes significant, each read in between.
+fn define(listeners: Listeners) -> openusd::Result<()> {
     const PRIMS: usize = 10_000;
     println!("define: define {PRIMS} prims in one root-layer edit, read them, then remove them in one; then subtrees");
     let dir = tempfile::tempdir()?;
     let stage = open(dir.path(), "")?;
+    let listening = Listening::install(&stage, listeners, &Rc::default())?;
     let root = stage.root_layer().identifier().to_owned();
     let paths = (0..PRIMS)
         .map(|i| sdf::path(format!("/P{i}")))
@@ -435,23 +439,41 @@ fn define() -> openusd::Result<()> {
         ("inert overs", sdf::Specifier::Over),
         ("overs over a def", sdf::Specifier::Def),
     ] {
-        stage.edit_layer(&root, |e| {
+        let author = || -> openusd::Result<()> {
+            stage.edit_layer(&root, |e| {
+                for path in &paths {
+                    let child = path.append_child("C")?;
+                    sdf::PrimSpec::over(e.data_mut(), child.clone())?;
+                    sdf::AttributeSpec::new(
+                        e.data_mut(),
+                        child.append_property("x")?,
+                        "double",
+                        sdf::Variability::Varying,
+                        false,
+                    )?;
+                    sdf::PrimSpec::new(e.data_mut(), child.append_child("D")?, leaf, "")?;
+                }
+                Ok(())
+            })?;
+            Ok(())
+        };
+        let read = || -> openusd::Result<()> {
             for path in &paths {
-                let child = path.append_child("C")?;
-                sdf::PrimSpec::over(e.data_mut(), child.clone())?;
-                sdf::AttributeSpec::new(
-                    e.data_mut(),
-                    child.append_property("x")?,
-                    "double",
-                    sdf::Variability::Varying,
-                    false,
-                )?;
-                sdf::PrimSpec::new(e.data_mut(), child.append_child("D")?, leaf, "")?;
+                stage.prim(path.clone())?.is_valid()?;
             }
             Ok(())
-        })?;
-        for path in &paths {
-            stage.prim(path.clone())?.is_valid()?;
+        };
+        let (time, tally) = timed(&stage, author)?;
+        row(&format!("{PRIMS} {label}: author"), time, 1, tally, &stage);
+        read()?;
+        if let Some(undo) = &listening.undo {
+            let (time, tally) = timed(&stage, || {
+                undo.undo()?;
+                Ok(())
+            })?;
+            row(&format!("{PRIMS} {label}: undo author"), time, 1, tally, &stage);
+            author()?;
+            read()?;
         }
         let (time, tally) = timed(&stage, || {
             stage.edit_layer(&root, |e| {
@@ -1051,7 +1073,7 @@ impl Listeners {
 /// stops hearing the stage once dropped.
 struct Listening {
     /// The undo stage recording each transaction, for [`Listeners::Undo`].
-    _undo: Option<UndoStage>,
+    undo: Option<UndoStage>,
     /// The subscriptions of the sinks.
     _sinks: Vec<usd::Subscription>,
 }
@@ -1078,7 +1100,7 @@ impl Listening {
             })
             .collect::<openusd::Result<_>>()?;
         Ok(Self {
-            _undo: (listeners == Listeners::Undo).then(|| UndoStage::from(stage.clone())),
+            undo: (listeners == Listeners::Undo).then(|| UndoStage::from(stage.clone())),
             _sinks: sinks,
         })
     }

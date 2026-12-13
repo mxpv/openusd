@@ -51,7 +51,7 @@ pub(crate) use asset_path::{
 pub use change::{ChangeEntry, ChangeFlags, ChangeList, FieldChange, Removal, SpecChange};
 pub use children::ChildEntry;
 pub(crate) use children::{
-    Slot, children_fields, is_bookkeeping_field, is_children_field, is_ordered_children, traverse,
+    Slot, children_fields, is_bookkeeping_field, is_children_field, is_ordered_children, traverse, traverse_within,
 };
 pub(crate) use commit::{
     CommitRecord, Committed, EditorId, Footprint, PendingCommit, Prepared, StopRunning, Subscriber, TxnContext,
@@ -98,7 +98,7 @@ pub use spec::{
 };
 pub(crate) use spec::{
     declare_prim, declare_property, erase_weighed, is_inert, place_at, prim_chain, remove_inert, remove_name_child,
-    weigh,
+    weigh, weigh_removals,
 };
 pub use unit::{Unit, UnitCategory};
 pub use usd_format::UsdFileFormat;
