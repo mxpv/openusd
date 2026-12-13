@@ -55,6 +55,19 @@ impl<T> Array<T> {
     pub fn is_view(&self) -> bool {
         matches!(self.0, Repr::View { .. })
     }
+
+    /// The array of `f` applied to each element. When this array holds its
+    /// elements alone, the result takes over their storage where `U` has the
+    /// size and alignment of `T`; otherwise the elements are read in place.
+    pub fn map<U>(self, mut f: impl FnMut(&T) -> U) -> Array<U> {
+        match self.0 {
+            Repr::Owned(items) => match Arc::try_unwrap(items) {
+                Ok(items) => items.into_iter().map(|item| f(&item)).collect(),
+                Err(shared) => shared.iter().map(f).collect(),
+            },
+            Repr::View { bytes, cast } => cast(&bytes).iter().map(f).collect(),
+        }
+    }
 }
 
 impl<T: Pod> Array<T> {
@@ -292,18 +305,19 @@ macro_rules! array_pairs {
             ///
             /// `None` when this value is not an attribute array, or when a
             /// position lies past its end.
-            ///
-            // TODO(perf): collecting through `Option` hides the iterator's
-            // length, so the output grows by doubling. A caller that knows
-            // every position is in range could gather into a vector sized
-            // up front.
             pub fn gather(&self, positions: impl IntoIterator<Item = usize>) -> Option<Value> {
                 match self {
-                    $(Value::$array(items) => positions
-                        .into_iter()
-                        .map(|at| items.get(at).cloned())
-                        .collect::<Option<Array<_>>>()
-                        .map(Value::$array),)*
+                    $(Value::$array(items) => {
+                        let items = items.as_slice();
+                        let positions = positions.into_iter();
+                        // Reserves at most the source length: an unbounded
+                        // range reports `usize::MAX` as its lower bound.
+                        let mut gathered = Vec::with_capacity(positions.size_hint().0.min(items.len()));
+                        for at in positions {
+                            gathered.push(items.get(at)?.clone());
+                        }
+                        Some(Value::$array(gathered.into()))
+                    })*
                     _ => None,
                 }
             }
@@ -317,12 +331,15 @@ macro_rules! array_pairs {
             /// `None` when this value is not an attribute array.
             pub fn gather_or_init(&self, positions: impl IntoIterator<Item = usize>) -> Option<Value> {
                 match self {
-                    $(Value::$array(items) => Some(Value::$array(
-                        positions
-                            .into_iter()
-                            .map(|at| items.get(at).cloned().unwrap_or_else(ValueInit::value_init))
-                            .collect(),
-                    )),)*
+                    $(Value::$array(items) => {
+                        let items = items.as_slice();
+                        Some(Value::$array(
+                            positions
+                                .into_iter()
+                                .map(|at| items.get(at).cloned().unwrap_or_else(ValueInit::value_init))
+                                .collect(),
+                        ))
+                    })*
                     _ => None,
                 }
             }
@@ -437,6 +454,22 @@ mod tests {
         assert!(Array::<f32>::view(bytes.slice(0..6).expect("in range")).is_none());
     }
 
+    /// `map` reads the same elements from a held array, a shared one and a
+    /// view, and leaves a shared array's other clone as it was.
+    #[test]
+    fn map_each_storage() {
+        let held = Array::from(vec![1_u32, 2, 3]);
+        assert_eq!(held.map(|&v| v as i32 * 2), [2, 4, 6]);
+
+        let shared = Array::from(vec![1_u32, 2, 3]);
+        let other = shared.clone();
+        assert_eq!(shared.map(|&v| v + 1), [2, 3, 4]);
+        assert_eq!(other, [1, 2, 3]);
+
+        let view = Array::<f32>::view(buffer(&[1.0, 2.0])).expect("aligned");
+        assert_eq!(view.map(|&v| v as f64), [1.0, 2.0]);
+    }
+
     /// A clone of a held array shares its elements until one of them changes.
     #[test]
     fn clone_shares_until_change() {
@@ -465,6 +498,7 @@ mod tests {
     fn gather_out_of_range() {
         let values = Value::FloatVec(vec![1.0, 2.0].into());
         assert_eq!(values.gather([0, 2]), None);
+        assert_eq!(values.gather(0..), None);
         assert_eq!(Value::FloatVec(Vec::new().into()).gather([0]), None);
     }
 

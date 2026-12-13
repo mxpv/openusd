@@ -225,10 +225,9 @@ impl BlendShapeQuery {
                 };
                 Ok(match shape.point_indices_attr().get::<Value>()? {
                     Some(Value::IntVec(indices)) => indices.into(),
-                    Some(Value::UintVec(indices)) => indices
-                        .into_iter()
-                        .map(|index| i32::try_from(index).unwrap_or(0))
-                        .collect(),
+                    Some(Value::UintVec(indices)) => {
+                        indices.iter().map(|&index| i32::try_from(index).unwrap_or(0)).collect()
+                    }
                     _ => Vec::new(),
                 })
             })

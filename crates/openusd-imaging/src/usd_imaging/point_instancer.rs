@@ -223,7 +223,7 @@ impl Container for Topology {
 /// An `int[]` or `int64[]` value as 64-bit ints, empty for any other.
 fn ints(value: Option<vt::Value>) -> Vec<i64> {
     match value {
-        Some(vt::Value::IntVec(v)) => v.into_iter().map(i64::from).collect(),
+        Some(vt::Value::IntVec(v)) => v.iter().map(|&id| i64::from(id)).collect(),
         Some(vt::Value::Int64Vec(v)) => v.into(),
         _ => Vec::new(),
     }

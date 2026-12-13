@@ -1222,9 +1222,7 @@ impl<'a> Decoder<'a> {
             //
             // Bool and chars
             //
-            Type::Bool if value.is_array() => {
-                vt::Value::BoolVec(self.read_array::<u8>(value)?.iter().map(|&v| v != 0).collect())
-            }
+            Type::Bool if value.is_array() => vt::Value::BoolVec(self.read_array::<u8>(value)?.map(|&v| v != 0)),
 
             Type::Bool => {
                 let value: i32 = self.unpack_value(value)?;
@@ -1622,12 +1620,9 @@ impl<'a> Decoder<'a> {
             Type::ValueBlock => vt::Value::ValueBlock,
             Type::Value => vt::Value::Value,
 
-            Type::TimeCode if value.is_array() => vt::Value::TimeCodeVec(
-                self.read_floats::<f64>(value)?
-                    .into_iter()
-                    .map(sdf::TimeCode::from)
-                    .collect(),
-            ),
+            Type::TimeCode if value.is_array() => {
+                vt::Value::TimeCodeVec(self.read_floats::<f64>(value)?.map(|&t| sdf::TimeCode::from(t)))
+            }
             Type::TimeCode => vt::Value::TimeCode(self.unpack_value::<f64>(value)?.into()),
 
             Type::PathExpression if value.is_array() => {
@@ -1873,8 +1868,6 @@ fn section_named<'a>(sections: &'a [Section], name: &str) -> Option<&'a Section>
     sections.iter().find(|s| s.name() == name)
 }
 
-/// Looks up `table[index]`, reporting an out-of-range index — a corrupt
-/// crate — as the error the caller propagates instead of panicking.
 /// The byte length of `count` elements of `T`, refused when it overflows.
 fn array_bytes<T>(count: usize) -> Result<usize, ReadError> {
     count
@@ -1882,6 +1875,8 @@ fn array_bytes<T>(count: usize) -> Result<usize, ReadError> {
         .ok_or_else(|| ReadError::corrupt(format!("array of {count} elements overflows")))
 }
 
+/// Looks up `table[index]`, reporting an out-of-range index — a corrupt
+/// crate — as the error the caller propagates instead of panicking.
 fn indexed<'a, T>(table: &'a [T], index: usize, what: &'static str) -> Result<&'a T, ReadError> {
     table
         .get(index)
@@ -1901,15 +1896,15 @@ fn checked_path_slot(paths: &[sdf::Path], slot: usize) -> Result<(), ReadError> 
 /// came from USDC or USDA. Pixar's `GfQuat<T>` declares `_imaginary:
 /// GfVec3<T>` before `T _real`, so on-disk bytes are `[x, y, z, w]`.
 fn xyzw_to_wxyz_quatf(v: vt::Array<[f32; 4]>) -> vt::Array<gf::Quatf> {
-    v.iter().map(|q| gf::quatf(q[3], q[0], q[1], q[2])).collect()
+    v.map(|q| gf::quatf(q[3], q[0], q[1], q[2]))
 }
 
 fn xyzw_to_wxyz_quatd(v: vt::Array<[f64; 4]>) -> vt::Array<gf::Quatd> {
-    v.iter().map(|q| gf::quatd(q[3], q[0], q[1], q[2])).collect()
+    v.map(|q| gf::quatd(q[3], q[0], q[1], q[2]))
 }
 
 fn xyzw_to_wxyz_quath(v: vt::Array<[f16; 4]>) -> vt::Array<gf::Quath> {
-    v.iter().map(|q| gf::quath(q[3], q[0], q[1], q[2])).collect()
+    v.map(|q| gf::quath(q[3], q[0], q[1], q[2]))
 }
 
 fn to_vec<T: From<i8>, const N: usize>(data: [i8; N]) -> [T; N] {
