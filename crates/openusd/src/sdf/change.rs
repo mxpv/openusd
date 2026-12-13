@@ -1451,7 +1451,11 @@ mod tests {
         PrimSpec::over(&mut base, "/P/I").unwrap();
         PrimSpec::over(&mut base, "/P/I/J").unwrap();
         let mut children = base.field(&p("/P"), "primChildren").unwrap().into_owned();
-        children.try_as_token_vec_mut().expect("names").push("Gone".into());
+        children
+            .try_as_token_vec_mut()
+            .expect("names")
+            .make_mut()
+            .push("Gone".into());
         base.set_field(&p("/P"), "primChildren", children);
         let cl = derive(base, |c| {
             copy_spec(&src, &p("/S"), c, &p("/P")).unwrap();
