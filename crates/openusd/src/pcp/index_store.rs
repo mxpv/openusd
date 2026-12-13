@@ -1587,11 +1587,14 @@ impl IndexStore {
 
 /// The distinct non-root layer stacks an index's arena references — the
 /// stacks a cached entry owns. The full arena counts, inert and culled nodes
-/// included, since query paths still dereference their stacks.
+/// included, since query paths still dereference their stacks, and so do the
+/// stacks a variant fallback chose from, whose variants a change compares
+/// against the choice.
 fn owned_stacks(index: &PrimIndex) -> HashSet<LayerStackId> {
     index
         .arena()
         .map(|node| node.layer_stack_id())
+        .chain(index.fallback_reads().iter().map(|read| read.stack))
         .filter(|&stack| stack != LayerStackId::ROOT)
         .collect()
 }

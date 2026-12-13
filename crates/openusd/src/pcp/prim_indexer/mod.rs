@@ -933,7 +933,8 @@ impl<'a, 'f> Indexer<'a, 'f> {
         // A dependency the sub-build recorded is still this prim's, so carry it
         // up before the graph is grafted: a muted target it skipped
         // (loaded-but-empty by `LayerId`, never-loaded by canonical identifier)
-        // and any layer whose `defaultPrim` it consulted. Adopting the
+        // any layer whose `defaultPrim` it consulted, and any variant set it
+        // left to a fallback. Adopting the
         // sub-build's handle when this graph has none keeps the two sharing one
         // allocation — the seed path takes that branch and then adopts the
         // graph itself.
@@ -943,6 +944,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
                 merged.muted_external.extend(sub.muted_external.iter().copied());
                 merged.muted_unloaded.extend(sub.muted_unloaded.iter().cloned());
                 merged.default_prim.extend(sub.default_prim.iter().copied());
+                merged.fallbacks.extend(sub.fallbacks.iter().cloned());
             } else {
                 self.output.adopt_non_site_deps(sub.clone());
             }

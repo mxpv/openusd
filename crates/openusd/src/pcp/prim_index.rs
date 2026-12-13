@@ -20,7 +20,9 @@ use super::index_store::Owner;
 use super::index_store::PrimRevision;
 use super::layer_stack::LayerStackId;
 use super::mapping::MapFunction;
-use super::prim_graph::{ArcType, Node, NodeFlags, NodeId, PrimIndexGraph, RelocateKind, SpecSite, extend_reversed};
+use super::prim_graph::{
+    ArcType, FallbackRead, Node, NodeFlags, NodeId, PrimIndexGraph, RelocateKind, SpecSite, extend_reversed,
+};
 use super::prim_indexer::{BuildResult, ExprVarDeps};
 use super::{GraphState, LayerGraph, LayerId, LayerRead, QueryError, VariantFallbackMap};
 
@@ -657,6 +659,25 @@ impl PrimIndex {
     /// [`NonSiteDeps::default_prim`](super::prim_graph::NonSiteDeps)).
     pub(crate) fn default_prim_layers(&self) -> &[LayerId] {
         self.graph.non_site_deps().map_or(&[][..], |d| &d.default_prim)
+    }
+
+    /// The variant sets whose selection this prim's composition left to a
+    /// variant fallback, each with the fallback it chose. A variant added to
+    /// or removed from one of them can change that choice (see
+    /// [`NonSiteDeps::fallbacks`](super::prim_graph::NonSiteDeps)).
+    pub(crate) fn fallback_reads(&self) -> &[FallbackRead] {
+        self.graph.non_site_deps().map_or(&[][..], |d| &d.fallbacks)
+    }
+
+    /// What this prim's composition recorded of the variant fallback's choice
+    /// among the variants of `set` (`/A{lod=}`) in `stack`, if it left the
+    /// set's selection to a fallback.
+    pub(crate) fn fallback_read(&self, stack: LayerStackId, set: &Path) -> Option<&FallbackRead> {
+        let reads = self.fallback_reads();
+        let at = reads
+            .binary_search_by(|read| (read.stack, &read.set).cmp(&(stack, set)))
+            .ok()?;
+        Some(&reads[at])
     }
 
     /// Iterates the spec stack's live contributing sites — those whose node is

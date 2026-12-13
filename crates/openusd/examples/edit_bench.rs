@@ -62,6 +62,10 @@
 //! - `completion` resyncs the `instanced` scene while a sink asks for
 //!   complete prototype notices ([`usd::Interests::PROTOTYPES`]), and again
 //!   after it left.
+//! - `fallback` composes 10,000 prims whose variant set's selection a
+//!   variant fallback chooses ([`pcp::VariantFallbackMap`]), then adds to one
+//!   of the sets a variant the fallback does not list, to another the variant
+//!   it prefers, and to every other set the preferred variant.
 //!
 //! # Usage
 //! ```bash
@@ -145,7 +149,7 @@ fn main() -> openusd::Result<()> {
     if runs("prune") {
         prune()?;
     }
-    let scenarios: [(&str, Scenario); 12] = [
+    let scenarios: [(&str, Scenario); 13] = [
         ("field", field),
         ("metadata", metadata),
         ("properties", properties),
@@ -158,6 +162,7 @@ fn main() -> openusd::Result<()> {
         ("pseudoroot", pseudoroot),
         ("default", default_prim),
         ("completion", completion),
+        ("fallback", fallback),
     ];
     for (name, scenario) in scenarios {
         if runs(name) {
@@ -804,6 +809,67 @@ fn default_prim(listeners: Listeners) -> openusd::Result<()> {
     for (label, step) in steps {
         compose_grandchildren(&stage, "P", MOUNTS, CHILDREN)?;
         compose_grandchildren(&stage, "D", MOUNTS, CHILDREN)?;
+        measure(label, 1, &[&stage], &heard, |queued| {
+            stage.edit_layer(&layer, |e| {
+                step(e)?;
+                queued.mark();
+                Ok(())
+            })?;
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+/// Composes 10,000 prims whose variant set `w`, holding `b`, selects by a
+/// fallback preferring `a` to `b`, then adds `c`, which the fallback does not
+/// list, to one set, `a` to another, and `a` to every other set.
+fn fallback(listeners: Listeners) -> openusd::Result<()> {
+    const PRIMS: usize = 10_000;
+    let dir = tempfile::tempdir()?;
+    let mut root = String::new();
+    for i in 0..PRIMS {
+        writeln!(
+            root,
+            "def \"P{i}\" (\n    prepend variantSets = \"w\"\n) {{\n    variantSet \"w\" = {{\n        \"b\" {{\n            \
+             def \"Old\" {{\n            }}\n        }}\n    }}\n}}"
+        )
+        .expect("a string takes text");
+    }
+    write(dir.path(), "root.usda", &root)?;
+    let stage = Stage::builder()
+        .variant_fallbacks(pcp::VariantFallbackMap::new().add("w", ["a", "b"]))
+        .open(dir.path().join("root.usda").to_string_lossy())?;
+    let children = |stage: &Stage| -> openusd::Result<()> {
+        for i in 0..PRIMS {
+            black_box(stage.prim(format!("/P{i}").as_str())?.child_names()?);
+        }
+        Ok(())
+    };
+    let (time, tally) = timed(&stage, || children(&stage))?;
+    row("compose 10k", time, PRIMS as u32, tally, &stage);
+    let layer = stage.root_layer().identifier().to_string();
+    let heard = Rc::new(Heard::default());
+    let _listening = Listening::install(&stage, listeners, &heard)?;
+    let steps: [(&str, LayerStep); 3] = [
+        ("unlisted variant, one", |e| {
+            sdf::PrimSpec::new(e.data_mut(), "/P0{w=c}New", sdf::Specifier::Def, "")?;
+            Ok(())
+        }),
+        ("preferred variant, one", |e| {
+            sdf::PrimSpec::new(e.data_mut(), "/P1{w=a}New", sdf::Specifier::Def, "")?;
+            Ok(())
+        }),
+        ("preferred variant, rest", |e| {
+            for i in 2..PRIMS {
+                let path = format!("/P{i}{{w=a}}New");
+                sdf::PrimSpec::new(e.data_mut(), path.as_str(), sdf::Specifier::Def, "")?;
+            }
+            Ok(())
+        }),
+    ];
+    for (label, step) in steps {
+        children(&stage)?;
         measure(label, 1, &[&stage], &heard, |queued| {
             stage.edit_layer(&layer, |e| {
                 step(e)?;

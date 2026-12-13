@@ -645,6 +645,28 @@ pub(crate) struct NonSiteDeps {
     /// ([`append_child_name_to_all_sites`](PrimIndexGraph::append_child_name_to_all_sites)),
     /// which a site-shaped record would not survive.
     pub(crate) default_prim: Vec<LayerId>,
+    /// The variant sets whose selection the build left to a variant
+    /// fallback, with the variant it chose, sorted by stack and set once the
+    /// graph is built. A variant added to or removed from such a set can
+    /// change the selection without touching any site the graph reads.
+    pub(crate) fallbacks: Vec<FallbackRead>,
+}
+
+/// A variant set whose selection a build left to the cache's variant fallbacks
+/// (C++ `_EvalNodeFallbackVariant`), and the fallback it chose.
+///
+/// The choice is a position in the cache's fallback list for the set, which
+/// stays fixed for the cache's lifetime
+/// ([`IndexCache::new`](super::IndexCache::new)).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct FallbackRead {
+    /// The layer stack the set's variants were composed in.
+    pub(crate) stack: LayerStackId,
+    /// The variant set's path, with an empty selection (`/A{lod=}`).
+    pub(crate) set: Path,
+    /// The position of the first fallback the set holds a variant for, or
+    /// `None` when it holds none of them.
+    pub(crate) chosen: Option<usize>,
 }
 
 impl NonSiteDeps {
@@ -658,6 +680,8 @@ impl NonSiteDeps {
         self.muted_unloaded.dedup();
         self.default_prim.sort_unstable();
         self.default_prim.dedup();
+        self.fallbacks.sort_unstable();
+        self.fallbacks.dedup();
     }
 }
 

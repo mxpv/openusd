@@ -11,9 +11,9 @@ use crate::vt::Value;
 
 use crate::pcp::compose_site::evaluate_expression;
 use crate::pcp::mapping::MapFunction;
-use crate::pcp::prim_graph::{ArcType, NodeDesc, NodeFlags, NodeId, is_class_based_arc};
+use crate::pcp::prim_graph::{ArcType, FallbackRead, NodeDesc, NodeFlags, NodeId, is_class_based_arc};
 use crate::pcp::prim_index::first_spec_layer;
-use crate::pcp::{CompositionDiagnostic, ExpressionContext};
+use crate::pcp::{CompositionDiagnostic, ExpressionContext, VariantFallbackMap};
 
 use super::{BuildResult, Indexer, Task, TaskKind, VariantOpinions, VariantTask};
 
@@ -120,20 +120,36 @@ impl<'a, 'f> Indexer<'a, 'f> {
         if !self.node_can_contribute_variant(node, &vt.vset_path, is_ancestral) {
             return Ok(());
         }
-        let options = self.compose_variant_options(node, &vt.vset_path, &vt.vset_name)?;
+        // The set's variants, composed across `node`'s layer stack (C++
+        // `PcpComposeSiteVariantSetOptions`). An invalid set name cannot
+        // address variant storage, so its set holds none.
+        let set = vt.vset_path.append_variant_selection(&vt.vset_name, "").ok();
+        let options = match &set {
+            Some(set) => self.compose_token_children(node, set, ChildrenKey::VariantChildren)?,
+            None => Vec::new(),
+        };
         // A configured fallback selects the first of its ordered options that
         // exists in the set. With no authored selection and no applicable
         // fallback the set stays unselected (C++ `_EvalNodeFallbackVariant`
         // enqueues a none-found placeholder); there is no implicit
         // first-variant default.
-        let fallback = self
-            .inputs
-            .variant_fallbacks
-            .get(&vt.vset_name)
-            .iter()
-            .find(|fb| options.iter().any(|o| o == *fb))
-            .cloned();
-        if let Some(sel) = fallback {
+        let preferred = self.inputs.variant_fallbacks.get(&vt.vset_name);
+        let rank = VariantFallbackMap::rank(preferred, &options);
+        // A variant added ahead of the chosen one, or the chosen one removed,
+        // changes the selection without touching a site the graph reads, so
+        // the choice is this index's dependency. It is recorded at every
+        // lookup, a retried one included: an earlier lookup's outcome decides
+        // which selections later ones see.
+        if let Some(set) = set.filter(|_| !preferred.is_empty()) {
+            let stack = self.node(node).layer_stack_id();
+            let read = FallbackRead {
+                stack,
+                set,
+                chosen: rank,
+            };
+            self.output.non_site_deps_mut().fallbacks.push(read);
+        }
+        if let Some(sel) = rank.map(|at| preferred[at].clone()) {
             self.add_variant_arc(node, vt, &sel, is_ancestral)?;
         } else {
             let kind = if is_ancestral {
@@ -344,22 +360,6 @@ impl<'a, 'f> Indexer<'a, 'f> {
             stack.extend(self.node(id).children());
         }
         out
-    }
-
-    /// Composes the variant names available in set `vset` at `vset_path`,
-    /// across `node`'s layer stack (C++ `PcpComposeSiteVariantSetOptions`).
-    fn compose_variant_options(&self, node: NodeId, vset_path: &Path, vset: &str) -> BuildResult<Vec<String>> {
-        // An invalid set name cannot address variant storage: no options.
-        let Ok(set_path) = vset_path.append_variant_selection(vset, "") else {
-            return Ok(Vec::new());
-        };
-        // Variant names compose as tokens, but they are matched against the
-        // `String`-keyed `VariantFallbackMap`, so flatten to `String` here.
-        Ok(self
-            .compose_token_children(node, &set_path, ChildrenKey::VariantChildren)?
-            .into_iter()
-            .map(String::from)
-            .collect())
     }
 
     /// Adds the selected variant `{vset=vsel}` site as a `Variant` arc node

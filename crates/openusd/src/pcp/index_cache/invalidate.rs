@@ -463,7 +463,7 @@ mod tests {
     use crate::pcp::load_rules::LoadRules;
     use crate::pcp::prim_graph::ArcType;
     use crate::pcp::value_resolve::TimedValue;
-    use crate::pcp::{Changes, CompositionDiagnostic, LayerChanges, Requested};
+    use crate::pcp::{Changes, CompositionDiagnostic, LayerChanges, PopulationMask, Requested, VariantFallbackMap};
 
     use super::*;
     use crate::pcp::index_cache::tests::{
@@ -1754,6 +1754,65 @@ mod tests {
                 rounds.len()
             );
         }
+        Ok(())
+    }
+
+    /// A variant added ahead of the one a fallback chose in a referenced
+    /// layer recomposes a grandchild of the referrer whose own graph holds no
+    /// node beneath the reference: the grandchild inherits the fallback's
+    /// choice and registers under the referenced stack for it.
+    #[test]
+    fn fallback_reaches_descendant() -> Result<()> {
+        let root = parse_named_layer(
+            "root.usd",
+            "#usda 1.0
+    def \"A\" ( references = @base.usd@</Ref> ) {
+      def \"Child\" {
+    def \"Grand\" {}
+      }
+    }
+    ",
+        );
+        let base = parse_named_layer(
+            "base.usd",
+            "#usda 1.0
+    def \"Ref\" ( prepend variantSets = \"w\" ) {
+      variantSet \"w\" = {
+    \"b\" {}
+      }
+    }
+    ",
+        );
+        let mut graph = LayerGraph::from_layers(vec![root, base], 0, sdf::LayerRegistry::default());
+        let base_id = graph.id_of("base.usd").unwrap();
+        let fallbacks = || {
+            IndexCache::new(
+                VariantFallbackMap::new().add("w", ["a", "b"]),
+                LoadRules::all(),
+                PopulationMask::all(),
+                Diagnostics::default(),
+            )
+        };
+        let mut cache = fallbacks();
+        let grand = sdf::path("/A/Child/Grand")?;
+        cache.prim_stack(&graph.read_view(), &grand)?;
+        // The ancestors leave the cache alone, as an exact rescan drops them,
+        // so the grandchild's own registration is the one the edit finds.
+        let ancestors = [sdf::path("/A")?, sdf::path("/A/Child")?];
+        cache.drop_indices(&ancestors);
+        assert!(ancestors.iter().all(|path| !cache.store().is_indexed(path)));
+        assert!(cache.store().is_indexed(&grand));
+        let cl = edit_layer(graph.handle(base_id), |l| {
+            sdf::PrimSpec::new(l.data_mut(), "/Ref{w=a}Child/Grand", sdf::Specifier::Over, "")?;
+            Ok(())
+        })
+        .unwrap();
+        let mut changes = Changes::new();
+        changes.did_change(&cache, &graph, &[LayerChanges::plain(base_id, &cl)]);
+        changes.apply(&mut cache, &mut graph);
+        let stack = cache.prim_stack(&graph.read_view(), &grand)?;
+        assert_eq!(stack, fallbacks().prim_stack(&graph.read_view(), &grand)?);
+        assert_eq!(stack.len(), 2, "the variant's spec composes");
         Ok(())
     }
 

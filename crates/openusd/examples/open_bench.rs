@@ -59,7 +59,9 @@
 //! active, loaded, defined, abstract, instance and instance-proxy bits, read
 //! through the `Prim` queries, so two builds can be compared with `diff`.
 //! `--load-none` opens with no payload loaded, and each `--load <path>` then
-//! loads that prim but none of its descendants.
+//! loads that prim but none of its descendants. Each `--fallback
+//! <set>=<variant>,...` gives variant set `set` those variant fallbacks, in
+//! order ([`pcp::VariantFallbackMap`]).
 //!
 //! `--stream` reads the scene one chunk at a time through the one stage, in
 //! place of the phases after `open`: it loads each child of the default prim,
@@ -87,8 +89,8 @@ fn main() -> Result<()> {
     let Some(args) = Args::parse() else {
         eprintln!(
             "usage: open_bench [--time <t>] [--save] [--mute] [--retraverse] [--edit] [--no-heap] [--no-arrays] \
-             [--proxies | --all] [--mmap] [--status <file>] [--load-none] [--load <path>]... [--stream] [--until <phase>] \
-             <root.usd[a|c|z]>"
+             [--proxies | --all] [--mmap] [--status <file>] [--load-none] [--load <path>]... \
+             [--fallback <set>=<variant>,...]... [--stream] [--until <phase>] <root.usd[a|c|z]>"
         );
         process::exit(2);
     };
@@ -107,7 +109,11 @@ fn main() -> Result<()> {
     } else {
         InitialLoadSet::LoadAll
     };
-    let stage = Stage::builder().resolver(resolver).load(load_set).open(root)?;
+    let stage = Stage::builder()
+        .resolver(resolver)
+        .load(load_set)
+        .variant_fallbacks(args.fallbacks.clone())
+        .open(root)?;
     for path in &args.load {
         stage.load(path.as_str(), LoadPolicy::WithoutDescendants)?;
     }
@@ -226,6 +232,8 @@ struct Args {
     load_none: bool,
     /// The prims loaded after the stage opens.
     load: Vec<String>,
+    /// The variant fallbacks the stage selects with.
+    fallbacks: pcp::VariantFallbackMap,
     /// The last phase to run, every phase when `None`.
     until: Option<String>,
     /// Whether to read the scene one top-level prim at a time.
@@ -250,6 +258,7 @@ impl Args {
             status: None,
             load_none: false,
             load: Vec::new(),
+            fallbacks: pcp::VariantFallbackMap::new(),
             until: None,
             stream: false,
         };
@@ -268,6 +277,11 @@ impl Args {
                 "--status" => parsed.status = Some(PathBuf::from(args.next()?)),
                 "--load-none" => parsed.load_none = true,
                 "--load" => parsed.load.push(args.next()?),
+                "--fallback" => {
+                    let arg = args.next()?;
+                    let (set, variants) = arg.split_once('=')?;
+                    parsed.fallbacks = parsed.fallbacks.add(set, variants.split(','));
+                }
                 "--stream" => parsed.stream = true,
                 "--until" => parsed.until = Some(args.next().filter(|phase| PHASES.contains(&phase.as_str()))?),
                 _ => parsed.root = PathBuf::from(arg),

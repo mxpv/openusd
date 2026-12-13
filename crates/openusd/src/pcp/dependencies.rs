@@ -20,10 +20,10 @@
 //! This is C++ `Pcp_Dependencies`, which also keys sites by layer stack.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::hash::Hash;
+use std::hash::{BuildHasher, Hash};
 use std::{iter, mem, slice};
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::sdf::{self, Path};
 use crate::tf::{self, par::*};
@@ -34,6 +34,9 @@ use super::{GraphState, LayerId, LayerStackId};
 
 /// Per layer stack, the prim indices registered at each site of it.
 type Tables = HashMap<LayerStackId, sdf::PathTable<Vec<Path>>>;
+
+/// A variant set (`/A{lod=}`) of a layer stack.
+type FallbackSet = (LayerStackId, Path);
 
 /// One site a prim index registers: a path in a layer stack, and whether a
 /// direct dependency of the index reads it. A direct site is filed in
@@ -110,6 +113,14 @@ pub(super) struct Dependencies {
     /// The layers `prim_index_path` registered under in `by_default_prim`, for
     /// O(1) retraction on removal.
     by_prim_default_prim: sdf::PathMap<HashSet<LayerId>>,
+    /// Reverse `(layer stack, variant set) → prim-index-paths` map over the
+    /// sets a prim's variant fallback chose from
+    /// ([`PrimIndex::fallback_reads`]): the prims a change to a set's
+    /// variants compares against ([`prims_with_fallback`](Self::prims_with_fallback)).
+    by_fallback: FxHashMap<FallbackSet, sdf::PathSet>,
+    /// The sets `prim_index_path` registered under in `by_fallback`, for O(1)
+    /// retraction on removal.
+    by_prim_fallback: sdf::PathMap<Vec<FallbackSet>>,
     /// Reverse `layer stack → prim-index-paths` map over the stacks each
     /// index's dependency nodes compose against. An `expressionVariables` edit
     /// whose stack delta demands a full resync — the variable source changed,
@@ -161,6 +172,7 @@ impl Dependencies {
             &mut self.root_users,
             &mut self.by_muted_canonical,
             &mut self.by_default_prim,
+            &mut self.by_fallback,
         );
         file_owned(
             entry,
@@ -168,6 +180,7 @@ impl Dependencies {
             &mut self.by_prim_stacks,
             &mut self.by_prim_muted,
             &mut self.by_prim_default_prim,
+            &mut self.by_prim_fallback,
             &mut self.by_stack_vars,
         );
     }
@@ -215,6 +228,8 @@ impl Dependencies {
             by_prim_muted,
             by_default_prim,
             by_prim_default_prim,
+            by_fallback,
+            by_prim_fallback,
             by_stack,
             by_prim_stacks,
             by_stack_vars,
@@ -242,7 +257,7 @@ impl Dependencies {
             sites
         };
         let stacks = || file_stacks(by_stack, &batch);
-        let keyed = || file_keyed(&batch, root_users, by_muted_canonical, by_default_prim);
+        let keyed = || file_keyed(&batch, root_users, by_muted_canonical, by_default_prim, by_fallback);
         let (sites, ((), ())) = tf::par::join(group, || tf::par::join(stacks, keyed));
 
         // The passes consuming the batch. The touched stacks' tables leave
@@ -288,6 +303,7 @@ impl Dependencies {
                 by_prim_stacks,
                 by_prim_muted,
                 by_prim_default_prim,
+                by_prim_fallback,
                 by_stack_vars,
             );
         };
@@ -347,6 +363,7 @@ impl Dependencies {
             &mut self.by_prim_default_prim,
             prim_index_path,
         );
+        retract(&mut self.by_fallback, &mut self.by_prim_fallback, prim_index_path);
         // Retract both stack-keyed registrations — the `by_stack` users and the
         // per-stack variable names — through the one per-prim stack set.
         if let Some(stacks) = self.by_prim_stacks.remove(prim_index_path) {
@@ -630,6 +647,13 @@ impl Dependencies {
         keyed_prims(&self.by_default_prim, &layer)
     }
 
+    /// Prim indices whose variant fallback chose from variant set `set`
+    /// (`/A{lod=}`) of `stack` ([`PrimIndex::fallback_reads`]): the
+    /// candidates a change to the set's variants compares against.
+    pub(super) fn prims_with_fallback(&self, stack: LayerStackId, set: &Path) -> Option<&sdf::PathSet> {
+        self.by_fallback.get(&(stack, set.clone()))
+    }
+
     /// Prim indices that recorded reading one of `changed` from `stack`'s
     /// composed expression variables — the targeted victim set for a variable
     /// edit that changed neither the stack's source nor its sublayer selection
@@ -709,6 +733,8 @@ pub(super) struct Registration {
     muted: HashSet<String>,
     /// The layers whose `defaultPrim` the composition consulted.
     defaults: HashSet<LayerId>,
+    /// The variant sets a variant fallback chose from, each once.
+    fallbacks: Vec<FallbackSet>,
 }
 
 impl Registration {
@@ -758,6 +784,22 @@ impl Registration {
         // variable lookup reads even though `by_stack` leaves it implicit.
         let vars: Vec<_> = expr_var_deps.into_iter().collect();
         stacks.extend(vars.iter().map(|(stack, _)| *stack));
+        // A stack a variant fallback chose from is one the index composes
+        // against, though the node that read it may be gone. The reads are
+        // deduplicated, and a build finds a set's variants alike wherever it
+        // looks them up, so each set is named once. The root stack stays
+        // implicit, so a prim that reads only root sets files no stack entry.
+        let fallbacks: Vec<FallbackSet> = index
+            .fallback_reads()
+            .iter()
+            .map(|read| (read.stack, read.set.clone()))
+            .collect();
+        stacks.extend(
+            fallbacks
+                .iter()
+                .map(|(stack, _)| *stack)
+                .filter(|&stack| stack != LayerStackId::ROOT),
+        );
 
         // A reference/payload target this index depends on the mute state of
         // but has no live site for: one muted before loading (never interned —
@@ -788,6 +830,7 @@ impl Registration {
             vars,
             muted,
             defaults,
+            fallbacks,
         }
     }
 
@@ -879,12 +922,14 @@ fn file_stacks(by_stack: &mut HashMap<LayerStackId, sdf::PathSet>, entries: &[(P
 }
 
 /// Files each prim of `entries` in [`Dependencies::root_users`] and the
-/// sets keyed by a muted target or a `defaultPrim` layer.
+/// sets keyed by a muted target, a `defaultPrim` layer or a variant set a
+/// variant fallback chose from.
 fn file_keyed(
     entries: &[(Path, Registration)],
     root_users: &mut sdf::PathSet,
     by_muted_canonical: &mut HashMap<String, sdf::PathSet>,
     by_default_prim: &mut HashMap<LayerId, sdf::PathSet>,
+    by_fallback: &mut FxHashMap<FallbackSet, sdf::PathSet>,
 ) {
     for (prim, registration) in entries {
         if registration.root_user {
@@ -899,6 +944,9 @@ fn file_keyed(
         for &layer in &registration.defaults {
             by_default_prim.entry(layer).or_default().insert(prim.clone());
         }
+        for set in &registration.fallbacks {
+            by_fallback.entry(set.clone()).or_default().insert(prim.clone());
+        }
     }
 }
 
@@ -911,6 +959,7 @@ fn file_owned(
     by_prim_stacks: &mut sdf::PathMap<HashSet<LayerStackId>>,
     by_prim_muted: &mut sdf::PathMap<HashSet<String>>,
     by_prim_default_prim: &mut sdf::PathMap<HashSet<LayerId>>,
+    by_prim_fallback: &mut sdf::PathMap<Vec<FallbackSet>>,
     by_stack_vars: &mut HashMap<LayerStackId, sdf::PathMap<HashSet<String>>>,
 ) {
     for (prim, registration) in entries {
@@ -920,6 +969,7 @@ fn file_owned(
             vars,
             muted,
             defaults,
+            fallbacks,
             ..
         } = registration;
         for (stack, names) in vars {
@@ -938,6 +988,10 @@ fn file_owned(
         // Likewise the common index resolves no `defaultPrim`.
         if !defaults.is_empty() {
             by_prim_default_prim.insert(prim.clone(), defaults);
+        }
+        // Nor does it choose a variant by fallback.
+        if !fallbacks.is_empty() {
+            by_prim_fallback.insert(prim.clone(), fallbacks);
         }
         // Filed even when empty: `retract` finds a registered prim by it, and
         // the key registers the prim's own path, independent of layer.
@@ -1017,13 +1071,17 @@ fn ancestors_to_variant_boundary(path: &Path) -> impl Iterator<Item = Path> {
 }
 
 /// The prim indices registered under `key`, as an invalidation victim list.
-fn keyed_prims<K: Eq + Hash>(map: &HashMap<K, sdf::PathSet>, key: &K) -> Vec<Path> {
+fn keyed_prims<K: Eq + Hash, S: BuildHasher>(map: &HashMap<K, sdf::PathSet, S>, key: &K) -> Vec<Path> {
     map.get(key).into_iter().flatten().cloned().collect()
 }
 
 /// Drops `prim`'s registrations from a `key → prims` map and its `prim → keys`
 /// reverse, leaving no empty entry behind in either.
-fn retract<K: Eq + Hash>(forward: &mut HashMap<K, sdf::PathSet>, reverse: &mut sdf::PathMap<HashSet<K>>, prim: &Path) {
+fn retract<K: Eq + Hash, S: BuildHasher, C: IntoIterator<Item = K>>(
+    forward: &mut HashMap<K, sdf::PathSet, S>,
+    reverse: &mut sdf::PathMap<C>,
+    prim: &Path,
+) {
     for key in reverse.remove(prim).into_iter().flatten() {
         if let Some(set) = forward.get_mut(&key) {
             set.remove(prim);
@@ -1477,6 +1535,8 @@ pub(super) mod tests {
         sets(&mut out, "by_prim_muted", &deps.by_prim_muted);
         sets(&mut out, "by_default_prim", &deps.by_default_prim);
         sets(&mut out, "by_prim_default_prim", &deps.by_prim_default_prim);
+        sets(&mut out, "by_fallback", &deps.by_fallback);
+        sets(&mut out, "by_prim_fallback", &deps.by_prim_fallback);
         sets(&mut out, "by_stack", &deps.by_stack);
         sets(&mut out, "by_prim_stacks", &deps.by_prim_stacks);
         for (stack, prims) in &deps.by_stack_vars {
@@ -1489,7 +1549,8 @@ pub(super) mod tests {
 
     /// A batch files exactly what registering its prims one by one files:
     /// prims registered again among new ones, sharing a site of a non-root
-    /// stack, a muted target, a `defaultPrim` layer and variable names.
+    /// stack, a muted target, a `defaultPrim` layer, a variant set a variant
+    /// fallback chose from and variable names.
     #[test]
     fn batch_matches_serial() {
         let g = graph(3);
@@ -1520,6 +1581,12 @@ pub(super) mod tests {
                 vars: vec![(LayerStackId::ROOT, HashSet::from([var.to_string()]))],
                 muted: muted.iter().map(|canonical| canonical.to_string()).collect(),
                 defaults: defaults.iter().copied().collect(),
+                // A prim with a `defaultPrim` layer chose variants by fallback
+                // from its stacks too, so the two overlap across prims.
+                fallbacks: match defaults.is_empty() {
+                    true => Vec::new(),
+                    false => sites.iter().map(|(stack, site)| (*stack, p(site))).collect(),
+                },
             }
         };
         let first = || {
@@ -1570,6 +1637,7 @@ pub(super) mod tests {
         }
         for deps in [&batched, &serial] {
             assert!(deps.direct.is_empty() && deps.ancestral.is_empty());
+            assert!(deps.by_fallback.is_empty() && deps.by_prim_fallback.is_empty());
         }
     }
 }

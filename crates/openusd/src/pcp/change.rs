@@ -95,17 +95,18 @@ use std::mem;
 use bitflags::bitflags;
 
 use crate::sdf;
-use crate::sdf::schema::FieldKey;
+use crate::sdf::schema::{ChildrenKey, FieldKey};
 use crate::sdf::{ChangeEntry, ChangeList, Path};
 use crate::tf;
 
 use super::clip;
+use super::compose_site::compose_token_children;
 use super::index_cache::Rescanned;
 use super::index_store::{ScopedInvalidation, ValueScope};
 use super::layer_graph::{LayerGraph, LayerView};
 use super::layer_stack::StackVarsDelta;
 use super::prim_index::{PropertyTargetKind, TargetMemoKey, stack_has_spec};
-use super::{IndexCache, LayerId, LayerStackId};
+use super::{IndexCache, LayerId, LayerStackId, VariantFallbackMap};
 
 /// Plan + apply object for one author round.
 ///
@@ -493,6 +494,9 @@ impl Changes {
     /// dropping anything, since the graph is untouched and only the answers
     /// cached against those prims went stale.
     pub fn did_change(&mut self, cache: &IndexCache, graph: &LayerGraph, changes: &[LayerChanges<'_>]) {
+        // The variant sets, each under the layer that edited it, whose
+        // variants changed and for which the cache has a variant fallback.
+        let mut fallback_sets: BTreeSet<(LayerId, Path)> = BTreeSet::new();
         for (record, edit) in changes.iter().enumerate() {
             self.edited_layers.insert(edit.layer);
             // Stage metadata, `fallbackPrimTypes` among it, resolves from the
@@ -508,6 +512,13 @@ impl Changes {
                 // sublayer.
                 self.retries_sublayers |= entry.net_changed(FieldKey::SubLayers.as_str())
                     || entry.net_changed(FieldKey::ExpressionVariables.as_str());
+                if path
+                    .variant_selection()
+                    .is_some_and(|(set, sel)| sel.is_empty() && !cache.variant_fallbacks().get(set).is_empty())
+                    && entry.net_changed(ChildrenKey::VariantChildren.as_str())
+                {
+                    fallback_sets.insert((edit.layer, path.clone()));
+                }
                 let effects = Self::effects_of(path, entry, stage_layer);
                 // Only a report or the significant tier reads whether the
                 // path is a stage path. Where neither does, the root stack
@@ -537,6 +548,59 @@ impl Changes {
                 self.retries_sublayers = true;
             }
         }
+        if !fallback_sets.is_empty() {
+            self.match_fallbacks(cache, graph, &fallback_sets);
+        }
+    }
+
+    /// Resyncs the prims whose variant fallback chooses another variant of one
+    /// of `sets`, each under the layer that edited it, than when they composed:
+    /// a variant was added ahead of the one chosen, or the chosen one removed.
+    ///
+    /// The fallback's choice is composed once per set and layer stack holding
+    /// the edited layer, from the stack's layers as the round leaves them,
+    /// where a prim chose from the set, and compared with the choice each such
+    /// prim recorded ([`PrimIndex::fallback_read`](super::PrimIndex::fallback_read)).
+    /// A stack whose members this round changes is invalidated whole in
+    /// [`apply`](Self::apply).
+    ///
+    /// C++ 26.08 keeps the cached selection until the stage reopens, and
+    /// reports the edit as info on the prim alone.
+    fn match_fallbacks(&mut self, cache: &IndexCache, graph: &LayerGraph, sets: &BTreeSet<(LayerId, Path)>) {
+        let view = graph.read_view();
+        let store = cache.store();
+        let mut matched: HashSet<(LayerStackId, &Path)> = HashSet::new();
+        let mut victims: BTreeSet<Path> = BTreeSet::new();
+        for (layer, set) in sets {
+            let fallbacks = set
+                .variant_selection()
+                .map_or(&[][..], |(name, _)| cache.variant_fallbacks().get(name));
+            for stack in graph.stacks_using(*layer) {
+                if !matched.insert((stack, set)) {
+                    continue;
+                }
+                let Some(readers) = store.dependencies().prims_with_fallback(stack, set) else {
+                    continue;
+                };
+                // A set whose variants cannot be read has no choice to compare
+                // against, so each prim that chose from it composes again.
+                let now = compose_token_children(view.shared(), stack, set, ChildrenKey::VariantChildren, 0)
+                    .map(|options| VariantFallbackMap::rank(fallbacks, &options));
+                victims.extend(
+                    readers
+                        .iter()
+                        .filter(|path| {
+                            let read = store.cached(path).fallback_read(stack, set);
+                            read.is_none_or(|read| !now.as_ref().is_ok_and(|now| *now == read.chosen))
+                        })
+                        .cloned(),
+                );
+            }
+        }
+        if self.report {
+            self.cache.reported.restructured.extend(victims.iter().cloned());
+        }
+        self.cache.significant_stage.extend(victims);
     }
 
     /// Records the layer-stack-tier `flags` an edit of `layer` raises, with
@@ -1062,6 +1126,7 @@ impl Changes {
         !self.layer_stack.is_empty()
             || !self.default_prim_edits.is_empty()
             || !self.cache.authored_significant.is_empty()
+            || !self.cache.significant_stage.is_empty()
             || !self.cache.did_change_prims.is_empty()
             || !self.cache.did_change_specs.is_empty()
     }

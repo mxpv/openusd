@@ -462,6 +462,15 @@ impl VariantFallbackMap {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+
+    /// The position in `fallbacks`, a set's list from [`get`](Self::get), of
+    /// the first fallback `options` holds, the variant the fallback selects,
+    /// or `None` when it holds none of them.
+    pub(crate) fn rank(fallbacks: &[String], options: &[tf::Token]) -> Option<usize> {
+        fallbacks
+            .iter()
+            .position(|fallback| options.iter().any(|option| option.as_str() == fallback))
+    }
 }
 
 /// The kind of authored field a variable expression came from, carried by

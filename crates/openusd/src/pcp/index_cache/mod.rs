@@ -441,6 +441,12 @@ impl IndexCache {
         &self.store
     }
 
+    /// The variant fallbacks every index of this cache selects with, fixed
+    /// for its lifetime.
+    pub(super) fn variant_fallbacks(&self) -> &VariantFallbackMap {
+        &self.variant_fallbacks
+    }
+
     /// Returns `true` if a composed prim index is currently cached at `path`.
     pub fn is_indexed(&self, path: &Path) -> bool {
         self.store.is_indexed(path)

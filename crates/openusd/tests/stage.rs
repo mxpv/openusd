@@ -15762,6 +15762,272 @@ fn variant_fallback_does_not_override_authored() -> Result<()> {
     Ok(())
 }
 
+/// `/A`, whose variant set `w` holds `b` with child `Old`.
+const FALLBACK_SET: &str = r#"#usda 1.0
+def "A" (
+    prepend variantSets = "w"
+) {
+    variantSet "w" = {
+        "b" {
+            def "Old" {
+            }
+        }
+    }
+}
+"#;
+
+/// Writes `text` as the root layer of a stage in `dir` and opens it with
+/// `fallbacks`.
+fn open_fallbacks(dir: &tempfile::TempDir, text: &str, fallbacks: pcp::VariantFallbackMap) -> Result<Stage> {
+    let root = dir.path().join("root.usda");
+    fs::write(&root, text)?;
+    Stage::builder()
+        .variant_fallbacks(fallbacks)
+        .open(root.to_str().unwrap())
+}
+
+/// Defines `child` inside variant `{w=a}` of `prim` on the layer `layer`.
+fn add_fallback_variant(stage: &Stage, layer: &str, prim: &str, child: &str) -> Result<()> {
+    let path = format!("{prim}{{w=a}}{child}");
+    stage.edit_layer(layer, |e| {
+        sdf::PrimSpec::new(e.data_mut(), path.as_str(), sdf::Specifier::Def, "")?;
+        Ok(())
+    })?;
+    Ok(())
+}
+
+/// A variant added ahead of the one a fallback chose selects it instead, and
+/// resyncs the prim. C++ 26.08 keeps the cached selection until the stage is
+/// reopened; this stage composes as a fresh one does.
+#[test]
+fn fallback_preferred_added() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = open_fallbacks(&dir, FALLBACK_SET, pcp::VariantFallbackMap::new().add("w", ["a", "b"]))?;
+    assert_eq!(child_names(&stage, "/A")?, ["Old"]);
+    let (notices, _sink) = capture_notices(&stage);
+    let root = stage.root_layer().identifier().to_string();
+    add_fallback_variant(&stage, &root, "/A", "New")?;
+    assert_eq!(child_names(&stage, "/A")?, ["New"]);
+    assert!(notices.borrow().resynced.contains(&sdf::path("/A")?));
+    Ok(())
+}
+
+/// The preferred variant appears on a stage no sink observes: the fallback
+/// is a dependency of the prim's composition, not of its notice.
+#[test]
+fn fallback_added_unobserved() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = open_fallbacks(&dir, FALLBACK_SET, pcp::VariantFallbackMap::new().add("w", ["a", "b"]))?;
+    assert_eq!(child_names(&stage, "/A")?, ["Old"]);
+    let root = stage.root_layer().identifier().to_string();
+    add_fallback_variant(&stage, &root, "/A", "New")?;
+    assert_eq!(child_names(&stage, "/A")?, ["New"]);
+    Ok(())
+}
+
+/// A variant the fallback prefers less than the one it chose leaves the
+/// selection, and the prim, as they were.
+#[test]
+fn fallback_weaker_added() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = open_fallbacks(&dir, FALLBACK_SET, pcp::VariantFallbackMap::new().add("w", ["b", "a"]))?;
+    assert_eq!(child_names(&stage, "/A")?, ["Old"]);
+    let (notices, _sink) = capture_notices(&stage);
+    let root = stage.root_layer().identifier().to_string();
+    add_fallback_variant(&stage, &root, "/A", "New")?;
+    assert_eq!(child_names(&stage, "/A")?, ["Old"]);
+    assert!(notices.borrow().resynced.is_empty());
+    Ok(())
+}
+
+/// A variant set a prim names but no layer authors gains the variant its
+/// fallback prefers.
+#[test]
+fn fallback_set_created() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let text = "#usda 1.0\ndef \"A\" (\n    prepend variantSets = \"w\"\n) {\n}\n";
+    let stage = open_fallbacks(&dir, text, pcp::VariantFallbackMap::new().add("w", ["a"]))?;
+    assert!(child_names(&stage, "/A")?.is_empty());
+    let root = stage.root_layer().identifier().to_string();
+    add_fallback_variant(&stage, &root, "/A", "New")?;
+    assert_eq!(child_names(&stage, "/A")?, ["New"]);
+    Ok(())
+}
+
+/// Of two prims referencing one asset, the one selecting by fallback takes
+/// the preferred variant added to the asset; the one authoring its selection
+/// keeps it and is not resynced.
+#[test]
+fn fallback_added_referenced() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let asset = dir.path().join("asset.usda");
+    fs::write(&asset, FALLBACK_SET)?;
+    let text = r#"#usda 1.0
+def "R" (
+    references = @./asset.usda@</A>
+) {
+}
+def "S" (
+    references = @./asset.usda@</A>
+    variants = {
+        string w = "b"
+    }
+) {
+}
+"#;
+    let stage = open_fallbacks(&dir, text, pcp::VariantFallbackMap::new().add("w", ["a", "b"]))?;
+    assert_eq!(child_names(&stage, "/R")?, ["Old"]);
+    assert_eq!(child_names(&stage, "/S")?, ["Old"]);
+    let (notices, _sink) = capture_notices(&stage);
+    let layer = identifier_by_leaf(&stage, "asset.usda");
+    add_fallback_variant(&stage, &layer, "/A", "New")?;
+    assert_eq!(child_names(&stage, "/R")?, ["New"]);
+    assert_eq!(child_names(&stage, "/S")?, ["Old"]);
+    let resynced = notices.borrow().resynced.clone();
+    assert!(resynced.contains(&sdf::path("/R")?), "{resynced:?}");
+    assert!(
+        !resynced.iter().any(|p| p.has_prefix(&sdf::path("/S").unwrap())),
+        "{resynced:?}"
+    );
+    Ok(())
+}
+
+/// A variant set nested in a selected variant gains the variant its fallback
+/// prefers.
+#[test]
+fn fallback_nested_added() -> Result<()> {
+    let text = r#"#usda 1.0
+def "A" (
+    variants = {
+        string v = "x"
+    }
+    prepend variantSets = "v"
+) {
+    variantSet "v" = {
+        "x" (
+            prepend variantSets = "w"
+        ) {
+            variantSet "w" = {
+                "b" {
+                    def "Old" {
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    let dir = tempfile::tempdir()?;
+    let stage = open_fallbacks(&dir, text, pcp::VariantFallbackMap::new().add("w", ["a", "b"]))?;
+    assert_eq!(child_names(&stage, "/A")?, ["Old"]);
+    let root = stage.root_layer().identifier().to_string();
+    add_fallback_variant(&stage, &root, "/A{v=x}", "New")?;
+    assert_eq!(child_names(&stage, "/A")?, ["New"]);
+    Ok(())
+}
+
+/// Instances of an asset whose fallback gains a preferred variant compose
+/// it through their prototype.
+#[test]
+fn fallback_added_instanced() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("asset.usda"), FALLBACK_SET)?;
+    let text = r#"#usda 1.0
+def "I1" (
+    instanceable = true
+    references = @./asset.usda@</A>
+) {
+}
+def "I2" (
+    instanceable = true
+    references = @./asset.usda@</A>
+) {
+}
+"#;
+    let stage = open_fallbacks(&dir, text, pcp::VariantFallbackMap::new().add("w", ["a", "b"]))?;
+    assert_eq!(child_names(&stage, "/I1")?, ["Old"]);
+    assert_eq!(child_names(&stage, "/I2")?, ["Old"]);
+    let layer = identifier_by_leaf(&stage, "asset.usda");
+    add_fallback_variant(&stage, &layer, "/A", "New")?;
+    assert_eq!(child_names(&stage, "/I1")?, ["New"]);
+    assert_eq!(child_names(&stage, "/I2")?, ["New"]);
+    Ok(())
+}
+
+/// A fallback lookup that missed before a later variant selection authored
+/// the set's selection still decides the prim: the preferred variant added
+/// later wins, as a fresh composition chooses it. With the sets declared the
+/// other way round the authored selection is found first and stays.
+#[test]
+fn fallback_retried() -> Result<()> {
+    for (sets, expected) in [(r#"["w", "t"]"#, "New"), (r#"["t", "w"]"#, "Old")] {
+        let text = format!(
+            r#"#usda 1.0
+def "A" (
+    prepend variantSets = {sets}
+) {{
+    variantSet "w" = {{
+        "b" {{
+            def "Old" {{
+            }}
+        }}
+    }}
+    variantSet "t" = {{
+        "show" (
+            variants = {{
+                string w = "b"
+            }}
+        ) {{
+        }}
+    }}
+}}
+"#
+        );
+        let dir = tempfile::tempdir()?;
+        let fallbacks = pcp::VariantFallbackMap::new().add("w", ["a"]).add("t", ["show"]);
+        let stage = open_fallbacks(&dir, &text, fallbacks)?;
+        assert_eq!(child_names(&stage, "/A")?, ["Old"], "{sets}");
+        let root = stage.root_layer().identifier().to_string();
+        add_fallback_variant(&stage, &root, "/A", "New")?;
+        assert_eq!(child_names(&stage, "/A")?, [expected], "{sets}");
+    }
+    Ok(())
+}
+
+/// Removing the variant a fallback chose selects the next one, whose
+/// opinions reach a child of the prim already composed.
+#[test]
+fn fallback_winner_removed() -> Result<()> {
+    let text = r#"#usda 1.0
+def "A" (
+    prepend variantSets = "w"
+) {
+    variantSet "w" = {
+        "b" {
+        }
+        "c" {
+            over "Shared" {
+                int x = 2
+            }
+        }
+    }
+    def "Shared" {
+    }
+}
+"#;
+    let dir = tempfile::tempdir()?;
+    let stage = open_fallbacks(&dir, text, pcp::VariantFallbackMap::new().add("w", ["b", "c"]))?;
+    let x = sdf::path("/A/Shared.x")?;
+    assert_eq!(stage.attribute(&x)?.get::<i32>()?, None);
+    let root = stage.root_layer().identifier().to_string();
+    stage.edit_layer(&root, |e| {
+        e.remove_spec(&sdf::path("/A{w=b}")?)?;
+        Ok(())
+    })?;
+    assert_eq!(stage.attribute(&x)?.get::<i32>()?, Some(2));
+    Ok(())
+}
+
 // --- Inherit child propagation ---
 
 /// A prim that inherits a class should expose the class's children even
