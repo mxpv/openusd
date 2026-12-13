@@ -2477,13 +2477,17 @@ pub(crate) mod tests {
             .expect("authored");
     }
 
+    /// The length of [`crate_fixture`]'s `size` array. Its 4096 bytes are
+    /// enough for a mapped file to have the array read in place.
+    const SIZE_LEN: usize = 1024;
+
     /// A crate layer written to `dir`: a prim with a kind-less spec and one
     /// array attribute the layer decodes on demand.
     fn crate_fixture(dir: &FsPath) -> Result<PathBuf> {
         let path = dir.join("scene.usdc");
         let text = format!(
             "#usda 1.0\ndef \"World\"\n{{\n    float[] size = [{}]\n}}\n",
-            ["1"; 64].join(", ")
+            ["1"; SIZE_LEN].join(", ")
         );
         Layer::from_bytes("scene", text.into_bytes())?.export(path.to_string_lossy())?;
         Ok(path)
@@ -2522,7 +2526,7 @@ pub(crate) mod tests {
             .field(&Path::new("/World.size")?, "default")
             .expect("decoded on demand")
             .into_owned();
-        assert_eq!(size, Value::FloatVec(vec![1.0; 64].into()));
+        assert_eq!(size, Value::FloatVec(vec![1.0; SIZE_LEN].into()));
         assert_eq!(world_kind(&Layer::open(path.to_string_lossy())?), component);
         assert_eq!(fs::read_dir(dir.path())?.count(), 1, "no temporary file remains");
         Ok(())
@@ -2699,7 +2703,7 @@ pub(crate) mod tests {
             .field(&Path::new("/World.size")?, "default")
             .expect("still decodes from its view")
             .into_owned();
-        assert_eq!(size, Value::FloatVec(vec![1.0; 64].into()));
+        assert_eq!(size, Value::FloatVec(vec![1.0; SIZE_LEN].into()));
         assert_eq!(world_kind(&Layer::open(path.to_string_lossy())?), component);
         Ok(())
     }
@@ -4024,7 +4028,7 @@ pub(crate) mod tests {
         assert_eq!(live_sources(&sources), 1, "the layer holds the mapping");
         assert_eq!(world_kind(&layer), Some(tf::Token::from("component")));
         let size = layer.data().field(&Path::new("/World.size")?, "default")?;
-        assert_eq!(size.into_owned(), Value::from(vec![1.0_f32; 64]));
+        assert_eq!(size.into_owned(), Value::from(vec![1.0_f32; SIZE_LEN]));
         Ok(())
     }
 
@@ -4191,6 +4195,9 @@ pub(crate) mod tests {
         let other = registry
             .open_layer(&identifier, ar::ResolverContext::empty())?
             .expect("the layer resolves");
+        let held = other.data().field(&Path::new("/World.size")?, "default")?.into_owned();
+        let held = held.try_as_float_vec().expect("a float array");
+        assert!(held.is_view(), "the array is read in place from the mapping");
         set_component(&mut editing);
 
         editing.save()?;
@@ -4199,7 +4206,7 @@ pub(crate) mod tests {
         assert_eq!(world_kind(&other), None, "the other view reads the file it mapped");
         assert_eq!(world_kind(&Layer::open(path.to_string_lossy())?), component);
         let size = editing.data().field(&Path::new("/World.size")?, "default")?;
-        assert_eq!(size.into_owned(), Value::from(vec![1.0_f32; 64]));
+        assert_eq!(size.into_owned(), Value::from(vec![1.0_f32; SIZE_LEN]));
 
         // A mapped file is open with write sharing denied. The new file
         // refuses a writer for as long as the saved layer views it.
@@ -4210,6 +4217,13 @@ pub(crate) mod tests {
             drop(editing);
             assert!(write().is_ok(), "the mapping went with the layer");
         }
+
+        // The array read before the save outlives the replaced file, the
+        // layer it was read from and the registry, and reads the elements
+        // that file held.
+        drop(other);
+        drop(registry);
+        assert_eq!(held, vec![1.0_f32; SIZE_LEN]);
         Ok(())
     }
 }

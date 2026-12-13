@@ -77,7 +77,10 @@ impl<W: Write + Seek> ArchiveWriter<W> {
 }
 
 impl ArchiveWriter<std::fs::File> {
-    /// Create a USDZ archive at `path`.
+    /// Create a USDZ archive at `path`, truncating any file already there.
+    /// The archive is written into that file in place: `path` must not name
+    /// a package that a resolver maps (`ar::DefaultResolver::map_files`)
+    /// while anything read from it is alive.
     pub fn create(path: impl AsRef<Path>) -> Result<Self, ArchiveError> {
         let path = path.as_ref();
         let file = fs::File::create(path)

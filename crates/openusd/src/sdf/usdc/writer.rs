@@ -7,7 +7,6 @@
 //! header at offset 0 with the final TOC offset.
 
 use std::collections::HashMap;
-use std::fs;
 use std::hash::Hash;
 use std::io::{Cursor, Seek, SeekFrom, Write};
 use std::path::Path as FsPath;
@@ -51,11 +50,12 @@ type EncodedPaths = (Vec<u32>, Vec<i32>, Vec<i32>);
 pub struct CrateWriter;
 
 impl CrateWriter {
-    /// Write the layer to a file on disk.
+    /// Write the layer to a file on disk, which it replaces only once the
+    /// whole layer is written.
     pub fn write_to_file(data: &dyn AbstractData, path: impl AsRef<FsPath>) -> Result<(), FormatError> {
-        let mut file = fs::File::create(path)?;
-        Self::write(data, &mut file)?;
-        file.sync_all()?;
+        let mut file = tf::SafeOutputFile::create(path.as_ref())?;
+        Self::write(data, file.file())?;
+        file.persist()?;
         Ok(())
     }
 
