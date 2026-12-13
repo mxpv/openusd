@@ -1097,7 +1097,7 @@ mod tests {
                 data.set_field(
                     &sdf::Path::abs_root(),
                     sdf::FieldKey::SubLayers.as_str(),
-                    vt::Value::StringVec(names[1..].to_vec().into()),
+                    vt::Value::StringVec(names[1..].into()),
                 );
             }
             sdf::PrimSpec::new(data, "/Prim", sdf::Specifier::Def, "").expect("prim");

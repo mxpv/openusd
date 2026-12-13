@@ -54,7 +54,7 @@
 //!     .in_memory("rig.usda").unwrap();
 //! let skel = Skeleton::define(&stage, "/Rig").unwrap();
 //! skel.create_joints_attr().unwrap()
-//!     .set(openusd::vt::Value::TokenVec(vec!["Root".into(), "Root/Hip".into()])).unwrap();
+//!     .set(openusd::vt::Value::TokenVec(vec!["Root".into(), "Root/Hip".into()].into())).unwrap();
 //!
 //! let skel = Skeleton::get(&stage, "/Rig").unwrap().expect("Skeleton");
 //! let query = SkeletonQuery::new(&skel).unwrap().expect("valid topology");

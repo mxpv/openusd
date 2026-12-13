@@ -42,7 +42,7 @@ use crate::{PrimvarIndexError, SchemaError};
 /// let heat = geom::PrimvarsAPI::from_prim_unchecked(mesh.prim().clone())
 ///     .primvar_builder("heat", "float[]")
 ///     .interpolation(geom::Interpolation::Vertex)
-///     .set(vt::Value::FloatVec(vec![20.0, 35.0]))
+///     .set(vt::Value::FloatVec(vec![20.0, 35.0].into()))
 ///     .indices(vec![0, 1, 1, 0])
 ///     .build()?;
 ///
@@ -608,7 +608,7 @@ mod tests {
     fn floats(values: &[f32]) -> Result<Primvar> {
         mesh()?
             .primvar_builder("x", "float[]")
-            .set(vt::Value::FloatVec(values.to_vec().into()))
+            .set(vt::Value::FloatVec(values.into()))
             .build()
     }
 
