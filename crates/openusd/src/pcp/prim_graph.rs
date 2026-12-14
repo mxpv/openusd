@@ -772,19 +772,34 @@ impl PrimIndexGraph {
         self.sites[id.idx()].restriction_depth = depth;
     }
 
-    /// Rewrites every node's maps through `rebase`, which is given the
-    /// node's `map_to_root` and `map_to_parent` in turn. The shared half
-    /// becomes this graph's own. Returns how many nodes that copied: the arena
-    /// when another graph held it, 0 otherwise.
+    /// Rewrites the maps into the stage namespace through `rebase`: every
+    /// node's `map_to_root`, and the `map_to_parent` of a node whose parent
+    /// sits in the stage namespace (its `map_to_root` is the identity). A
+    /// deeper node's parent map targets its parent's layer namespace, which
+    /// the rebase leaves alone. The shared half becomes this graph's own.
+    /// Returns how many nodes that copied: the arena when another graph held
+    /// it, 0 otherwise.
     pub(crate) fn rebase_maps(&mut self, rebase: impl Fn(&MapFunction) -> MapFunction) -> usize {
         let copied = if Arc::strong_count(&self.shared) > 1 {
             self.len()
         } else {
             0
         };
-        for node in &mut self.data_mut().nodes {
+        let nodes = &mut self.data_mut().nodes;
+        // A node follows its parent in the arena. Walking from the back reads
+        // each parent's map before it is rebased.
+        for at in (0..nodes.len()).rev() {
+            let parent = nodes[at].parent;
+            debug_assert!(
+                !parent.is_valid() || parent.idx() < at,
+                "a node follows its parent in the arena"
+            );
+            let staged = parent.is_valid() && nodes[parent.idx()].map_to_root.is_identity();
+            let node = &mut nodes[at];
             node.map_to_root = rebase(&node.map_to_root);
-            node.map_to_parent = rebase(&node.map_to_parent);
+            if staged {
+                node.map_to_parent = rebase(&node.map_to_parent);
+            }
         }
         copied
     }
