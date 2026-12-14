@@ -1922,6 +1922,151 @@ def "N" {}
     run_variant_cases(CONTENT, &cases)
 }
 
+/// A selected variant holding no specs, with an owner and a prim referencing
+/// it, beside a prim referencing an `over` in another layer that holds none.
+const EMPTY_SPECS: &str = r#"def "A" (
+    variants = { string v = "x" }
+    prepend variantSets = "v"
+) {
+    variantSet "v" = {
+        "x" {
+        }
+        "y" {
+            def "Y" {
+            }
+        }
+    }
+}
+def "R" (
+    references = </A>
+) {}
+def "I" (
+    instanceable = true
+    references = </A>
+) {}
+def "Q" (
+    references = @a.usda@</Src>
+) {}
+"#;
+
+/// Removing a spec that holds nothing from a prim that keeps other specs
+/// changes the prim's spec stack alone, which C++ 26.08 reports as info on
+/// each prim reading it (`PcpChanges::DidChangeSpecs`): an empty selected
+/// variant names its owner's `variantChildren` besides. An instance whose key
+/// loses the variant's node recomposes. Re-adding the variant with a `def`
+/// composes the `def` again.
+#[test]
+fn empty_spec_removal() -> Result<()> {
+    use usd::ObjectCoverage::{ExactPrimRefresh, Info};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.usda");
+    fs::write(&root, format!("#usda 1.0\n{EMPTY_SPECS}"))?;
+    fs::write(
+        dir.path().join("a.usda"),
+        "#usda 1.0\nover \"Src\" {\n}\ndef \"Other\" {\n}\n",
+    )?;
+    let stage = usd::Stage::open(root.to_str().expect("utf-8 temp path"))?;
+    stage.traverse(usd::PrimPredicate::DEFAULT, |_| {})?;
+    let (heard, _sink) = capture_rows(&stage);
+    stage.edit_layer(&identifier_by_leaf(&stage, "root.usda"), |e| remove(e, "/A{v=x}"))?;
+    let removal = [("root.usda", "/A{v=x}")];
+    assert_eq!(
+        heard.take(),
+        [vec![
+            row("/A", Some(Info), &removal, &[VC]),
+            row("/I", Some(ExactPrimRefresh), &removal, &[VC]),
+            row("/R", Some(Info), &removal, &[VC]),
+        ]]
+    );
+    stage.edit_layer(&identifier_by_leaf(&stage, "root.usda"), |e| {
+        add(e, "/A", "v", "x")?;
+        sdf::PrimSpec::new(e.data_mut(), "/A{v=x}X", sdf::Specifier::Def, "")?;
+        Ok(())
+    })?;
+    heard.take();
+    assert_eq!(child_names(&stage, "/A"), ["X"]);
+    assert_eq!(child_names(&stage, "/R"), ["X"]);
+    stage.edit_layer(&identifier_by_leaf(&stage, "a.usda"), |e| remove(e, "/Src"))?;
+    assert_eq!(heard.take(), [vec![row("/Q", Some(Info), &[("a.usda", "/Src")], &[])]]);
+    Ok(())
+}
+
+/// Emptying an arc node keeps an instance's notice as C++ 26.08 gives it: an
+/// instance whose key holds the node recomposes, even after an edit that
+/// left it cached, and one whose key does not (the node is ancestral) reports
+/// info. A prim spelled like an emptied site in another layer reports info
+/// for the arc that reads it.
+#[test]
+fn emptied_arc_keys() -> Result<()> {
+    use usd::ObjectCoverage::{ExactPrimRefresh, Info};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.usda");
+    fs::write(
+        &root,
+        r#"#usda 1.0
+def "I" (
+    instanceable = true
+    references = @a.usda@</Src>
+) {
+    def "Local" {
+    }
+}
+def "R" (
+    references = @a.usda@</S>
+) {
+    def "C" (
+        instanceable = true
+        references = </Other>
+    ) {
+    }
+}
+def "Other" {
+    def "K" {
+    }
+}
+def "Q" (
+    references = @a.usda@</Src2>
+) {}
+"#,
+    )?;
+    fs::write(
+        dir.path().join("a.usda"),
+        "#usda 1.0\nover \"Src\" {\n}\nover \"S\" {\n    over \"C\" {\n    }\n}\nover \"Src2\" {\n}\nover \"Q\" {\n}\n",
+    )?;
+    let stage = usd::Stage::open(root.to_str().expect("utf-8 temp path"))?;
+    stage.traverse(usd::PrimPredicate::DEFAULT, |_| {})?;
+    let (heard, _sink) = capture_rows(&stage);
+    let root_layer = identifier_by_leaf(&stage, "root.usda");
+    let a = identifier_by_leaf(&stage, "a.usda");
+    stage.edit_layer(&root_layer, |e| {
+        e.data_mut().set_field(
+            &sdf::path("/I")?,
+            sdf::FieldKey::Documentation.as_str(),
+            vt::Value::String("d".into()),
+        );
+        Ok(())
+    })?;
+    stage.edit_layer(&a, |e| remove(e, "/Src"))?;
+    assert_eq!(
+        heard.take(),
+        [
+            vec![row("/I", Some(Info), &[("root.usda", "/I")], &["documentation"])],
+            vec![row("/I", Some(ExactPrimRefresh), &[("a.usda", "/Src")], &[])],
+        ]
+    );
+    stage.edit_layer(&a, |e| remove(e, "/S/C"))?;
+    assert_eq!(
+        heard.take(),
+        [vec![row("/R/C", Some(Info), &[("a.usda", "/S/C")], &[])]]
+    );
+    stage.edit_layer(&a, |e| {
+        remove(e, "/Src2")?;
+        remove(e, "/Q")
+    })?;
+    assert_eq!(heard.take(), [vec![row("/Q", Some(Info), &[("a.usda", "/Src2")], &[])]]);
+    Ok(())
+}
+
 /// A spec created and removed again in one edit reports its add and its
 /// removal (C++ 26.08). A variant that came and went names its owner's
 /// `variantChildren`, with the fields the variant authored on the owner a

@@ -21,6 +21,7 @@ use std::slice;
 
 use crate::sdf::{self, Path};
 use crate::tf::{self, par::*};
+use crate::vt;
 
 use super::dependencies::{Dependencies, Registration, ancestral_sites};
 use super::diagnostics::Diagnostics;
@@ -309,6 +310,11 @@ pub(super) struct SpecRescan {
     pub(super) refreshed: sdf::PathMap<NodeRuns>,
     /// The indices an in-place refresh cannot make current, to drop.
     pub(super) rebuild: sdf::PathSet,
+    /// The indices dropped though the prim composes as it did, none of them in
+    /// [`rebuild`](Self::rebuild): to cull an arc target that lost its last
+    /// spec ([`SpecRefresh::recull`](crate::pcp::prim_index::SpecRefresh::recull)),
+    /// or for a site the prim is only spelled like.
+    pub(super) dropped: sdf::PathSet,
     /// The indices in which a node an arc introduced gained or lost its specs
     /// ([`SpecRefresh::arc_specs_changed`](crate::pcp::prim_index::SpecRefresh::arc_specs_changed)),
     /// whichever partition they landed in.
@@ -841,15 +847,17 @@ impl IndexStore {
             // The prim at the site's own spelling is a dependent of it only
             // where the site is a stage path (its layer in the root stack) or
             // the prim's graph reads it.
+            let spelled =
+                rescan.report && prim == *path && !rescan.in_root_stack(graph, layer) && !reads(&self.entries, &prim);
             if rescan.report {
-                let spelled = prim == *path && !rescan.in_root_stack(graph, layer) && !reads(&self.entries, &prim);
                 match spelled {
                     true => rescan.spelled.insert(prim.clone()),
                     false => rescan.dependents.insert(prim.clone()),
                 };
             }
             // An index this round already condemned recomposes from scratch,
-            // flags included, so the rescan leaves it alone.
+            // flags included, so the rescan leaves it alone. One dropped only
+            // quietly is scanned again, for a site that rebuilds it for more.
             if rescan.rebuild.contains(&prim) {
                 continue;
             }
@@ -862,7 +870,8 @@ impl IndexStore {
             // the index its revision stamp and its report.
             let mut runs = rescan.refreshed.remove(&prim).unwrap_or_default();
             let was_empty = index.is_empty();
-            let refresh = index.refresh_has_specs_at(layer, path, graph.shared(), &mut runs);
+            let depth = prim.prim_element_count() as u16;
+            let refresh = index.refresh_has_specs_at(layer, path, graph.shared(), &mut runs, depth);
             // Several sites of one round may each flip it, so the set keeps
             // the parity: whether the round as a whole moved it.
             if index.is_empty() != was_empty && !rescan.appeared.remove(&prim) {
@@ -871,15 +880,31 @@ impl IndexStore {
             if refresh.arc_specs_changed {
                 rescan.rekeyed.insert(prim.clone());
             }
+            // An instance whose key loses a node is another instance (C++
+            // `Pcp_ChildNodeInstanceableChanged` marking it significant). The
+            // node held specs, so the index was one exactly where its composed
+            // `instanceable` is true, which an inert spec leaves as it was.
+            let rekeys = refresh.recull
+                && refresh.arc_specs_changed
+                && matches!(
+                    index.resolve_plain(sdf::FieldKey::Instanceable.as_str(), graph.shared()),
+                    Some(Ok(Some(vt::Value::Bool(true))))
+                );
             // The local prim is one of its own dependents (it reads its own
             // site). Rebuild it when it carries no contributing node there;
-            // rebuild any index whose culled site the spec just filled in.
+            // rebuild any index whose culled site the spec just filled in. A
+            // prim merely spelled like the site composes as it did, so its drop
+            // is quiet.
             // TODO(perf): a prim merely spelled like the site holds there only
             // inert nodes its graph does not register, and composes nothing
             // from them; once inert nodes register their sites, a prim whose
             // graph does not register the site could skip the rebuild.
-            if refresh.needs_rebuild || (prim == *path && !refresh.contributing) {
+            let uncontributing = prim == *path && !refresh.contributing;
+            if refresh.needs_rebuild || rekeys || (uncontributing && !spelled) {
+                rescan.dropped.remove(&prim);
                 rescan.rebuild.insert(prim);
+            } else if refresh.recull || uncontributing || rescan.dropped.contains(&prim) {
+                rescan.dropped.insert(prim);
             } else {
                 rescan.refreshed.insert(prim, runs);
             }
@@ -906,6 +931,7 @@ impl IndexStore {
             };
             if entry.index.node_providing_spec(graph, layer, path).is_none() {
                 rescan.refreshed.remove(&prim);
+                rescan.dropped.remove(&prim);
                 rescan.rebuild.insert(prim);
             }
         }

@@ -253,6 +253,7 @@ impl IndexCache {
         let SpecRescan {
             refreshed,
             rebuild,
+            dropped,
             rekeyed,
             uncached,
             appeared,
@@ -261,6 +262,11 @@ impl IndexCache {
             ..
         } = rescan;
         self.store.remove_all(&rebuild);
+        self.store.remove_all(&dropped);
+        // An index dropped quietly composes as it did, unless the prim itself
+        // appeared or vanished (C++ `DidChangeSpecs` changing its spec stack
+        // alone).
+        let (vanished, dropped): (Vec<Path>, Vec<Path>) = dropped.into_iter().partition(|prim| appeared.contains(prim));
         // An index condemned after an earlier site had already refreshed it
         // kept its runs out of the map, so the two sets are disjoint by
         // construction.
@@ -290,6 +296,8 @@ impl IndexCache {
         {
             let reached: sdf::PathSet = rebuild
                 .iter()
+                .chain(&vanished)
+                .chain(&dropped)
                 .chain(&refreshed)
                 .chain(&appeared)
                 .chain(&uncached)
@@ -309,11 +317,12 @@ impl IndexCache {
         Rescanned {
             resynced: rebuild
                 .into_iter()
+                .chain(vanished)
                 .filter(reached)
                 .chain(uncached)
                 .chain(appeared.into_iter().filter(reached))
                 .collect(),
-            refreshed: refreshed.into_iter().filter(reached).collect(),
+            refreshed: refreshed.into_iter().chain(dropped).filter(reached).collect(),
             retired,
         }
     }

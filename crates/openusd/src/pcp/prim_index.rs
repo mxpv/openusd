@@ -270,13 +270,16 @@ pub(crate) struct SpecRefresh {
     /// A contributing (non-culled) node at the site was refreshed in place.
     pub contributing: bool,
     /// The index must be rebuilt rather than refreshed in place: a culled node
-    /// at the site gained a spec (un-cull and graft the target's subtree), or a
-    /// contributing arc target lost its last spec (cull it like an always-empty
-    /// target).
+    /// at the site gained a spec (un-cull and graft the target's subtree, C++
+    /// `didChangePrims`).
     pub needs_rebuild: bool,
-    /// A node an arc introduced gained its first spec or lost its last. Such a
-    /// node enters or leaves an instance's key (C++
-    /// `Pcp_ChildNodeInstanceableChanged`).
+    /// A contributing arc target lost its last spec, so the index is rebuilt
+    /// to cull it like an always-empty target. The prim composes as it did, so
+    /// C++ reports the change as one to its spec stack (`didChangeSpecs`).
+    pub recull: bool,
+    /// A node a direct arc introduced, or one in such a node's subtree, gained
+    /// its first spec or lost its last. Such a node enters or leaves an
+    /// instance's key (C++ `Pcp_ChildNodeInstanceableChanged`).
     pub arc_specs_changed: bool,
 }
 
@@ -795,17 +798,20 @@ impl PrimIndex {
     /// stack holds for that node, so the matches are kept for
     /// [`respec_nodes`](Self::respec_nodes). That scan is complete where the
     /// flag alone stops at the first member answering yes; the splice pays it
-    /// back, except on the branch that ends in `needs_rebuild`, where the index
-    /// is dropped and its runs go with it — a cost that grows with the stack's
-    /// depth. `runs` accumulates across a change round's sites for one index,
-    /// and a node already in it is left alone — its run is final, since every
-    /// edit in the round is committed before classification runs.
+    /// back, except on the branches that end in `needs_rebuild` or `recull`,
+    /// where the index is dropped and its runs go with it — a cost that grows
+    /// with the stack's depth. `runs` accumulates across a change round's
+    /// sites for one index, and a node already in it is left alone — its run
+    /// is final, since every edit in the round is committed before
+    /// classification runs. `depth` is the namespace depth of the prim the
+    /// index composes.
     ///
     /// Two transitions are the exception, both handled by rebuilding rather
-    /// than flipping in place ([`SpecRefresh::needs_rebuild`]): a *culled* node
-    /// that gains a spec (un-culling it must graft the target's subtree), and a
+    /// than flipping in place: a *culled* node that gains a spec (un-culling it
+    /// must graft the target's subtree, [`SpecRefresh::needs_rebuild`]), and a
     /// contributing arc target that loses its last spec (it must cull to match
-    /// an always-empty target, so a later re-add takes the un-cull path).
+    /// an always-empty target, so a later re-add takes the un-cull path,
+    /// [`SpecRefresh::recull`]).
     //
     // Each node's `layer_stack` handle is resolved against the live `graph`,
     // which is sound because this rescan runs only on the spec-tier
@@ -819,8 +825,11 @@ impl PrimIndex {
         path: &Path,
         graph: LayerRead<'_>,
         runs: &mut NodeRuns,
+        depth: u16,
     ) -> SpecRefresh {
         let mut refresh = SpecRefresh::default();
+        // The nodes no instance key holds, computed once a node flips.
+        let mut local: Option<Vec<bool>> = None;
         // Collected first, releasing the graph borrow so the loop can write
         // it in place.
         for id in self.nodes_at(path).collect::<Vec<_>>() {
@@ -853,9 +862,12 @@ impl PrimIndex {
                 // never cull.
                 let lost_last_spec = node.has_specs() && !has_specs;
                 let cullable = node.arc() != ArcType::Root && !node.is_inert();
-                refresh.needs_rebuild |= lost_last_spec && cullable;
+                refresh.recull |= lost_last_spec && cullable;
             }
-            refresh.arc_specs_changed |= node.arc() != ArcType::Root && node.has_specs() != has_specs;
+            if node.arc() != ArcType::Root && node.has_specs() != has_specs {
+                let local = local.get_or_insert_with(|| self.instance_local_nodes(depth, depth));
+                refresh.arc_specs_changed |= !local[id.idx()];
+            }
             self.graph.set_has_specs(id, has_specs);
         }
         // A culled node the graph erased that the spec fills in composes again
