@@ -123,7 +123,7 @@ pub struct Layer {
 /// `Send + Sync`, so a layer's store lends it to composition builds on other
 /// threads while the layer's sinks stay on the thread that owns it.
 pub(crate) struct Content {
-    /// Resolved, canonical identifier for this layer, read through
+    /// The identifier its resolver gave this layer, read through
     /// [`identifier`](Self::identifier). It never changes once the layer
     /// exists: a registry indexes the layers it holds by it.
     identifier: String,
@@ -583,7 +583,7 @@ impl Layer {
         self.content_mut().data.commit();
     }
 
-    /// The layer's resolved, canonical identifier.
+    /// The identifier its resolver gave the layer.
     pub fn identifier(&self) -> &str {
         &self.content.identifier
     }

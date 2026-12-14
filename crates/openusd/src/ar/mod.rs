@@ -133,10 +133,13 @@ pub struct AssetInfo {
 /// This trait corresponds to `ArResolver` in the C++ USD API:
 /// <https://openusd.org/dev/api/class_ar_resolver.html>
 pub trait Resolver: Send + Sync {
-    /// Canonicalizes an asset path into a stable identifier.
+    /// The identifier of an asset path: the spelling a registry keys the
+    /// asset's layer by.
     ///
-    /// The `anchor` path, if provided, is used to resolve relative paths.
-    /// Two asset paths that refer to the same asset must produce the same identifier.
+    /// The `anchor` path, if provided, is used to resolve relative paths. Two
+    /// asset paths that spell the same location produce the same identifier;
+    /// two spellings of one file, such as a link and its target, or names
+    /// that differ in case on a filesystem that ignores it, may not.
     ///
     /// Both are plain paths, neither package-relative (C++
     /// `ArResolver::_CreateIdentifier`). A caller with a package-relative

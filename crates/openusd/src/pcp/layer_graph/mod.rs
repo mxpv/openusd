@@ -1897,7 +1897,7 @@ mod tests {
     /// An authored relative path anchors against its parent's identifier and
     /// resolves to the layer interned under the canonical (absolute) identifier
     /// the load path would have produced; an unrelated leaf resolves to `None`.
-    /// On-disk files are used so the resolver canonicalizes the `./` and bare
+    /// On-disk files are used so the resolver anchors the `./` and bare
     /// spellings to the same absolute identifier the sublayer is interned
     /// under.
     #[test]
@@ -1905,14 +1905,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("root.usda"), b"#usda 1.0\n").unwrap();
         std::fs::write(tmp.path().join("sub.usda"), b"#usda 1.0\n").unwrap();
-        let canonical = |leaf: &str| {
-            tmp.path()
-                .join(leaf)
-                .canonicalize()
-                .unwrap()
-                .to_string_lossy()
-                .into_owned()
-        };
+        let canonical = |leaf: &str| tmp.path().join(leaf).to_string_lossy().into_owned();
 
         let graph = LayerGraph::from_layers(
             vec![
@@ -1960,21 +1953,14 @@ mod tests {
     /// bare authored string are present, the anchored identifier wins: a
     /// relative sublayer resolves to the asset USD anchors it to, not to the
     /// colliding bare-named layer. On-disk files give the parent a real
-    /// location so its relative `sub.usda` canonicalizes to the interned
+    /// location so its relative `sub.usda` anchors to the interned
     /// anchored layer.
     #[test]
     fn find_relative_prefers_anchored_over_bare_collision() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("root.usda"), b"#usda 1.0\n").unwrap();
         std::fs::write(tmp.path().join("sub.usda"), b"#usda 1.0\n").unwrap();
-        let canonical = |leaf: &str| {
-            tmp.path()
-                .join(leaf)
-                .canonicalize()
-                .unwrap()
-                .to_string_lossy()
-                .into_owned()
-        };
+        let canonical = |leaf: &str| tmp.path().join(leaf).to_string_lossy().into_owned();
 
         let graph = LayerGraph::from_layers(
             vec![

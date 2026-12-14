@@ -83,9 +83,9 @@ impl LayerGraph {
 
     /// Unmutes the layer with the given identifier, restoring its opinions and
     /// recomposing. Returns what changed (see [`MuteChange`]), or `None` when
-    /// the identifier was not muted. The identifier is canonicalized the same
-    /// way muting canonicalized it and resolved to the layer's identity, so any
-    /// spelling of one layer unmutes it, whichever spelling muted it.
+    /// the identifier was not muted. The identifier is anchored the same way
+    /// muting anchored it and resolved to the layer's identity. Any spelling
+    /// that identifies one layer unmutes it, whichever spelling muted it.
     pub(crate) fn unmute_layer(&mut self, identifier: &str) -> Option<MuteChange> {
         let anchor = self.anchor_location(self.root);
         let canonical = self.canonical_muted_id(identifier, anchor);
@@ -340,7 +340,7 @@ impl LayerGraph {
     fn mute_keys(&self, canonical: &str, anchor: Option<&ResolvedPath>) -> Vec<String> {
         let mut keys = vec![canonical.to_owned()];
         // TODO(perf): the identifier is derived again on every mute query of
-        // an anonymous root's stage, a filesystem canonicalize apiece; it is
+        // an anonymous root's stage, a resolver call apiece; it is
         // fixed per spelling and could be kept beside the pending mute.
         if anchor.is_none() {
             let view = self.read_view();

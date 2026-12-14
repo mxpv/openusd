@@ -1296,8 +1296,8 @@ def "T" {
     /// An in-memory stage whose root authors a `./`-relative sublayer composes
     /// it: the dot-relative entry normalizes to the child's interned identifier
     /// (C++ `ArResolver::CreateIdentifier` drops `.` via `TfNormPath`), so the
-    /// edge forms even though the child is an in-memory layer with no file to
-    /// canonicalize against.
+    /// edge forms even though the child is an in-memory layer with no file
+    /// on disk.
     #[test]
     fn dot_relative_sublayer_in_memory() -> Result<()> {
         let mut root = sdf::Layer::new_in_memory("root.usda");

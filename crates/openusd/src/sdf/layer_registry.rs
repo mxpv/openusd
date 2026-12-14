@@ -427,7 +427,7 @@ impl LayerRegistry {
 
     /// The layer open in this registry at `asset_path` under `context`, if
     /// any, unsaved edits included (C++ `SdfLayer::Find`). `None` is the
-    /// empty context. The path is canonicalized first, as
+    /// empty context. The path is identified first, as
     /// [`find_or_open`](Self::find_or_open) does, and a layer read from the
     /// file it resolves to under another identifier is found too. Fails with
     /// [`LayerError::Busy`](sdf::LayerError::Busy) when called from inside an
