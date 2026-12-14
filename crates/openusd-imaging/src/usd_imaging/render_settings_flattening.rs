@@ -38,6 +38,7 @@ use crate::hd::scene_index::{
 use crate::hd::schema::DependencySchema;
 use crate::hd::tokens::{dependencies, prim_type, render as t};
 use crate::usd_imaging::child_container;
+use crate::usd_imaging::schema::UsdRenderSettingsSchema;
 use crate::usd_imaging::tokens::render;
 
 /// A scene index flattening render settings.
@@ -199,10 +200,10 @@ fn schema(input: &SceneIndexHandle, path: &sdf::Path, schema: &str) -> Option<Co
 fn product_and_var_paths(input: &SceneIndexHandle, settings: &ContainerHandle) -> (Vec<sdf::Path>, Vec<sdf::Path>) {
     let mut products = Vec::new();
     let mut vars: BTreeSet<sdf::Path> = BTreeSet::new();
-    let Some(usd_settings) = child_container(settings, render::USD_RENDER_SETTINGS) else {
+    let Some(usd_settings) = UsdRenderSettingsSchema::get(settings) else {
         return (products, Vec::new());
     };
-    for product in targets(&usd_settings, render::PRODUCTS) {
+    for product in usd_settings.products().unwrap_or_default() {
         let Some(usd_product) = schema(input, &product, render::USD_RENDER_PRODUCT) else {
             continue;
         };
@@ -251,7 +252,7 @@ fn dependencies_data_source(input: &SceneIndexHandle, settings: &ContainerHandle
 /// `renderSettings`, as UsdImaging's `_RenderSettingsDataSource`.
 struct Flattened {
     input: SceneIndexHandle,
-    settings: ContainerHandle,
+    settings: UsdRenderSettingsSchema,
 }
 
 impl Flattened {
@@ -277,7 +278,7 @@ impl Flattened {
         let resolve = |name: &str| -> Option<DataSource> {
             product
                 .get(&tf::Token::from(name))
-                .or_else(|| self.settings.get(&tf::Token::from(name)))
+                .or_else(|| self.settings.container().get(&tf::Token::from(name)))
         };
         let vars: Vec<DataSource> = targets(&product, render::ORDERED_VARS)
             .iter()
@@ -310,7 +311,10 @@ impl Flattened {
     }
 
     fn products(&self) -> DataSource {
-        let products: Vec<DataSource> = targets(&self.settings, render::PRODUCTS)
+        let products: Vec<DataSource> = self
+            .settings
+            .products()
+            .unwrap_or_default()
             .iter()
             .filter_map(|p| self.product(p))
             .collect();
@@ -330,7 +334,7 @@ impl Container for Flattened {
             return Some(self.products());
         }
         if COPIED.contains(&name.as_str()) {
-            return self.settings.get(name);
+            return self.settings.container().get(name);
         }
         None
     }
@@ -345,7 +349,7 @@ impl SceneIndex for RenderSettingsFlatteningSceneIndex {
         let Some(local) = input.data.clone() else {
             return input;
         };
-        let Some(settings) = child_container(&local, render::USD_RENDER_SETTINGS) else {
+        let Some(settings) = UsdRenderSettingsSchema::get(&local) else {
             return input;
         };
         let flattened = DataSource::Container(Rc::new(Flattened {
