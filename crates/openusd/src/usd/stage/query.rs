@@ -641,7 +641,7 @@ impl Stage {
     /// family whose schematics layer resolved from nowhere — an anonymous one,
     /// as C++ always has — reads back exactly as C++ leaves it, since resolving
     /// an unanchored relative path
-    /// would canonicalize it against the process working directory and invent a
+    /// would anchor it at the process working directory and invent a
     /// location the author never named.
     ///
     /// No variable scope is supplied: a schema layer belongs to no layer stack,

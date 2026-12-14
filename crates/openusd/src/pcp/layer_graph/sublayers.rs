@@ -40,9 +40,9 @@ pub(super) struct SublayerState {
     /// entry's authored spelling (`./x` and `x` are different entries: the
     /// resolver anchors the first and treats the second as a search path).
     /// `LayerGraph::resolve_edges` anchors each relative `subLayers` entry
-    /// against its parent through the resolver — a filesystem canonicalize —
-    /// and re-runs the whole walk on every `LayerGraph::build_sublayer_edges`,
-    /// i.e. every `subLayers` edit. Only a stable identifier is memoized — an
+    /// against its parent through the resolver, which looks a search path up
+    /// on the filesystem, and re-runs the whole walk on every
+    /// `LayerGraph::build_sublayer_edges`, i.e. every `subLayers` edit. Only a stable identifier is memoized — an
     /// absolute one naming an interned layer — so it is computed once and
     /// reused, and looked up live with [`id_of`](super::GraphState::id_of),
     /// which misses once the layer leaves the graph. A search-path or
@@ -578,8 +578,8 @@ impl LayerGraph {
     /// An identifier is memoized in `cache` once it is stable — made from an
     /// entry the resolver does not call
     /// [context dependent](crate::ar::Resolver::is_context_dependent_path), and
-    /// naming an interned layer, looked up live — so the resolver's
-    /// filesystem canonicalize runs once per such `(parent, sub_path)`. A
+    /// naming an interned layer, looked up live — so the resolver anchors
+    /// each such `(parent, sub_path)` once. A
     /// search-path or unresolved entry is anchored afresh on every rebuild, as
     /// C++ `_BuildLayerStack` derives every entry: its identifier follows the
     /// filesystem beside its parent (see [`SublayerState::resolution`]).
@@ -1080,7 +1080,7 @@ impl LayerGraph {
     /// variables ([`composed_stack_vars`](Self::composed_stack_vars)), then
     /// expands members against them via the [`stack_members_uncached`] policy
     /// with the graph's shared sublayer-resolution cache threaded through, so a
-    /// `subLayers` edit only re-canonicalizes paths it has not seen before.
+    /// `subLayers` edit only re-anchors paths it has not seen before.
     /// Returns both so the caller stores them on the stack instance together.
     /// Read-only queries call [`stack_members_uncached`] directly with a
     /// scratch cache ([`sublayer_stack`]).
@@ -1123,8 +1123,8 @@ impl LayerGraph {
     /// edit. A stack with one re-resolves its subtree against `stack_vars`
     /// ([`compose_stack_edges`](Self::compose_stack_edges)) so every `${VAR}`
     /// sublayer resolves the same way throughout the stack (C++
-    /// `PcpExpressionVariables`). `resolution` memoizes sublayer path
-    /// canonicalization — the graph's cache on a rebuild, a scratch map on a
+    /// `PcpExpressionVariables`). `resolution` memoizes the anchoring of
+    /// sublayer paths — the graph's cache on a rebuild, a scratch map on a
     /// read query.
     fn stack_members_uncached(
         &self,
@@ -1170,7 +1170,7 @@ impl LayerGraph {
     /// against that one set (C++ `PcpExpressionVariables`); a sublayer's own
     /// `expressionVariables` contribute nothing. Unlike the shared context-free
     /// [`LayerNode::children`], these edges carry the stack's variables.
-    /// `resolution` memoizes sublayer path canonicalization.
+    /// `resolution` memoizes the anchoring of sublayer paths.
     pub(super) fn compose_stack_edges(
         &self,
         root: LayerId,
