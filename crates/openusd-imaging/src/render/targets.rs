@@ -21,7 +21,7 @@ use openusd::{gf, sdf, tf, vt};
 use crate::render::capabilities::AovDescriptor;
 use crate::render::tokens::{aov, synthetic};
 use crate::render::types::{PixelFormat, PixelRect, RenderError, RenderRequest};
-use crate::usd_imaging::tokens::render::USD_RENDER_SETTINGS;
+use crate::usd_imaging::schema::UsdRenderSettingsSchema;
 
 /// The view a render reads when it starts, as the terminal index gives it:
 /// what its frames show. A field the index does not give is `None`.
@@ -190,24 +190,20 @@ impl RenderTargets {
                 if products.is_empty() {
                     // Settings with no product: one product with the
                     // settings' image settings, as Hydra renders them.
-                    let usd = member_container(data, USD_RENDER_SETTINGS);
+                    let usd = UsdRenderSettingsSchema::get(data);
                     let resolution = usd
                         .as_ref()
-                        .and_then(|u| member_value(u, r::RESOLUTION))
-                        .and_then(|v| match v {
-                            vt::Value::Vec2i(r) => Some((r.x.max(0) as u32, r.y.max(0) as u32)),
-                            _ => None,
-                        })
-                        .unwrap_or(default_resolution);
+                        .and_then(UsdRenderSettingsSchema::resolution)
+                        .map_or(default_resolution, |r| (r.x.max(0) as u32, r.y.max(0) as u32));
                     // The settings' own image settings frame it: its data
                     // window, pixel aspect ratio and conform policy, as a
                     // product's would.
                     let mut synthetic =
                         synthetic_product(default_aov, resolution, schema.camera().or(primary_camera.clone()))?;
                     if let Some(usd) = &usd {
-                        synthetic.data_window = data_window(usd, synthetic.display_window);
+                        synthetic.data_window = data_window(usd.container(), synthetic.display_window);
                     }
-                    synthetic.entry = usd;
+                    synthetic.entry = usd.map(|usd| usd.container().clone());
                     products.push(synthetic);
                 }
                 products
