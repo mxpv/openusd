@@ -286,9 +286,21 @@ pub(crate) struct Projection {
     pub path: Path,
     /// How a notice covers it there.
     pub report: Report,
-    /// The entry: the ordinal of its layer's record among the round's
+    /// What reached the path.
+    pub source: Source,
+}
+
+/// What reached a [`Projection`]'s path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Source {
+    /// An edited entry: the ordinal of its layer's record among the round's
     /// [`LayerChanges`], and its ordinal among that record's entries.
-    pub entry: (usize, usize),
+    Entry(usize, usize),
+    /// A variant or variant set came or went under the prim, which does not
+    /// recompose for it, so the prim's composed variant options may have
+    /// changed. A notice names this as a `variantChildren` change of the
+    /// prim with no entry of its own, as C++ `UsdStage` spoofs one.
+    VariantChildren,
 }
 
 /// What a composed-change notice is built from, collected only when one is
@@ -344,13 +356,30 @@ struct InvalidationEffects {
     stack: LayerStackChanges,
     /// The layer's `defaultPrim` moved.
     default_prim: bool,
+    /// A variant or variant set came or went without recomposing the prim
+    /// that owns it, so a notice names the prim's `variantChildren` changed
+    /// ([`Source::VariantChildren`]).
+    variant_children: bool,
+}
+
+/// How C++ `UsdStage::_ProcessPendingChanges` rebuilds a prim for a prim
+/// entry, weakest first.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rebuild {
+    /// The prim is not rebuilt.
+    None,
+    /// The prim's type info changed (`typeName` or `apiSchemas`): it is
+    /// rebuilt with its subtree, its index kept.
+    TypeInfo,
+    /// The prim recomposes (C++ `willRecompose`).
+    Recompose,
 }
 
 /// Where one classified entry came from, as its projection needs it.
 #[derive(Clone, Copy)]
 struct Origin {
-    /// The entry, as [`Projection::entry`] names it.
-    entry: (usize, usize),
+    /// What a projection of the entry names ([`Source::Entry`]).
+    source: Source,
     /// Whether the edited path is itself a stage path: the stage's root layer
     /// stack holds the layer, and the path names no variant selection. Left
     /// `false` where the plan builds no report and the entry is not
@@ -506,6 +535,8 @@ impl Changes {
             // Whether the root stack holds the layer, asked once per record
             // and only of a record an entry needs it for.
             let mut local = None;
+            // The prims whose `variantChildren` the record has reported.
+            let mut owners: Vec<Path> = Vec::new();
             for (entry_at, (path, entry)) in edit.changes.entries().iter().enumerate() {
                 // Sublayers or expression variables put back resolve every
                 // sublayer as before, so only ones that move retry a failed
@@ -527,10 +558,34 @@ impl Changes {
                     && *local.get_or_insert_with(|| graph.in_root_stack(edit.layer))
                     && !path.has_variant_selection();
                 let origin = Origin {
-                    entry: (record, entry_at),
+                    source: Source::Entry(record, entry_at),
                     literal,
                 };
+                let variant_children = self.report && effects.variant_children;
                 self.apply_effects(cache, graph, edit, origin, path, effects);
+                // The prim owning the variant or variant set reports its
+                // `variantChildren` changed, once per record: at each stage
+                // path an edit of the prim reaches, and at the prim with its
+                // variant selections stripped where the stage's root layer
+                // stack holds the layer, as C++ `UsdStage` records its
+                // spoofed entry.
+                if variant_children {
+                    let owner = path.nearest_prim_path();
+                    if !owners.contains(&owner) {
+                        let in_root = *local.get_or_insert_with(|| graph.in_root_stack(edit.layer));
+                        let literal = in_root.then(|| owner.strip_variant_selections());
+                        self.project(
+                            cache,
+                            graph,
+                            edit.layer,
+                            &owner,
+                            literal,
+                            Report::Info,
+                            Source::VariantChildren,
+                        );
+                        owners.push(owner);
+                    }
+                }
             }
             // A package the layer lies in changed what it holds, so an asset
             // path the layer authors may name another entry: its sublayers,
@@ -625,7 +680,7 @@ impl Changes {
     /// list, whether or not a child spec came or went with it. A change to
     /// `propertyChildren` restales the prim and refreshes its property-type
     /// conflicts, which are found from the names the list holds. A prim to
-    /// [rebuild](Self::rebuilds) is reported as a resync of its subtree, as
+    /// [rebuild](Self::rebuild) is reported as a resync of its subtree, as
     /// C++ `UsdStage` reports it, and a properties reorder names the prim as
     /// an info change. `stage_layer` says whether the edited layer is one the
     /// stage reads its own metadata from: its root or session layer.
@@ -674,7 +729,7 @@ impl Changes {
             effects.value = Some(ValueScope::Prim);
             // A `fallbackPrimTypes` edit the stage reads recomposes the whole
             // stage (C++ `_IsFallbackPrimTypesChange`).
-            effects.report = Some(report(Self::rebuilds(entry) || fallbacks));
+            effects.report = Some(report(Self::rebuild(entry) != Rebuild::None || fallbacks));
             return effects;
         }
         if path.is_property() {
@@ -695,7 +750,16 @@ impl Changes {
         // A significant one projects once, as subtree resyncs onto the
         // dependents it restructures (`apply_effects`), and a prim to rebuild
         // is named as a resync of its subtree.
-        effects.report = Some(report(Self::rebuilds(entry) || variant_sets));
+        let rebuild = Self::rebuild(entry);
+        effects.report = Some(report(rebuild != Rebuild::None || variant_sets));
+        // A variant or variant set came or went. Unless the entry recomposes
+        // the prim that owns it, the prim's composed variant options may have
+        // changed, whichever variant it selects.
+        effects.variant_children = path.is_variant_selection()
+            && entry
+                .flags
+                .intersects(sdf::ChangeFlags::INERT_PRIM | sdf::ChangeFlags::NON_INERT_PRIM)
+            && rebuild != Rebuild::Recompose;
 
         // The fields a prim's schema identity is composed from. `apiSchemas` is
         // significant as well, so this rides alongside that effect rather than
@@ -887,7 +951,8 @@ impl Changes {
             // resync too, with no entry of its own (C++ `UsdStage` adding
             // PCP's `didChangeSignificantly` beside `_AddAffectedStagePaths`).
             if self.report {
-                self.project(cache, graph, layer, path, origin, Report::Subtree);
+                let literal = origin.literal.then(|| path.clone());
+                self.project(cache, graph, layer, path, literal, Report::Subtree, origin.source);
                 self.cache.reported.restructured.extend(restructured.iter().cloned());
             }
             // The stripped spelling's dependents drop and retire their
@@ -939,7 +1004,8 @@ impl Changes {
                 let reached = cache.store().graph_ancestor_lookup(graph, layer, path);
                 self.cache.reported.spec_sites.extend(reached);
             }
-            self.project(cache, graph, layer, path, origin, report);
+            let literal = origin.literal.then(|| path.clone());
+            self.project(cache, graph, layer, path, literal, report, origin.source);
         }
         if effects.default_prim {
             // Only a reference or payload naming no target prim resolves
@@ -951,28 +1017,29 @@ impl Changes {
         }
     }
 
-    /// Records the entry `origin` names as reported at each stage path its
-    /// edit of `(layer, path)` reaches
+    /// Records `source` as reported at each stage path an edit of
+    /// `(layer, path)` reaches
     /// ([`affected_paths`](super::index_store::IndexStore::affected_paths)), and
-    /// at `path` itself where it is a stage path. The whole path is
-    /// translated, property suffix included, since a consumer is told which
-    /// object moved rather than which prim owns it.
+    /// at `literal`, the stage path the edited path is itself, if any. The
+    /// whole path is translated, property suffix included, since a consumer
+    /// is told which object moved rather than which prim owns it.
+    // The walk's inputs and the projection's three parts.
+    #[allow(clippy::too_many_arguments)]
     fn project(
         &mut self,
         cache: &IndexCache,
         graph: &LayerGraph,
         layer: LayerId,
         path: &Path,
-        origin: Origin,
+        literal: Option<Path>,
         report: Report,
+        source: Source,
     ) {
         let reached = cache.store().affected_paths(graph, layer, path);
-        let literal = origin.literal.then(|| path.clone());
-        let projections = reached.into_iter().chain(literal).map(|path| Projection {
-            path,
-            report,
-            entry: origin.entry,
-        });
+        let projections = reached
+            .into_iter()
+            .chain(literal)
+            .map(|path| Projection { path, report, source });
         self.cache.reported.projections.extend(projections);
     }
 
@@ -1049,34 +1116,31 @@ impl Changes {
         dependents
     }
 
-    /// Whether a prim entry makes C++ `UsdStage` recompose the prim for
-    /// notification (`_ProcessPendingChanges`): its children reordered, or a
-    /// field its composed prim is built from edited (`typeName` and
-    /// `apiSchemas` through its prim type info, `kind`, `specifier`,
-    /// `active` and clip metadata). The prim's index need not drop; a
-    /// consumer rebuilds the prim and its subtree.
-    ///
-    /// A removed spec lists the fields it carried, but C++ records no
-    /// `infoChanged` for a removal, so only a reorder makes a removal
-    /// rebuild. An added spec counts: C++ authors its fields after creating
-    /// it.
-    fn rebuilds(entry: &ChangeEntry) -> bool {
-        const FIELDS: [FieldKey; 5] = [
-            FieldKey::TypeName,
-            FieldKey::ApiSchemas,
-            FieldKey::Kind,
-            FieldKey::Specifier,
-            FieldKey::Active,
-        ];
+    /// How a prim entry makes C++ `UsdStage` rebuild the prim for
+    /// notification (`_ProcessPendingChanges`). It recomposes the prim (its
+    /// `willRecompose`) for children reordered, or for `active`, `kind`,
+    /// `specifier` or clip metadata among the fields the entry reports
+    /// changed ([`ChangeEntry::reported_fields`]), and rebuilds it for
+    /// `typeName` or `apiSchemas`, which change its type info. A removal
+    /// reports only the fields the edit wrote before it. The prim's index
+    /// need not drop; a consumer rebuilds the prim and its subtree.
+    fn rebuild(entry: &ChangeEntry) -> Rebuild {
+        const RECOMPOSE: [FieldKey; 3] = [FieldKey::Active, FieldKey::Kind, FieldKey::Specifier];
+        const TYPE_INFO: [FieldKey; 2] = [FieldKey::TypeName, FieldKey::ApiSchemas];
         if entry.flags.contains(sdf::ChangeFlags::REORDER_CHILDREN) {
-            return true;
+            return Rebuild::Recompose;
         }
-        if entry.flags.intersects(sdf::ChangeFlags::REMOVE) && !entry.flags.intersects(sdf::ChangeFlags::ADD) {
-            return false;
+        let mut rebuild = Rebuild::None;
+        for field in entry.reported_fields() {
+            let field = field.as_str();
+            if RECOMPOSE.iter().any(|key| key.as_str() == field) || clip::is_clip_field(field) {
+                return Rebuild::Recompose;
+            }
+            if TYPE_INFO.iter().any(|key| key.as_str() == field) {
+                rebuild = Rebuild::TypeInfo;
+            }
         }
-        // TODO(perf): one pass over the entry's fields answers both tests.
-        FIELDS.iter().any(|field| entry.changed(field.as_str()))
-            || entry.fields().any(|(field, _)| clip::is_clip_field(field.as_str()))
+        rebuild
     }
 
     /// Authoring this field on a prim path forces a graph rebuild.
@@ -1553,7 +1617,7 @@ mod tests {
     use crate::pcp::Diagnostics;
     use crate::pcp::layer_stack::{ExprVarId, ExprVarInterner, VarsSource};
     use crate::pcp::{LoadRules, PopulationMask, VariantFallbackMap};
-    use crate::sdf::{ChangeFlags, ChangeList};
+    use crate::sdf::{AbstractData, ChangeFlags, ChangeList};
     use crate::vt::Value;
 
     fn p(s: &str) -> Path {
@@ -2143,13 +2207,21 @@ mod tests {
         }
 
         // A removed `over` lists the fields it carried, but C++ records no
-        // info change for it.
-        let mut cl = ChangeList::new();
-        let removed = cl.entry_mut(&p("/Foo"));
-        removed.flags |= ChangeFlags::REMOVE_INERT_PRIM;
-        removed.note(FieldKey::Kind.as_str(), sdf::FieldChange::Presence);
-        let entry = entry_at(&cl, "/Foo");
-        assert_eq!(Changes::effects_of(&p("/Foo"), entry, true).report, Some(Report::Info));
+        // info change for it. A field the edit wrote before removing the
+        // spec is one, and C++ recomposes the prim for a `kind` written so.
+        let mut base = sdf::Data::new();
+        base.create_spec(p("/Foo"), sdf::SpecType::Prim);
+        base.set_field(&p("/Foo"), FieldKey::Kind.as_str(), Value::Token("component".into()));
+        for (write, rebuild) in [(false, false), (true, true)] {
+            let mut cow = sdf::CowData::new(base.clone());
+            if write {
+                cow.set_field(&p("/Foo"), FieldKey::Kind.as_str(), Value::Token("group".into()));
+            }
+            cow.erase_spec(&p("/Foo"));
+            let cl = ChangeList::from_overlay(&cow);
+            let effects = Changes::effects_of(&p("/Foo"), entry_at(&cl, "/Foo"), true);
+            assert_eq!(effects.report == Some(Report::Subtree), rebuild, "kind written {write}");
+        }
 
         // An added one carrying `kind` rebuilds, as C++ authors the field
         // after creating the spec.

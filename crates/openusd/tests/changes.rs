@@ -1721,6 +1721,287 @@ fn capture_rows(stage: &usd::Stage) -> (Rc<RefCell<Vec<Vec<Row>>>>, usd::Subscri
     (heard, subscription)
 }
 
+/// A variant or variant set that comes or goes names its owner's composed
+/// variant options changed (`variantChildren`), as C++ 26.08 reports it:
+/// info on the owner and each prim reading it when nothing recomposes, and
+/// beside the resync when the selected variant or a set goes. The same edits
+/// in a sublayer report the same rows. An entry that recomposes the prim
+/// (`kind`, `active`) reports nothing for the variant, and one that only
+/// changes its type info (`typeName`) still names it.
+#[test]
+fn variant_lifecycle() -> Result<()> {
+    use usd::ObjectCoverage::{Info, SubtreeResync};
+    const CONTENT: &str = r#"def "A" (
+    variants = { string v = "x" }
+    prepend variantSets = "v"
+) {
+    variantSet "v" = {
+        "x" {
+            def "X" {
+            }
+        }
+        "y" {
+            def "Y" {
+            }
+        }
+    }
+}
+def "R" (
+    references = </Src>
+) {}
+over "Src" (
+    variants = { string v = "x" }
+    prepend variantSets = "v"
+) {
+    variantSet "v" = {
+        "x" {
+            def "X" {
+            }
+        }
+        "y" {
+            def "Y" {
+            }
+        }
+    }
+}
+def "N" {}
+"#;
+    type Authored = std::result::Result<(), sdf::AuthoringError>;
+    type Edit = fn(&mut sdf::LayerEdit<'_>) -> Authored;
+    fn add(e: &mut sdf::LayerEdit<'_>, prim: &str, set: &str, name: &str) -> Authored {
+        e.prim_mut(prim)?
+            .expect("the prim is authored")
+            .add_variant(set, name)?;
+        Ok(())
+    }
+    fn remove(e: &mut sdf::LayerEdit<'_>, path: &str) -> Authored {
+        e.remove_spec(&sdf::path(path)?)?;
+        Ok(())
+    }
+    fn author(e: &mut sdf::LayerEdit<'_>, field: &str, value: vt::Value) -> Authored {
+        add(e, "/A", "v", "z")?;
+        e.data_mut().set_field(&sdf::path("/A{v=z}")?, field, value);
+        Ok(())
+    }
+    const VC: &str = "variantChildren";
+    const VSC: &str = "variantSetChildren";
+    // Each row as its path, coverage, the entry reaching it in the edited
+    // layer, and its fields.
+    type Expected = &'static [(
+        &'static str,
+        usd::ObjectCoverage,
+        Option<&'static str>,
+        &'static [&'static str],
+    )];
+    let cases: [(&str, Edit, Expected); 14] = [
+        (
+            "unselected added",
+            |e| add(e, "/A", "v", "z"),
+            &[("/A", Info, None, &[VC])],
+        ),
+        (
+            "unselected added with a def",
+            |e| {
+                add(e, "/A", "v", "z")?;
+                sdf::PrimSpec::new(e.data_mut(), "/A{v=z}Z", sdf::Specifier::Def, "")?;
+                Ok(())
+            },
+            &[("/A", Info, None, &[VC])],
+        ),
+        (
+            "unselected removed",
+            |e| remove(e, "/A{v=y}"),
+            &[("/A", Info, None, &[VC])],
+        ),
+        (
+            "selected removed",
+            |e| remove(e, "/A{v=x}"),
+            &[("/A", SubtreeResync, Some("/A{v=x}"), &[VC])],
+        ),
+        (
+            "second set added",
+            |e| add(e, "/A", "w", "a"),
+            &[("/A", Info, None, &[VC])],
+        ),
+        (
+            "first set added",
+            |e| add(e, "/N", "w", "a"),
+            &[("/N", SubtreeResync, Some("/N"), &[VC, VSC])],
+        ),
+        (
+            "set removed",
+            |e| remove(e, "/A{v=}"),
+            &[("/A", SubtreeResync, Some("/A"), &[VC, VSC])],
+        ),
+        (
+            "def in an unselected variant",
+            |e| {
+                sdf::PrimSpec::new(e.data_mut(), "/A{v=y}C", sdf::Specifier::Def, "")?;
+                Ok(())
+            },
+            &[],
+        ),
+        ("def removed from an unselected variant", |e| remove(e, "/A{v=y}Y"), &[]),
+        (
+            "unselected added through a reference",
+            |e| add(e, "/Src", "v", "z"),
+            &[("/R", Info, None, &[VC]), ("/Src", Info, None, &[VC])],
+        ),
+        (
+            "unselected removed through a reference",
+            |e| remove(e, "/Src{v=y}"),
+            &[("/R", Info, None, &[VC]), ("/Src", Info, None, &[VC])],
+        ),
+        (
+            "selected removed through a reference",
+            |e| remove(e, "/Src{v=x}"),
+            &[
+                ("/R", SubtreeResync, Some("/Src{v=x}"), &[VC]),
+                ("/Src", SubtreeResync, Some("/Src{v=x}"), &[VC]),
+            ],
+        ),
+        (
+            "unselected added with a typeName",
+            |e| author(e, sdf::FieldKey::TypeName.as_str(), vt::Value::Token("Xform".into())),
+            &[("/A", Info, None, &[VC])],
+        ),
+        (
+            "unselected added with a kind",
+            |e| author(e, sdf::FieldKey::Kind.as_str(), vt::Value::Token("group".into())),
+            &[],
+        ),
+    ];
+    for sublayer in [false, true] {
+        for (name, edit, expected) in &cases {
+            let dir = tempfile::tempdir()?;
+            let root = dir.path().join("root.usda");
+            let edited = if sublayer {
+                fs::write(&root, "#usda 1.0\n(\n    subLayers = [@sub.usda@]\n)\n")?;
+                fs::write(dir.path().join("sub.usda"), format!("#usda 1.0\n{CONTENT}"))?;
+                "sub.usda"
+            } else {
+                fs::write(&root, format!("#usda 1.0\n{CONTENT}"))?;
+                "root.usda"
+            };
+            let stage = usd::Stage::open(root.to_str().expect("utf-8 temp path"))?;
+            stage.traverse(usd::PrimPredicate::DEFAULT, |_| {})?;
+            let (heard, _sink) = capture_rows(&stage);
+            stage.edit_layer(&identifier_by_leaf(&stage, edited), edit)?;
+            let expected: Vec<Vec<Row>> = match expected.is_empty() {
+                true => Vec::new(),
+                false => vec![
+                    expected
+                        .iter()
+                        .map(|&(path, coverage, entry, fields)| {
+                            let contributors: Vec<_> = entry.map(|entry| (edited, entry)).into_iter().collect();
+                            row(path, Some(coverage), &contributors, fields)
+                        })
+                        .collect(),
+                ],
+            };
+            assert_eq!(*heard.borrow(), expected, "{name}, sublayer {sublayer}");
+        }
+    }
+    Ok(())
+}
+
+/// A variant edited under a prim that is itself inside a variant names that
+/// prim, at each prim reading it and at its spelling with the selections
+/// stripped (C++ 26.08): an option added on the selected `/Src{v=x}X`
+/// reaches `/R/X` and `/Src/X`, one on the unselected `/Src{v=y}Y` only the
+/// stripped `/Src/Y`. A variant edited in a prototype's source is named once,
+/// at the prototype prim the instances share.
+#[test]
+fn variant_nested_owner() -> Result<()> {
+    const ROOT: &str = r#"def "R" (
+    references = </Src>
+) {}
+over "Src" (
+    variants = { string v = "x" }
+    prepend variantSets = "v"
+) {
+    variantSet "v" = {
+        "x" {
+            def "X" (
+                variants = { string q = "a" }
+                prepend variantSets = "q"
+            ) {
+                variantSet "q" = {
+                    "a" {
+                    }
+                }
+            }
+        }
+        "y" {
+            def "Y" (
+                variants = { string q = "a" }
+                prepend variantSets = "q"
+            ) {
+                variantSet "q" = {
+                    "a" {
+                    }
+                }
+            }
+        }
+    }
+}
+def "I1" (
+    instanceable = true
+    references = @model.usda@</Model>
+) {}
+def "I2" (
+    instanceable = true
+    references = @model.usda@</Model>
+) {}
+"#;
+    const MODEL: &str = r#"def "Model" {
+    def "C" (
+        variants = { string v = "x" }
+        prepend variantSets = "v"
+    ) {
+        variantSet "v" = {
+            "x" {
+            }
+        }
+    }
+}
+"#;
+    let dir = tempfile::tempdir()?;
+    let open = || -> Result<usd::Stage> {
+        let stage = open_layers(&dir, &[("root.usda", ROOT), ("model.usda", MODEL)], &[])?;
+        stage.traverse(usd::PrimPredicate::DEFAULT, |_| {})?;
+        Ok(stage)
+    };
+    for (owner, expected) in [("/Src{v=x}X", vec!["/R/X", "/Src/X"]), ("/Src{v=y}Y", vec!["/Src/Y"])] {
+        let stage = open()?;
+        let (heard, _sink) = capture_rows(&stage);
+        stage.edit_layer(&identifier_by_leaf(&stage, "root.usda"), |e| {
+            e.prim_mut(owner)?
+                .expect("the prim is authored")
+                .add_variant("q", "b")?;
+            Ok(())
+        })?;
+        assert_eq!(
+            *heard.borrow(),
+            [info_rows(&expected, &[], &["variantChildren"])],
+            "{owner}"
+        );
+    }
+    let stage = open()?;
+    let prototype = stage.prim("/I1")?.prototype()?.expect("an instance has a prototype");
+    assert_eq!(stage.prim("/I2")?.prototype()?, Some(prototype.clone()));
+    let (heard, _sink) = capture_rows(&stage);
+    stage.edit_layer(&identifier_by_leaf(&stage, "model.usda"), |e| {
+        e.prim_mut("/Model/C")?
+            .expect("the prim is authored")
+            .add_variant("v", "z")?;
+        Ok(())
+    })?;
+    let at = format!("{prototype}/C");
+    assert_eq!(*heard.borrow(), [info_rows(&[at.as_str()], &[], &["variantChildren"])]);
+    Ok(())
+}
+
 /// The composed report's contract, row by row: each stage path once, with
 /// its coverage, the entries that reached it and their fields.
 ///
@@ -2028,7 +2309,9 @@ fn reported_fields() -> Result<()> {
         assert_eq!(*heard.borrow(), [vec![expected]]);
     }
     // Adding a second set appends to the list the prim holds, and writes
-    // the set's name.
+    // the set's name. The set's spec names the prim's variant options
+    // changed: C++ `AddVariantSet`, which writes the two in separate change
+    // blocks, sends info `/A [variantChildren]` and then this resync.
     let stage = open()?;
     let (heard, _sink) = capture_rows(&stage);
     stage.prim("/A")?.variant_sets().add("w")?;
@@ -2038,7 +2321,7 @@ fn reported_fields() -> Result<()> {
             "/A",
             Some(SubtreeResync),
             &[("root.usda", "/A")],
-            &["variantSetNames"]
+            &["variantChildren", "variantSetNames"]
         )]]
     );
     Ok(())

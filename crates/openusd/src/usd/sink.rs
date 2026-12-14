@@ -684,19 +684,22 @@ impl<'a> PathChange<'a> {
 
     /// The fields the [`contributors`](Self::contributors) report as changed
     /// ([`sdf::ChangeEntry::reported_fields`]), sorted and each once (C++
-    /// `GetChangedFields`), gathered as they are read.
+    /// `GetChangedFields`), gathered as they are read. A prim whose composed
+    /// variant options may have changed reports `variantChildren` too.
     pub fn changed_fields(&self) -> impl Iterator<Item = &'a tf::Token> + use<'a> {
         let layer_changes = self.layer_changes;
         let entry = move |id: &EntryId| resolve(layer_changes, *id).map(|(_, _, entry)| entry);
-        // One entry's fields are sorted and distinct already; several are
-        // gathered to sort them together.
-        let (one, many) = match self.contributors() {
-            [id] => (entry(id), Vec::new()),
-            ids => {
+        let variant_children = self.row.variant_children.then_some(&VARIANT_CHILDREN);
+        // One entry's fields are sorted and distinct already; several, or
+        // one beside `variantChildren`, are gathered to sort them together.
+        let (one, many) = match (self.contributors(), variant_children) {
+            ([id], None) => (entry(id), Vec::new()),
+            (ids, variant_children) => {
                 let mut all: Vec<&tf::Token> = ids
                     .iter()
                     .filter_map(entry)
                     .flat_map(sdf::ChangeEntry::reported_fields)
+                    .chain(variant_children)
                     .collect();
                 all.sort();
                 all.dedup();
@@ -958,6 +961,10 @@ struct Row {
     asset_subtree: bool,
     /// The entries that reached the path ([`PathChange::contributors`]).
     contributors: Contributors,
+    /// Whether the prim's composed variant options may have changed, which
+    /// [`PathChange::changed_fields`] reports as `variantChildren`
+    /// ([`pcp::change::Source::VariantChildren`]).
+    variant_children: bool,
 }
 
 impl Row {
@@ -969,7 +976,15 @@ impl Row {
             object: Some(coverage),
             asset_subtree: false,
             contributors: Contributors::None,
+            variant_children: false,
         }
+    }
+
+    /// Drops the fields the row names: its contributors and its
+    /// `variantChildren`.
+    fn drop_fields(&mut self) {
+        self.contributors = Contributors::None;
+        self.variant_children = false;
     }
 
     /// Whether the change resyncs the object at the row
@@ -1034,6 +1049,10 @@ impl Contributors {
         }
     }
 }
+
+/// The field a prim whose composed variant options may have changed
+/// reports ([`Row::variant_children`]).
+static VARIANT_CHILDREN: tf::Token = tf::Token::new(sdf::ChildrenKey::VariantChildren.as_str());
 
 /// The layer a change that edited none names.
 static NO_LAYER: sdf::LayerKey = sdf::LayerKey {
@@ -1161,10 +1180,16 @@ impl Payload {
                 pcp::Report::Property => ObjectCoverage::PropertyResync,
                 pcp::Report::Subtree => ObjectCoverage::SubtreeResync,
             };
-            let (record, entry) = projection.entry;
-            Some(Row {
-                contributors: Contributors::One(EntryId { record, entry }),
-                ..Row::structural(remap(&projection.path)?, coverage)
+            let row = Row::structural(remap(&projection.path)?, coverage);
+            Some(match projection.source {
+                pcp::change::Source::Entry(record, entry) => Row {
+                    contributors: Contributors::One(EntryId { record, entry }),
+                    ..row
+                },
+                pcp::change::Source::VariantChildren => Row {
+                    variant_children: true,
+                    ..row
+                },
             })
         });
         let with = |coverage| {
@@ -1179,6 +1204,7 @@ impl Payload {
                 object: None,
                 asset_subtree: true,
                 contributors: Contributors::None,
+                variant_children: false,
             })
         });
         let mut payload = Self {
@@ -1314,11 +1340,11 @@ impl Payload {
             .any(|row| row.object == Some(ObjectCoverage::SubtreeResync))
         {
             for row in at_root.iter_mut().filter(|row| !row.resyncs()) {
-                row.contributors = Contributors::None;
+                row.drop_fields();
             }
             for row in rest.iter_mut().filter(|row| row.object == Some(ObjectCoverage::Info)) {
                 row.object = None;
-                row.contributors = Contributors::None;
+                row.drop_fields();
             }
         }
         self.rows.dedup_by(|row, last| {
@@ -1328,6 +1354,7 @@ impl Payload {
             last.object = last.object.max(row.object);
             last.asset_subtree |= row.asset_subtree;
             last.contributors.extend(mem::take(&mut row.contributors));
+            last.variant_children |= row.variant_children;
             true
         });
         // A path sorts before every path it prefixes, so each covering
@@ -1457,7 +1484,7 @@ impl Payload {
             if !at_instances(&row.path) {
                 return true;
             }
-            row.contributors = Contributors::None;
+            row.drop_fields();
             row.object
                 .is_none_or(|coverage| coverage >= ObjectCoverage::ExactPrimRefresh)
         });
@@ -1505,15 +1532,32 @@ mod tests {
         at_instances: impl Fn(&sdf::Path) -> bool,
     ) -> Payload {
         outcome.resynced.extend(paths(subtrees));
+        let projections = projections
+            .iter()
+            .map(|&(path, report, entry)| projection(path, report, pcp::change::Source::Entry(0, entry)))
+            .collect();
+        finished(projections, outcome, at_instances)
+    }
+
+    /// A projection of `source` at `path`.
+    fn projection(path: &str, report: pcp::Report, source: pcp::change::Source) -> pcp::change::Projection {
+        pcp::change::Projection {
+            path: p(path),
+            report,
+            source,
+        }
+    }
+
+    /// The payload `projections` and `outcome` finish into, leaving the
+    /// changes of the prototype roots `at_instances` names to their
+    /// instances.
+    fn finished(
+        projections: Vec<pcp::change::Projection>,
+        outcome: pcp::ApplyOutcome,
+        at_instances: impl Fn(&sdf::Path) -> bool,
+    ) -> Payload {
         let reported = pcp::ReportedPaths {
-            projections: projections
-                .iter()
-                .map(|&(path, report, entry)| pcp::change::Projection {
-                    path: p(path),
-                    report,
-                    entry: (0, entry),
-                })
-                .collect(),
+            projections,
             ..pcp::ReportedPaths::default()
         };
         Payload::finish(
@@ -1533,6 +1577,54 @@ mod tests {
             .iter()
             .map(|row| (row.path.to_string(), row.object, row.asset_subtree))
             .collect()
+    }
+
+    /// A `variantChildren` projection is an info row with no entry, whose bit
+    /// joins any other row at its path, a resync included, and goes with a
+    /// row a subtree resync above it stands for, or that a resynced `/`
+    /// drops.
+    #[test]
+    fn variant_row_fields() {
+        use pcp::change::Source::{Entry, VariantChildren};
+        let finish = |projections| finished(projections, pcp::ApplyOutcome::default(), |_| false);
+        // The rows as `(path, coverage, contributor count, variantChildren)`.
+        let bits = |payload: &Payload| -> Vec<(String, Option<ObjectCoverage>, usize, bool)> {
+            payload
+                .rows
+                .iter()
+                .map(|row| {
+                    (
+                        row.path.to_string(),
+                        row.object,
+                        row.contributors.as_slice().len(),
+                        row.variant_children,
+                    )
+                })
+                .collect()
+        };
+        let payload = finish(vec![
+            projection("/A", pcp::Report::Info, VariantChildren),
+            projection("/A", pcp::Report::Subtree, Entry(0, 0)),
+            projection("/B", pcp::Report::Subtree, Entry(0, 1)),
+            projection("/B/C", pcp::Report::Info, VariantChildren),
+            projection("/D", pcp::Report::Info, VariantChildren),
+        ]);
+        assert_eq!(
+            bits(&payload),
+            [
+                ("/A".to_owned(), Some(ObjectCoverage::SubtreeResync), 1, true),
+                ("/B".to_owned(), Some(ObjectCoverage::SubtreeResync), 1, false),
+                ("/D".to_owned(), Some(ObjectCoverage::Info), 0, true),
+            ]
+        );
+        let payload = finish(vec![
+            projection("/", pcp::Report::Subtree, Entry(0, 0)),
+            projection("/A", pcp::Report::Info, VariantChildren),
+        ]);
+        assert_eq!(
+            bits(&payload),
+            [("/".to_owned(), Some(ObjectCoverage::SubtreeResync), 1, false)]
+        );
     }
 
     /// A subtree resync stands for its whole subtree, so the rows are reduced
