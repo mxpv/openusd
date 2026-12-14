@@ -32,14 +32,11 @@ impl FileResolver {
             file_uri_path(asset_path).and_then(|path| uri_identifier(path, dir.as_deref()))
         } else {
             dir.zip(host_path(asset_path)).and_then(|(dir, path)| {
-                let beside = dir.join(path);
+                let beside = lexically_normalize(&dir.join(path));
                 let found = search
                     .filter(|_| is_search_path(asset_path) && !beside.exists())
                     .and_then(|context| self.0.resolve(asset_path, context));
-                match found.as_ref().and_then(file_location) {
-                    Some(found) => file_uri(&found),
-                    None => uri_identifier(beside, None),
-                }
+                file_uri(&found.as_ref().and_then(file_location).unwrap_or(beside.into()))
             })
         };
         identifier.unwrap_or_else(|| asset_path.to_owned())
@@ -74,9 +71,8 @@ impl Resolver for FileResolver {
     }
 
     fn resolve(&self, asset_path: &str, _context: &ResolverContext) -> Option<ResolvedPath> {
-        let path = file_uri_host_path(asset_path)?;
-        path.exists()
-            .then(|| file_uri(&lexically_normalize(&path)).map(ResolvedPath::new))?
+        let path = lexically_normalize(&file_uri_host_path(asset_path)?);
+        path.exists().then(|| file_uri(&path).map(ResolvedPath::new))?
     }
 
     /// The URI of the file, normalized without asking the filesystem (C++
