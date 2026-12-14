@@ -878,8 +878,8 @@ impl sdf::AbstractData for Deferred<'_, '_> {
         self.stage.erase_field(path, field);
     }
 
-    fn raise(&mut self, path: &sdf::Path, flags: sdf::ChangeFlags) {
-        self.stage.raise(path, flags);
+    fn note_writes(&mut self, path: &sdf::Path, flags: sdf::ChangeFlags, changed: HashSet<String>) {
+        self.stage.note_writes(path, flags, changed);
     }
 }
 

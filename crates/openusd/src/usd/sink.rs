@@ -682,27 +682,28 @@ impl<'a> PathChange<'a> {
         self.row.contributors.as_slice()
     }
 
-    /// The fields the [`contributors`](Self::contributors) authored, sorted
-    /// and each once (C++ `GetChangedFields`), gathered as they are read.
+    /// The fields the [`contributors`](Self::contributors) report as changed
+    /// ([`sdf::ChangeEntry::reported_fields`]), sorted and each once (C++
+    /// `GetChangedFields`), gathered as they are read.
     pub fn changed_fields(&self) -> impl Iterator<Item = &'a tf::Token> + use<'a> {
         let layer_changes = self.layer_changes;
-        let fields = move |id: &EntryId| {
-            resolve(layer_changes, *id)
-                .into_iter()
-                .flat_map(|(_, _, entry)| entry.info_changed())
-        };
+        let entry = move |id: &EntryId| resolve(layer_changes, *id).map(|(_, _, entry)| entry);
         // One entry's fields are sorted and distinct already; several are
         // gathered to sort them together.
         let (one, many) = match self.contributors() {
-            [id] => (Some(fields(id)), Vec::new()),
+            [id] => (entry(id), Vec::new()),
             ids => {
-                let mut all: Vec<&tf::Token> = ids.iter().flat_map(fields).collect();
+                let mut all: Vec<&tf::Token> = ids
+                    .iter()
+                    .filter_map(entry)
+                    .flat_map(sdf::ChangeEntry::reported_fields)
+                    .collect();
                 all.sort();
                 all.dedup();
                 (None, all)
             }
         };
-        one.into_iter().flatten().chain(many)
+        one.into_iter().flat_map(sdf::ChangeEntry::reported_fields).chain(many)
     }
 }
 

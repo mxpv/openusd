@@ -70,11 +70,35 @@ pub struct ChangeEntry {
     /// [`note`](Self::note).
     ///
     /// These are the raw touched fields, including non-composition metadata like
-    /// `customData` and the child-name lists; deciding which are significant is
-    /// the consumer's job — `pcp::Changes` filters them against its own
-    /// structural-field list, so appearing here does not by itself imply a
-    /// composition change.
-    fields: BTreeMap<tf::Token, FieldChange>,
+    /// `customData`, the child-name lists and the fields a removed spec held;
+    /// deciding which are significant is the consumer's job — `pcp::Changes`
+    /// filters them against its own structural-field list, so appearing here
+    /// does not by itself imply a composition change.
+    fields: BTreeMap<tf::Token, Noted>,
+}
+
+/// One field of a [`ChangeEntry`]: how it changed ([`FieldChange`]), and
+/// whether a write changed it, as opposed to the removal of the spec that
+/// held it, in one byte. A prim's `variantSetChildren` counts as written
+/// only by a write that changed its variant sets, as C++ reports no other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Noted {
+    /// A write flipped the field's presence.
+    Presence,
+    /// A write changed the field's value.
+    Value,
+    /// A write reordered the child list.
+    Order,
+    /// A write changed the field and the edit put it back.
+    Restored,
+    /// The field came or went with its spec, no write changing it.
+    UnwrittenPresence,
+    /// A [`Value`](Self::Value) change no write reported.
+    UnwrittenValue,
+    /// An [`Order`](Self::Order) change no write reported.
+    UnwrittenOrder,
+    /// A [`Restored`](Self::Restored) change no write reported.
+    UnwrittenRestored,
 }
 
 /// How an authored field changed at a site.
@@ -180,11 +204,11 @@ bitflags! {
         /// new values are the computed rates
         /// (`Sdf_ChangeManager::DidChangeField`).
         const CHANGE_TIME_RATE = 1 << 10;
-        /// A prim's variant sets changed through its `variantSetChildren`
-        /// list (C++ `didChangePrimVariantSets`): a write created, rewrote
-        /// or erased the list, or removed a set from it. A set appended to
-        /// a list the spec already holds raises none, as C++
-        /// `SdfLayer::_PrimPushChild` extends the list without a field
+        /// A prim's variant sets changed (C++ `didChangePrimVariantSets`): a
+        /// write changed its `variantSetNames`, or created, rewrote or
+        /// erased its `variantSetChildren` list, or removed a set from it. A
+        /// set appended to a list the spec already holds raises none, as
+        /// C++ `SdfLayer::_PrimPushChild` extends the list without a field
         /// change.
         const CHANGE_VARIANT_SETS = 1 << 11;
 
@@ -201,6 +225,37 @@ bitflags! {
     }
 }
 
+impl Noted {
+    /// The record of `change`, a write's as `written` says.
+    fn new(change: FieldChange, written: bool) -> Self {
+        match (change, written) {
+            (FieldChange::Presence, true) => Self::Presence,
+            (FieldChange::Value, true) => Self::Value,
+            (FieldChange::Order, true) => Self::Order,
+            (FieldChange::Restored, true) => Self::Restored,
+            (FieldChange::Presence, false) => Self::UnwrittenPresence,
+            (FieldChange::Value, false) => Self::UnwrittenValue,
+            (FieldChange::Order, false) => Self::UnwrittenOrder,
+            (FieldChange::Restored, false) => Self::UnwrittenRestored,
+        }
+    }
+
+    /// How the field changed.
+    fn change(self) -> FieldChange {
+        match self {
+            Self::Presence | Self::UnwrittenPresence => FieldChange::Presence,
+            Self::Value | Self::UnwrittenValue => FieldChange::Value,
+            Self::Order | Self::UnwrittenOrder => FieldChange::Order,
+            Self::Restored | Self::UnwrittenRestored => FieldChange::Restored,
+        }
+    }
+
+    /// Whether a write changed the field.
+    fn written(self) -> bool {
+        matches!(self, Self::Presence | Self::Value | Self::Order | Self::Restored)
+    }
+}
+
 impl ChangeEntry {
     /// Whether this entry records no change at all — no shape flags and no
     /// authored fields.
@@ -208,9 +263,10 @@ impl ChangeEntry {
         self.flags.is_empty() && self.fields.is_empty()
     }
 
-    /// The fields this edit changed at the path, those it put back
-    /// ([`FieldChange::Restored`]) among them; [`net_fields`](Self::net_fields)
-    /// leaves those out.
+    /// The fields this edit changed at the path, those a removal took and
+    /// those it put back ([`FieldChange::Restored`]) among them;
+    /// [`net_fields`](Self::net_fields) leaves out those it put back, and
+    /// [`reported_fields`](Self::reported_fields) keeps those C++ reports.
     pub fn info_changed(&self) -> impl Iterator<Item = &tf::Token> {
         self.fields.keys()
     }
@@ -218,15 +274,28 @@ impl ChangeEntry {
     /// The fields whose authored/unauthored state flipped, as opposed to fields
     /// re-authored in place.
     pub fn presence_changed(&self) -> impl Iterator<Item = &tf::Token> {
-        self.fields
-            .iter()
-            .filter(|(_, change)| **change == FieldChange::Presence)
+        self.fields()
+            .filter(|(_, change)| *change == FieldChange::Presence)
             .map(|(field, _)| field)
     }
 
     /// Each field this edit changed, paired with how it changed.
     pub fn fields(&self) -> impl Iterator<Item = (&tf::Token, FieldChange)> {
-        self.fields.iter().map(|(field, change)| (field, *change))
+        self.fields.iter().map(|(field, noted)| (field, noted.change()))
+    }
+
+    /// The fields C++ reports as this entry's changed info
+    /// (`SdfChangeList::Entry::infoChanged`), sorted: each field a write
+    /// changed, the internal child-name lists and `propertyOrder` aside
+    /// (C++ `Sdf_ChangeManager::DidChangeField`). A field a removed spec
+    /// held is not one unless the edit wrote it first. A prim's
+    /// `variantSetChildren` is one when a write changed its variant sets
+    /// ([`CHANGE_VARIANT_SETS`](ChangeFlags::CHANGE_VARIANT_SETS)).
+    pub fn reported_fields(&self) -> impl Iterator<Item = &tf::Token> {
+        self.fields
+            .iter()
+            .filter(|(field, noted)| noted.written() && reports(field.as_str()))
+            .map(|(field, _)| field)
     }
 
     /// Whether this edit changed `field` at the path, putting it back
@@ -251,14 +320,42 @@ impl ChangeEntry {
     /// record wins over [`Restored`](FieldChange::Restored), the one that
     /// leaves the value as it was.
     pub fn note(&mut self, field: &str, change: FieldChange) {
-        let slot = self.fields.entry(tf::Token::from(field)).or_insert(change);
-        if change == FieldChange::Presence || *slot == FieldChange::Restored {
-            *slot = change;
-        }
+        self.record(field, change, true);
+    }
+
+    /// Records that `field` went with the spec the edit removed, or replaced
+    /// without authoring it again: a [`Presence`](FieldChange::Presence)
+    /// change no write made.
+    fn note_torn(&mut self, field: &str) {
+        self.record(field, FieldChange::Presence, false);
+    }
+
+    /// Records `change` of `field`, a write's as `written` says. A field
+    /// is written when any of its records is, but a prim's
+    /// `variantSetChildren`, which only the writes that change its variant
+    /// sets write ([`ChangeList::update`] marks them).
+    fn record(&mut self, field: &str, change: FieldChange, written: bool) {
+        let written = written && field != ChildrenKey::VariantSetChildren.as_str();
+        self.fields
+            .entry(tf::Token::from(field))
+            .and_modify(|held| {
+                let prior = held.change();
+                let merged = if change == FieldChange::Presence || prior == FieldChange::Restored {
+                    change
+                } else {
+                    prior
+                };
+                *held = Noted::new(merged, held.written() || written);
+            })
+            .or_insert(Noted::new(change, written));
         // The shape flag a target/connection write implies travels with the
         // field, so a consumer reading the flag and one reading the field name
-        // cannot disagree.
+        // cannot disagree. A write of `variantSetNames` changes the prim's
+        // variant sets; the names a removed spec held change none.
         self.flags |= flag_for_field(field);
+        if written && field == FieldKey::VariantSetNames.as_str() {
+            self.flags |= ChangeFlags::CHANGE_VARIANT_SETS;
+        }
     }
 
     /// Whether this entry records only child-name bookkeeping: no structural
@@ -458,7 +555,7 @@ impl ChangeList {
                                     continue;
                                 }
                                 match replaced {
-                                    false => note_presence(&mut entry, field),
+                                    false => note_presence(&mut entry, field, true),
                                     true => note_field_change(&mut entry, base, path, field, value),
                                 }
                             }
@@ -477,12 +574,13 @@ impl ChangeList {
                     // spec does not re-author is gone. A replacement keeps the
                     // spec, so every base field counts here — unlike a removal,
                     // which surfaces only what a consumer must see torn down.
+                    // The removal took it, so no write changed it.
                     for field in base_fields
                         .iter()
                         .filter(|field| *field != FieldKey::Specifier.as_str())
                     {
                         if !spec.fields.iter().any(|(authored, _)| authored == field) {
-                            note_presence(&mut entry, field);
+                            note_presence(&mut entry, field, false);
                         }
                     }
                     // The `specifier` a create stamps is implied by its flag.
@@ -522,7 +620,7 @@ impl ChangeList {
                     // CowData only tombstones a field the base actually held, so
                     // every erased field is a real removal worth recording.
                     for field in erased {
-                        note_presence(&mut entry, field);
+                        note_presence(&mut entry, field, true);
                     }
                     note_restored(&mut entry, changed);
                     // A child-name list a write permuted raises its reorder
@@ -543,6 +641,17 @@ impl ChangeList {
                         .fold(ChangeFlags::empty(), |flags, (_, flag)| flags | flag);
                     entry.flags |= reorders;
                 }
+            }
+            // Only a write that changed the prim's variant sets wrote its
+            // `variantSetChildren`; the appends that extend the list are
+            // silent, as C++ `SdfLayer::_PrimPushChild` makes them.
+            if patch.raised().contains(ChangeFlags::CHANGE_VARIANT_SETS) {
+                let sets = tf::Token::from(ChildrenKey::VariantSetChildren.as_str());
+                entry
+                    .fields
+                    .entry(sets)
+                    .and_modify(|held| *held = Noted::new(held.change(), true))
+                    .or_insert(Noted::Restored);
             }
             // C++ reports a `framesPerSecond` change as a `timeCodesPerSecond`
             // one too on a layer that authors no rate of its own, since the
@@ -594,10 +703,10 @@ fn note_field_change(entry: &mut ChangeEntry, base: &dyn AbstractData, path: &Pa
 }
 
 /// Notes in `entry` that `field` appeared or was removed, with the reorder it
-/// makes.
-fn note_presence(entry: &mut ChangeEntry, field: &str) {
+/// makes, by a write as `written` says.
+fn note_presence(entry: &mut ChangeEntry, field: &str, written: bool) {
     entry.flags |= order_flag(field);
-    entry.note(field, FieldChange::Presence);
+    entry.record(field, FieldChange::Presence, written);
 }
 
 /// The reorder flag any change to `primOrder` or `propertyOrder` raises, its
@@ -612,8 +721,8 @@ fn order_flag(field: &str) -> ChangeFlags {
     }
 }
 
-/// Notes in `entry` each field of `changed`, those a write changed, that it
-/// records no change of: the edit put it back
+/// Notes in `entry` each field of `changed`, those a write changed, as
+/// written, and each it records no change of as put back
 /// ([`Restored`](FieldChange::Restored)), a `primOrder` with its reorder. A
 /// `propertyOrder` put back raises its reorder alone, as C++
 /// `Sdf_ChangeManager::DidChangeField` reports no changed info for one. Of
@@ -623,10 +732,11 @@ fn order_flag(field: &str) -> ChangeFlags {
 fn note_restored<'a>(entry: &mut ChangeEntry, changed: impl IntoIterator<Item = &'a String>) {
     for field in changed {
         let internal = super::is_bookkeeping_field(field) && field != ChildrenKey::VariantSetChildren.as_str();
-        if internal || entry.changed(field) {
+        if internal {
             continue;
         }
-        if field != FieldKey::PropertyOrder.as_str() {
+        let written = entry.fields.get(field.as_str()).is_some_and(|noted| noted.written());
+        if !written && field != FieldKey::PropertyOrder.as_str() {
             entry.note(field, FieldChange::Restored);
         }
         entry.flags |= order_flag(field);
@@ -718,14 +828,14 @@ fn note_removal(entry: &mut ChangeEntry, data: &dyn AbstractData, path: &Path, r
             let fields = data.list_fields(path).unwrap_or_default();
             entry.flags |= remove_flag(data, path, ty, removal);
             for field in fields.iter().filter(|field| *field != FieldKey::Specifier.as_str()) {
-                entry.note(field, FieldChange::Presence);
+                entry.note_torn(field);
             }
         }
         Some(SpecType::Attribute | SpecType::Relationship) => {
             entry.flags |= ChangeFlags::REMOVE_PROPERTY;
             for field in [FieldKey::TargetPaths, FieldKey::ConnectionPaths] {
                 if data.has_field(path, field.as_str()) {
-                    entry.note(field.as_str(), FieldChange::Presence);
+                    entry.note_torn(field.as_str());
                 }
             }
         }
@@ -833,6 +943,23 @@ fn flag_for_field(field: &str) -> ChangeFlags {
         ChangeFlags::CHANGE_ATTRIBUTE_CONNECTION
     } else {
         ChangeFlags::empty()
+    }
+}
+
+/// Whether C++ reports a write of `field` as changed info: every field but
+/// `propertyOrder` and the child-name lists other than `variantSetChildren`
+/// and the mapper lists (C++ `Sdf_ChangeManager::DidChangeField`).
+fn reports(field: &str) -> bool {
+    // Every child-name list is named `...Children`.
+    if !field.ends_with("Children") {
+        return field != FieldKey::PropertyOrder.as_str();
+    }
+    match ChildrenKey::from_name(field) {
+        Some(key) => matches!(
+            key,
+            ChildrenKey::VariantSetChildren | ChildrenKey::MapperChildren | ChildrenKey::MapperArgChildren
+        ),
+        None => field != FieldKey::PropertyOrder.as_str(),
     }
 }
 
@@ -1790,6 +1917,8 @@ mod tests {
         }
         base.set_field(&p("/A"), sets, names(&["v"]));
         base.set_field(&p("/C"), sets, Value::String("v".into()));
+        let op = StringListOp::prepended(["v".to_string()]);
+        base.set_field(&p("/C"), FieldKey::VariantSetNames.as_str(), Value::StringListOp(op));
         type Author<'a> = &'a dyn Fn(&mut CowData<Data>);
         let push = |c: &mut CowData<Data>, path: &str, name: &str| {
             c.push_child(&p(path), sets, ChildEntry::from(name)).expect("pushes");
@@ -1800,7 +1929,7 @@ mod tests {
             write(&mut stage);
             stage.commit();
         };
-        let cases: [(&str, &str, Author<'_>, bool); 15] = [
+        let cases: [(&str, &str, Author<'_>, bool); 17] = [
             ("append", "/A", &|c| push(c, "/A", "w"), false),
             ("create", "/B", &|c| push(c, "/B", "v"), true),
             ("retype", "/C", &|c| push(c, "/C", "v"), false),
@@ -1883,6 +2012,13 @@ mod tests {
             ),
             ("replaced", "/A", &|c| c.create_spec(p("/A"), SpecType::Prim), false),
             (
+                "names replaced",
+                "/C",
+                &|c| c.create_spec(p("/C"), SpecType::Prim),
+                false,
+            ),
+            ("names removed", "/C", &|c| c.erase_spec(&p("/C")), false),
+            (
                 "replaced listing",
                 "/A",
                 &|c| {
@@ -1900,6 +2036,159 @@ mod tests {
                 .find(|(at, _)| *at == p(path))
                 .unwrap_or_else(|| panic!("{case}: an entry"));
             assert_eq!(entry.flags.contains(ChangeFlags::CHANGE_VARIANT_SETS), raised, "{case}");
+        }
+    }
+
+    /// An entry reports the fields its writes changed, as C++
+    /// `Sdf_ChangeManager::DidChangeField` reports changed info: not the
+    /// fields a removed or replaced spec held, not `propertyOrder` or the
+    /// internal child lists, and `variantSetChildren` only for a write that
+    /// changes the prim's variant sets.
+    #[test]
+    fn reported_fields_cases() {
+        let names = |names: &[&str]| Value::TokenVec(names.iter().map(|n| tf::Token::from(*n)).collect());
+        let sets = ChildrenKey::VariantSetChildren.as_str();
+        let doc = FieldKey::Documentation.as_str();
+        let mut base = Data::rooted();
+        for path in ["/A", "/B"] {
+            base.create_spec(p(path), SpecType::Prim);
+        }
+        base.create_spec(p("/A{v=}"), SpecType::VariantSet);
+        base.set_field(&p("/A"), FieldKey::Kind.as_str(), Value::Token("component".into()));
+        base.set_field(&p("/A"), doc, Value::String("a".into()));
+        base.set_field(&p("/A"), ChildrenKey::PropertyChildren.as_str(), names(&["x"]));
+        base.set_field(&p("/A"), sets, names(&["v"]));
+        type Author<'a> = &'a dyn Fn(&mut CowData<Data>);
+        let set = |c: &mut CowData<Data>, field: &str, value: Value| c.set_field(&p("/A"), field, value);
+        let push = |c: &mut CowData<Data>, path: &str, field: &str, name: &str| {
+            c.push_child(&p(path), field, ChildEntry::from(name)).expect("pushes");
+        };
+        let staged = |c: &mut CowData<Data>, write: &dyn Fn(&mut CowData<&mut CowData<Data>>)| {
+            let mut stage = CowData::new(c);
+            write(&mut stage);
+            stage.commit();
+        };
+        let cases: [(&str, &str, Author<'_>, &[&str]); 15] = [
+            ("removed", "/A", &|c| c.erase_spec(&p("/A")), &[]),
+            (
+                "written, then removed",
+                "/A",
+                &|c| {
+                    set(c, doc, Value::String("b".into()));
+                    c.erase_spec(&p("/A"));
+                },
+                &[doc],
+            ),
+            (
+                "replaced",
+                "/A",
+                &|c| {
+                    c.erase_spec(&p("/A"));
+                    c.create_spec(p("/A"), SpecType::Prim);
+                    set(c, FieldKey::Kind.as_str(), Value::Token("component".into()));
+                },
+                &["kind"],
+            ),
+            (
+                "property order",
+                "/A",
+                &|c| set(c, FieldKey::PropertyOrder.as_str(), names(&["x"])),
+                &[],
+            ),
+            (
+                "prim order",
+                "/A",
+                &|c| set(c, FieldKey::PrimOrder.as_str(), names(&["C"])),
+                &["primOrder"],
+            ),
+            (
+                "child lists",
+                "/A",
+                &|c| {
+                    push(c, "/A", ChildrenKey::PrimChildren.as_str(), "C");
+                    push(c, "/A", ChildrenKey::PropertyChildren.as_str(), "y");
+                    push(c, "/A{v=}", ChildrenKey::VariantChildren.as_str(), "z");
+                },
+                &[],
+            ),
+            ("set appended", "/A", &|c| push(c, "/A", sets, "w"), &[]),
+            ("set created", "/B", &|c| push(c, "/B", sets, "v"), &[sets]),
+            (
+                "names, set appended",
+                "/A",
+                &|c| {
+                    let op = StringListOp::prepended(["v".to_string(), "w".to_string()]);
+                    set(c, FieldKey::VariantSetNames.as_str(), Value::StringListOp(op));
+                    push(c, "/A", sets, "w");
+                },
+                &["variantSetNames"],
+            ),
+            (
+                "staged append",
+                "/A",
+                &|c| {
+                    staged(c, &|s| {
+                        s.push_child(&p("/A"), sets, ChildEntry::from("w")).expect("pushes");
+                    });
+                },
+                &[],
+            ),
+            (
+                "staged rewrite",
+                "/A",
+                &|c| staged(c, &|s| s.set_field(&p("/A"), sets, names(&["w"]))),
+                &[sets],
+            ),
+            ("set erased", "/A", &|c| c.erase_field(&p("/A"), sets), &[sets]),
+            (
+                "staged restore",
+                "/A",
+                &|c| {
+                    staged(c, &|s| {
+                        s.set_field(&p("/A"), sets, names(&["w"]));
+                        s.set_field(&p("/A"), sets, names(&["v"]));
+                    });
+                },
+                &[sets],
+            ),
+            (
+                "staged names restore",
+                "/A",
+                &|c| {
+                    staged(c, &|s| {
+                        let names = FieldKey::VariantSetNames.as_str();
+                        s.set_field(
+                            &p("/A"),
+                            names,
+                            Value::StringListOp(StringListOp::prepended(["w".to_string()])),
+                        );
+                        s.erase_field(&p("/A"), names);
+                    });
+                },
+                &["variantSetNames"],
+            ),
+            (
+                "staged write, then removed",
+                "/A",
+                &|c| {
+                    staged(c, &|s| {
+                        s.set_field(&p("/A"), doc, Value::String("b".into()));
+                        s.erase_spec(&p("/A"));
+                    });
+                },
+                &[doc],
+            ),
+        ];
+        for (case, path, author, reported) in cases {
+            let cl = derive(base.clone(), author);
+            let fields: Vec<&str> = cl
+                .entries()
+                .iter()
+                .filter(|(at, _)| *at == p(path))
+                .flat_map(|(_, entry)| entry.reported_fields())
+                .map(tf::Token::as_str)
+                .collect();
+            assert_eq!(fields, reported, "{case}");
         }
     }
 

@@ -1824,17 +1824,10 @@ fn object_rows_contract() -> Result<()> {
             &[("root.usda", "/L"), ("sub.usda", "/L")],
             &["comment", "documentation"],
         )],
-        // TODO: C++ leaves the automatic `propertyChildren` out of a prim's
-        // changed fields (sdf/changeManager.cpp:322), which needs the Sdf
-        // change entry to keep the fields a notice names apart from its
-        // bookkeeping.
+        // C++ leaves the automatic `propertyChildren` out of a prim's
+        // changed fields (sdf/changeManager.cpp:322).
         vec![
-            row(
-                "/A",
-                Some(ExactPrimRefresh),
-                &[("root.usda", "/A")],
-                &["propertyChildren"],
-            ),
+            row("/A", Some(ExactPrimRefresh), &[("root.usda", "/A")], &[]),
             row(
                 "/A.z",
                 Some(PropertyResync),
@@ -1965,11 +1958,87 @@ fn removal_below_mount_attributed() -> Result<()> {
     })?;
     assert_eq!(
         *heard.borrow(),
+        [vec![row("/A/B", Some(SubtreeResync), &[("t.usda", "/A")], &[])]]
+    );
+    Ok(())
+}
+
+/// A notice names the fields the edit wrote, as C++ 26.08 reports them: a
+/// removed spec's fields only when the edit wrote them first, no
+/// `propertyOrder`, and no `variantSetChildren` for a set appended beside
+/// another (C++ `Sdf_ChangeManager::DidChangeField`).
+#[test]
+fn reported_fields() -> Result<()> {
+    use usd::ObjectCoverage::{Info, PropertyResync, SubtreeResync};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.usda");
+    let open = || -> Result<usd::Stage> {
+        fs::write(
+            &root,
+            "#usda 1.0\ndef \"A\" (\n    variants = { string v = \"x\" }\n    prepend variantSets = \"v\"\n) {\n    \
+             variantSet \"v\" = {\n        \"x\" {\n        }\n    }\n}\ndef \"B\" (\n    kind = \"component\"\n    \
+             documentation = \"b\"\n) {\n    double x = 1\n    double y = 2\n    rel r = </A>\n}\ndef \"S\" {\n    \
+             double y = 5\n}\n",
+        )?;
+        let stage = usd::Stage::open(root.to_str().expect("utf-8 temp path"))?;
+        stage.traverse(usd::PrimPredicate::DEFAULT, |_| {})?;
+        Ok(stage)
+    };
+    let doc = sdf::FieldKey::Documentation.as_str();
+    type Edit = fn(&mut sdf::LayerEdit<'_>) -> std::result::Result<(), sdf::AuthoringError>;
+    let cases: [(Edit, Row); 5] = [
+        (
+            |e| e.remove_spec(&sdf::path("/B")?).map(drop),
+            row("/B", Some(SubtreeResync), &[("root.usda", "/B")], &[]),
+        ),
+        (
+            |e| {
+                let b = sdf::path("/B")?;
+                let doc = sdf::FieldKey::Documentation.as_str();
+                e.data_mut().set_field(&b, doc, vt::Value::String("new".into()));
+                e.remove_spec(&b).map(drop)
+            },
+            row("/B", Some(SubtreeResync), &[("root.usda", "/B")], &[doc]),
+        ),
+        (
+            |e| e.remove_spec(&sdf::path("/B.r")?).map(drop),
+            row("/B.r", Some(PropertyResync), &[("root.usda", "/B.r")], &[]),
+        ),
+        (
+            |e| {
+                let order = vt::Value::TokenVec(vec![tf::Token::from("y"), tf::Token::from("x")].into());
+                let order_key = sdf::FieldKey::PropertyOrder.as_str();
+                e.data_mut().set_field(&sdf::path("/B")?, order_key, order);
+                Ok(())
+            },
+            row("/B", Some(Info), &[("root.usda", "/B")], &[]),
+        ),
+        // A copy over the middle property rewrites it in place, as C++
+        // `SdfCopySpec` does: its owner's properties keep their order.
+        (
+            |e| sdf::copy_spec_within(e.data_mut(), &sdf::path("/S.y")?, &sdf::path("/B.y")?).map(drop),
+            row("/B.y", Some(Info), &[("root.usda", "/B.y")], &["default"]),
+        ),
+    ];
+    for (edit, expected) in cases {
+        let stage = open()?;
+        let (heard, _sink) = capture_rows(&stage);
+        let target = identifier_by_leaf(&stage, "root.usda");
+        stage.edit_layer(&target, edit)?;
+        assert_eq!(*heard.borrow(), [vec![expected]]);
+    }
+    // Adding a second set appends to the list the prim holds, and writes
+    // the set's name.
+    let stage = open()?;
+    let (heard, _sink) = capture_rows(&stage);
+    stage.prim("/A")?.variant_sets().add("w")?;
+    assert_eq!(
+        *heard.borrow(),
         [vec![row(
-            "/A/B",
+            "/A",
             Some(SubtreeResync),
-            &[("t.usda", "/A")],
-            &["primChildren"]
+            &[("root.usda", "/A")],
+            &["variantSetNames"]
         )]]
     );
     Ok(())
@@ -1998,12 +2067,7 @@ fn typed_over_removal_resyncs() -> Result<()> {
     })?;
     assert_eq!(
         *heard.borrow(),
-        [vec![row(
-            "/mat",
-            Some(SubtreeResync),
-            &[("root.usda", "/mat")],
-            &["typeName"]
-        )]]
+        [vec![row("/mat", Some(SubtreeResync), &[("root.usda", "/mat")], &[])]]
     );
     assert_eq!(stage.prim("/mat")?.type_name()?.unwrap_or_default().as_str(), "");
     Ok(())
@@ -2036,12 +2100,7 @@ fn over_subtree_removal_covered() -> Result<()> {
     assert!(!stage.attribute("/A.x")?.is_defined()?);
     assert_eq!(
         *heard.borrow(),
-        [vec![row(
-            "/A",
-            Some(SubtreeResync),
-            &[("root.usda", "/A")],
-            &["primChildren", "propertyChildren"]
-        )]]
+        [vec![row("/A", Some(SubtreeResync), &[("root.usda", "/A")], &[])]]
     );
     Ok(())
 }

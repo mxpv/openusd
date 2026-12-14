@@ -239,12 +239,13 @@ pub trait AbstractData: Send + Sync {
     /// `SdfAbstractData::EraseField`. No-op if the spec or field is absent.
     fn erase_field(&mut self, path: &Path, field: &str);
 
-    /// Records `flags` as raised by the writes made to the spec at `path`,
-    /// which a [`CowData`] staged over this backend reports as it commits
-    /// them. A backend that records changes keeps them for its own commit;
-    /// the default ignores them.
-    fn raise(&mut self, path: &Path, flags: sdf::ChangeFlags) {
-        let _ = (path, flags);
+    /// Records what the writes made to the spec at `path` did, which a
+    /// [`CowData`] staged over this backend reports as it commits them: the
+    /// `flags` they raised and the fields they `changed`, one they put back
+    /// or that went with the spec among them. A backend that records
+    /// changes keeps them for its own commit; the default ignores them.
+    fn note_writes(&mut self, path: &Path, flags: sdf::ChangeFlags, changed: HashSet<String>) {
+        let _ = (path, flags, changed);
     }
 }
 
@@ -559,8 +560,8 @@ impl<T: AbstractData + ?Sized> AbstractData for Box<T> {
         (**self).erase_field(path, field);
     }
 
-    fn raise(&mut self, path: &Path, flags: sdf::ChangeFlags) {
-        (**self).raise(path, flags);
+    fn note_writes(&mut self, path: &Path, flags: sdf::ChangeFlags, changed: HashSet<String>) {
+        (**self).note_writes(path, flags, changed);
     }
 }
 
@@ -651,8 +652,8 @@ impl<T: AbstractData + ?Sized> AbstractData for &mut T {
         (**self).erase_field(path, field);
     }
 
-    fn raise(&mut self, path: &Path, flags: sdf::ChangeFlags) {
-        (**self).raise(path, flags);
+    fn note_writes(&mut self, path: &Path, flags: sdf::ChangeFlags, changed: HashSet<String>) {
+        (**self).note_writes(path, flags, changed);
     }
 }
 
@@ -859,7 +860,7 @@ impl Patch {
 
     /// The shape flags the writes this patch records raised, which a patch
     /// replacing it carries on.
-    fn raised(&self) -> sdf::ChangeFlags {
+    pub(super) fn raised(&self) -> sdf::ChangeFlags {
         match self {
             Patch::Created { raised, .. } | Patch::Tombstone { raised, .. } | Patch::Edited { raised, .. } => *raised,
         }
@@ -937,8 +938,10 @@ impl<T: AbstractData> CowData<T> {
     pub fn commit(&mut self) {
         for (path, patch) in self.overlay.drain() {
             let raised = patch.raised();
-            match patch {
-                Patch::Created { spec, removal, .. } => {
+            let (flags, changed) = match patch {
+                Patch::Created {
+                    spec, removal, changed, ..
+                } => {
                     if let Some(removal) = removal {
                         self.base.erase_spec_as(&path, removal);
                     }
@@ -946,9 +949,15 @@ impl<T: AbstractData> CowData<T> {
                     for (field, value) in spec.fields {
                         self.base.set_field(&path, &field, value);
                     }
+                    (raised, changed)
                 }
-                Patch::Tombstone { removal, .. } => self.base.erase_spec_as(&path, removal),
-                Patch::Edited { set, erased, .. } => {
+                Patch::Tombstone { removal, changed, .. } => {
+                    self.base.erase_spec_as(&path, removal);
+                    (raised, changed)
+                }
+                Patch::Edited {
+                    set, erased, changed, ..
+                } => {
                     for (field, value) in set {
                         // A variant-set list the overlay only appended to is
                         // appended to in the base too, which reports the
@@ -962,10 +971,11 @@ impl<T: AbstractData> CowData<T> {
                     for field in erased {
                         self.base.erase_field(&path, &field);
                     }
+                    (raised, changed)
                 }
-            }
-            if !raised.is_empty() {
-                self.base.raise(&path, raised);
+            };
+            if !flags.is_empty() || !changed.is_empty() {
+                self.base.note_writes(&path, flags, changed);
             }
         }
     }
@@ -1431,17 +1441,36 @@ impl<T: AbstractData> AbstractData for CowData<T> {
         let reported = is_variant_sets(field) && self.has_field(path, field);
         self.erase_field_staged(path, field, base_has_field);
         if reported {
-            self.raise(path, sdf::ChangeFlags::CHANGE_VARIANT_SETS);
+            self.note_writes(path, sdf::ChangeFlags::CHANGE_VARIANT_SETS, HashSet::new());
         }
     }
 
-    /// Raises `flags` on the patch staged at `path`, which the change list
-    /// reports at its commit.
-    fn raise(&mut self, path: &Path, flags: sdf::ChangeFlags) {
-        if let Some(Patch::Created { raised, .. } | Patch::Edited { raised, .. } | Patch::Tombstone { raised, .. }) =
-            self.overlay.get_mut(path)
-        {
-            *raised |= flags;
+    /// Raises `flags` on the patch staged at `path`, and counts `changed`
+    /// among the fields its writes changed, which the change list reports
+    /// at its commit. A base spec with no patch gets one: writes that put
+    /// every field back stage nothing else.
+    fn note_writes(&mut self, path: &Path, flags: sdf::ChangeFlags, changed: HashSet<String>) {
+        let Some(patch) = self.overlay.get_mut(path) else {
+            if self.base.has_spec(path) {
+                self.overlay.insert(path.clone(), Patch::edited(HashSet::new()));
+                self.note_writes(path, flags, changed);
+            }
+            return;
+        };
+        let (Patch::Created {
+            raised, changed: held, ..
+        }
+        | Patch::Edited {
+            raised, changed: held, ..
+        }
+        | Patch::Tombstone {
+            raised, changed: held, ..
+        }) = patch;
+        *raised |= flags;
+        if held.is_empty() {
+            *held = changed;
+        } else {
+            held.extend(changed);
         }
     }
 }
@@ -1514,11 +1543,11 @@ fn append_tail(data: &mut impl AbstractData, path: &Path, field: &str, value: &V
     })
 }
 
-/// Whether `field` lists a prim's variant sets, its `variantSetChildren`
-/// or `variantSetNames`, a write that changes it changing the prim's variant
-/// sets (C++ `didChangePrimVariantSets`).
+/// Whether `field` is a prim's `variantSetChildren`, the list whose writes
+/// raise [`CHANGE_VARIANT_SETS`](sdf::ChangeFlags::CHANGE_VARIANT_SETS) on
+/// the overlay.
 fn is_variant_sets(field: &str) -> bool {
-    field == sdf::ChildrenKey::VariantSetChildren.as_str() || field == sdf::FieldKey::VariantSetNames.as_str()
+    field == sdf::ChildrenKey::VariantSetChildren.as_str()
 }
 
 /// The shape flags a write raises when it changes a prim's variant sets.
