@@ -44,9 +44,11 @@ pub enum ArchiveError {
     #[error(transparent)]
     Io(#[from] io::Error),
 
-    /// The ZIP layer failed while reading or writing the archive.
+    /// The ZIP layer failed while reading or writing the archive. The zip
+    /// error is boxed because its layout is the zip crate's: kept inline, it
+    /// could raise the size or alignment of every error nesting this one.
     #[error(transparent)]
-    Zip(#[from] zip::result::ZipError),
+    Zip(Box<zip::result::ZipError>),
 
     /// A named entry could not be read from or written to the archive.
     #[error("failed to access USDZ entry {name:?}")]
@@ -115,10 +117,17 @@ impl ArchiveError {
     /// in hand, so a nested I/O failure there means truncated content.
     fn io_kind(&self) -> Option<io::ErrorKind> {
         match self {
-            Self::Io(error) | Self::Zip(zip::result::ZipError::Io(error)) => Some(error.kind()),
+            Self::Io(error) => Some(error.kind()),
+            Self::Zip(error) if let zip::result::ZipError::Io(error) = &**error => Some(error.kind()),
             Self::Entry { source, .. } => source.io_kind(),
             _ => None,
         }
+    }
+}
+
+impl From<zip::result::ZipError> for ArchiveError {
+    fn from(error: zip::result::ZipError) -> Self {
+        Self::Zip(Box::new(error))
     }
 }
 

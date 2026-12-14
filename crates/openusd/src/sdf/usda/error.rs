@@ -28,9 +28,8 @@ pub struct ParseError {
     /// The line the span closes on, when it closes on a later one than it opens.
     ///
     /// Boxed because the span of an ordinary token stays within one line, and
-    /// [`SchemaRegistryError`](crate::usd::SchemaRegistryError) and
-    /// [`ArchiveError`](crate::sdf::usdz::ArchiveError) carry a `ParseError` by
-    /// value: the common failure should not grow by the rare one's cost.
+    /// the parser returns a `ParseError` by value: the common failure should
+    /// not grow by the rare one's cost.
     tail: Option<Box<MarkedLine>>,
     source_name: Option<Box<str>>,
 }

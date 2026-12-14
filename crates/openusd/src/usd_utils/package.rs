@@ -1295,7 +1295,7 @@ def "T"
         let output = dir.path().join("out.usdz");
         let error = create_usdz_package(&stage, &layer, &output, None).unwrap_err();
         assert!(
-            matches!(&error, Error::Archive(archive) if matches!(**archive, usdz::ArchiveError::InvalidEntryName { .. })),
+            matches!(&error, Error::Archive(archive) if matches!(archive, usdz::ArchiveError::InvalidEntryName { .. })),
             "{error}"
         );
         assert!(!output.exists());
@@ -1434,7 +1434,7 @@ def "T"
         let output = dir.path().join("out.usdz");
         let error = create_usdz_package(&stage, &root, &output, Some("root.usdz")).unwrap_err();
         assert!(
-            matches!(&error, Error::Archive(archive) if matches!(**archive, usdz::ArchiveError::InvalidEntryName { .. })),
+            matches!(&error, Error::Archive(archive) if matches!(archive, usdz::ArchiveError::InvalidEntryName { .. })),
             "{error}"
         );
         assert!(!output.exists());
@@ -1836,7 +1836,7 @@ def \"A\" {
         assert_eq!(dependencies.assets.len(), 2, "{:?}", dependencies.assets);
         assert!(matches!(
             create_usdz_package(&stage, &root, &output, Some("a[.usda")),
-            Err(Error::Archive(error)) if matches!(*error, usdz::ArchiveError::InvalidEntryName { .. })
+            Err(Error::Archive(error)) if matches!(error, usdz::ArchiveError::InvalidEntryName { .. })
         ));
         Ok(())
     }

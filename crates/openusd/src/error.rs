@@ -13,12 +13,12 @@ use crate::sdf::{self, usda, usdc, usdz};
 use crate::{ar, pcp, ts, usd, usd_utils, vt};
 
 /// Largest module error nested directly in [`enum@Error`]; anything bigger is
-/// boxed so the enum stays within the size the assertion below pins, as is
-/// one aligned wider than a word. The boxes are justified against 64-bit
-/// layouts, so the size and alignment checks on the boxing `From` impls hold
-/// only there.
+/// boxed so the enum stays within the size the assertion below pins.
 /// `Result<T, Error>` rides every composed-stage read query, so the error arm
 /// must not bloat the return ABI of calls that overwhelmingly succeed.
+///
+/// A box is justified against 64-bit layouts. The assertion that
+/// [`usda::ParseError`] exceeds the budget holds only there.
 const INLINE_ERROR_BUDGET: usize = 64;
 
 /// Any failure the crate can report, one variant per module error family.
@@ -90,7 +90,7 @@ pub enum Error {
 
     /// A `usdz` package failed to read or write.
     #[error(transparent)]
-    Archive(Box<usdz::ArchiveError>),
+    Archive(#[from] usdz::ArchiveError),
 
     /// A scheme resolver could not be given to a dispatcher.
     #[error(transparent)]
@@ -178,17 +178,6 @@ impl From<sdf::LayerError> for Error {
 impl From<usda::ParseError> for Error {
     fn from(error: usda::ParseError) -> Self {
         Self::Parse(Box::new(error))
-    }
-}
-
-// The archive error fits the budget but aligns wider than a word, which would
-// widen the whole enum.
-#[cfg(target_pointer_width = "64")]
-const _: () = assert!(mem::align_of::<usdz::ArchiveError>() > mem::align_of::<usize>());
-
-impl From<usdz::ArchiveError> for Error {
-    fn from(error: usdz::ArchiveError) -> Self {
-        Self::Archive(Box::new(error))
     }
 }
 
