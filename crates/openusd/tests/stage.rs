@@ -17707,7 +17707,8 @@ fn restored_vars_skip_retry() -> Result<()> {
 
 /// A variant set added and removed in one edit resyncs its owner, which
 /// names `variantSetChildren` among its changed fields (C++
-/// `DidChangePrimVariantSets`).
+/// `DidChangePrimVariantSets`), and `variantChildren` for the set that
+/// came and went.
 #[test]
 fn restored_variant_set_resyncs() -> Result<()> {
     let stage = Stage::builder().in_memory("anon.usda")?;
@@ -17733,7 +17734,10 @@ fn restored_variant_set_resyncs() -> Result<()> {
     })?;
     assert_eq!(
         *heard.borrow(),
-        [(paths(&["/P"]), vec!["variantSetChildren".to_owned()])]
+        [(
+            paths(&["/P"]),
+            vec!["variantChildren".to_owned(), "variantSetChildren".to_owned()]
+        )]
     );
     Ok(())
 }

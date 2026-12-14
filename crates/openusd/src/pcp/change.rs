@@ -754,12 +754,14 @@ impl Changes {
         effects.report = Some(report(rebuild != Rebuild::None || variant_sets));
         // A variant or variant set came or went. Unless the entry recomposes
         // the prim that owns it, the prim's composed variant options may have
-        // changed, whichever variant it selects.
+        // changed, whichever variant it selects. A spec that came and went
+        // within the edit stands for two entries in C++, and the removal's
+        // holds no field, so it reports the variant whatever the add's fields
+        // recompose.
+        let removed = entry.flags.intersects(sdf::ChangeFlags::REMOVE);
         effects.variant_children = path.is_variant_selection()
-            && entry
-                .flags
-                .intersects(sdf::ChangeFlags::INERT_PRIM | sdf::ChangeFlags::NON_INERT_PRIM)
-            && rebuild != Rebuild::Recompose;
+            && (removed || entry.flags.intersects(sdf::ChangeFlags::ADD))
+            && (rebuild != Rebuild::Recompose || entry.transient && removed);
 
         // The fields a prim's schema identity is composed from. `apiSchemas` is
         // significant as well, so this rides alongside that effect rather than

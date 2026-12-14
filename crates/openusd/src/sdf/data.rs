@@ -247,6 +247,14 @@ pub trait AbstractData: Send + Sync {
     fn note_writes(&mut self, path: &Path, flags: sdf::ChangeFlags, changed: HashSet<String>) {
         let _ = (path, flags, changed);
     }
+
+    /// Records that the specs at and beneath `from`, which the edit just
+    /// erased, were renamed: C++ `SdfChangeList` carries a renamed spec's
+    /// entry to its new name, so a spec the edit created reports at the name
+    /// it ends with alone. The default ignores it.
+    fn note_renamed(&mut self, from: &Path) {
+        let _ = from;
+    }
 }
 
 /// A failure reading a field value through [`AbstractData::try_field`] /
@@ -563,6 +571,10 @@ impl<T: AbstractData + ?Sized> AbstractData for Box<T> {
     fn note_writes(&mut self, path: &Path, flags: sdf::ChangeFlags, changed: HashSet<String>) {
         (**self).note_writes(path, flags, changed);
     }
+
+    fn note_renamed(&mut self, from: &Path) {
+        (**self).note_renamed(from);
+    }
 }
 
 /// A backend borrowed for writing, which a [`CowData`] stages its writes
@@ -654,6 +666,10 @@ impl<T: AbstractData + ?Sized> AbstractData for &mut T {
 
     fn note_writes(&mut self, path: &Path, flags: sdf::ChangeFlags, changed: HashSet<String>) {
         (**self).note_writes(path, flags, changed);
+    }
+
+    fn note_renamed(&mut self, from: &Path) {
+        (**self).note_renamed(from);
     }
 }
 
@@ -783,6 +799,21 @@ pub struct CowData<T: AbstractData> {
     /// Per-spec staged changes keyed by path; see [`Patch`]. Empty until a write
     /// stages a change, so every read passes straight through to `base`.
     overlay: PathMap<Patch>,
+    /// The specs created and erased within the overlay, which leave no
+    /// patch, keyed by path.
+    transient: PathMap<Transient>,
+}
+
+/// A spec a [`CowData`] overlay created and erased again, which the change
+/// list reports as C++ `SdfChangeList` keeps an entry for its add and one
+/// for its removal.
+#[derive(Debug, Default)]
+pub(crate) struct Transient {
+    /// The add and removal flags of the spec, with the shape flags its
+    /// writes raised.
+    pub(crate) flags: sdf::ChangeFlags,
+    /// Every field the spec held or a write changed.
+    pub(crate) changed: HashSet<String>,
 }
 
 /// A staged change to one spec in a [`CowData`] overlay.
@@ -807,7 +838,8 @@ pub enum Patch {
         removal: Option<sdf::Removal>,
         /// The shape flags writes to the spec raised as they were staged
         /// ([`sdf::ChangeFlags::CHANGE_VARIANT_SETS`]), which the values
-        /// they leave cannot tell.
+        /// they leave cannot tell, with the add and removal of a spec the
+        /// overlay created and erased at the path before.
         raised: sdf::ChangeFlags,
     },
     /// A pre-existing base spec erased in the overlay.
@@ -866,6 +898,14 @@ impl Patch {
         }
     }
 
+    /// The reorder flags of the child lists an edit's writes permuted.
+    fn reordered(&self) -> sdf::ChangeFlags {
+        match self {
+            Patch::Edited { reordered, .. } => *reordered,
+            Patch::Created { .. } | Patch::Tombstone { .. } => sdf::ChangeFlags::empty(),
+        }
+    }
+
     /// The fields a write changed while this patch was staged over `base`'s
     /// spec at `path`, which a patch replacing it carries on. A first write
     /// over a base spec, whose change is otherwise found at commit, counts
@@ -921,13 +961,14 @@ impl<T: AbstractData> CowData<T> {
         Self {
             base,
             overlay: PathMap::default(),
+            transient: PathMap::default(),
         }
     }
 
-    /// Whether the overlay holds no staged change — every read passes straight
-    /// through to `base`.
+    /// Whether the overlay holds no staged change, not even a spec it created
+    /// and erased again.
     pub fn is_empty(&self) -> bool {
-        self.overlay.is_empty()
+        self.overlay.is_empty() && self.transient.is_empty()
     }
 
     /// Flush every staged patch into `base` and clear the overlay. A
@@ -978,12 +1019,20 @@ impl<T: AbstractData> CowData<T> {
                 self.base.note_writes(&path, flags, changed);
             }
         }
+        // A spec created and erased reaches the base as the writes it saw.
+        // A drain clears the map's whole capacity, so an empty one is left be.
+        if !self.transient.is_empty() {
+            for (path, transient) in self.transient.drain() {
+                self.base.note_writes(&path, transient.flags, transient.changed);
+            }
+        }
     }
 
     /// Drop the staged patch, restoring the base view. Free — `base` was never
     /// written.
     pub fn rollback(&mut self) {
         self.overlay.clear();
+        self.transient.clear();
     }
 
     /// Consume the staging layer and return the base backend. Pending staged
@@ -1012,6 +1061,11 @@ impl<T: AbstractData> CowData<T> {
     /// against the still-pristine [`base`](Self::base).
     pub fn overlay(&self) -> &PathMap<Patch> {
         &self.overlay
+    }
+
+    /// The specs the overlay created and erased again, keyed by path.
+    pub(crate) fn transient(&self) -> &PathMap<Transient> {
+        &self.transient
     }
 
     /// Where a read of `field` at `path` finds its answer.
@@ -1218,7 +1272,12 @@ impl<T: AbstractData> AbstractData for CowData<T> {
                 let (removal, raised) = (patch.removal(), patch.raised());
                 (patch.into_changed(&self.base, &path), removal, raised)
             }
-            None => (HashSet::new(), None, sdf::ChangeFlags::empty()),
+            // A spec created again carries on what its erased history raised
+            // and changed.
+            None => match self.transient.remove(&path) {
+                Some(transient) => (transient.changed, None, transient.flags),
+                None => (HashSet::new(), None, sdf::ChangeFlags::empty()),
+            },
         };
         self.overlay.insert(
             path,
@@ -1234,8 +1293,17 @@ impl<T: AbstractData> AbstractData for CowData<T> {
     fn erase_spec_as(&mut self, path: &Path, removal: sdf::Removal) {
         if !self.base.has_spec(path) {
             // A spec that never reached the base needs no tombstone; dropping the
-            // staged entry restores the (absent) base view.
-            self.overlay.remove(path);
+            // staged entry restores the (absent) base view. What it went through
+            // stays on record: its add, its removal weighed as the spec stands,
+            // and every field it held or a write changed.
+            let Some(Patch::Created { spec, .. }) = self.overlay.get(path) else {
+                return;
+            };
+            let flags = super::change::add_flag(spec) | super::change::remove_flag(self, path, spec.ty, removal);
+            let patch = self.overlay.remove(path).expect("patch read above");
+            let raised = patch.raised();
+            let changed = patch.into_changed(&self.base, path);
+            self.note_writes(path, flags | raised, changed);
             return;
         }
         let (changed, removal, raised) = match self.overlay.remove(path) {
@@ -1257,7 +1325,9 @@ impl<T: AbstractData> AbstractData for CowData<T> {
                 let removal = held.map_or(removal, |held| {
                     self.settled(path, held).max(self.settled(path, removal))
                 });
-                let raised = patch.raised();
+                // A reorder before the erase stands with it, as C++ keeps the
+                // reorder on the removal's entry.
+                let raised = patch.raised() | patch.reordered();
                 (patch.into_changed(&self.base, path), removal, raised)
             }
             None => (HashSet::new(), removal, sdf::ChangeFlags::empty()),
@@ -1290,8 +1360,9 @@ impl<T: AbstractData> AbstractData for CowData<T> {
         // TODO(perf): each write of a child-name list that does not only
         // append hashes both lists until one write permutes it; a batch
         // adding many children one at a time pays it per child.
+        let reorder = super::change::children_flag(field);
         let permutes = sdf::is_ordered_children(field)
-            && matches!(self.overlay.get(path), Some(Patch::Edited { reordered, .. }) if !reordered.contains(super::change::children_flag(field)))
+            && matches!(self.overlay.get(path), Some(Patch::Edited { reordered, .. }) if !reordered.contains(reorder))
             && matches!(self.try_field(path, field), Ok(Some(held)) if super::change::permutes(field, &held, &value));
         // C++ reports each write that changes a prim's variant-set list.
         let flags = variant_set_flags(
@@ -1316,7 +1387,7 @@ impl<T: AbstractData> AbstractData for CowData<T> {
             } => {
                 *raised |= flags;
                 if permutes {
-                    *reordered |= super::change::children_flag(field);
+                    *reordered |= reorder;
                 }
                 erased.remove(field);
                 match set.iter_mut().find(|(f, _)| f == field) {
@@ -1445,15 +1516,29 @@ impl<T: AbstractData> AbstractData for CowData<T> {
         }
     }
 
+    /// Drops the record of each spec at and beneath `from` the overlay
+    /// created and erased: a rename's erase, its history gone to the new
+    /// name the copy created.
+    fn note_renamed(&mut self, from: &Path) {
+        if !self.transient.is_empty() {
+            self.transient.retain(|path, _| !path.has_prefix(from));
+        }
+    }
+
     /// Raises `flags` on the patch staged at `path`, and counts `changed`
     /// among the fields its writes changed, which the change list reports
     /// at its commit. A base spec with no patch gets one: writes that put
-    /// every field back stage nothing else.
+    /// every field back stage nothing else. Writes to a spec neither holds,
+    /// one created and erased again, go on its record.
     fn note_writes(&mut self, path: &Path, flags: sdf::ChangeFlags, changed: HashSet<String>) {
         let Some(patch) = self.overlay.get_mut(path) else {
             if self.base.has_spec(path) {
                 self.overlay.insert(path.clone(), Patch::edited(HashSet::new()));
                 self.note_writes(path, flags, changed);
+            } else {
+                let transient = self.transient.entry(path.clone()).or_default();
+                transient.flags |= flags;
+                transient.changed.extend(changed);
             }
             return;
         };

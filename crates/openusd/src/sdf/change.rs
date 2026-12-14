@@ -75,6 +75,10 @@ pub struct ChangeEntry {
     /// filters them against its own structural-field list, so appearing here
     /// does not by itself imply a composition change.
     fields: BTreeMap<tf::Token, Noted>,
+    /// Whether the spec came and went within the edit, its add and its
+    /// removal on record. C++ keeps the removal as an entry of its own,
+    /// with no field.
+    pub(crate) transient: bool,
 }
 
 /// One field of a [`ChangeEntry`]: how it changed ([`FieldChange`]), and
@@ -521,6 +525,10 @@ impl ChangeList {
                     raised,
                 } => {
                     entry.flags |= *raised;
+                    // A removal among the flags its writes raised is that of
+                    // the spec it was before, created and erased within the
+                    // edit.
+                    entry.transient = raised.intersects(ChangeFlags::REMOVE);
                     // A create over a pre-existing spec replaces it. Its removal
                     // flag records the tear-down, but the fields are the net of
                     // what the base held against what the new spec authors —
@@ -643,16 +651,8 @@ impl ChangeList {
                 }
             }
             // Only a write that changed the prim's variant sets wrote its
-            // `variantSetChildren`; the appends that extend the list are
-            // silent, as C++ `SdfLayer::_PrimPushChild` makes them.
-            if patch.raised().contains(ChangeFlags::CHANGE_VARIANT_SETS) {
-                let sets = tf::Token::from(ChildrenKey::VariantSetChildren.as_str());
-                entry
-                    .fields
-                    .entry(sets)
-                    .and_modify(|held| *held = Noted::new(held.change(), true))
-                    .or_insert(Noted::Restored);
-            }
+            // `variantSetChildren`.
+            note_variant_sets(&mut entry, patch.raised());
             // C++ reports a `framesPerSecond` change as a `timeCodesPerSecond`
             // one too on a layer that authors no rate of its own, since the
             // rate falls back on it. That field stays unauthored, so it is
@@ -679,6 +679,40 @@ impl ChangeList {
                 self.entries.push((path.clone(), entry));
             }
         }
+        // A spec created and erased again reports its add and its removal,
+        // with every field it held or a write changed but the `specifier` its
+        // create stamped. It leaves no patch, so its path is not one above.
+        for (path, transient) in cow.transient() {
+            let mut entry = ChangeEntry {
+                flags: transient.flags,
+                transient: true,
+                ..ChangeEntry::default()
+            };
+            let changed = transient
+                .changed
+                .iter()
+                .filter(|field| *field != FieldKey::Specifier.as_str());
+            note_restored(&mut entry, changed);
+            note_variant_sets(&mut entry, transient.flags);
+            if !entry.is_empty() {
+                self.entries.push((path.clone(), entry));
+            }
+        }
+    }
+}
+
+/// Notes in `entry` the `variantSetChildren` of a spec whose writes raised
+/// `flags` as written when one changed the prim's variant sets. The appends
+/// that extend the list are silent, as C++ `SdfLayer::_PrimPushChild` makes
+/// them.
+fn note_variant_sets(entry: &mut ChangeEntry, flags: ChangeFlags) {
+    if flags.contains(ChangeFlags::CHANGE_VARIANT_SETS) {
+        let sets = tf::Token::from(ChildrenKey::VariantSetChildren.as_str());
+        entry
+            .fields
+            .entry(sets)
+            .and_modify(|held| *held = Noted::new(held.change(), true))
+            .or_insert(Noted::Restored);
     }
 }
 
@@ -849,7 +883,7 @@ fn note_removal(entry: &mut ChangeEntry, data: &dyn AbstractData, path: &Path, r
 /// `Sdf_ChangeManager::DidAddSpec`, which reports a variant selection path as
 /// a prim), an attribute/relationship a property add. The pseudo-root and the
 /// specs held beneath a property imply no add flag.
-fn add_flag(spec: &SpecData) -> ChangeFlags {
+pub(super) fn add_flag(spec: &SpecData) -> ChangeFlags {
     match spec.ty {
         SpecType::Prim | SpecType::Variant | SpecType::VariantSet => {
             let over = !defining(spec.get(FieldKey::Specifier.as_str()));
@@ -904,7 +938,7 @@ fn owner(path: &Path) -> Option<Path> {
 /// and one that fails to decode is not. The pseudo-root, the specs held
 /// beneath a property and a [`Covered`](Removal::Covered) spec carry no
 /// removal flag.
-fn remove_flag(data: &dyn AbstractData, path: &Path, ty: SpecType, removal: Removal) -> ChangeFlags {
+pub(super) fn remove_flag(data: &dyn AbstractData, path: &Path, ty: SpecType, removal: Removal) -> ChangeFlags {
     match ty {
         SpecType::Prim | SpecType::Variant | SpecType::VariantSet => {
             let inert = match removal {
@@ -1189,7 +1223,7 @@ mod tests {
 
     /// Authors an `over` carrying a `references` opinion into `cow` in one
     /// window, the way `define_prim` / `override_prim` + `add_reference` do.
-    fn create_over_with_reference(cow: &mut CowData<Data>, path: &Path) {
+    fn create_over_with_reference(cow: &mut impl AbstractData, path: &Path) {
         cow.create_spec(path.clone(), SpecType::Prim);
         cow.set_field(path, FieldKey::Specifier.as_str(), Value::Specifier(Specifier::Over));
         cow.set_field(
@@ -1322,15 +1356,63 @@ mod tests {
         assert!(entry.info_changed().any(|t| references(t)));
     }
 
-    /// A spec freshly created (with field writes) and erased in the same window
-    /// cancels out completely: it never reaches the base, so nothing is derived.
+    /// A spec created (with field writes) and erased in the same window never
+    /// reaches the base, and reports its add, its removal and the fields it
+    /// held, each put back, as C++ keeps an entry for the add and one for the
+    /// removal.
     #[test]
-    fn created_then_erased_cancels() {
+    fn created_then_erased() {
         let cl = derive(Data::new(), |c| {
             create_over_with_reference(c, &p("/X"));
             c.erase_spec(&p("/X"));
         });
-        assert!(cl.is_empty());
+        assert!(cl.specs().is_empty());
+        let [(path, entry)] = cl.entries() else {
+            panic!("one entry: {:?}", cl.entries());
+        };
+        assert_eq!(*path, p("/X"));
+        assert!(
+            entry
+                .flags
+                .contains(ChangeFlags::ADD_INERT_PRIM | ChangeFlags::REMOVE_NON_INERT_PRIM)
+        );
+        assert!(entry.info_changed().any(|t| references(t)));
+        assert!(entry.fields().all(|(_, change)| change == FieldChange::Restored));
+    }
+
+    /// A reorder of a spec's children before its erase stands with the
+    /// removal, as C++ keeps it on the removal's entry.
+    #[test]
+    fn reorder_then_erase() {
+        let mut base = Data::new();
+        base.create_spec(p("/A"), SpecType::Prim);
+        let children = Value::TokenVec(vec![tf::Token::from("B"), tf::Token::from("C")].into());
+        base.set_field(&p("/A"), ChildrenKey::PrimChildren.as_str(), children);
+        let cl = derive(base, |c| {
+            let reversed = Value::TokenVec(vec![tf::Token::from("C"), tf::Token::from("B")].into());
+            c.set_field(&p("/A"), ChildrenKey::PrimChildren.as_str(), reversed);
+            c.erase_spec(&p("/A"));
+        });
+        assert!(has_flag(&cl, "/A", ChangeFlags::REORDER_CHILDREN));
+    }
+
+    /// Writes a nested overlay made to a spec it created and erased reach
+    /// the overlay it commits into, which reports them at its own commit.
+    #[test]
+    fn nested_created_then_erased() {
+        let mut outer = CowData::new(Data::new());
+        let mut inner = CowData::new(&mut outer);
+        create_over_with_reference(&mut inner, &p("/X"));
+        inner.erase_spec(&p("/X"));
+        inner.commit();
+        let cl = ChangeList::from_overlay(&outer);
+        assert!(cl.specs().is_empty());
+        assert!(has_flag(
+            &cl,
+            "/X",
+            ChangeFlags::ADD_INERT_PRIM | ChangeFlags::REMOVE_NON_INERT_PRIM
+        ));
+        assert!(cl.entries()[0].1.info_changed().any(|t| references(t)));
     }
 
     /// Re-creating (replacing) a pre-existing spec and then erasing it in one

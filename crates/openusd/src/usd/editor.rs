@@ -1816,6 +1816,14 @@ fn move_spec(layer: &mut sdf::LayerEdit<'_>, src: &sdf::Path, dst: &sdf::Path) -
     let moved = sdf::copy_spec_within_unstaged(layer.data_mut(), src, dst)?;
     if moved {
         layer.remove_spec(src)?;
+        // TODO: C++ carries only the renamed spec's own entry to its new
+        // name, and a spec the edit created or moved beneath the old one
+        // keeps its entry there. Dropping the records beneath `src` loses
+        // those; an `sdf` move that hands on entries as C++
+        // `SdfChangeList::DidMoveSpec` does would keep them.
+        if src.parent() == dst.parent() {
+            layer.data_mut().note_renamed(src);
+        }
         if let Some(slot) = slot {
             sdf::place_at(layer.data_mut(), dst, slot.spec_type, slot.index)?;
         }

@@ -1251,6 +1251,30 @@ mod tests {
         Ok(())
     }
 
+    /// An edit that only creates a prim and removes it again is heard, and
+    /// records no undo step: the layer holds what it held.
+    #[test]
+    fn created_then_removed_no_step() -> Result<()> {
+        struct Count(Rc<Cell<usize>>);
+        impl StageSink for Count {
+            fn objects_changed(&self, _: &Stage, _: &ObjectsChanged<'_>) {
+                self.0.set(self.0.get() + 1);
+            }
+        }
+        let stage = UndoStage::from(in_memory_stage()?);
+        let heard = Rc::new(Cell::new(0));
+        let _sink = stage.add_sink(Count(Rc::clone(&heard)))?;
+        let layer = stage.root_layer().identifier().to_string();
+        stage.edit_layer(&layer, |edit| {
+            author_prim(edit, "/P")?;
+            edit.remove_spec(&sdf::path("/P")?)?;
+            Ok(())
+        })?;
+        assert_eq!(heard.get(), 1);
+        assert_eq!(stage.undo_depth(), 0);
+        Ok(())
+    }
+
     /// Undo restores a field's prior value, not merely its absence.
     #[test]
     fn undo_restores_value() -> Result<()> {

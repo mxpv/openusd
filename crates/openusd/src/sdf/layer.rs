@@ -2198,6 +2198,24 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    /// An edit that creates a prim and removes it again leaves the layer
+    /// dirty, as C++ `SdfLayer::IsDirty` reports it.
+    #[test]
+    fn created_then_removed_dirty() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("scene.usda");
+        fs::write(&path, "#usda 1.0\n")?;
+        let mut layer = Layer::open(path.to_string_lossy())?;
+        layer.edit(|e| {
+            sdf::PrimSpec::new(e.data_mut(), "/B", sdf::Specifier::Def, "")?;
+            e.remove_spec(&sdf::path("/B")?)?;
+            Ok(())
+        })?;
+        assert!(layer.is_dirty());
+        assert!(layer.prim("/B")?.is_none());
+        Ok(())
+    }
+
     /// A reload discards the unsaved edits of a layer whose file is unchanged.
     #[test]
     fn reload_discards_edits() -> Result<()> {
