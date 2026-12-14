@@ -6,6 +6,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::io;
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -2047,6 +2049,34 @@ fn layer_by_real_path() -> openusd::Result<()> {
         assert_ne!(real, identifier, "the real path is another spelling");
         assert_eq!(stage.layer(real)?.as_ref(), Some(&layer), "{identifier} by real path");
     }
+    Ok(())
+}
+
+/// A layer opened through a link to its file is a layer of its own, as C++
+/// opens it: its sublayer anchors beside the link, not beside the link's
+/// target.
+#[cfg(unix)]
+#[test]
+fn link_own_layer() -> openusd::Result<()> {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for (sub, z) in [("real", 1), ("linked", 2)] {
+        fs::create_dir(dir.path().join(sub)).expect("create dir");
+        fs::write(
+            dir.path().join(sub).join("child.usda"),
+            format!("#usda 1.0\ndef \"C\" {{\n    custom double z = {z}\n}}\n"),
+        )
+        .expect("write child");
+    }
+    let root = dir.path().join("real/root.usda");
+    fs::write(&root, "#usda 1.0\n(\n    subLayers = [@./child.usda@]\n)\n").expect("write root");
+    let link = dir.path().join("linked/root.usda");
+    symlink(&root, &link).expect("link");
+
+    let real = Stage::open(root.to_str().unwrap())?;
+    let linked = Stage::open(link.to_str().unwrap())?;
+    assert_eq!(linked.root_layer().identifier(), link.to_str().unwrap());
+    assert_eq!(double_at(&real, "/C.z"), Some(1.0));
+    assert_eq!(double_at(&linked, "/C.z"), Some(2.0), "the sublayer beside the link");
     Ok(())
 }
 
