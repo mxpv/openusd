@@ -647,21 +647,13 @@ impl Changes {
             effects.value = Some(ValueScope::Prim);
             effects.children = true;
         }
-        // A variant set added or removed, whether it stays or the edit takes
-        // it back, changes how the owner composes (C++
+        // A write that changes the prim's variant sets, whether the edit
+        // keeps it or takes it back, changes how the prim composes (C++
         // `DidChangePrimVariantSets` making `Pcp_EntryRequiresPrimIndexChange`
         // answer true). The set's and its variants' own specs report their
         // adds and removals through prim flags at their own paths.
-        // A prim's removal lists its variant sets among what it tears down, and
-        // reports itself through its removal flag.
-        let removal =
-            entry.flags.intersects(sdf::ChangeFlags::REMOVE) && !entry.flags.intersects(sdf::ChangeFlags::ADD);
-        let variant_sets = !removal && entry.changed(sdf::ChildrenKey::VariantSetChildren.as_str());
+        let variant_sets = entry.flags.contains(sdf::ChangeFlags::CHANGE_VARIANT_SETS);
         if entry.is_child_bookkeeping() {
-            if variant_sets {
-                effects.significant = true;
-                effects.report = Some(Report::Subtree);
-            }
             return effects;
         }
         let report = |rebuild| if rebuild { Report::Subtree } else { Report::Info };

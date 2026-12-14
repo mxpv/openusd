@@ -180,6 +180,13 @@ bitflags! {
         /// new values are the computed rates
         /// (`Sdf_ChangeManager::DidChangeField`).
         const CHANGE_TIME_RATE = 1 << 10;
+        /// A prim's variant sets changed through its `variantSetChildren`
+        /// list (C++ `didChangePrimVariantSets`): a write created, rewrote
+        /// or erased the list, or removed a set from it. A set appended to
+        /// a list the spec already holds raises none, as C++
+        /// `SdfLayer::_PrimPushChild` extends the list without a field
+        /// change.
+        const CHANGE_VARIANT_SETS = 1 << 11;
 
         /// Set bit when the change adds or removes a non-inert prim spec
         /// (anything that may shift composition graph topology).
@@ -258,8 +265,9 @@ impl ChangeEntry {
     /// flags, and every authored field a child-name list (`primChildren`,
     /// `propertyChildren`, or the variant-chain registration a descendant edit
     /// stamps on its ancestors). Such an entry marks a spec whose own opinions
-    /// did not change, though a `variantSetChildren` change among them still
-    /// changes how the prim composes (C++ `DidChangePrimVariantSets`).
+    /// did not change. A write that changes the prim's variant sets raises
+    /// [`CHANGE_VARIANT_SETS`](ChangeFlags::CHANGE_VARIANT_SETS), so its
+    /// entry is not one.
     pub fn is_child_bookkeeping(&self) -> bool {
         self.flags.is_empty() && self.authored_fields().next().is_none()
     }
@@ -409,7 +417,13 @@ impl ChangeList {
                 self.specs.push((path.clone(), spec));
             }
             match patch {
-                Patch::Created { spec, changed, removal } => {
+                Patch::Created {
+                    spec,
+                    changed,
+                    removal,
+                    raised,
+                } => {
+                    entry.flags |= *raised;
                     // A create over a pre-existing spec replaces it. Its removal
                     // flag records the tear-down, but the fields are the net of
                     // what the base held against what the new spec authors —
@@ -482,9 +496,14 @@ impl ChangeList {
                         .filter(|field| *field != FieldKey::Specifier.as_str());
                     note_restored(&mut entry, changed);
                 }
-                Patch::Tombstone { changed, removal } => {
+                Patch::Tombstone {
+                    changed,
+                    removal,
+                    raised,
+                } => {
                     // The removal that covers a spec reports for it. The
                     // writes made to it before stand, as C++ records each.
+                    entry.flags |= *raised;
                     let removal = settle_covered(cow, path, *removal);
                     note_removal(&mut entry, base, path, removal);
                     note_restored(&mut entry, changed);
@@ -494,7 +513,9 @@ impl ChangeList {
                     erased,
                     changed,
                     reordered,
+                    raised,
                 } => {
+                    entry.flags |= *raised;
                     for (field, value) in set {
                         note_field_change(&mut entry, base, path, field, value);
                     }
@@ -509,15 +530,17 @@ impl ChangeList {
                     // with the base moved. One whose shared names keep their
                     // order, as a rename's reposition of the renamed child
                     // leaves it, reports the net change alone.
-                    let reorders = reordered
-                        .iter()
-                        .filter(|field| {
-                            entry
-                                .fields()
-                                .find(|(held, _)| *held == field.as_str())
-                                .is_none_or(|(_, change)| change == FieldChange::Order)
+                    let reorders = [ChildrenKey::PrimChildren, ChildrenKey::PropertyChildren]
+                        .into_iter()
+                        .map(|key| (key.as_str(), children_flag(key.as_str())))
+                        .filter(|(field, flag)| {
+                            reordered.contains(*flag)
+                                && entry
+                                    .fields()
+                                    .find(|(held, _)| held == field)
+                                    .is_none_or(|(_, change)| change == FieldChange::Order)
                         })
-                        .fold(ChangeFlags::empty(), |flags, field| flags | children_flag(field));
+                        .fold(ChangeFlags::empty(), |flags, (_, flag)| flags | flag);
                     entry.flags |= reorders;
                 }
             }
@@ -612,7 +635,7 @@ fn note_restored<'a>(entry: &mut ChangeEntry, changed: impl IntoIterator<Item = 
 
 /// The reorder flag a permutation of the child-name list `field` raises:
 /// `primChildren` reorders children, `propertyChildren` properties.
-fn children_flag(field: &str) -> ChangeFlags {
+pub(super) fn children_flag(field: &str) -> ChangeFlags {
     if field == ChildrenKey::PrimChildren.as_str() {
         ChangeFlags::REORDER_CHILDREN
     } else if field == ChildrenKey::PropertyChildren.as_str() {
@@ -819,7 +842,8 @@ mod tests {
 
     use crate::sdf::spec::remove_spec;
     use crate::sdf::{
-        AttributeSpec, ChildEntry, ChildrenKey, Data, PathListOp, PrimSpec, ReferenceListOp, Variability, copy_spec,
+        AttributeSpec, ChildEntry, ChildrenKey, Data, PathListOp, PrimSpec, ReferenceListOp, StringListOp, Variability,
+        copy_spec,
     };
 
     fn p(s: &str) -> Path {
@@ -1745,6 +1769,138 @@ mod tests {
         let (set, set_lists) = record(false);
         assert_eq!(pushed, set);
         assert_eq!(pushed_lists, set_lists);
+    }
+
+    /// A write to a prim's variant-set list raises a variant-set change as
+    /// C++ reports one. An append to a list the spec holds raises none,
+    /// whatever the field holds, though the list it leaves is recorded all
+    /// the same, and an append staged over another overlay stays one when
+    /// it lands. The append that creates the list raises one, and so do a
+    /// rewrite, an erase, a removal, one the list puts back included, and a
+    /// write of `variantSetNames`. A change made before the spec is erased,
+    /// or erased and created again, stays raised. A replacement raises one
+    /// only for the list it writes.
+    #[test]
+    fn variant_set_raise() {
+        let names = |names: &[&str]| Value::TokenVec(names.iter().map(|n| tf::Token::from(*n)).collect());
+        let sets = ChildrenKey::VariantSetChildren.as_str();
+        let mut base = Data::rooted();
+        for path in ["/A", "/B", "/C"] {
+            base.create_spec(p(path), SpecType::Prim);
+        }
+        base.set_field(&p("/A"), sets, names(&["v"]));
+        base.set_field(&p("/C"), sets, Value::String("v".into()));
+        type Author<'a> = &'a dyn Fn(&mut CowData<Data>);
+        let push = |c: &mut CowData<Data>, path: &str, name: &str| {
+            c.push_child(&p(path), sets, ChildEntry::from(name)).expect("pushes");
+        };
+        // A copy stages its writes over the layer's overlay and commits them.
+        let staged = |c: &mut CowData<Data>, write: &dyn Fn(&mut CowData<&mut CowData<Data>>)| {
+            let mut stage = CowData::new(c);
+            write(&mut stage);
+            stage.commit();
+        };
+        let cases: [(&str, &str, Author<'_>, bool); 15] = [
+            ("append", "/A", &|c| push(c, "/A", "w"), false),
+            ("create", "/B", &|c| push(c, "/B", "v"), true),
+            ("retype", "/C", &|c| push(c, "/C", "v"), false),
+            (
+                "names",
+                "/A",
+                &|c| {
+                    let op = StringListOp::prepended(["v".to_string()]);
+                    c.set_field(&p("/A"), FieldKey::VariantSetNames.as_str(), Value::StringListOp(op));
+                },
+                true,
+            ),
+            (
+                "staged append",
+                "/A",
+                &|c| {
+                    staged(c, &|s| {
+                        s.push_child(&p("/A"), sets, ChildEntry::from("w")).expect("pushes");
+                    });
+                },
+                false,
+            ),
+            (
+                "staged restore",
+                "/A",
+                &|c| {
+                    staged(c, &|s| {
+                        s.set_field(&p("/A"), sets, names(&["w"]));
+                        s.set_field(&p("/A"), sets, names(&["v"]));
+                    });
+                },
+                true,
+            ),
+            (
+                "staged rewrite",
+                "/A",
+                &|c| staged(c, &|s| s.set_field(&p("/A"), sets, names(&["v", "w"]))),
+                true,
+            ),
+            (
+                "rewrite",
+                "/A",
+                &|c| c.set_field(&p("/A"), sets, names(&["v", "w"])),
+                true,
+            ),
+            ("erase", "/A", &|c| c.erase_field(&p("/A"), sets), true),
+            (
+                "remove",
+                "/A",
+                &|c| c.remove_child(&p("/A"), sets, 0).expect("removes"),
+                true,
+            ),
+            (
+                "restore",
+                "/A",
+                &|c| {
+                    push(c, "/A", "w");
+                    c.remove_child(&p("/A"), sets, 1).expect("removes");
+                },
+                true,
+            ),
+            (
+                "removed",
+                "/B",
+                &|c| {
+                    push(c, "/B", "v");
+                    c.erase_spec(&p("/B"));
+                },
+                true,
+            ),
+            (
+                "recreated",
+                "/B",
+                &|c| {
+                    push(c, "/B", "v");
+                    c.erase_spec(&p("/B"));
+                    c.create_spec(p("/B"), SpecType::Prim);
+                },
+                true,
+            ),
+            ("replaced", "/A", &|c| c.create_spec(p("/A"), SpecType::Prim), false),
+            (
+                "replaced listing",
+                "/A",
+                &|c| {
+                    c.create_spec(p("/A"), SpecType::Prim);
+                    push(c, "/A", "v");
+                },
+                true,
+            ),
+        ];
+        for (case, path, author, raised) in cases {
+            let cl = derive(base.clone(), author);
+            let (_, entry) = cl
+                .entries()
+                .iter()
+                .find(|(at, _)| *at == p(path))
+                .unwrap_or_else(|| panic!("{case}: an entry"));
+            assert_eq!(entry.flags.contains(ChangeFlags::CHANGE_VARIANT_SETS), raised, "{case}");
+        }
     }
 
     /// A child list permuted, or any `primOrder` / `propertyOrder` change

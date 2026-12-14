@@ -1888,14 +1888,9 @@ fn add_to_token_vec(
     {
         return Ok(());
     }
-    // A list the backend decoded for this read is extended and written back;
-    // one it holds is appended to in place.
-    if let Some(Cow::Owned(vt::Value::TokenVec(mut held))) = names {
-        held.make_mut().push(name.into());
-        data.set_field(owner_path, key.as_str(), vt::Value::TokenVec(held));
-    } else {
-        data.push_child(owner_path, key.as_str(), sdf::ChildEntry::from(name))?;
-    }
+    // An append, as C++ `Sdf_ChildrenUtils::CreateSpec` appends a new name,
+    // which a backend that records changes tells from a rewrite of the list.
+    data.push_child(owner_path, key.as_str(), sdf::ChildEntry::from(name))?;
     Ok(())
 }
 

@@ -201,13 +201,15 @@ pub trait AbstractData: Send + Sync {
     fn set_field(&mut self, path: &Path, field: &str, value: Value);
 
     /// Appends `entry`, a name or a target path, to the token or path list
-    /// `field` on the spec at `path`, as a [`set_field`](Self::set_field) of
-    /// the longer list would (C++ `SdfLayer::_PrimPushChild`). A field that is
-    /// absent, or holds anything but a list of `entry`'s kind, becomes the
-    /// list of `entry` alone. The spec must already exist.
+    /// `field` on the spec at `path`, leaving the list a
+    /// [`set_field`](Self::set_field) of the longer list would (C++
+    /// `SdfLayer::_PrimPushChild`). A field that is absent, or holds anything
+    /// but a list of `entry`'s kind, becomes the list of `entry` alone. The
+    /// spec must already exist.
     ///
     /// The default reads the list, appends and writes it back. A backend that
-    /// holds the list appends to it in place.
+    /// holds the list appends to it in place, and one that records changes
+    /// may report the append apart from a rewrite of the list.
     fn push_child(&mut self, path: &Path, field: &str, entry: sdf::ChildEntry) -> Result<(), DataError> {
         let list = pushed(self.try_field(path, field)?.map(Cow::into_owned), entry);
         self.set_field(path, field, list);
@@ -236,6 +238,14 @@ pub trait AbstractData: Send + Sync {
     /// Removes `field` from the spec at `path`. Mirrors C++
     /// `SdfAbstractData::EraseField`. No-op if the spec or field is absent.
     fn erase_field(&mut self, path: &Path, field: &str);
+
+    /// Records `flags` as raised by the writes made to the spec at `path`,
+    /// which a [`CowData`] staged over this backend reports as it commits
+    /// them. A backend that records changes keeps them for its own commit;
+    /// the default ignores them.
+    fn raise(&mut self, path: &Path, flags: sdf::ChangeFlags) {
+        let _ = (path, flags);
+    }
 }
 
 /// A failure reading a field value through [`AbstractData::try_field`] /
@@ -548,6 +558,10 @@ impl<T: AbstractData + ?Sized> AbstractData for Box<T> {
     fn erase_field(&mut self, path: &Path, field: &str) {
         (**self).erase_field(path, field);
     }
+
+    fn raise(&mut self, path: &Path, flags: sdf::ChangeFlags) {
+        (**self).raise(path, flags);
+    }
 }
 
 /// A backend borrowed for writing, which a [`CowData`] stages its writes
@@ -635,6 +649,10 @@ impl<T: AbstractData + ?Sized> AbstractData for &mut T {
 
     fn erase_field(&mut self, path: &Path, field: &str) {
         (**self).erase_field(path, field);
+    }
+
+    fn raise(&mut self, path: &Path, flags: sdf::ChangeFlags) {
+        (**self).raise(path, flags);
     }
 }
 
@@ -786,6 +804,10 @@ pub enum Patch {
         /// How the change list weighs the removal of the base spec the
         /// create replaces, where it took the place of a tombstone.
         removal: Option<sdf::Removal>,
+        /// The shape flags writes to the spec raised as they were staged
+        /// ([`sdf::ChangeFlags::CHANGE_VARIANT_SETS`]), which the values
+        /// they leave cannot tell.
+        raised: sdf::ChangeFlags,
     },
     /// A pre-existing base spec erased in the overlay.
     Tombstone {
@@ -794,6 +816,9 @@ pub enum Patch {
         changed: HashSet<String>,
         /// How the change list weighs the removal.
         removal: sdf::Removal,
+        /// The shape flags writes raised before the erase, as the patch it
+        /// replaced recorded them.
+        raised: sdf::ChangeFlags,
     },
     /// A pre-existing base spec with field-level edits staged over it. Only the
     /// touched fields are stored; untouched fields read through to the base.
@@ -811,9 +836,13 @@ pub enum Patch {
         /// ([`ChangeList::from_overlay`](super::ChangeList::from_overlay)).
         changed: HashSet<String>,
         /// The `primChildren` and `propertyChildren` lists a write this
-        /// transaction permuted, the same names in another order: C++ raises
-        /// a reorder for each such write, whatever the list ends holding.
-        reordered: HashSet<String>,
+        /// transaction permuted, the same names in another order, as their
+        /// reorder flags: C++ raises a reorder for each such write, whatever
+        /// the list ends holding.
+        reordered: sdf::ChangeFlags,
+        /// The shape flags writes to the spec raised as they were staged, as
+        /// [`Created`](Patch::Created) records them.
+        raised: sdf::ChangeFlags,
     },
 }
 
@@ -825,6 +854,14 @@ impl Patch {
             Patch::Created { removal, .. } => *removal,
             Patch::Tombstone { removal, .. } => Some(*removal),
             Patch::Edited { .. } => None,
+        }
+    }
+
+    /// The shape flags the writes this patch records raised, which a patch
+    /// replacing it carries on.
+    fn raised(&self) -> sdf::ChangeFlags {
+        match self {
+            Patch::Created { raised, .. } | Patch::Tombstone { raised, .. } | Patch::Edited { raised, .. } => *raised,
         }
     }
 
@@ -857,7 +894,8 @@ impl Patch {
             set: Vec::new(),
             changed: erased.clone(),
             erased,
-            reordered: HashSet::new(),
+            reordered: sdf::ChangeFlags::empty(),
+            raised: sdf::ChangeFlags::empty(),
         }
     }
 }
@@ -898,6 +936,7 @@ impl<T: AbstractData> CowData<T> {
     /// O(touched fields).
     pub fn commit(&mut self) {
         for (path, patch) in self.overlay.drain() {
+            let raised = patch.raised();
             match patch {
                 Patch::Created { spec, removal, .. } => {
                     if let Some(removal) = removal {
@@ -911,12 +950,22 @@ impl<T: AbstractData> CowData<T> {
                 Patch::Tombstone { removal, .. } => self.base.erase_spec_as(&path, removal),
                 Patch::Edited { set, erased, .. } => {
                     for (field, value) in set {
-                        self.base.set_field(&path, &field, value);
+                        // A variant-set list the overlay only appended to is
+                        // appended to in the base too, which reports the
+                        // append as the overlay did.
+                        let appends = !raised.contains(sdf::ChangeFlags::CHANGE_VARIANT_SETS)
+                            && field == sdf::ChildrenKey::VariantSetChildren.as_str();
+                        if !(appends && append_tail(&mut self.base, &path, &field, &value)) {
+                            self.base.set_field(&path, &field, value);
+                        }
                     }
                     for field in erased {
                         self.base.erase_field(&path, &field);
                     }
                 }
+            }
+            if !raised.is_empty() {
+                self.base.raise(&path, raised);
             }
         }
     }
@@ -1154,12 +1203,12 @@ impl<T: AbstractData> AbstractData for CowData<T> {
     }
 
     fn create_spec(&mut self, path: Path, ty: SpecType) {
-        let (changed, removal) = match self.overlay.remove(&path) {
+        let (changed, removal, raised) = match self.overlay.remove(&path) {
             Some(patch) => {
-                let removal = patch.removal();
-                (patch.into_changed(&self.base, &path), removal)
+                let (removal, raised) = (patch.removal(), patch.raised());
+                (patch.into_changed(&self.base, &path), removal, raised)
             }
-            None => (HashSet::new(), None),
+            None => (HashSet::new(), None, sdf::ChangeFlags::empty()),
         };
         self.overlay.insert(
             path,
@@ -1167,6 +1216,7 @@ impl<T: AbstractData> AbstractData for CowData<T> {
                 spec: SpecData::new(ty),
                 changed,
                 removal,
+                raised,
             },
         );
     }
@@ -1178,7 +1228,7 @@ impl<T: AbstractData> AbstractData for CowData<T> {
             self.overlay.remove(path);
             return;
         }
-        let (changed, removal) = match self.overlay.remove(path) {
+        let (changed, removal, raised) = match self.overlay.remove(path) {
             // An erased spec is erased already.
             Some(patch @ Patch::Tombstone { .. }) => {
                 self.overlay.insert(path.clone(), patch);
@@ -1197,11 +1247,17 @@ impl<T: AbstractData> AbstractData for CowData<T> {
                 let removal = held.map_or(removal, |held| {
                     self.settled(path, held).max(self.settled(path, removal))
                 });
-                (patch.into_changed(&self.base, path), removal)
+                let raised = patch.raised();
+                (patch.into_changed(&self.base, path), removal, raised)
             }
-            None => (HashSet::new(), removal),
+            None => (HashSet::new(), removal, sdf::ChangeFlags::empty()),
         };
-        self.overlay.insert(path.clone(), Patch::Tombstone { changed, removal });
+        let patch = Patch::Tombstone {
+            changed,
+            removal,
+            raised,
+        };
+        self.overlay.insert(path.clone(), patch);
     }
 
     fn set_field(&mut self, path: &Path, field: &str, value: Value) {
@@ -1225,10 +1281,17 @@ impl<T: AbstractData> AbstractData for CowData<T> {
         // append hashes both lists until one write permutes it; a batch
         // adding many children one at a time pays it per child.
         let permutes = sdf::is_ordered_children(field)
-            && matches!(self.overlay.get(path), Some(Patch::Edited { reordered, .. }) if !reordered.contains(field))
+            && matches!(self.overlay.get(path), Some(Patch::Edited { reordered, .. }) if !reordered.contains(super::change::children_flag(field)))
             && matches!(self.try_field(path, field), Ok(Some(held)) if super::change::permutes(field, &held, &value));
+        // C++ reports each write that changes a prim's variant-set list.
+        let flags = variant_set_flags(
+            is_variant_sets(field) && !matches!(self.try_field(path, field), Ok(Some(held)) if *held == value),
+        );
         match self.overlay.get_mut(path).expect("entry ensured above") {
-            Patch::Created { spec, changed, .. } => {
+            Patch::Created {
+                spec, changed, raised, ..
+            } => {
+                *raised |= flags;
                 if !changed.contains(field) && spec.get(field).is_some_and(|held| *held != value) {
                     changed.insert(field.to_owned());
                 }
@@ -1239,9 +1302,11 @@ impl<T: AbstractData> AbstractData for CowData<T> {
                 erased,
                 changed,
                 reordered,
+                raised,
             } => {
+                *raised |= flags;
                 if permutes {
-                    reordered.insert(field.to_owned());
+                    *reordered |= super::change::children_flag(field);
                 }
                 erased.remove(field);
                 match set.iter_mut().find(|(f, _)| f == field) {
@@ -1260,8 +1325,12 @@ impl<T: AbstractData> AbstractData for CowData<T> {
 
     /// Appends in place to a list the overlay stages; a list the base holds is
     /// copied into the overlay once, on the first append. An append changes
-    /// the list it extends, and never permutes it.
+    /// the list it extends, and never permutes it. Only the append that
+    /// creates a prim's variant-set list is reported as a change of its
+    /// variant sets: C++ `SdfLayer::_PrimPushChild` writes a new list as a
+    /// field change, and extends a held one in place.
     fn push_child(&mut self, path: &Path, field: &str, entry: sdf::ChildEntry) -> Result<(), DataError> {
+        let flags = variant_set_flags(is_variant_sets(field) && !self.has_field(path, field));
         if !self.overlay.contains_key(path) {
             if !self.base.has_spec(path) {
                 debug_assert!(false, "push_child on absent spec at {path}");
@@ -1274,21 +1343,30 @@ impl<T: AbstractData> AbstractData for CowData<T> {
                 set: vec![(field.to_owned(), list)],
                 erased: HashSet::new(),
                 changed: HashSet::new(),
-                reordered: HashSet::new(),
+                reordered: sdf::ChangeFlags::empty(),
+                raised: flags,
             };
             self.overlay.insert(path.clone(), patch);
             return Ok(());
         }
         match self.overlay.get_mut(path).expect("entry ensured above") {
-            Patch::Created { spec, changed, .. } => {
+            Patch::Created {
+                spec, changed, raised, ..
+            } => {
+                *raised |= flags;
                 if !changed.contains(field) && spec.contains(field) {
                     changed.insert(field.to_owned());
                 }
                 push_entry(spec, field, entry);
             }
             Patch::Edited {
-                set, erased, changed, ..
+                set,
+                erased,
+                changed,
+                raised,
+                ..
             } => {
+                *raised |= flags;
                 if let Some((_, value)) = set.iter_mut().find(|(f, _)| f == field) {
                     if !changed.contains(field) {
                         changed.insert(field.to_owned());
@@ -1312,15 +1390,19 @@ impl<T: AbstractData> AbstractData for CowData<T> {
     /// is copied into the overlay once, by the write of the shorter list.
     fn remove_child(&mut self, path: &Path, field: &str, at: usize) -> Result<(), DataError> {
         let staged = match self.overlay.get_mut(path) {
-            Some(Patch::Created { spec, changed, .. }) => spec.get_mut(field).map(|list| (list, changed)),
-            Some(Patch::Edited { set, changed, .. }) => set
+            Some(Patch::Created {
+                spec, changed, raised, ..
+            }) => spec.get_mut(field).map(|list| (list, changed, raised)),
+            Some(Patch::Edited {
+                set, changed, raised, ..
+            }) => set
                 .iter_mut()
                 .find(|(f, _)| f == field)
-                .map(|(_, list)| (list, changed)),
+                .map(|(_, list)| (list, changed, raised)),
             Some(Patch::Tombstone { .. }) => return Ok(()),
             None => None,
         };
-        let Some((list, changed)) = staged else {
+        let Some((list, changed, raised)) = staged else {
             let Some(mut list) = self.try_field(path, field)?.map(Cow::into_owned) else {
                 return Ok(());
             };
@@ -1334,6 +1416,7 @@ impl<T: AbstractData> AbstractData for CowData<T> {
         let left = remove_entry(list, at);
         if left.is_some() {
             changed.insert(field.to_owned());
+            *raised |= variant_set_flags(is_variant_sets(field));
         }
         if left == Some(0) {
             self.erase_field(path, field);
@@ -1345,6 +1428,28 @@ impl<T: AbstractData> AbstractData for CowData<T> {
         // Whether the base holds the field decides if the erase must outlive as a
         // tombstone; read it before borrowing the overlay mutably.
         let base_has_field = self.base.has_field(path, field);
+        let reported = is_variant_sets(field) && self.has_field(path, field);
+        self.erase_field_staged(path, field, base_has_field);
+        if reported {
+            self.raise(path, sdf::ChangeFlags::CHANGE_VARIANT_SETS);
+        }
+    }
+
+    /// Raises `flags` on the patch staged at `path`, which the change list
+    /// reports at its commit.
+    fn raise(&mut self, path: &Path, flags: sdf::ChangeFlags) {
+        if let Some(Patch::Created { raised, .. } | Patch::Edited { raised, .. } | Patch::Tombstone { raised, .. }) =
+            self.overlay.get_mut(path)
+        {
+            *raised |= flags;
+        }
+    }
+}
+
+impl<T: AbstractData> CowData<T> {
+    /// Stages the erase of `field` at `path`, which the base holds as
+    /// `base_has_field` says.
+    fn erase_field_staged(&mut self, path: &Path, field: &str, base_has_field: bool) {
         if !self.overlay.contains_key(path) {
             // First touch of a pre-existing spec: only a base field needs an
             // erased entry; a staged-only spec has nothing to erase.
@@ -1388,6 +1493,40 @@ enum Staged<'a> {
     Overlay(Option<&'a Value>),
     /// The overlay leaves the field to the base.
     Base,
+}
+
+/// Appends to `data`'s list `field` at `path` the names `value` holds past
+/// it, where `value` extends that list. Returns whether it did.
+fn append_tail(data: &mut impl AbstractData, path: &Path, field: &str, value: &Value) -> bool {
+    let Value::TokenVec(names) = value else {
+        return false;
+    };
+    let held = match data.try_field(path, field) {
+        Ok(Some(held)) => match held.as_ref() {
+            Value::TokenVec(held) if held.len() < names.len() && names.starts_with(held) => held.len(),
+            _ => return false,
+        },
+        _ => return false,
+    };
+    names[held..].iter().all(|name| {
+        data.push_child(path, field, sdf::ChildEntry::Name(name.clone()))
+            .is_ok()
+    })
+}
+
+/// Whether `field` lists a prim's variant sets, its `variantSetChildren`
+/// or `variantSetNames`, a write that changes it changing the prim's variant
+/// sets (C++ `didChangePrimVariantSets`).
+fn is_variant_sets(field: &str) -> bool {
+    field == sdf::ChildrenKey::VariantSetChildren.as_str() || field == sdf::FieldKey::VariantSetNames.as_str()
+}
+
+/// The shape flags a write raises when it changes a prim's variant sets.
+fn variant_set_flags(changes: bool) -> sdf::ChangeFlags {
+    match changes {
+        true => sdf::ChangeFlags::CHANGE_VARIANT_SETS,
+        false => sdf::ChangeFlags::empty(),
+    }
 }
 
 /// Appends `entry` to the list `field` of `spec`, which becomes the list of

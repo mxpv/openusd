@@ -877,6 +877,10 @@ impl sdf::AbstractData for Deferred<'_, '_> {
     fn erase_field(&mut self, path: &sdf::Path, field: &str) {
         self.stage.erase_field(path, field);
     }
+
+    fn raise(&mut self, path: &sdf::Path, flags: sdf::ChangeFlags) {
+        self.stage.raise(path, flags);
+    }
 }
 
 impl vt::Value {

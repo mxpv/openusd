@@ -17738,6 +17738,54 @@ fn restored_variant_set_resyncs() -> Result<()> {
     Ok(())
 }
 
+/// A prim's first variant set resyncs it, and a set appended beside one it
+/// holds does not, as C++ reports only the write that creates the
+/// `variantSetChildren` list.
+#[test]
+fn variant_set_append() -> Result<()> {
+    let stage = Stage::builder().in_memory("anon.usda")?;
+    stage.define_prim("/A")?;
+    stage.define_prim("/N")?;
+    let layer = stage.root_layer().identifier().to_string();
+    stage.edit_layer(&layer, |edit| {
+        edit.prim_mut("/A")?.expect("/A").add_variant("v", "x")?;
+        Ok(())
+    })?;
+    assert!(stage.prim("/N")?.is_valid()?);
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let recorder = heard.clone();
+    let _sink = stage.add_sink(RecordingSink {
+        objects: Some(Box::new(move |_stage, change| {
+            recorder
+                .borrow_mut()
+                .push((change.resynced.to_vec(), change.changed_info_only.to_vec()));
+        })),
+        ..Default::default()
+    })?;
+    // The documentation written beside the append is reported as info, so
+    // the edit is heard whatever the append reports.
+    stage.edit_layer(&layer, |edit| {
+        let mut prim = edit.prim_mut("/A")?.expect("/A");
+        prim.add_variant("w", "a")?;
+        prim.set("documentation", "doc");
+        Ok(())
+    })?;
+    let appended = heard.take();
+    assert!(!appended.is_empty(), "the edit is heard");
+    assert!(appended.iter().all(|(resynced, _)| resynced.is_empty()), "{appended:?}");
+    let a = sdf::path("/A")?;
+    assert!(appended.iter().any(|(_, info)| info.contains(&a)), "{appended:?}");
+    stage.edit_layer(&layer, |edit| {
+        edit.prim_mut("/N")?.expect("/N").add_variant("w", "a")?;
+        Ok(())
+    })?;
+    assert_eq!(
+        heard.borrow().last().map(|(resynced, _)| resynced),
+        Some(&paths(&["/N"]))
+    );
+    Ok(())
+}
+
 /// Renaming `/B` to `/B2` among `/A`, `/B` and `/C` resyncs the two names
 /// alone, as C++ does: the renamed child keeps its place without the parent
 /// reporting its children reordered.
