@@ -75,7 +75,8 @@ impl UsdRenderSettingsSchema {
         member_value(&self.0, t::RENDERING_COLOR_SPACE)?.try_as_token()
     }
 
-    /// The products relationship's targets, `None` when the prim has none.
+    /// The products relationship's targets, in its order. A stage's settings
+    /// prim gives an empty array when the relationship has no target.
     pub fn products(&self) -> Option<Vec<sdf::Path>> {
         member_value(&self.0, u::PRODUCTS)?.try_as_path_vec()
     }
