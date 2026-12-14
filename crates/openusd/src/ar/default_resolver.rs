@@ -122,7 +122,7 @@ impl DefaultResolverContext {
                 .into_iter()
                 .map(Into::into)
                 .filter(|path| !path.as_os_str().is_empty())
-                .filter_map(anchor_search_path)
+                .filter_map(abs_path)
                 .collect(),
         }
     }
@@ -196,9 +196,8 @@ impl Resolver for DefaultResolver {
 
         // If the path is absolute, just check existence.
         if rel_path.is_absolute() {
-            return rel_path
-                .exists()
-                .then(|| file_location_of(lexically_normalize(rel_path)))?;
+            let path = lexically_normalize(rel_path);
+            return path.exists().then(|| file_location_of(path))?;
         }
 
         // The first of the context's search directories, the resolver's,
@@ -206,14 +205,29 @@ impl Resolver for DefaultResolver {
         let context_paths = context
             .get::<DefaultResolverContext>()
             .map(DefaultResolverContext::search_paths);
+        // A path with a `..` is looked for at its normalized location.
+        // Without one, normalizing does not change the file a candidate names,
+        // and only the one found is normalized.
+        let climbs = rel_path.components().any(|c| c == Component::ParentDir);
         let candidate = context_paths
             .unwrap_or_default()
             .iter()
             .chain(&self.search_paths)
             .map(|dir| dir.join(rel_path))
             .chain(iter::once_with(|| env::current_dir().ok().map(|cwd| cwd.join(rel_path))).flatten())
+            .map(|candidate| {
+                if climbs {
+                    lexically_normalize(&candidate)
+                } else {
+                    candidate
+                }
+            })
             .find(|candidate| candidate.exists())?;
-        file_location_of(lexically_normalize(&candidate))
+        file_location_of(if climbs {
+            candidate
+        } else {
+            lexically_normalize(&candidate)
+        })
     }
 
     fn resolve_for_new_asset(&self, asset_path: &str) -> Option<ResolvedPath> {
@@ -223,12 +237,7 @@ impl Resolver for DefaultResolver {
 
         let path = host_path(asset_path)?;
 
-        let path = if path.is_absolute() {
-            path.into_owned()
-        } else {
-            // Resolve relative to the current working directory.
-            env::current_dir().ok()?.join(path)
-        };
+        let path = abs_path(path.into_owned())?;
         if is_file_uri(asset_path) {
             return file_location_of(path);
         }
@@ -445,9 +454,10 @@ fn open_mapped(path: &Path) -> io::Result<Box<dyn Asset>> {
 /// Lexically normalizes `path`, with no filesystem access (C++
 /// `TfNormPath`): drops `.` components (including a leading one), collapses
 /// redundant separators, and removes each `..` with the name before it. A
-/// `..` with no name before it stays, and one at the root is dropped.
+/// `..` with no name before it stays, as does one after a drive with no
+/// root (`C:..`). A `..` at the root is dropped.
 pub(super) fn lexically_normalize(path: &Path) -> PathBuf {
-    let mut normal = PathBuf::new();
+    let mut normal = PathBuf::with_capacity(path.as_os_str().len());
     for component in path.components() {
         match component {
             Component::CurDir => {}
@@ -455,7 +465,7 @@ pub(super) fn lexically_normalize(path: &Path) -> PathBuf {
                 Some(Component::Normal(_)) => {
                     normal.pop();
                 }
-                Some(Component::RootDir | Component::Prefix(_)) => {}
+                Some(Component::RootDir) => {}
                 _ => normal.push(component),
             },
             _ => normal.push(component),
@@ -525,8 +535,10 @@ fn normalize_if_relative(asset_path: &str) -> Cow<'_, str> {
 /// is absolute for another platform and names no location here: `C:\tex\a.png`
 /// and `\\server\share\a.png` on Unix, which the host's [`Path`] would read as
 /// a single file name. A relative path comes back normalized
-/// ([`normalize_asset_path`]), one the host roots keeps its spelling, and a
-/// `file` URI is the path it names ([`file_uri_path`]).
+/// ([`normalize_asset_path`]), one the host roots keeps its spelling, a
+/// Windows drive-relative path (`C:a.png`) is absolute in the current
+/// directory of its drive (C++ `TfAbsPath`), and a `file` URI is the path it
+/// names ([`file_uri_path`]).
 pub(super) fn host_path(asset_path: &str) -> Option<Cow<'_, Path>> {
     if is_file_uri(asset_path) {
         return file_uri_host_path(asset_path).map(Cow::Owned);
@@ -538,11 +550,11 @@ pub(super) fn host_path(asset_path: &str) -> Option<Cow<'_, Path>> {
         });
     }
     let path = Path::new(asset_path);
-    matches!(
-        path.components().next(),
-        Some(Component::Prefix(_) | Component::RootDir)
-    )
-    .then_some(Cow::Borrowed(path))
+    match path.components().next()? {
+        Component::Prefix(_) if !path.has_root() => path::absolute(path).ok().map(Cow::Owned),
+        Component::Prefix(_) | Component::RootDir => Some(Cow::Borrowed(path)),
+        _ => None,
+    }
 }
 
 /// How [`identify`] anchors a search path: under the look-here-first rule of
@@ -557,13 +569,12 @@ enum Lookup {
 }
 
 impl Lookup {
-    /// The identifier of the file at the absolute `path`, its
-    /// [`lexically_normalize`]d spelling (C++ `TfNormPath`). A name that
-    /// would read as a package-relative path is spelled as a `file` URI
-    /// ([`kept_uri`]) for a new asset, and for one that may exist where the
-    /// file does. `None` where the spelling is not UTF-8.
+    /// The identifier of the file at the absolute, [`lexically_normalize`]d
+    /// `path` (C++ `TfNormPath`): its spelling, or a `file` URI
+    /// ([`kept_uri`]) where that spelling would read as a package-relative
+    /// path. A search spells it as a URI only where the file exists. `None`
+    /// where the spelling is not UTF-8.
     fn identifier(self, path: PathBuf) -> Option<String> {
-        let path = lexically_normalize(&path);
         match self {
             Lookup::Search => match kept_uri(&path) {
                 Some(uri) if path.exists() => Some(uri),
@@ -601,7 +612,7 @@ fn identify(asset_path: &str, anchor: Option<&Path>, lookup: Lookup) -> String {
     // Absolute paths are their own identifier.
     if path.is_absolute() {
         return lookup
-            .identifier(path.into_owned())
+            .identifier(lexically_normalize(&path))
             .unwrap_or_else(|| asset_path.to_string());
     }
 
@@ -624,14 +635,13 @@ fn identify(asset_path: &str, anchor: Option<&Path>, lookup: Lookup) -> String {
 /// anchored in `dir`, under the look-here-first rule: a search path keeps its
 /// bare spelling unless the asset exists in `dir`. Resolving the bare
 /// spelling goes through the search directories. A [`Lookup::New`] path is
-/// in `dir` either way.
+/// in `dir` either way. The anchored path is normalized before it is looked
+/// for, and the file found is the one its identifier names (C++
+/// `TfStringCatPaths`).
 fn anchor_in(dir: &Path, path: &Path, asset_path: &str, lookup: Lookup) -> String {
-    let anchored = dir.join(path);
-    if matches!(lookup, Lookup::Search) && is_search_path(asset_path) {
-        return match anchored.exists() {
-            true => lookup.identifier(anchored).unwrap_or_else(|| asset_path.to_owned()),
-            false => path.to_string_lossy().into_owned(),
-        };
+    let anchored = lexically_normalize(&dir.join(path));
+    if matches!(lookup, Lookup::Search) && is_search_path(asset_path) && !anchored.exists() {
+        return path.to_string_lossy().into_owned();
     }
     lookup.identifier(anchored).unwrap_or_else(|| asset_path.to_owned())
 }
@@ -645,9 +655,8 @@ fn utf8(path: PathBuf) -> Option<String> {
 /// Canonicalizes a search-path spelling for [`DefaultResolver`].
 ///
 /// Relative paths are anchored to the current working directory, then lexical
-/// noise is collapsed (see [`lexically_normalize`]). The result resolves
-/// candidates identically to the input while giving equivalent directories one
-/// canonical rendering.
+/// noise is collapsed (see [`lexically_normalize`]), giving equivalent
+/// spellings of a directory one canonical rendering (C++ `TfAbsPath`).
 fn normalize_search_path(path: PathBuf) -> PathBuf {
     let path = if path.is_relative() {
         env::current_dir().unwrap_or_default().join(path)
@@ -657,12 +666,12 @@ fn normalize_search_path(path: PathBuf) -> PathBuf {
     lexically_normalize(&path)
 }
 
-/// The search directory `path` of a [`DefaultResolverContext`], anchored
-/// when the context is built (C++ `TfAbsPath`): a relative path at the
-/// current working directory, and a drive-relative Windows path
-/// (`C:assets`) at the current directory of its drive, with lexical noise
-/// collapsed. `None` where the directory it is relative to is unknown.
-fn anchor_search_path(path: PathBuf) -> Option<PathBuf> {
+/// `path` made absolute without following links (C++ `TfAbsPath`): a
+/// relative path at the current working directory, and a drive-relative
+/// Windows path (`C:assets`) at the current directory of its drive, with
+/// lexical noise collapsed. `None` where the directory it is relative to is
+/// unknown.
+fn abs_path(path: PathBuf) -> Option<PathBuf> {
     let path = if !path.is_relative() {
         path
     } else if matches!(path.components().next(), Some(Component::Prefix(_))) {
@@ -1011,6 +1020,61 @@ mod tests {
         );
     }
 
+    /// A search path whose `..` follows a link is looked for at its
+    /// normalized location. The file the filesystem reaches from the link's
+    /// target is skipped, and the search goes on to the next directory (C++
+    /// `TfStringCatPaths` normalizes each candidate before probing it).
+    #[cfg(unix)]
+    #[test]
+    fn search_link_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        for sub in ["search", "library/sub", "second"] {
+            fs::create_dir_all(dir.path().join(sub)).unwrap();
+        }
+        fs::write(dir.path().join("library/asset.usda"), b"library").unwrap();
+        fs::write(dir.path().join("second/asset.usda"), b"second").unwrap();
+        symlink(dir.path().join("library/sub"), dir.path().join("search/link")).unwrap();
+        let resolver = DefaultResolver::with_search_paths([dir.path().join("search"), dir.path().join("second")]);
+        assert_eq!(
+            resolver.resolve("link/../asset.usda", ResolverContext::empty()),
+            Some(location(dir.path().join("second/asset.usda")))
+        );
+    }
+
+    /// A path anchored beside a layer is looked for normalized: a `..` after
+    /// a directory that does not exist still finds the file beside the layer.
+    #[test]
+    fn anchored_missing_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("tex.png"), b"tex").unwrap();
+        let anchor = location(dir.path().join("root.usda"));
+        let identifier =
+            DefaultResolver::new().create_identifier("missing/../tex.png", Some(&anchor), ResolverContext::empty());
+        assert_eq!(identifier, dir.path().join("tex.png").to_str().unwrap());
+    }
+
+    /// A drive-relative Windows path is absolute in the current directory of
+    /// its drive, and a `..` after a drive with no root is kept, as C++
+    /// `ArchNormPath` keeps it.
+    #[cfg(windows)]
+    #[test]
+    fn drive_relative() {
+        assert_eq!(
+            lexically_normalize(Path::new(r"C:..\a.usda")),
+            Path::new(r"C:..\a.usda")
+        );
+        assert_eq!(lexically_normalize(Path::new(r"C:\..\a.usda")), Path::new(r"C:\a.usda"));
+        let cwd = env::current_dir().unwrap();
+        // A working directory on a share has no drive to be relative to.
+        let Some(drive) = cwd.to_str().unwrap().get(..2).filter(|drive| drive.ends_with(':')) else {
+            return;
+        };
+        let relative = format!("{drive}a.usda");
+        let path = host_path(&relative).unwrap();
+        assert!(path.is_absolute(), "{path:?}");
+        assert_eq!(path, cwd.join("a.usda"));
+    }
+
     #[test]
     fn backslash_new_asset() {
         let resolver = DefaultResolver::new();
@@ -1251,7 +1315,7 @@ mod tests {
         fs::write(extra.path().join("Cargo.toml"), "").unwrap();
         let resolver = DefaultResolver::with_search_paths([own.path()]);
         let context = ResolverContext::new().with(DefaultResolverContext::new([extra.path()]));
-        let at = |path: PathBuf| file_location_of(path);
+        let at = file_location_of;
 
         assert_eq!(resolver.resolve("extra.usda", ResolverContext::empty()), None);
         assert_eq!(
