@@ -5573,10 +5573,10 @@ mod tests {
         );
     }
 
-    fn relocate_target_masking_stage() -> Stage {
-        // /Ref references a model with BOTH Orig and Geom; a relocate
-        // /Ref/Orig -> /Ref/Geom puts Orig's content at /Ref/Geom, masking the
-        // referenced /Ref/Geom.
+    fn relocate_target_masking_stage(geom: Option<Specifier>) -> Stage {
+        // /Ref references a model with Orig and, given `geom`, Geom; a
+        // relocate /Ref/Orig -> /Ref/Geom puts Orig's content at /Ref/Geom,
+        // masking the referenced /Ref/Geom.
         let mut root = sdf::Layer::new_in_memory("root.usda");
         edit_layer(&mut root, |e| {
             sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
@@ -5596,7 +5596,9 @@ mod tests {
         edit_layer(&mut model, |e| {
             sdf::PrimSpec::new(e.data_mut(), "/Model", Specifier::Def, "Xform").unwrap();
             sdf::PrimSpec::new(e.data_mut(), "/Model/Orig", Specifier::Def, "").unwrap();
-            sdf::PrimSpec::new(e.data_mut(), "/Model/Geom", Specifier::Def, "").unwrap();
+            if let Some(specifier) = geom {
+                sdf::PrimSpec::new(e.data_mut(), "/Model/Geom", specifier, "").unwrap();
+            }
         });
         Stage::builder().make_stage(vec![root, model], 0, pcp::Diagnostics::default())
     }
@@ -5607,7 +5609,7 @@ mod tests {
     /// `/Final` and `/Ref/Geom` composed.
     #[test]
     fn rejects_masking_move() {
-        let stage = relocate_target_masking_stage();
+        let stage = relocate_target_masking_stage(Some(Specifier::Def));
         assert!(valid(&stage, "/Ref/Geom"));
         let mut editor = NamespaceEditor::new(&stage);
         editor
@@ -5619,12 +5621,46 @@ mod tests {
         ));
     }
 
+    /// Whether `/Ref/Geom` can move to `/Final` on `stage`.
+    fn masking_move_ok(stage: &Stage) -> bool {
+        let mut editor = NamespaceEditor::new(stage);
+        editor
+            .move_prim(path("/Ref/Geom").unwrap(), path("/Final").unwrap())
+            .unwrap();
+        editor.can_apply().is_ok()
+    }
+
+    /// The masking follows the masked spec on an open stage: removing the
+    /// empty `/Model/Geom` over lets the move through, and authoring it back
+    /// rejects the move again.
+    #[test]
+    fn masking_follows_spec() {
+        let stage = relocate_target_masking_stage(Some(Specifier::Over));
+        assert!(valid(&stage, "/Ref/Geom"));
+        assert!(!masking_move_ok(&stage));
+        let model = stage.layer("model.usda").unwrap().expect("model layer");
+        model
+            .edit(|e| {
+                e.remove_spec(&path("/Model/Geom").unwrap())?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(masking_move_ok(&stage), "nothing is masked once the spec is gone");
+        model
+            .edit(|e| {
+                sdf::PrimSpec::new(e.data_mut(), "/Model/Geom", Specifier::Over, "")?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(!masking_move_ok(&stage), "the spec authored back is masked again");
+    }
+
     /// Deleting a relocate target that masks its own referenced content is
     /// rejected for the same reason: emptying the relocate would reveal the
     /// masked `/Ref/Geom` rather than removing it.
     #[test]
     fn rejects_masking_delete() {
-        let stage = relocate_target_masking_stage();
+        let stage = relocate_target_masking_stage(Some(Specifier::Def));
         let mut editor = NamespaceEditor::new(&stage);
         editor.delete_prim(path("/Ref/Geom").unwrap()).unwrap();
         assert!(matches!(
