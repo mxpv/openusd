@@ -2996,6 +2996,58 @@ def "base" {}
     Ok(())
 }
 
+/// A variant selected on an instance beneath a reference composes the
+/// prototype's children. Reordering them inside the variant reaches the
+/// prototype's cached child, whose children the warmed proxy then lists in
+/// the new order.
+#[test]
+fn prototype_variant_reorder() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("asset.usda"),
+        r#"#usda 1.0
+def "Base" {}
+def "Asset" {
+    def "I" (
+        instanceable = true
+        references = </Base>
+        variants = { string v = "x" }
+        prepend variantSets = "v"
+    ) {
+        variantSet "v" = {
+            "x" { def "K" { def "A" {} def "B" {} } }
+        }
+    }
+}
+"#,
+    )?;
+    let root = dir.path().join("root.usda");
+    fs::write(
+        &root,
+        "#usda 1.0\ndef \"World\" (references = @./asset.usda@</Asset>) {}\n",
+    )?;
+    let stage = Stage::open(root.to_str().unwrap())?;
+    let children = |path: &str| -> Result<Vec<sdf::Path>> {
+        Ok(stage.prim(path)?.children()?.iter().map(|c| c.path().clone()).collect())
+    };
+    let k = format!("{}/K", first_prototype(&stage)?);
+    assert_eq!(children("/World/I/K")?, paths(&["/World/I/K/A", "/World/I/K/B"]));
+
+    let asset = identifier_by_leaf(&stage, "asset.usda");
+    stage.layer(&asset)?.expect("loaded").edit(|edit| {
+        edit.data_mut().set_field(
+            &sdf::path("/Asset/I{v=x}K")?,
+            "primOrder",
+            vt::Value::token_vec(["B", "A"]),
+        );
+        Ok(())
+    })?;
+
+    assert_eq!(children("/World/I/K")?, paths(&["/World/I/K/B", "/World/I/K/A"]));
+    assert_eq!(children(&k)?, paths(&[&format!("{k}/B"), &format!("{k}/A")]));
+    Ok(())
+}
+
 /// A cold direct query into a descendant of an instanceable reference (no prior
 /// traversal) composes through the prototype, not an empty namespace: the
 /// instance-proxy redirect is not memoized while the reference layer is still

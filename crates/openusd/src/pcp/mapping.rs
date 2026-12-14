@@ -452,26 +452,30 @@ impl MapFunction {
     /// instance's namespace onto its `/__Prototype_N` root (spec 11.3.3), so a
     /// node's namespace map translates targets into the prototype namespace.
     ///
-    /// A pure-identity map — an instance-local node such as a variant on the
-    /// instance prim itself, whose whole chain to the root is identity — sits
-    /// entirely in the instance's namespace, so it rebases to the explicit pair
-    /// `from → to`: a target authored at such a node then translates into the
-    /// prototype namespace rather than the instance's. A map with explicit
-    /// pairs never gains that pair — a second pair targeting `to` would shadow
-    /// the first in the invertibility check.
+    /// A map can also reach `from` through a pair targeting an ancestor of it,
+    /// or through the root identity: a variant on the instance prim inherits
+    /// the map of the arc above it, or is identity all the way to the root.
+    /// The source that map sends to `from`, when it maps back there, gains
+    /// the explicit pair `source → to`. A site under it then translates into
+    /// the prototype namespace. A pair targeting `from` itself already
+    /// rebases to `to` and gains nothing.
     pub(crate) fn rebase_target(&self, from: &Path, to: &Path) -> MapFunction {
         let pairs = self.path_map.as_slice();
-        if pairs.is_empty() && self.has_root_identity {
-            return Self::from_pair_identity(from.clone(), to.clone()).with_time_offset(self.time_offset);
-        }
-        // The common case has no target under `from` (an unrelated map); skip
+        let covering = match pairs.iter().any(|(_, t)| t == from) {
+            true => None,
+            false => self
+                .map_target_to_source(from)
+                .filter(|source| self.map_source_to_target(source).as_ref() == Some(from)),
+        };
+        // The common case reaches nothing under `from` (an unrelated map); skip
         // the rebuild and clone then.
-        if !pairs.iter().any(|(_, t)| t.has_prefix(from)) {
+        if covering.is_none() && !pairs.iter().any(|(_, t)| t.has_prefix(from)) {
             return self.clone();
         }
         let rebased: Vec<(Path, Path)> = pairs
             .iter()
             .map(|(s, t)| (s.clone(), t.replace_prefix(from, to).unwrap_or_else(|| t.clone())))
+            .chain(covering.map(|source| (source, to.clone())))
             .collect();
         Self::from_parts(rebased, self.has_root_identity, self.time_offset)
     }
@@ -526,6 +530,30 @@ mod tests {
 
     fn p(s: &str) -> Path {
         Path::new(s).unwrap()
+    }
+
+    /// Rebasing `/World/I` onto `/P` re-anchors a pair targeting it or below
+    /// it, and the part of a pair above it or of the root identity that
+    /// covers it.
+    #[test]
+    fn rebase_target_cases() {
+        let (from, to) = (p("/World/I"), p("/P"));
+        let above = MapFunction::from_pair(p("/Asset"), p("/World")).rebase_target(&from, &to);
+        assert_eq!(above.map_source_to_target(&p("/Asset/I/K")), Some(p("/P/K")));
+        assert_eq!(above.map_source_to_target(&p("/Asset/J")), Some(p("/World/J")));
+
+        let at = MapFunction::from_pair(p("/Base"), from.clone()).rebase_target(&from, &to);
+        assert_eq!(at.path_pairs(), [(p("/Base"), p("/P"))]);
+
+        let identity = MapFunction::identity().rebase_target(&from, &to);
+        assert_eq!(identity, MapFunction::from_pair_identity(from.clone(), to.clone()));
+
+        let unrelated = MapFunction::from_pair(p("/Base"), p("/Other"));
+        assert_eq!(unrelated.rebase_target(&from, &to), unrelated);
+
+        // `/Asset/I` maps to `/Else`: no source maps to `/World/I`.
+        let elsewhere = MapFunction::new(vec![(p("/Asset"), p("/World")), (p("/Asset/I"), p("/Else"))]);
+        assert_eq!(elsewhere.rebase_target(&from, &to), elsewhere);
     }
 
     #[test]
