@@ -5,6 +5,7 @@ use crate::common;
 
 use common::{p, stage};
 use openusd::gf;
+use openusd_imaging::hd::data_source::ContainerHandle;
 use openusd_imaging::hd::scene_index::SceneIndex;
 use openusd_imaging::hd::schema::RenderSettingsSchema;
 use openusd_imaging::usd_imaging::StageSceneIndex;
@@ -12,7 +13,7 @@ use openusd_imaging::usd_imaging::render_settings_flattening::RenderSettingsFlat
 use openusd_imaging::usd_imaging::schema::UsdRenderSettingsSchema;
 
 /// The flattened data of `/Render/settings` in `scene`.
-fn settings_data(scene: &str) -> (common::TempDir, openusd_imaging::hd::data_source::ContainerHandle) {
+fn settings_data(scene: &str) -> (common::TempDir, ContainerHandle) {
     let (dir, usd) = stage(scene);
     let stage_index = StageSceneIndex::new();
     stage_index.set_stage(usd);
@@ -84,18 +85,18 @@ def Scope "Render"
     assert_eq!(RenderSettingsSchema::get(&data).unwrap().camera(), None);
 }
 
-/// The stage index's data of `/Render/settings` in `scene`, unflattened.
-fn stage_settings_data(scene: &str) -> (common::TempDir, openusd_imaging::hd::data_source::ContainerHandle) {
+/// The stage index's data of the prim at `path` in `scene`, unflattened.
+fn stage_data(scene: &str, path: &str) -> (common::TempDir, ContainerHandle) {
     let (dir, usd) = stage(scene);
     let stage_index = StageSceneIndex::new();
     stage_index.set_stage(usd);
-    let data = stage_index.prim(&p("/Render/settings")).data.unwrap();
+    let data = stage_index.prim(&p(path)).data.unwrap();
     (dir, data)
 }
 
 #[test]
 fn stage_settings_authored() {
-    let (_dir, data) = stage_settings_data(common::render::SCENE);
+    let (_dir, data) = stage_data(common::render::SCENE, "/Render/settings");
     let settings = UsdRenderSettingsSchema::get(&data).unwrap();
     assert_eq!(settings.resolution(), Some(gf::vec2i(1920, 1080)));
     assert_eq!(settings.camera(), Some(p("/cam")));
@@ -106,7 +107,7 @@ fn stage_settings_authored() {
 
 #[test]
 fn stage_settings_fallbacks() {
-    let (_dir, data) = stage_settings_data(
+    let (_dir, data) = stage_data(
         r#"#usda 1.0
 def Scope "Render"
 {
@@ -116,6 +117,7 @@ def Scope "Render"
     }
 }
 "#,
+        "/Render/settings",
     );
     let settings = UsdRenderSettingsSchema::get(&data).unwrap();
     assert_eq!(settings.resolution(), Some(gf::vec2i(640, 480)));
@@ -131,9 +133,6 @@ def Scope "Render"
 
 #[test]
 fn not_render_settings() {
-    let (_dir, usd) = stage(common::render::SCENE);
-    let stage_index = StageSceneIndex::new();
-    stage_index.set_stage(usd);
-    let data = stage_index.prim(&p("/Render/beauty")).data.unwrap();
+    let (_dir, data) = stage_data(common::render::SCENE, "/Render/beauty");
     assert!(UsdRenderSettingsSchema::get(&data).is_none());
 }
