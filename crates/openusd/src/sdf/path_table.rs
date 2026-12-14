@@ -221,6 +221,21 @@ impl<V> PathTable<V> {
         })
     }
 
+    /// Iterates `(path, &value)` for each value-bearing entry directly below
+    /// `prefix`, in deterministic order.
+    ///
+    /// Yields nothing if `prefix` names no node.
+    pub fn children<'a>(&'a self, prefix: &Path) -> impl Iterator<Item = (&'a Path, &'a V)> + use<'a, V> {
+        self.nodes
+            .get(prefix)
+            .into_iter()
+            .flat_map(|node| node.children.iter())
+            .filter_map(|child| {
+                let (path, node) = self.nodes.get_key_value(child)?;
+                Some((path, node.value.as_ref()?))
+            })
+    }
+
     /// Iterates `(path, &value)` for each value-bearing entry strictly below
     /// `prefix` with no value-bearing entry between it and `prefix`: the
     /// first entries met on each branch of the walk down from `prefix`,
@@ -441,6 +456,9 @@ mod tests {
         assert_eq!(found, vec![(p("/A/B"), 1), (p("/A/D/E"), 3)]);
         assert_eq!(t.nearest_descendants(&p("/A/D")).count(), 1, "an intermediate prefix");
         assert_eq!(t.nearest_descendants(&p("/X")).count(), 0);
+        let children: Vec<_> = t.children(&p("/A")).map(|(path, &v)| (path.clone(), v)).collect();
+        assert_eq!(children, vec![(p("/A/B"), 1)], "an entry-less child is skipped");
+        assert_eq!(t.children(&p("/X")).count(), 0);
     }
 
     #[test]

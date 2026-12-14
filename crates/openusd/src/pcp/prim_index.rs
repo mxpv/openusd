@@ -492,14 +492,17 @@ impl PrimIndex {
     }
 
     /// Appends to `out` the composed paths a change at `changed` reaches
-    /// through this index's direct registration of `site` in `stack` (C++
-    /// `Pcp_ForEachDependentNode` and `_ProcessDependentNode`): it translates
-    /// through every node of the stack `mask` admits whose path prefixes the
-    /// site, an ancestral one included, and every erased direct one.
+    /// through this index's registration of `site` in `stack`, direct or not
+    /// as `direct` says (C++ `Pcp_ForEachDependentNode` and
+    /// `_ProcessDependentNode`): it translates through every node of the stack
+    /// `mask` admits whose path prefixes the site, an ancestral one included,
+    /// and every erased node: a direct one for a direct registration, any for
+    /// an ancestral one.
     pub(crate) fn project_dependency(
         &self,
         stack: LayerStackId,
         site: &Path,
+        direct: bool,
         changed: &Path,
         mask: DependencyMask,
         out: &mut Vec<Path>,
@@ -514,7 +517,7 @@ impl PrimIndex {
         out.extend(nodes.filter_map(|node| self.translate_dependency_path(node.id(), changed)));
         if mask == DependencyMask::NonRoot {
             out.extend(self.translate_culled(changed, |culled| {
-                culled.direct && culled.layer_stack == stack && site.has_prefix(&culled.site)
+                (culled.direct || !direct) && culled.layer_stack == stack && site.has_prefix(&culled.site)
             }));
         }
     }
@@ -3733,5 +3736,38 @@ over "P" (
         let list_op = index.clip_sets_list_op(&stack.read_view())?.expect("authored");
         assert_eq!(list_op.flatten(), vec!["a".to_string()]);
         Ok(())
+    }
+
+    /// An erased node no direct dependency made projects through an ancestral
+    /// registration of its site, not through a direct one.
+    #[test]
+    fn erased_projection_kind() {
+        let mut index = PrimIndex::default();
+        let site = Path::new("/Source/Child").unwrap();
+        index.culled.push(CulledDependency {
+            arc: ArcType::Reference,
+            layer_stack: LayerStackId::ROOT,
+            site: site.clone(),
+            anchor: site.clone(),
+            map_to_root: MapFunction::from_pair(site.clone(), Path::new("/Ref/Child").unwrap()),
+            rank: 0,
+            direct: false,
+            placeholder: false,
+        });
+        let changed = Path::new("/Source/Child.x").unwrap();
+        let project = |direct| {
+            let mut out = Vec::new();
+            index.project_dependency(
+                LayerStackId::ROOT,
+                &site,
+                direct,
+                &changed,
+                DependencyMask::NonRoot,
+                &mut out,
+            );
+            out
+        };
+        assert_eq!(project(false), vec![Path::new("/Ref/Child.x").unwrap()]);
+        assert!(project(true).is_empty());
     }
 }
