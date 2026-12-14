@@ -79,9 +79,19 @@ impl<'a, 'f> Indexer<'a, 'f> {
         // Ancestral arcs superseded by this relocation contribute nothing; a
         // variant may still override a relocated prim, so keep variant children
         // (C++ `_EvalNodeRelocations`'s per-child-arc-type switch).
+        //
+        // At the top-level build the elided sites are this prim's direct
+        // dependencies. The relocate shadows the path an ancestor's arc would
+        // name for them, and no ancestor's registration reaches this prim
+        // through them. A spec there decides whether the relocate masks
+        // content. A nested build leaves the bit to the graft.
+        let direct = match self.frame {
+            None => NodeFlags::TRANSITIVE_DIRECT,
+            Some(_) => NodeFlags::empty(),
+        };
         for child in self.node(node).children().collect::<Vec<_>>() {
             if self.node(child).arc() != ArcType::Variant {
-                self.elide_subtree(child);
+                self.elide_subtree(child, direct);
             }
         }
 
@@ -287,9 +297,11 @@ impl<'a, 'f> Indexer<'a, 'f> {
     /// salted-earth `restriction_depth` assignment in [`build`](Self::build)) —
     /// keeps that depth; C++ guards the assignment with `if depth == 0` for the
     /// same reason.
-    fn elide_subtree(&mut self, root: NodeId) {
+    ///
+    /// Each elided node also takes `flags`.
+    fn elide_subtree(&mut self, root: NodeId, flags: NodeFlags) {
         for id in self.subtree_nodes(root) {
-            self.output.mark(id, NodeFlags::CULLED);
+            self.output.mark(id, NodeFlags::CULLED | flags);
             if self.node(id).restriction_depth() == 0 {
                 self.output.set_restriction_depth(id, 1);
             }
@@ -310,7 +322,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
                 continue;
             }
             if self.node_is_relocation_source(id) {
-                self.elide_subtree(id);
+                self.elide_subtree(id, NodeFlags::empty());
                 continue;
             }
             stack.extend(self.node(id).children());
