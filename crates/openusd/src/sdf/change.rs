@@ -2797,6 +2797,26 @@ mod tests {
     /// removal and the add it is there, each name on record.
     #[test]
     fn property_rename_entries() {
+        // A rename that fails before its end leaves its new name an add.
+        let mut failed = CowData::new(renamable());
+        failed.moving(Some((&p("/N.x"), &p("/N.z"))));
+        failed.install(Some(&p("/N.z")));
+        failed.create_spec(p("/N.z"), SpecType::Attribute);
+        failed.install(None);
+        failed.moving(None);
+        let cl = ChangeList::from_overlay(&failed);
+        assert_eq!(entry_at(&cl, "/N.z").rename, None);
+        assert!(entry_at(&cl, "/N.z").flags.contains(ChangeFlags::ADD_PROPERTY));
+        assert!(failed.has_spec(&p("/N.x")));
+        // One that fails before it creates anything leaves the rename an
+        // earlier one in the edit made to its new name.
+        let mut failed = CowData::new(renamable());
+        assert!(move_spec(&mut failed, &p("/N.x"), &p("/N.z")).unwrap());
+        failed.moving(Some((&p("/N.y"), &p("/N.z"))));
+        failed.moving(None);
+        let cl = ChangeList::from_overlay(&failed);
+        assert_eq!(entry_at(&cl, "/N.z").rename, Some(Rename::In));
+
         let mut outer = CowData::new(renamable());
         outer.set_field(&p("/N.x"), "default", Value::Double(9.0));
         assert!(move_spec(&mut outer, &p("/N.x"), &p("/N.z")).unwrap());

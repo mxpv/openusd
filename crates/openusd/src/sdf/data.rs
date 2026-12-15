@@ -923,6 +923,8 @@ struct PendingRename {
     to: Path,
     /// The property is one the base held, reached by renames alone.
     base: bool,
+    /// The rename created the property at its new name.
+    arrived: bool,
     /// The writes the property's lifetime made, and the shape flags they
     /// raised, which the rename carries to its new path.
     departing: Option<(HashSet<String>, sdf::ChangeFlags)>,
@@ -1354,9 +1356,13 @@ impl<T: AbstractData> CowData<T> {
         if let Some(held) = held {
             prior.extend(held.prior);
         }
-        let (base, renamed) = match self.arrives(path) {
-            true => (self.pending.as_ref().is_some_and(|rename| rename.base), true),
-            false => (false, false),
+        let arrives = self.arrives(path);
+        let (base, renamed) = match self.pending.as_mut().filter(|_| arrives) {
+            Some(rename) => {
+                rename.arrived = true;
+                (rename.base, true)
+            }
+            None => (false, false),
         };
         // A create that absorbs the record of an erase keeps what became of
         // the erased property, which the new one's erase reads.
@@ -1984,8 +1990,9 @@ impl<T: AbstractData> AbstractData for CowData<T> {
     /// property is one the base held, reached by renames alone. Any other
     /// move adds at its new path and removes at its old one.
     fn moving(&mut self, ends: Option<(&Path, &Path)>) {
-        // A rename that failed before its end leaves its new name a plain add.
-        if let Some(rename) = self.pending.take()
+        // A rename that failed after it created its new name leaves that name
+        // a plain add.
+        if let Some(rename) = self.pending.take().filter(|rename| rename.arrived)
             && let Some(life) = self.lives.get_mut(&rename.to)
         {
             life.base = false;
@@ -1999,6 +2006,7 @@ impl<T: AbstractData> AbstractData for CowData<T> {
                     Some(Patch::Tombstone { .. }) => false,
                     Some(Patch::Edited { .. }) | None => self.base.has_spec(from),
                 },
+                arrived: false,
                 beneath: Vec::new(),
                 from: from.clone(),
                 to: to.clone(),
