@@ -1144,8 +1144,10 @@ impl<T: AbstractData> CowData<T> {
                 self.base.uproot(None);
             }
         }
-        for (from, to) in self.moves.drain(..) {
-            self.base.record_move(&from, &to);
+        if !self.moves.is_empty() {
+            for (from, to) in self.moves.drain(..) {
+                self.base.record_move(&from, &to);
+            }
         }
     }
 
@@ -1528,7 +1530,7 @@ impl<T: AbstractData> AbstractData for CowData<T> {
         let flags = variant_set_flags(
             is_variant_sets(field) && !matches!(self.try_field(path, field), Ok(Some(held)) if *held == value),
         );
-        let installing = self.installs(path);
+        let installing = &self.installing;
         match self.overlay.get_mut(path).expect("entry ensured above") {
             Patch::Created {
                 spec,
@@ -1539,7 +1541,7 @@ impl<T: AbstractData> AbstractData for CowData<T> {
             } => {
                 // A first write counts on a spec a move installed, whose
                 // fields came with it, once the move has installed it.
-                if !installing {
+                if !installing.as_ref().is_some_and(|root| path.has_prefix(root)) {
                     *raised |= flags;
                     if !changed.contains(field) {
                         let writes = match spec.get(field) {
