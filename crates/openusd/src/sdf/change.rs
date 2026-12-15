@@ -540,6 +540,9 @@ impl ChangeList {
             if let Some(spec) = spec {
                 self.specs.push((path.clone(), spec));
             }
+            // The write flags of the prim erased at the path before the one
+            // created there now.
+            let mut prior = ChangeFlags::empty();
             match patch {
                 Patch::Created {
                     spec,
@@ -641,6 +644,12 @@ impl ChangeList {
                             entry.rename = Some(Rename::In);
                         }
                     }
+                    // So does the prim erased there before the one there now.
+                    if let Some(occupant) = cow.occupant(path) {
+                        note_restored(&mut entry, occupant.changed.iter());
+                        entry.flags |= occupant.flags;
+                        prior = occupant.flags;
+                    }
                 }
                 Patch::Tombstone {
                     changed,
@@ -698,7 +707,7 @@ impl ChangeList {
             }
             // Only a write that changed the prim's variant sets wrote its
             // `variantSetChildren`.
-            note_variant_sets(&mut entry, patch.raised());
+            note_variant_sets(&mut entry, patch.raised() | prior);
             // C++ reports a `framesPerSecond` change as a `timeCodesPerSecond`
             // one too on a layer that authors no rate of its own, since the
             // rate falls back on it. That field stays unauthored, so it is
@@ -726,8 +735,9 @@ impl ChangeList {
             }
         }
         // A spec created and erased again reports its add and its removal,
-        // with every field it held or a write changed but the `specifier` its
-        // create stamped. It leaves no patch, so its path is not one above.
+        // with every field it held or a write changed but the `specifier` a
+        // prim's create stamped. It leaves no patch, so its path is not one
+        // above.
         for (path, transient) in cow.transient() {
             let mut entry = ChangeEntry {
                 flags: transient.flags,
@@ -736,11 +746,7 @@ impl ChangeList {
                 rename: cow.life(path).and_then(|life| life.left),
                 ..ChangeEntry::default()
             };
-            let changed = transient
-                .changed
-                .iter()
-                .filter(|field| !stamped(field, transient.moved));
-            note_restored(&mut entry, changed);
+            note_restored(&mut entry, transient.changed.iter());
             note_variant_sets(&mut entry, transient.flags);
             if !entry.is_empty() {
                 self.entries.push((path.clone(), entry));
@@ -1112,12 +1118,12 @@ fn reports(field: &str) -> bool {
 mod tests {
     use super::*;
 
-    use crate::sdf::move_spec;
     use crate::sdf::spec::remove_spec;
     use crate::sdf::{
         AttributeSpec, ChildEntry, ChildrenKey, Data, PathListOp, PrimSpec, ReferenceListOp, RelationshipSpec,
         StringListOp, Variability, copy_spec,
     };
+    use crate::sdf::{copy_spec_within, move_spec};
 
     fn p(s: &str) -> Path {
         Path::new(s).expect("valid path")
@@ -2529,6 +2535,73 @@ mod tests {
         assert!(cl.is_empty());
     }
 
+    /// The layer a move test edits: `/N`, a `component` with a child `/N/C`
+    /// and an attribute `/N.x`, beside the plain prims `/X` and `/Y`.
+    fn move_base() -> Data {
+        let mut base = Data::rooted();
+        PrimSpec::new(&mut base, "/N", Specifier::Def, "Xform").unwrap();
+        base.set_field(&p("/N"), FieldKey::Kind.as_str(), Value::token("component"));
+        PrimSpec::new(&mut base, "/N/C", Specifier::Def, "Scope").unwrap();
+        AttributeSpec::new(&mut base, "/N.x", "double", Variability::Varying, true).unwrap();
+        for prim in ["/X", "/Y"] {
+            PrimSpec::new(&mut base, prim, Specifier::Def, "").unwrap();
+        }
+        base
+    }
+
+    /// Runs a move test's `steps` on `c`.
+    fn run_steps(c: &mut dyn AbstractData, steps: &[Step]) {
+        use Step::*;
+        for step in steps {
+            match step {
+                Kind(path, kind) => c.set_field(&p(path), FieldKey::Kind.as_str(), Value::token(*kind)),
+                EraseKind(path) => c.erase_field(&p(path), FieldKey::Kind.as_str()),
+                Specify(path, specifier) => {
+                    c.set_field(&p(path), FieldKey::Specifier.as_str(), Value::Specifier(*specifier));
+                }
+                Move(src, dst) => assert!(move_spec(c, &p(src), &p(dst)).unwrap()),
+                Remove(path) => assert!(remove_spec(c, &p(path)).unwrap()),
+                Define(path) => {
+                    PrimSpec::new(c, *path, Specifier::Def, "Scope").unwrap();
+                    c.set_field(&p(path), FieldKey::Kind.as_str(), Value::token("group"));
+                }
+                Over(path) => {
+                    PrimSpec::new(c, *path, Specifier::Over, "").unwrap();
+                }
+                Variant(owner, name) => {
+                    PrimSpec::<&mut dyn AbstractData>::get(c, p(owner))
+                        .unwrap()
+                        .add_variant("v", name)
+                        .unwrap();
+                }
+                Copy(src, dst) => assert!(copy_spec_within(c, &p(src), &p(dst)).unwrap()),
+                Raw(path, specifier) => {
+                    c.create_spec(p(path), SpecType::Prim);
+                    c.set_field(&p(path), FieldKey::Specifier.as_str(), Value::Specifier(*specifier));
+                }
+                VariantSet(path) => {
+                    PrimSpec::<&mut dyn AbstractData>::get(c, p(path))
+                        .unwrap()
+                        .add_variant_set("v")
+                        .unwrap();
+                }
+            }
+        }
+    }
+
+    /// The entries of `cl` at the paths of `watched` it holds, each with the
+    /// fields it reports.
+    fn printed(cl: &ChangeList, watched: &[&str]) -> String {
+        let rows: Vec<String> = watched
+            .iter()
+            .filter_map(|path| cl.iter().find(|(at, _)| *at == p(path)))
+            .map(|(path, entry)| {
+                let fields: Vec<&str> = entry.reported_fields().map(|field| field.as_str()).collect();
+                format!("{path}[{}]", fields.join(","))
+            })
+            .collect();
+        rows.join(" ")
+    }
     /// One step of a move test's edit.
     enum Step {
         /// Write `kind` on the prim at the path.
@@ -2543,6 +2616,16 @@ mod tests {
         Remove(&'static str),
         /// Define a `Scope` with a `kind`.
         Define(&'static str),
+        /// Add a variant set to the prim.
+        VariantSet(&'static str),
+        /// Create an `over`.
+        Over(&'static str),
+        /// Create variant `v=name` of the prim.
+        Variant(&'static str, &'static str),
+        /// Copy the spec at the first path to the second.
+        Copy(&'static str, &'static str),
+        /// Create a prim spec and write its `specifier`, beneath the spec API.
+        Raw(&'static str, Specifier),
     }
 
     /// Writes and namespace moves in one edit report the fields C++ 26.08
@@ -2596,43 +2679,268 @@ mod tests {
         ];
         let watched = ["/N", "/T", "/U", "/V", "/W", "/X/T", "/X/U", "/Y/U"];
         for (steps, expected) in cases {
-            let mut base = Data::rooted();
-            PrimSpec::new(&mut base, "/N", Specifier::Def, "Xform").unwrap();
-            base.set_field(&p("/N"), FieldKey::Kind.as_str(), Value::token("component"));
-            PrimSpec::new(&mut base, "/N/C", Specifier::Def, "Scope").unwrap();
-            AttributeSpec::new(&mut base, "/N.x", "double", Variability::Varying, true).unwrap();
-            for prim in ["/X", "/Y"] {
-                PrimSpec::new(&mut base, prim, Specifier::Def, "").unwrap();
-            }
-            let cl = derive(base, |c| {
-                for step in *steps {
-                    match step {
-                        Kind(path, kind) => c.set_field(&p(path), FieldKey::Kind.as_str(), Value::token(*kind)),
-                        EraseKind(path) => c.erase_field(&p(path), FieldKey::Kind.as_str()),
-                        Specify(path, specifier) => {
-                            c.set_field(&p(path), FieldKey::Specifier.as_str(), Value::Specifier(*specifier));
-                        }
-                        Move(src, dst) => assert!(move_spec(c, &p(src), &p(dst)).unwrap()),
-                        Remove(path) => assert!(remove_spec(c, &p(path)).unwrap()),
-                        Define(path) => {
-                            PrimSpec::new(c, *path, Specifier::Def, "Scope").unwrap();
-                            c.set_field(&p(path), FieldKey::Kind.as_str(), Value::token("group"));
-                        }
-                    }
-                }
-            });
-            let printed: Vec<String> = watched
-                .iter()
-                .filter_map(|path| cl.iter().find(|(at, _)| *at == p(path)))
-                .map(|(path, entry)| {
-                    let fields: Vec<&str> = entry.reported_fields().map(|field| field.as_str()).collect();
-                    format!("{path}[{}]", fields.join(","))
-                })
-                .collect();
-            assert_eq!(printed.join(" "), *expected, "{expected}");
+            let cl = derive(move_base(), |c| run_steps(c, steps));
+            assert_eq!(printed(&cl, &watched), *expected, "{expected}");
         }
     }
 
+    /// A prim renamed onto a path where the edit erased a prim leaves the
+    /// erased prim's writes there, as C++ `SdfChangeList::DidChangePrimName`
+    /// keeps the removal's entry apart from the one the rename brings, and a
+    /// rename on takes only its own. Each case is C++ 26.08's.
+    #[test]
+    fn move_prior_occupant() {
+        use Step::*;
+        let cases: &[(&[Step], &str)] = &[
+            (
+                &[
+                    Kind("/X", "group"),
+                    Remove("/X"),
+                    Move("/N", "/X"),
+                    Specify("/X", Specifier::Over),
+                    Move("/X", "/T"),
+                ],
+                "/N[] /T[specifier] /X[kind]",
+            ),
+            (
+                &[
+                    Kind("/X", "group"),
+                    Remove("/X"),
+                    Move("/N", "/X"),
+                    Specify("/X", Specifier::Over),
+                ],
+                "/N[] /X[kind,specifier]",
+            ),
+            (&[Kind("/X", "group"), Remove("/X"), Move("/N", "/X")], "/N[] /X[kind]"),
+            (&[Over("/V"), Remove("/V"), Over("/V")], "/V[]"),
+            (
+                &[Move("/X", "/V"), Remove("/V"), Over("/V"), Move("/V", "/Y/T")],
+                "/V[] /X[] /Y/T[]",
+            ),
+            (
+                &[
+                    Move("/X", "/V"),
+                    Specify("/V", Specifier::Over),
+                    Remove("/V"),
+                    Over("/V"),
+                    Remove("/V"),
+                    Move("/N", "/V"),
+                ],
+                "/N[] /V[specifier] /X[]",
+            ),
+            (&[Remove("/X"), Over("/X"), Remove("/X"), Over("/X")], "/X[]"),
+            (
+                &[Remove("/X"), Raw("/X", Specifier::Def), Move("/X", "/T")],
+                "/T[specifier] /X[]",
+            ),
+            (
+                &[Remove("/X"), Raw("/X", Specifier::Over), Move("/X", "/T")],
+                "/T[] /X[]",
+            ),
+            (
+                &[
+                    Remove("/X"),
+                    Over("/X"),
+                    Remove("/X"),
+                    Move("/N", "/X"),
+                    Move("/X", "/T"),
+                ],
+                "/N[] /T[] /X[]",
+            ),
+            (
+                &[
+                    Kind("/X", "group"),
+                    Remove("/X"),
+                    Move("/N", "/X"),
+                    Specify("/X", Specifier::Over),
+                    Remove("/X"),
+                ],
+                "/N[] /X[kind,specifier]",
+            ),
+            (
+                &[
+                    Kind("/X", "group"),
+                    Remove("/X"),
+                    Move("/N", "/X"),
+                    Specify("/X", Specifier::Over),
+                    Move("/X", "/Y/T"),
+                ],
+                "/N[] /X[kind,specifier] /Y/T[]",
+            ),
+            (
+                &[
+                    Kind("/X", "group"),
+                    Remove("/X"),
+                    Move("/N", "/X"),
+                    Kind("/X", "group"),
+                    Move("/X", "/T"),
+                ],
+                "/N[] /T[kind] /X[kind]",
+            ),
+            (
+                &[
+                    Kind("/X", "group"),
+                    Remove("/X"),
+                    Move("/N", "/X"),
+                    Kind("/X", "component"),
+                    Move("/X", "/T"),
+                ],
+                "/N[] /T[] /X[kind]",
+            ),
+            (
+                &[Kind("/X", "group"), Remove("/X"), Define("/X"), Move("/X", "/T")],
+                "/T[kind,specifier,typeName] /X[kind]",
+            ),
+            (
+                &[VariantSet("/X"), Remove("/X"), Move("/N", "/X"), Move("/X", "/T")],
+                "/N[] /T[] /X[variantSetChildren]",
+            ),
+            (
+                &[
+                    Move("/X", "/V"),
+                    Kind("/V", "group"),
+                    Remove("/V"),
+                    Move("/N", "/V"),
+                    Specify("/V", Specifier::Over),
+                    Move("/V", "/T"),
+                ],
+                "/N[] /T[specifier] /V[kind] /X[]",
+            ),
+        ];
+        let watched = ["/N", "/T", "/V", "/X", "/Y/T"];
+        for (steps, expected) in cases {
+            let cl = derive(move_base(), |c| run_steps(c, steps));
+            assert_eq!(printed(&cl, &watched), *expected, "{expected}");
+        }
+        // The erased prims report their removals, and the renamed one its add.
+        let cl = derive(move_base(), |c| run_steps(c, cases[0].0));
+        let flags = |path: &str| cl.iter().find(|(at, _)| *at == p(path)).map(|(_, entry)| entry.flags);
+        assert_eq!(flags("/X"), Some(ChangeFlags::REMOVE_NON_INERT_PRIM));
+        assert_eq!(flags("/N"), Some(ChangeFlags::REMOVE_NON_INERT_PRIM));
+        assert_eq!(flags("/T"), Some(ChangeFlags::ADD_NON_INERT_PRIM));
+        // A nested overlay committed amid the edit hands each record on as
+        // the edit made it: the steps before it, in it, and after it.
+        // The steps before a nested overlay, in it and after it, and the rows.
+        type Nested<'a> = (&'a [Step], &'a [Step], &'a [Step], &'a str);
+        let nested: &[Nested<'_>] = &[
+            (
+                &[],
+                &[
+                    Kind("/X", "group"),
+                    Remove("/X"),
+                    Move("/N", "/X"),
+                    Specify("/X", Specifier::Over),
+                ],
+                &[Move("/X", "/T")],
+                "/N[] /T[specifier] /X[kind]",
+            ),
+            (
+                &[Move("/X", "/V")],
+                &[Specify("/V", Specifier::Over), Remove("/V")],
+                &[Move("/N", "/V"), Move("/V", "/T")],
+                "/N[] /T[] /V[specifier] /X[]",
+            ),
+            (
+                &[Move("/X", "/V")],
+                &[
+                    Kind("/V", "group"),
+                    Remove("/V"),
+                    Move("/N", "/V"),
+                    Specify("/V", Specifier::Over),
+                ],
+                &[Move("/V", "/T")],
+                "/N[] /T[specifier] /V[kind] /X[]",
+            ),
+            (
+                &[Kind("/X", "group"), Remove("/X"), Move("/N", "/X")],
+                &[Move("/X", "/Y/T")],
+                &[],
+                "/N[] /X[kind] /Y/T[]",
+            ),
+            (
+                &[Move("/X", "/V")],
+                &[Specify("/V", Specifier::Over), Remove("/V"), Move("/N", "/V")],
+                &[Move("/V", "/T")],
+                "/N[] /T[] /V[specifier] /X[]",
+            ),
+        ];
+        for (before, within, after, expected) in nested {
+            let flat = derive(move_base(), |c| {
+                run_steps(c, before);
+                run_steps(c, within);
+                run_steps(c, after);
+            });
+            assert_eq!(printed(&flat, &watched), *expected, "flat {expected}");
+            let mut outer = CowData::new(move_base());
+            run_steps(&mut outer, before);
+            let mut inner = CowData::new(&mut outer);
+            run_steps(&mut inner, within);
+            inner.commit();
+            run_steps(&mut outer, after);
+            let cl = ChangeList::from_overlay(&outer);
+            assert_eq!(printed(&cl, &watched), *expected, "nested {expected}");
+        }
+    }
+    /// A variant's lifetimes report as C++ 26.08 reports them: one created
+    /// again over the record of a variant a move took away reports as its own
+    /// lifetime, whatever overlay committed it, and the default `over` a copy
+    /// writes into a variant is no write.
+    #[test]
+    fn variant_lifetimes() {
+        use Step::*;
+        let base = || {
+            let mut base = move_base();
+            run_steps(&mut base, &[Variant("/N", "a"), Variant("/X", "b")]);
+            base
+        };
+        // A variant created and removed again over one a removal took with
+        // its moved prim is no part of the move.
+        let before = [Move("/N", "/V"), Remove("/V"), Move("/X", "/V")];
+        let within = [Variant("/V", "a"), Remove("/V{v=a}")];
+        let carried = |cl: &ChangeList| {
+            cl.iter()
+                .find(|(at, _)| *at == p("/V{v=a}"))
+                .map(|(_, entry)| entry.carried)
+        };
+        let flat = derive(base(), |c| {
+            run_steps(c, &before);
+            run_steps(c, &within);
+        });
+        assert_eq!(carried(&flat), Some(false));
+        let mut outer = CowData::new(base());
+        run_steps(&mut outer, &before);
+        let mut inner = CowData::new(&mut outer);
+        run_steps(&mut inner, &within);
+        inner.commit();
+        assert_eq!(carried(&ChangeList::from_overlay(&outer)), Some(false));
+        // A write to a descendant a move carried, then reparented or removed,
+        // stays with the removal as the edit made it, whatever overlay
+        // committed it.
+        let rows = |cl: &ChangeList| {
+            let mut rows: Vec<String> = cl
+                .iter()
+                .map(|(path, entry)| format!("{path}{:?}{}", entry.flags, entry.carried))
+                .collect();
+            rows.sort();
+            rows
+        };
+        let before = [Move("/N", "/T")];
+        for last in [Move("/T", "/Y/T"), Remove("/T")] {
+            let within = [Kind("/T/C", "group"), last];
+            let flat = derive(base(), |c| {
+                run_steps(c, &before);
+                run_steps(c, &within);
+            });
+            let mut outer = CowData::new(base());
+            run_steps(&mut outer, &before);
+            let mut inner = CowData::new(&mut outer);
+            run_steps(&mut inner, &within);
+            inner.commit();
+            assert_eq!(rows(&ChangeList::from_overlay(&outer)), rows(&flat));
+        } // A prim copied into a variant is created there as an `over`.
+        let cl = derive(base(), |c| run_steps(c, &[Copy("/Y", "/X{v=c}"), Remove("/X{v=c}")]));
+        assert_eq!(printed(&cl, &["/X{v=c}"]), "/X{v=c}[]");
+    }
     /// A move is weighed by its roots, as C++ `DidMoveSpec` records it: an
     /// inert `over` renamed or reparented leaves a removal and an add that
     /// are not inert, and keeps them through a later removal at the root.

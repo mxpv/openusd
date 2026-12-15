@@ -2414,6 +2414,12 @@ fn move_fields() -> Result<()> {
         (&[("/N.x", "/N.z"), ("/N.z", "/N.w")], "I/N.w[]"),
         (&[("/N.x", "/N.z"), ("/N.z", "/N.x")], "I/N.x[]"),
         (&[("/N.x", "/X.x"), ("/X.x", "/X.z")], "R/N.x[] R/X.z[] I/X.x[]"),
+        // A path a property passes through keeps the writes made there
+        // when another property comes and goes through it.
+        (
+            &[("/N.r", "/N.m"), ("/N.m", "/X.s"), ("/N.x", "/N.m"), ("/N.m", "/N.z")],
+            "R/N.m[targetPaths] R/X.s[targetPaths] I/N.z[]",
+        ),
         // The editor rewrites `/N.y`'s connection to itself as it moves
         // it, as C++ `UsdNamespaceEditor` does for one rename.
         (
