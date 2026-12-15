@@ -1137,14 +1137,16 @@ impl Path {
     ///
     /// A match requires either equality with `prefix` or that the suffix
     /// following `prefix` begins with a path separator (`/`), property
-    /// separator (`.`), or variant segment opener (`{`). This avoids false positives like
-    /// `/Foobar` starting with `/Foo`.
+    /// separator (`.`), variant segment opener (`{`) or target opener (`[`),
+    /// as C++ `SdfPath::HasPrefix` places a target path beneath its property.
+    /// This avoids false positives like `/Foobar` starting with `/Foo`.
     ///
     /// ```text
     /// "/A/B".has_prefix("/A")       -> true
     /// "/A".has_prefix("/A")         -> true
     /// "/A{set=sel}".has_prefix("/A")-> true
     /// "/A.attr".has_prefix("/A")    -> true
+    /// "/A.rel[/B]".has_prefix("/A.rel") -> true
     /// "/Ab".has_prefix("/A")        -> false
     /// "/X".has_prefix("/")          -> true
     /// ```
@@ -1161,6 +1163,7 @@ impl Path {
             || suffix.starts_with('/')
             || suffix.starts_with('.')
             || suffix.starts_with('{')
+            || suffix.starts_with('[')
             // A prim child attaches directly after a variant selection
             // (`/A{v=s}B`), so a `}`-terminated prefix is a boundary too.
             || prefix.is_variant_selection()
@@ -2917,6 +2920,11 @@ pub(crate) mod tests {
             ("/A{set=sel}B", "/A{set=sel}", true),
             ("/A{set=sel}B", "/A", true),
             ("/A.attr", "/A", true),
+            ("/A.rel[/B]", "/A.rel", true),
+            ("/A.rel[/B].w", "/A.rel", true),
+            ("/A.rel[/B].w", "/A.rel[/B]", true),
+            ("/A.rel[/B]", "/A", true),
+            ("/A.rel", "/A.rel[/B]", false),
             ("/A", "/", true),
             ("/", "/", true),
             ("/A/B", "/A/B/C", false),

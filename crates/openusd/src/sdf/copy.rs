@@ -62,13 +62,14 @@ pub fn copy_spec(
         _ => return Ok(false),
     }
     let (src_prefix, dst_prefix) = (remap_prefix(src_path), remap_prefix(dst_path));
-    copy_rerooted(src, src_path, dst, dst_path, &src_prefix, &dst_prefix, true)?;
+    copy_rerooted(src, src_path, dst, dst_path, &src_prefix, &dst_prefix, false)?;
     Ok(true)
 }
 
 /// The exact copy of [`copy_spec`], re-rooting the paths under `src_prefix`
-/// to sit under `dst_prefix`, [`staged`] over `dst` when `stage`, else
-/// written to `dst` as it goes.
+/// to sit under `dst_prefix`, [`staged`] over `dst`. The copy a namespace
+/// move makes (`moves`) writes `dst` as it goes, the move's transaction
+/// rolling it back on failure, and records each value it re-roots as a write.
 fn copy_rerooted(
     src: &dyn sdf::AbstractData,
     src_path: &sdf::Path,
@@ -76,7 +77,7 @@ fn copy_rerooted(
     dst_path: &sdf::Path,
     src_prefix: &sdf::Path,
     dst_prefix: &sdf::Path,
-    stage: bool,
+    moves: bool,
 ) -> Result<(), sdf::AuthoringError> {
     let copy = |dst: &mut dyn sdf::AbstractData| {
         CopyOp {
@@ -85,12 +86,13 @@ fn copy_rerooted(
             value_policy: |args: CopyValueArgs<'_>| copy_value_under(args.value, src_prefix, dst_prefix),
             children_policy: |args: CopyChildrenArgs<'_>| copy_children_under(args, src_prefix, dst_prefix),
             exact: true,
+            moves,
         }
         .copy_into(src_path, dst_path)
     };
-    match stage {
-        true => staged(dst, dst_path, copy),
-        false => copy(dst),
+    match moves {
+        true => copy(dst),
+        false => staged(dst, dst_path, copy),
     }
 }
 
@@ -119,26 +121,89 @@ pub fn copy_spec_within(
     src_path: &sdf::Path,
     dst_path: &sdf::Path,
 ) -> Result<bool, sdf::AuthoringError> {
-    copy_within(data, src_path, dst_path, true)
-}
-
-/// [`copy_spec_within`] for a caller inside a layer transaction, which rolls
-/// the writes back when the copy fails: it writes `data`, the transaction's
-/// own staging, as the copy goes, with no staging of its own.
-pub(crate) fn copy_spec_within_unstaged(
-    data: &mut dyn sdf::AbstractData,
-    src_path: &sdf::Path,
-    dst_path: &sdf::Path,
-) -> Result<bool, sdf::AuthoringError> {
     copy_within(data, src_path, dst_path, false)
 }
 
-/// The copy of [`copy_spec_within`], [`staged`] over `data` when `stage`.
+/// Move the spec subtree at `src` to `dst` within `data`, returning whether
+/// a spec was present to move: [`copy_spec_within`]'s copy, which installs
+/// the specs it creates ([`install`](sdf::AbstractData::install)), then the
+/// removal of `src`, which uproots them
+/// ([`uproot`](sdf::AbstractData::uproot)). A caller inside a layer
+/// transaction, which
+/// rolls the writes back when the move fails, writes `data`, the
+/// transaction's own staging, as the move goes. A rename keeps its place
+/// among its siblings, as C++ moves with `SdfNamespaceEdit::Same`, and
+/// carries the writes made to `src` to `dst`
+/// ([`note_moved`](sdf::AbstractData::note_moved)). A reparent removes the
+/// source's ancestors it left as inert `over`s, nearest first, as C++
+/// applies a reparent under `SdfCleanupEnabler`.
+// TODO(perf): a rename writes the owner's child list three times: the copy
+// appends the new name, the removal drops the old one, and the slot restore
+// moves the new name back. A move-with-index (C++
+// `Sdf_ChildrenUtils::MoveChildForBatchNamespaceEdit`) would write it once.
+pub(crate) fn move_spec(
+    data: &mut dyn sdf::AbstractData,
+    src: &sdf::Path,
+    dst: &sdf::Path,
+) -> Result<bool, sdf::AuthoringError> {
+    if !data.has_spec(src) {
+        return Ok(false);
+    }
+    let slot = rename_slot(data, src, dst)?;
+    data.install(Some(dst));
+    let moved = copy_within(data, src, dst, true);
+    data.install(None);
+    if !moved? {
+        return Ok(false);
+    }
+    data.uproot(Some(src));
+    let removed = sdf::spec::remove_spec(data, src);
+    data.uproot(None);
+    removed?;
+    data.record_move(src, dst);
+    data.note_moved(src, dst);
+    if let Some((spec_type, index)) = slot {
+        data.install(Some(dst));
+        let placed = sdf::place_at(data, dst, spec_type, index);
+        data.install(None);
+        placed?;
+    }
+    if let Some(parent) = src.parent()
+        && Some(&parent) != dst.parent().as_ref()
+    {
+        sdf::remove_inert(data, &parent)?;
+    }
+    Ok(true)
+}
+
+/// The type of the spec at `src` and its index in its owner's children
+/// field, which a move to `dst` keeps when it is a rename: one that keeps
+/// the owner.
+fn rename_slot(
+    data: &dyn sdf::AbstractData,
+    src: &sdf::Path,
+    dst: &sdf::Path,
+) -> Result<Option<(sdf::SpecType, usize)>, sdf::AuthoringError> {
+    let Some(spec_type) = data.spec_type(src) else {
+        return Ok(None);
+    };
+    let (Some(from), Some(slot)) = (sdf::Slot::of(src, spec_type), sdf::Slot::of(dst, spec_type)) else {
+        return Ok(None);
+    };
+    if from.owner != slot.owner {
+        return Ok(None);
+    }
+    Ok(from.index(data, src)?.map(|index| (spec_type, index)))
+}
+
+/// The copy of [`copy_spec_within`], [`staged`] over `data` unless it
+/// `moves`, which writes `data` as it goes and records each path a policy
+/// re-roots as written.
 fn copy_within(
     data: &mut dyn sdf::AbstractData,
     src_path: &sdf::Path,
     dst_path: &sdf::Path,
-    stage: bool,
+    moves: bool,
 ) -> Result<bool, sdf::AuthoringError> {
     match data.spec_type(src_path) {
         Some(spec_type) if is_copyable(spec_type) => {}
@@ -157,7 +222,7 @@ fn copy_within(
         let owner = [sdf::FieldKey::Specifier.as_str(), sdf::FieldKey::TypeName.as_str()];
         snapshot(data, &prim, &mut scratch, |field| owner.contains(&field))?;
     }
-    copy_rerooted(&scratch, src_path, data, dst_path, src_path, dst_path, stage)?;
+    copy_rerooted(&scratch, src_path, data, dst_path, src_path, dst_path, moves)?;
     Ok(true)
 }
 
@@ -226,6 +291,7 @@ where
             value_policy: should_copy_value,
             children_policy: should_copy_children,
             exact: false,
+            moves: false,
         }
         .copy_into(src_path, dst_path)
     })
@@ -356,6 +422,10 @@ struct CopyOp<'a, V, C> {
     /// the fields, and the child specs, the source does not hold (C++
     /// `SdfCopySpec`). Otherwise the copy overlays them.
     exact: bool,
+    /// Whether the copy is a namespace move's, which records each value a
+    /// policy rewrites as a write: a target re-rooted with its spec, as the
+    /// C++ namespace editor rewrites it after the move.
+    moves: bool,
 }
 
 /// One step of the depth-first walk [`CopyOp::copy_into`] keeps on a stack.
@@ -530,7 +600,14 @@ where
             match (self.value_policy)(args) {
                 CopyValue::Skip => {}
                 CopyValue::Copy => self.dst.set_field(dst_path, field, value.into_owned()),
-                CopyValue::Replace(value) => self.dst.set_field(dst_path, field, value),
+                CopyValue::Replace(replaced) => {
+                    let rewrites = self.moves && replaced != *value;
+                    self.dst.set_field(dst_path, field, replaced);
+                    if rewrites {
+                        let changed = HashSet::from([field.clone()]);
+                        self.dst.note_writes(dst_path, sdf::ChangeFlags::empty(), changed);
+                    }
+                }
             }
         }
         // An exact copy drops the fields a destination spec that was there
@@ -880,6 +957,22 @@ impl sdf::AbstractData for Deferred<'_, '_> {
 
     fn note_writes(&mut self, path: &sdf::Path, flags: sdf::ChangeFlags, changed: HashSet<String>) {
         self.stage.note_writes(path, flags, changed);
+    }
+
+    fn install(&mut self, root: Option<&sdf::Path>) {
+        self.stage.install(root);
+    }
+
+    fn uproot(&mut self, root: Option<&sdf::Path>) {
+        self.stage.uproot(root);
+    }
+
+    fn note_moved(&mut self, from: &sdf::Path, to: &sdf::Path) {
+        self.stage.note_moved(from, to);
+    }
+
+    fn record_move(&mut self, from: &sdf::Path, to: &sdf::Path) {
+        self.stage.record_move(from, to);
     }
 }
 

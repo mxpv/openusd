@@ -2297,42 +2297,176 @@ def "N" {}
     run_variant_cases(CONTENT, &cases)
 }
 
-/// Renames chained in one batch report the first name and the last alone, as
-/// C++ carries a renamed spec's entry to its new name; a reparent chained
-/// the same way reports the middle path too.
-#[test]
-fn chained_renames() -> Result<()> {
-    for (hops, expected) in [
-        (&[("/N", "/T"), ("/T", "/U")][..], &["/N", "/U"][..]),
-        (&[("/N", "/X/T"), ("/X/T", "/Y/U")][..], &["/N", "/X/T", "/Y/U"][..]),
-    ] {
-        let stage = usd::Stage::builder().in_memory("anon.usda")?;
-        for prim in ["/N", "/N/C", "/X", "/Y"] {
-            stage.define_prim(prim)?;
+/// The layer the move tests edit.
+const MOVES: &str = r#"#usda 1.0
+def Xform "N" (
+    kind = "component"
+) {
+    custom double x = 3
+    rel r = </N.r>
+    double y.connect = </N.y>
+    rel q = </N/C>
+    def Scope "C" {
+        double k = 2
+    }
+}
+def "X" {
+}
+def "Y" {
+}
+def "G" {
+    rel out = </N>
+}
+over "O" (
+    kind = "group"
+) {
+}
+over "E" {
+}
+over "K" (
+    kind = "component"
+) {
+    float d = 1
+    def "Child" {
+    }
+}
+over "L" {
+    float d = 1
+    def "Child" {
+    }
+}
+over "V" {
+    variantSet "v" = {
+        "a" {
         }
-        let heard = Rc::new(RefCell::new(Vec::new()));
-        let recorder = Rc::clone(&heard);
-        let _sink = stage.add_sink(Resynced(recorder))?;
+    }
+}
+def "Z" {
+    def "C" {
+    }
+    def "S" {
+    }
+}
+def "A" (
+    variants = {
+        string v = "a"
+    }
+    prepend variantSets = "v"
+) {
+    variantSet "v" = {
+        "a" {
+            def "B" {
+            }
+        }
+    }
+}
+"#;
+
+/// A namespace move reports no field it carried, as C++ 26.08 reports a
+/// moved spec's entry: both prims of a move resync with no field, a
+/// property rename reports none at its new name, and a target the move
+/// rewrites reports its field. Each row reads as C++ prints it, `R` for a
+/// resync and `I` for info, with its changed fields. A property move is
+/// checked at its new name alone: C++ reports a property rename as info
+/// there, and the stage resyncs both names.
+#[test]
+fn move_fields() -> Result<()> {
+    let cases: &[(&[(&str, &str)], &str)] = &[
+        (&[("/N", "/T")], "R/N[] R/T[] I/G.out[targetPaths]"),
+        (&[("/X", "/H")], "R/H[] R/X[]"),
+        (&[("/N", "/X/T")], "R/N[] R/X/T[] I/G.out[targetPaths]"),
+        (&[("/O", "/P")], "R/O[] R/P[]"),
+        (&[("/E", "/X/E")], "R/E[] R/X/E[]"),
+        (&[("/A", "/D")], "R/A[] R/D[]"),
+        (&[("/N", "/T"), ("/T", "/U")], "R/N[] R/U[] I/G.out[targetPaths]"),
+        (
+            &[("/N", "/X/T"), ("/X/T", "/Y/U")],
+            "R/N[] R/X/T[] R/Y/U[] I/G.out[targetPaths]",
+        ),
+        (
+            &[("/N", "/X/T"), ("/X/T", "/X/U")],
+            "R/N[] R/X/U[] I/G.out[targetPaths]",
+        ),
+        (
+            &[("/N", "/T"), ("/T", "/Y/U")],
+            "R/N[] R/T[] R/Y/U[] I/G.out[targetPaths]",
+        ),
+        (&[("/N/C", "/N/D"), ("/N", "/T")], "R/N[] R/T[] I/G.out[targetPaths]"),
+        (&[("/K", "/Q")], "R/K[] R/Q[]"),
+        (&[("/K", "/X/K")], "R/K[] R/X/K[]"),
+        (&[("/L", "/M")], "R/L[] R/M[]"),
+        (&[("/V", "/W")], "R/V[] R/W[]"),
+        (&[("/V", "/X/V")], "R/V[] R/X/V[]"),
+        (&[("/Z/C", "/Z/D"), ("/Z", "/T")], "R/T[] R/Z[]"),
+        (
+            &[("/Z/C", "/Z/T"), ("/Z/S", "/Z/C"), ("/Z/T", "/Z/S")],
+            "R/Z/C[] R/Z/S[]",
+        ),
+        (&[("/K", "/R"), ("/R", "/K")], "R/K[]"),
+        (&[("/K", "/X/K"), ("/X/K", "/K")], "R/K[] R/X/K[]"),
+        (&[("/N.r", "/N.s")], "/N.s[targetPaths]"),
+        (&[("/N.y", "/N.z")], "/N.z[connectionPaths]"),
+        (&[("/N.x", "/N.z")], "/N.z[]"),
+    ];
+    let mut failed = Vec::new();
+    for (moves, expected) in cases {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("root.usda");
+        fs::write(&root, MOVES)?;
+        let stage = usd::Stage::open(root.to_str().expect("utf-8 temp path"))?;
+        stage.traverse(usd::PrimPredicate::DEFAULT, |_| {})?;
+        let (heard, _sink) = capture_rows(&stage);
+        let property = sdf::path(moves[0].0)?.is_property();
         let mut editor = usd::NamespaceEditor::new(&stage);
-        for (src, dst) in hops {
-            editor.move_prim(sdf::path(src)?, sdf::path(dst)?)?;
+        for (src, dst) in *moves {
+            match property {
+                true => editor.move_property(*src, *dst)?,
+                false => editor.move_prim(*src, *dst)?,
+            };
         }
         editor.apply()?;
-        let mut resynced: Vec<String> = heard.borrow().iter().flatten().cloned().collect();
-        resynced.sort();
-        assert_eq!(resynced, expected, "{hops:?}");
+        let heard = heard.borrow();
+        let rows = match property {
+            true => heard
+                .iter()
+                .flatten()
+                .filter(|row| row.path == moves[0].1)
+                .map(print_row)
+                .collect(),
+            false => cpp_rows(&heard),
+        };
+        if rows != *expected {
+            failed.push(format!("{moves:?}\n    heard    {rows}\n    expected {expected}"));
+        }
     }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
     Ok(())
 }
 
-/// A sink recording the paths each notice resyncs.
-struct Resynced(Rc<RefCell<Vec<Vec<String>>>>);
+/// The rows `heard` recorded, as the C++ probes print them: the resynced
+/// paths, then the info-only ones, each with its changed fields. A prim C++
+/// resyncs is resynced with its subtree, so a prim that only recomposed
+/// itself prints `E`, which no C++ row matches.
+fn cpp_rows(heard: &[Vec<Row>]) -> String {
+    let rows: Vec<&Row> = heard.iter().flatten().collect();
+    let print = |resync: bool| {
+        rows.iter()
+            .filter(move |row| row.coverage.is_some_and(usd::ObjectCoverage::is_resync) == resync)
+            .map(move |row| {
+                let mark = match row.coverage {
+                    Some(usd::ObjectCoverage::ExactPrimRefresh) => "E",
+                    _ if resync => "R",
+                    _ => "I",
+                };
+                format!("{mark}{}", print_row(row))
+            })
+    };
+    print(true).chain(print(false)).collect::<Vec<_>>().join(" ")
+}
 
-impl usd::StageSink for Resynced {
-    fn objects_changed(&self, _: &usd::Stage, change: &usd::ObjectsChanged<'_>) {
-        let paths = change.resynced.iter().map(|path| path.to_string()).collect();
-        self.0.borrow_mut().push(paths);
-    }
+/// `row`'s path with its changed fields, as the C++ probes print them.
+fn print_row(row: &Row) -> String {
+    format!("{}[{}]", row.path, row.fields.join(","))
 }
 
 /// A variant edited under a prim that is itself inside a variant names that

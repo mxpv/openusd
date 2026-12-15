@@ -66,6 +66,9 @@
 //!   variant fallback chooses ([`pcp::VariantFallbackMap`]), then adds to one
 //!   of the sets a variant the fallback does not list, to another the variant
 //!   it prefers, and to every other set the preferred variant.
+//! - `moves` renames 1,000 `def`s, each with a `kind`, an attribute and a
+//!   child, in one [`usd::NamespaceEditor`] batch, then reparents 1,000 inert
+//!   `over`s in another.
 //!
 //! # Usage
 //! ```bash
@@ -149,7 +152,7 @@ fn main() -> openusd::Result<()> {
     if runs("prune") {
         prune()?;
     }
-    let scenarios: [(&str, Scenario); 13] = [
+    let scenarios: [(&str, Scenario); 14] = [
         ("field", field),
         ("metadata", metadata),
         ("properties", properties),
@@ -163,6 +166,7 @@ fn main() -> openusd::Result<()> {
         ("default", default_prim),
         ("completion", completion),
         ("fallback", fallback),
+        ("moves", moves),
     ];
     for (name, scenario) in scenarios {
         if runs(name) {
@@ -876,6 +880,40 @@ fn fallback(listeners: Listeners) -> openusd::Result<()> {
                 queued.mark();
                 Ok(())
             })?;
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+/// Renames 1,000 `def`s, each with a `kind`, an attribute and a child, in one
+/// [`usd::NamespaceEditor`] batch, then reparents 1,000 inert `over`s in
+/// another.
+fn moves(listeners: Listeners) -> openusd::Result<()> {
+    const PRIMS: usize = 1_000;
+    let dir = tempfile::tempdir()?;
+    let mut root = String::from("def \"X\" {\n}\n");
+    for i in 0..PRIMS {
+        writeln!(
+            root,
+            "def Xform \"P{i}\" (\n    kind = \"component\"\n) {{\n    double x = 1\n    def \"C\" {{\n    }}\n}}\n\
+             over \"O{i}\" {{\n}}"
+        )
+        .expect("a string takes text");
+    }
+    let stage = open(dir.path(), &root)?;
+    let heard = Rc::new(Heard::default());
+    let _listening = Listening::install(&stage, listeners, &heard)?;
+    for (label, src, dst) in [("rename 1k defs", "/P", "/Q"), ("reparent 1k overs", "/O", "/X/O")] {
+        for i in 0..PRIMS {
+            black_box(stage.prim(format!("{src}{i}").as_str())?.child_names()?);
+        }
+        measure(label, PRIMS as u32, &[&stage], &heard, |_| {
+            let mut editor = usd::NamespaceEditor::new(&stage);
+            for i in 0..PRIMS {
+                editor.move_prim(format!("{src}{i}").as_str(), format!("{dst}{i}").as_str())?;
+            }
+            editor.apply()?;
             Ok(())
         })?;
     }

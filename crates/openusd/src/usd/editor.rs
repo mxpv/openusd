@@ -41,8 +41,9 @@
 //! ([`DestinationExists`](NamespaceEditError::DestinationExists)) rather than
 //! silently merging.
 //!
-//! In both shapes the structural move is [`copy_spec_within`](crate::sdf::copy_spec_within)
-//! plus [`LayerEdit::remove_spec`](crate::sdf::LayerEdit::remove_spec). A rename then
+//! In both shapes the structural move is `sdf::move_spec`: the copy of
+//! [`copy_spec_within`](crate::sdf::copy_spec_within), which installs the
+//! specs it creates, plus the removal of the source. A rename then
 //! returns the new name to the old one's place in the owner's child list. A
 //! reparent removes the ancestors of its source it leaves as inert `over`s in
 //! each layer it moved the source out of, as C++ applies each reparent under
@@ -1715,7 +1716,9 @@ fn apply_edit(
             if plan.occupied || layers.iter().any(|layer| layer.data().has_spec(dst)) {
                 return Err(NamespaceEditError::DestinationExists(dst.clone()));
             }
-            stage_across_layers(layers, src, plan.present, |layer| move_spec(layer, src, dst))?;
+            stage_across_layers(layers, src, plan.present, |layer| {
+                sdf::move_spec(layer.data_mut(), src, dst)
+            })?;
         }
         NamespaceEdit::Delete { path, .. } => {
             stage_across_layers(layers, path, plan.present, |layer| layer.remove_spec(path))?;
@@ -1783,7 +1786,7 @@ fn apply_mapped_edit(layers: &mut [sdf::LayerEdit<'_>], edit: &MappedEdit) -> Re
                 return Err(NamespaceEditError::DestinationExists(dst.clone()));
             }
             for layer in layers.iter_mut() {
-                authored |= move_spec(layer, &edit.src, dst).map_err(StageAuthoringError::Layer)?;
+                authored |= sdf::move_spec(layer.data_mut(), &edit.src, dst).map_err(StageAuthoringError::Layer)?;
             }
         }
         None => {
@@ -1796,70 +1799,6 @@ fn apply_mapped_edit(layers: &mut [sdf::LayerEdit<'_>], edit: &MappedEdit) -> Re
         return Err(edit.unreachable_source());
     }
     Ok(())
-}
-
-/// Move the spec subtree at `src` to `dst` within one layer: copy it then remove
-/// the source, returning whether a spec was present to move. The structural move
-/// shared by the local-stack and mapped authoring paths. A rename keeps its
-/// place among its siblings, as C++ moves with `SdfNamespaceEdit::Same`. A
-/// reparent removes the source's ancestors it left as inert `over`s, nearest
-/// first, as C++ applies a reparent under `SdfCleanupEnabler`.
-// TODO(perf): a rename writes the owner's child list three times: the copy
-// appends the new name, the removal drops the old one, and the slot restore
-// moves the new name back. A move-with-index in `sdf` (C++
-// `Sdf_ChildrenUtils::MoveChildForBatchNamespaceEdit`) would write it once.
-fn move_spec(layer: &mut sdf::LayerEdit<'_>, src: &sdf::Path, dst: &sdf::Path) -> Result<bool, sdf::AuthoringError> {
-    if !layer.data().has_spec(src) {
-        return Ok(false);
-    }
-    let slot = Slot::of(layer.data(), src, dst)?;
-    let moved = sdf::copy_spec_within_unstaged(layer.data_mut(), src, dst)?;
-    if moved {
-        layer.remove_spec(src)?;
-        // TODO: C++ carries only the renamed spec's own entry to its new
-        // name, and a spec the edit created or moved beneath the old one
-        // keeps its entry there. Dropping the records beneath `src` loses
-        // those; an `sdf` move that hands on entries as C++
-        // `SdfChangeList::DidMoveSpec` does would keep them.
-        if src.parent() == dst.parent() {
-            layer.data_mut().note_renamed(src);
-        }
-        if let Some(slot) = slot {
-            sdf::place_at(layer.data_mut(), dst, slot.spec_type, slot.index)?;
-        }
-        if let Some(parent) = src.parent()
-            && Some(&parent) != dst.parent().as_ref()
-        {
-            sdf::remove_inert(layer.data_mut(), &parent)?;
-        }
-    }
-    Ok(moved)
-}
-
-/// The place a renamed spec holds in its owner's children field, which the
-/// spec keeps under its new entry.
-struct Slot {
-    /// The spec's type.
-    spec_type: sdf::SpecType,
-    /// Its index in the owner's field.
-    index: usize,
-}
-
-impl Slot {
-    /// The place of `src` in this layer, when the move to `dst` is a rename:
-    /// one that keeps the owner.
-    fn of(data: &dyn sdf::AbstractData, src: &sdf::Path, dst: &sdf::Path) -> Result<Option<Self>, sdf::AuthoringError> {
-        let Some(spec_type) = data.spec_type(src) else {
-            return Ok(None);
-        };
-        let (Some(from), Some(slot)) = (sdf::Slot::of(src, spec_type), sdf::Slot::of(dst, spec_type)) else {
-            return Ok(None);
-        };
-        if from.owner != slot.owner {
-            return Ok(None);
-        }
-        Ok(from.index(data, src)?.map(|index| Self { spec_type, index }))
-    }
 }
 
 /// Rewrite every embedded namespace path in `layer` for an identity local-stack

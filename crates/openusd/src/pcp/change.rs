@@ -757,9 +757,11 @@ impl Changes {
         // changed, whichever variant it selects. A spec that came and went
         // within the edit stands for two entries in C++, and the removal's
         // holds no field, so it reports the variant whatever the add's fields
-        // recompose.
+        // recompose. A variant a namespace move carried came with its prim,
+        // which C++ reports as the move's entry alone.
         let removed = entry.flags.intersects(sdf::ChangeFlags::REMOVE);
         effects.variant_children = path.is_variant_selection()
+            && !entry.carried
             && (removed || entry.flags.intersects(sdf::ChangeFlags::ADD))
             && (rebuild != Rebuild::Recompose || entry.transient && removed);
 

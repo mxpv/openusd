@@ -375,7 +375,7 @@ impl Covering {
     }
 
     /// Whether `prefix`, an ancestor of `path`, is a covering path that
-    /// prefixes it: a target path's parent is not its prefix.
+    /// prefixes it.
     fn is_prefix(&self, prefix: &Path, path: &Path) -> bool {
         self.0.contains(prefix) && path.has_prefix(prefix)
     }
@@ -590,9 +590,10 @@ mod tests {
         assert_eq!(t.remove_subtree(&p("/D0")).len(), DEPTH);
         assert!(t.is_empty());
     }
-    /// A covering answers alike scanned and hashed: a descendant, a property
-    /// and a variant child are covered; a sibling sharing the text prefix and
-    /// the prim owning a covered property, or a target path under it, are not.
+    /// A covering answers alike scanned and hashed: a descendant, a property,
+    /// a variant child and a target path under a covered property are
+    /// covered; a sibling sharing the text prefix and the prim owning a
+    /// covered property are not.
     #[test]
     fn covering_scan_and_hash() -> crate::Result<()> {
         let roots = ["/A", "/R.rel"];
@@ -609,10 +610,10 @@ mod tests {
                 .map(|root| Path::new(&root))
                 .collect::<Result<Covering, _>>()?,
         ] {
-            for covered in ["/A", "/A/B", "/A.x", "/A{v=s}B"] {
+            for covered in ["/A", "/A/B", "/A.x", "/A{v=s}B", "/R.rel[/T]"] {
                 assert!(covering.covers(&Path::new(covered)?), "{covered}");
             }
-            for outside in ["/A0", "/AB", "/R", "/R.rel[/T]"] {
+            for outside in ["/A0", "/AB", "/R"] {
                 assert!(!covering.covers(&Path::new(outside)?), "{outside}");
             }
             assert!(!covering.covers_below(&Path::new("/A")?));
