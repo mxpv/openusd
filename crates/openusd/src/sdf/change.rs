@@ -83,6 +83,25 @@ pub struct ChangeEntry {
     /// coming with it, or took it from beneath the moved spec's old path.
     /// C++ records a move as an entry of the moved root alone.
     pub(crate) carried: bool,
+    /// What a property rename in place made of the entry, which C++
+    /// `SdfChangeList::DidChangePropertyName` carries from the old name to
+    /// the new one.
+    pub(crate) rename: Option<Rename>,
+}
+
+/// What a property rename in place made of a [`ChangeEntry`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Rename {
+    /// Each property at the path left it by a rename in place, which carried
+    /// its entry away.
+    Away,
+    /// The property at the path is one the base held, arrived by renames in
+    /// place, and any property removed there left by a rename: C++ reports
+    /// the renamed entry as info.
+    In,
+    /// A property the edit added was renamed away from the path, its first
+    /// rename: C++ `SdfChangeList::_MoveEntry` keeps an empty entry there.
+    Marker,
 }
 
 /// One field of a [`ChangeEntry`]: how it changed ([`FieldChange`]), and
@@ -528,6 +547,7 @@ impl ChangeList {
                     removal,
                     raised,
                     moved,
+                    ..
                 } => {
                     entry.flags |= *raised;
                     entry.carried = *moved;
@@ -613,6 +633,14 @@ impl ChangeList {
                         .filter(|_| replaced && !moved);
                     let changed = changed.iter().chain(authored).filter(|field| !stamped(field, *moved));
                     note_restored(&mut entry, changed);
+                    // A property's lifetimes that ended at the path report
+                    // their writes beside it.
+                    if let Some(life) = cow.life(path) {
+                        note_restored(&mut entry, life.prior.iter());
+                        if life.base && !life.genuine {
+                            entry.rename = Some(Rename::In);
+                        }
+                    }
                 }
                 Patch::Tombstone {
                     changed,
@@ -627,6 +655,7 @@ impl ChangeList {
                     let removal = settle_covered(cow, path, *removal);
                     note_removal(&mut entry, base, path, removal);
                     note_restored(&mut entry, changed);
+                    entry.rename = cow.life(path).and_then(|life| life.left);
                 }
                 Patch::Edited {
                     set,
@@ -704,6 +733,7 @@ impl ChangeList {
                 flags: transient.flags,
                 transient: true,
                 carried: transient.carried,
+                rename: cow.life(path).and_then(|life| life.left),
                 ..ChangeEntry::default()
             };
             let changed = transient
@@ -731,6 +761,10 @@ impl ChangeList {
     /// keeps the move on the root's entry beside a later add or removal of
     /// its own weight.
     fn note_moves(&mut self, moves: &[(Path, Path)]) {
+        // The weights are a prim's; a property's move leaves them as they are.
+        if moves.iter().all(|(from, _)| from.is_property()) {
+            return;
+        }
         let mut added = PathSet::default();
         let mut removed = PathSet::default();
         for (from, to) in moves {
@@ -2745,5 +2779,245 @@ mod tests {
         assert_eq!(reported("/W"), ["kind"]);
         assert!(entry_at(&cl, "/T").net_changed(FieldKey::TypeName.as_str()));
         assert!(entry_at(&cl, "/Q").flags.contains(ChangeFlags::ADD_NON_INERT_PRIM));
+    }
+
+    /// A base with `/N` holding the attributes `x` and `y`.
+    fn renamable() -> Data {
+        let mut base = Data::rooted();
+        PrimSpec::new(&mut base, "/N", Specifier::Def, "Xform").unwrap();
+        AttributeSpec::new(&mut base, "/N.x", "double", Variability::Varying, false).unwrap();
+        AttributeSpec::new(&mut base, "/N.y", "double", Variability::Varying, false).unwrap();
+        base
+    }
+
+    /// A property renamed in place leaves its old name to the new one, which
+    /// reports the writes the property's lifetime made, as C++
+    /// `SdfChangeList::DidChangePropertyName` moves the entry. A rename a
+    /// nested overlay makes reaches the overlay it commits into as the
+    /// removal and the add it is there, each name on record.
+    #[test]
+    fn property_rename_entries() {
+        let mut outer = CowData::new(renamable());
+        outer.set_field(&p("/N.x"), "default", Value::Double(9.0));
+        assert!(move_spec(&mut outer, &p("/N.x"), &p("/N.z")).unwrap());
+        let cl = ChangeList::from_overlay(&outer);
+        assert_eq!(entry_at(&cl, "/N.x").rename, Some(Rename::Away));
+        assert_eq!(entry_at(&cl, "/N.z").rename, Some(Rename::In));
+        let fields: Vec<&str> = entry_at(&cl, "/N.z").reported_fields().map(tf::Token::as_str).collect();
+        assert_eq!(fields, ["default"]);
+
+        let mut outer = CowData::new(renamable());
+        let mut inner = CowData::new(&mut outer);
+        assert!(move_spec(&mut inner, &p("/N.x"), &p("/N.z")).unwrap());
+        inner.commit();
+        let cl = ChangeList::from_overlay(&outer);
+        assert_eq!(entry_at(&cl, "/N.x").rename, None);
+        assert!(entry_at(&cl, "/N.x").flags.contains(ChangeFlags::REMOVE_PROPERTY));
+        assert_eq!(entry_at(&cl, "/N.z").rename, None);
+        assert!(entry_at(&cl, "/N.z").flags.contains(ChangeFlags::ADD_PROPERTY));
+
+        // A property a nested overlay creates and removes at a name a rename
+        // left is a removal there, which C++ reports.
+        let mut outer = CowData::new(renamable());
+        assert!(move_spec(&mut outer, &p("/N.x"), &p("/N.z")).unwrap());
+        let mut inner = CowData::new(&mut outer);
+        AttributeSpec::new(&mut inner, "/N.x", "double", Variability::Varying, false).unwrap();
+        assert!(remove_spec(&mut inner, &p("/N.x")).unwrap());
+        inner.commit();
+        let cl = ChangeList::from_overlay(&outer);
+        assert_eq!(entry_at(&cl, "/N.x").rename, None);
+        assert!(entry_at(&cl, "/N.x").flags.contains(ChangeFlags::REMOVE_PROPERTY));
+        assert_eq!(entry_at(&cl, "/N.z").rename, Some(Rename::In));
+    }
+
+    /// An overlay's property lifetimes end with its edit: a rollback forgets
+    /// the renames it made, and after a commit the property a rename left is
+    /// the base's own.
+    #[test]
+    fn property_rename_reuse() {
+        let mut cow = CowData::new(renamable());
+        assert!(move_spec(&mut cow, &p("/N.x"), &p("/N.z")).unwrap());
+        cow.rollback();
+        assert!(remove_spec(&mut cow, &p("/N.x")).unwrap());
+        let cl = ChangeList::from_overlay(&cow);
+        assert_eq!(entry_at(&cl, "/N.x").rename, None);
+        assert!(entry_at(&cl, "/N.x").flags.contains(ChangeFlags::REMOVE_PROPERTY));
+
+        let mut cow = CowData::new(renamable());
+        assert!(move_spec(&mut cow, &p("/N.x"), &p("/N.z")).unwrap());
+        cow.commit();
+        assert!(move_spec(&mut cow, &p("/N.z"), &p("/N.w")).unwrap());
+        let cl = ChangeList::from_overlay(&cow);
+        assert_eq!(entry_at(&cl, "/N.z").rename, Some(Rename::Away));
+        assert_eq!(entry_at(&cl, "/N.w").rename, Some(Rename::In));
+        assert!(cl.entries().iter().all(|(path, _)| path.as_str() != "/N.x"));
+    }
+
+    /// A rename takes a property's expression with it: the expression the
+    /// overlay created beneath the old name leaves no record there.
+    #[test]
+    fn property_rename_children() {
+        let mut cow = CowData::new(renamable());
+        cow.create_spec(p("/N.x.expression"), SpecType::Expression);
+        cow.set_field(&p("/N.x.expression"), "default", Value::Double(1.0));
+        let names = Value::TokenVec(vec![tf::Token::from("expression")].into());
+        cow.set_field(&p("/N.x"), ChildrenKey::ExpressionChildren.as_str(), names);
+        assert!(move_spec(&mut cow, &p("/N.x"), &p("/N.z")).unwrap());
+        let cl = ChangeList::from_overlay(&cow);
+        let paths: Vec<&str> = cl.entries().iter().map(|(path, _)| path.as_str()).collect();
+        assert!(!paths.contains(&"/N.x.expression"), "{paths:?}");
+        assert_eq!(entry_at(&cl, "/N.z").rename, Some(Rename::In));
+        // A further rename takes it on, and leaves no record at its last name.
+        assert!(move_spec(&mut cow, &p("/N.z"), &p("/N.w")).unwrap());
+        let cl = ChangeList::from_overlay(&cow);
+        let paths: Vec<&str> = cl.entries().iter().map(|(path, _)| path.as_str()).collect();
+        assert!(!paths.iter().any(|path| path.ends_with("z.expression")), "{paths:?}");
+
+        // An expression the rename installs over the record of one removed
+        // there before keeps that record's writes when the next rename takes
+        // it away.
+        let expression = |cow: &mut CowData<Data>, owner: &str| {
+            let path = format!("{owner}.expression");
+            cow.create_spec(p(&path), SpecType::Expression);
+            cow.set_field(&p(&path), "default", Value::Double(1.0));
+            let names = Value::TokenVec(vec![tf::Token::from("expression")].into());
+            cow.set_field(&p(owner), ChildrenKey::ExpressionChildren.as_str(), names);
+        };
+        let mut cow = CowData::new(renamable());
+        expression(&mut cow, "/N.y");
+        assert!(remove_spec(&mut cow, &p("/N.y")).unwrap());
+        cow.erase_field(&p("/N.x"), "default");
+        expression(&mut cow, "/N.x");
+        cow.erase_field(&p("/N.x.expression"), "default");
+        assert!(move_spec(&mut cow, &p("/N.x"), &p("/N.y")).unwrap());
+        assert!(move_spec(&mut cow, &p("/N.y"), &p("/N.w")).unwrap());
+        let cl = ChangeList::from_overlay(&cow);
+        let fields: Vec<&str> = entry_at(&cl, "/N.y.expression")
+            .reported_fields()
+            .map(tf::Token::as_str)
+            .collect();
+        assert!(fields.contains(&"default"), "{fields:?}");
+    }
+
+    /// A property a nested overlay removed and created again reaches the
+    /// overlay it commits into as two lifetimes: the removal keeps its writes
+    /// at the path when the new property is renamed away, as C++ keeps it on
+    /// its own entry (`R/N.x[default]`).
+    #[test]
+    fn property_rename_recreated() {
+        let fields = |cl: &ChangeList, path: &str| -> Vec<String> {
+            let entry = entry_at(cl, path);
+            entry.reported_fields().map(|field| field.as_str().to_owned()).collect()
+        };
+        let recreate = |data: &mut CowData<&mut CowData<Data>>| {
+            AttributeSpec::new(&mut *data, "/N.x", "double", Variability::Varying, false).unwrap();
+            data.set_field(&p("/N.x"), "default", Value::Double(9.0));
+            assert!(remove_spec(&mut *data, &p("/N.x")).unwrap());
+            AttributeSpec::new(&mut *data, "/N.x", "double", Variability::Varying, false).unwrap();
+        };
+
+        // The base property renamed away first: C++ reports
+        // `R/N.w[typeName] R/N.x[default,typeName] I/N.z[]`.
+        let mut outer = CowData::new(renamable());
+        assert!(move_spec(&mut outer, &p("/N.x"), &p("/N.z")).unwrap());
+        let mut inner = CowData::new(&mut outer);
+        recreate(&mut inner);
+        inner.commit();
+        assert!(move_spec(&mut outer, &p("/N.x"), &p("/N.w")).unwrap());
+        let cl = ChangeList::from_overlay(&outer);
+        assert_eq!(entry_at(&cl, "/N.x").rename, None);
+        assert!(entry_at(&cl, "/N.x").flags.contains(ChangeFlags::REMOVE_PROPERTY));
+        assert!(fields(&cl, "/N.x").contains(&"default".to_owned()));
+        assert!(!fields(&cl, "/N.w").contains(&"default".to_owned()));
+        assert_eq!(entry_at(&cl, "/N.z").rename, Some(Rename::In));
+
+        // The base property replaced in place: C++ reports
+        // `R/N.x[default] R/N.z[typeName]`.
+        let mut outer = CowData::new(renamable());
+        let mut inner = CowData::new(&mut outer);
+        inner.set_field(&p("/N.x"), "default", Value::Double(9.0));
+        assert!(remove_spec(&mut inner, &p("/N.x")).unwrap());
+        AttributeSpec::new(&mut inner, "/N.x", "double", Variability::Varying, false).unwrap();
+        inner.commit();
+        assert!(move_spec(&mut outer, &p("/N.x"), &p("/N.z")).unwrap());
+        let cl = ChangeList::from_overlay(&outer);
+        assert_eq!(entry_at(&cl, "/N.x").rename, None);
+        assert!(entry_at(&cl, "/N.x").flags.contains(ChangeFlags::REMOVE_PROPERTY));
+        assert_eq!(fields(&cl, "/N.x"), ["default"]);
+        assert!(!fields(&cl, "/N.z").contains(&"default".to_owned()));
+
+        // A property its prim's removal covered, created again with the prim,
+        // keeps that weight when a nested overlay commits it, as when the
+        // edit is made directly.
+        let rebuild = |data: &mut dyn AbstractData| {
+            assert!(remove_spec(&mut *data, &p("/N")).unwrap());
+            PrimSpec::new(&mut *data, "/N", Specifier::Def, "Xform").unwrap();
+            AttributeSpec::new(&mut *data, "/N.x", "double", Variability::Varying, false).unwrap();
+        };
+        let mut direct = CowData::new(renamable());
+        rebuild(&mut direct);
+        let mut outer = CowData::new(renamable());
+        let mut inner = CowData::new(&mut outer);
+        rebuild(&mut inner);
+        inner.commit();
+        let (direct, nested) = (ChangeList::from_overlay(&direct), ChangeList::from_overlay(&outer));
+        assert_eq!(entry_at(&nested, "/N.x").flags, entry_at(&direct, "/N.x").flags);
+        assert!(!entry_at(&nested, "/N.x").flags.contains(ChangeFlags::REMOVE_PROPERTY));
+
+        // As does one the edit created before the prim's removal.
+        let rebuild = |data: &mut dyn AbstractData| {
+            AttributeSpec::new(&mut *data, "/N.q", "double", Variability::Varying, false).unwrap();
+            assert!(remove_spec(&mut *data, &p("/N")).unwrap());
+            PrimSpec::new(&mut *data, "/N", Specifier::Def, "Xform").unwrap();
+            AttributeSpec::new(&mut *data, "/N.q", "double", Variability::Varying, false).unwrap();
+        };
+        let mut direct = CowData::new(renamable());
+        rebuild(&mut direct);
+        let mut outer = CowData::new(renamable());
+        let mut inner = CowData::new(&mut outer);
+        rebuild(&mut inner);
+        inner.commit();
+        let (direct, nested) = (ChangeList::from_overlay(&direct), ChangeList::from_overlay(&outer));
+        assert_eq!(entry_at(&nested, "/N.q").flags, entry_at(&direct, "/N.q").flags);
+    }
+
+    /// The writes of an expression erased and created again at its path stay
+    /// there when its property is renamed, whether a nested overlay made them
+    /// or the expression was created over the one that took them on.
+    #[test]
+    fn property_rename_inherited() {
+        let created = |data: &mut dyn AbstractData, default: bool| {
+            data.create_spec(p("/N.x.expression"), SpecType::Expression);
+            if default {
+                data.set_field(&p("/N.x.expression"), "default", Value::Double(1.0));
+            }
+            let names = Value::TokenVec(vec![tf::Token::from("expression")].into());
+            data.set_field(&p("/N.x"), ChildrenKey::ExpressionChildren.as_str(), names);
+        };
+        let history = |data: &mut dyn AbstractData| {
+            created(&mut *data, true);
+            assert!(remove_spec(&mut *data, &p("/N.x.expression")).unwrap());
+            created(&mut *data, false);
+        };
+        let kept = |cow: &mut CowData<Data>| {
+            assert!(move_spec(cow, &p("/N.x"), &p("/N.z")).unwrap());
+            let cl = ChangeList::from_overlay(cow);
+            let fields: Vec<&str> = entry_at(&cl, "/N.x.expression")
+                .reported_fields()
+                .map(tf::Token::as_str)
+                .collect();
+            assert!(fields.contains(&"default"), "{fields:?}");
+        };
+
+        let mut outer = CowData::new(renamable());
+        let mut inner = CowData::new(&mut outer);
+        history(&mut inner);
+        inner.commit();
+        kept(&mut outer);
+
+        let mut cow = CowData::new(renamable());
+        history(&mut cow);
+        created(&mut cow, false);
+        kept(&mut cow);
     }
 }

@@ -48,6 +48,7 @@ pub(crate) use asset_path::{
     AssetExpressionFailure, AssetOutcome, anchor_asset_paths, evaluate_asset_paths, holds_asset_expression,
     resolve_asset_paths,
 };
+pub(crate) use change::Rename;
 pub use change::{ChangeEntry, ChangeFlags, ChangeList, FieldChange, Removal, SpecChange};
 pub use children::ChildEntry;
 pub(crate) use children::{

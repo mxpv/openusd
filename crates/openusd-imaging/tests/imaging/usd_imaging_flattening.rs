@@ -139,6 +139,31 @@ fn constant_primvars_are_inherited() {
     );
 }
 
+/// A primvar renamed in place reads at its new name alone, in the prim
+/// that holds it and in a descendant inheriting it, once updates are
+/// applied, though the notice names the rename as info at the new name.
+#[test]
+fn renamed_primvar_rereads() {
+    let (_dir, stage_index, flat) = setup();
+    // The constant primvars among a prim's, sorted.
+    let names = |path: &str| -> Vec<String> {
+        let primvars = PrimvarsSchema::get(&flat.prim(&p(path)).data.unwrap()).unwrap();
+        let mut names: Vec<String> = primvars.names().iter().map(ToString::to_string).collect();
+        names.retain(|name| ["tint", "shade"].contains(&name.as_str()));
+        names.sort();
+        names
+    };
+    assert_eq!(names("/a"), ["tint"]);
+    assert_eq!(names("/a/b"), ["tint"]);
+    let stage = stage_index.stage().unwrap();
+    let mut editor = openusd::usd::NamespaceEditor::new(&stage);
+    editor.move_property("/a.primvars:tint", "/a.primvars:shade").unwrap();
+    editor.apply().unwrap();
+    stage_index.apply_pending_updates();
+    assert_eq!(names("/a"), ["shade"]);
+    assert_eq!(names("/a/b"), ["shade"]);
+}
+
 #[test]
 fn parent_move_dirties() {
     let (_dir, stage_index, flat) = setup();

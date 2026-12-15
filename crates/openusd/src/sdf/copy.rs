@@ -125,11 +125,8 @@ pub fn copy_spec_within(
 }
 
 /// Move the spec subtree at `src` to `dst` within `data`, returning whether
-/// a spec was present to move: [`copy_spec_within`]'s copy, which installs
-/// the specs it creates ([`install`](sdf::AbstractData::install)), then the
-/// removal of `src`, which uproots them
-/// ([`uproot`](sdf::AbstractData::uproot)). A caller inside a layer
-/// transaction, which
+/// a spec was present to move: [`copy_spec_within`]'s copy, then the removal
+/// of `src` ([`relocate`]). A caller inside a layer transaction, which
 /// rolls the writes back when the move fails, writes `data`, the
 /// transaction's own staging, as the move goes. A rename keeps its place
 /// among its siblings, as C++ moves with `SdfNamespaceEdit::Same`, and
@@ -150,6 +147,31 @@ pub(crate) fn move_spec(
         return Ok(false);
     }
     let slot = rename_slot(data, src, dst)?;
+    data.moving(Some((src, dst)));
+    let moved = relocate(data, src, dst);
+    data.moving(None);
+    if !moved? {
+        return Ok(false);
+    }
+    if let Some((spec_type, index)) = slot {
+        data.install(Some(dst));
+        let placed = sdf::place_at(data, dst, spec_type, index);
+        data.install(None);
+        placed?;
+    }
+    if let Some(parent) = src.parent()
+        && Some(&parent) != dst.parent().as_ref()
+    {
+        sdf::remove_inert(data, &parent)?;
+    }
+    Ok(true)
+}
+
+/// The writes of [`move_spec`] while its move is under way
+/// ([`moving`](sdf::AbstractData::moving)): the copy of `src` to `dst`, which
+/// installs the specs it creates, then the removal of `src`, which uproots
+/// them, and the record of the move. Whether a spec was present to move.
+fn relocate(data: &mut dyn sdf::AbstractData, src: &sdf::Path, dst: &sdf::Path) -> Result<bool, sdf::AuthoringError> {
     data.install(Some(dst));
     let moved = copy_within(data, src, dst, true);
     data.install(None);
@@ -162,17 +184,6 @@ pub(crate) fn move_spec(
     removed?;
     data.record_move(src, dst);
     data.note_moved(src, dst);
-    if let Some((spec_type, index)) = slot {
-        data.install(Some(dst));
-        let placed = sdf::place_at(data, dst, spec_type, index);
-        data.install(None);
-        placed?;
-    }
-    if let Some(parent) = src.parent()
-        && Some(&parent) != dst.parent().as_ref()
-    {
-        sdf::remove_inert(data, &parent)?;
-    }
     Ok(true)
 }
 
@@ -965,6 +976,10 @@ impl sdf::AbstractData for Deferred<'_, '_> {
 
     fn uproot(&mut self, root: Option<&sdf::Path>) {
         self.stage.uproot(root);
+    }
+
+    fn moving(&mut self, ends: Option<(&sdf::Path, &sdf::Path)>) {
+        self.stage.moving(ends);
     }
 
     fn note_moved(&mut self, from: &sdf::Path, to: &sdf::Path) {

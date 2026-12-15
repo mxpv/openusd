@@ -416,7 +416,10 @@ pub struct ObjectsChanged<'a> {
     /// `fallbackPrimTypes`. A *property* path is one whose spec appeared or
     /// vanished: the owning prim composes exactly as it did, but the property
     /// itself is a different object than it was, so a handle to it must be
-    /// re-resolved rather than re-read.
+    /// re-resolved rather than re-read. A property renamed in place is in
+    /// neither this nor [`changed_info_only`](Self::changed_info_only) at its
+    /// old name, as C++ names it in neither: its row there carries
+    /// [`renamed`](PathChange::renamed) alone.
     ///
     /// A commit names the prims the transaction's own layer loads dropped
     /// too, and the `/__Prototype_N` roots its settling composed that no
@@ -661,7 +664,8 @@ impl<'a> PathChange<'a> {
     }
 
     /// How the change covers the object at the path, or `None` for a row
-    /// that only [resolves assets anew](Self::asset_subtree).
+    /// that only [resolves assets anew](Self::asset_subtree) or names a
+    /// [rename](Self::renamed).
     pub fn coverage(&self) -> Option<ObjectCoverage> {
         self.row.object
     }
@@ -673,6 +677,17 @@ impl<'a> PathChange<'a> {
     /// share a path.
     pub fn asset_subtree(&self) -> bool {
         self.row.asset_subtree
+    }
+
+    /// Whether the path is an end of a property renamed in place that the
+    /// [`coverage`](Self::coverage) does not resync: info at the new name,
+    /// and none at the old, or info where the edit created the property it
+    /// renamed, as C++ `SdfChangeList::DidChangePropertyName` carries the old
+    /// name's entry to the new one. A consumer that holds a property
+    /// by its path re-resolves it at each such path, as it does a property
+    /// resync. C++ `UsdStage` names no such path.
+    pub fn renamed(&self) -> bool {
+        self.row.renamed
     }
 
     /// The entries of the edit that reached the path, sorted and each once.
@@ -965,6 +980,9 @@ struct Row {
     /// [`PathChange::changed_fields`] reports as `variantChildren`
     /// ([`pcp::change::Source::VariantChildren`]).
     variant_children: bool,
+    /// Whether a property renamed in place left the path or arrived at it
+    /// ([`PathChange::renamed`]).
+    renamed: bool,
 }
 
 impl Row {
@@ -972,11 +990,21 @@ impl Row {
     /// reaching it, covered as `coverage` says.
     fn structural(path: sdf::Path, coverage: ObjectCoverage) -> Self {
         Self {
-            path,
             object: Some(coverage),
+            ..Self::bare(path)
+        }
+    }
+
+    /// A row at `path` with no coverage and nothing on it, for a bit to
+    /// set.
+    fn bare(path: sdf::Path) -> Self {
+        Self {
+            path,
+            object: None,
             asset_subtree: false,
             contributors: Contributors::None,
             variant_children: false,
+            renamed: false,
         }
     }
 
@@ -1176,11 +1204,22 @@ impl Payload {
         });
         let projections = reported.projections.into_iter().filter_map(|projection| {
             let coverage = match projection.report {
-                pcp::Report::Info => ObjectCoverage::Info,
+                pcp::Report::Info | pcp::Report::RenamedInfo => ObjectCoverage::Info,
                 pcp::Report::Property => ObjectCoverage::PropertyResync,
                 pcp::Report::Subtree => ObjectCoverage::SubtreeResync,
+                // The name a rename left reports nothing; the row names the
+                // property's path alone.
+                pcp::Report::Renamed => {
+                    return Some(Row {
+                        renamed: true,
+                        ..Row::bare(remap(&projection.path)?)
+                    });
+                }
             };
-            let row = Row::structural(remap(&projection.path)?, coverage);
+            let row = Row {
+                renamed: projection.report == pcp::Report::RenamedInfo,
+                ..Row::structural(remap(&projection.path)?, coverage)
+            };
             Some(match projection.source {
                 pcp::change::Source::Entry(record, entry) => Row {
                     contributors: Contributors::One(EntryId { record, entry }),
@@ -1200,11 +1239,8 @@ impl Payload {
         // stand for those beneath it.
         let assets = asset_paths_resynced.into_iter().filter_map(|path| {
             Some(Row {
-                path: remap(&path).filter(|path| !at_instances(path))?,
-                object: None,
                 asset_subtree: true,
-                contributors: Contributors::None,
-                variant_children: false,
+                ..Row::bare(remap(&path).filter(|path| !at_instances(path))?)
             })
         });
         let mut payload = Self {
@@ -1355,6 +1391,7 @@ impl Payload {
             last.asset_subtree |= row.asset_subtree;
             last.contributors.extend(mem::take(&mut row.contributors));
             last.variant_children |= row.variant_children;
+            last.renamed |= row.renamed;
             true
         });
         // A path sorts before every path it prefixes, so each covering
@@ -1402,7 +1439,10 @@ impl Payload {
             }
             // The row's path is merged: its entries are all in.
             row.contributors.settle();
-            row.object.is_some() || row.asset_subtree
+            // An end of a rename the coverage resyncs needs no flag of its
+            // own.
+            row.renamed &= !row.object.is_some_and(ObjectCoverage::is_resync);
+            row.object.is_some() || row.asset_subtree || row.renamed
         });
         if self.rows.len() < self.rows.capacity() / 4 {
             self.rows.shrink_to_fit();
@@ -1485,8 +1525,11 @@ impl Payload {
                 return true;
             }
             row.drop_fields();
+            // The root holds no property of its own, the renamed ones
+            // included.
+            row.renamed = false;
             row.object
-                .is_none_or(|coverage| coverage >= ObjectCoverage::ExactPrimRefresh)
+                .is_some_and(|coverage| coverage >= ObjectCoverage::ExactPrimRefresh)
         });
         if self.rows.len() != rows {
             self.derived.take();
@@ -1905,5 +1948,328 @@ mod tests {
         assert_eq!(row.contributors().len(), 2);
         let (layer, path, _) = change.objects.resolve_entry(row.contributors()[1]).expect("an entry");
         assert_eq!((layer.identifier.as_str(), path.as_str()), ("weak.usda", "/A"));
+    }
+
+    /// A property renamed in place reports as C++ 26.08 reports one renamed
+    /// in an `SdfChangeBlock`: info at its last name alone, with the writes
+    /// its lifetime made, beside the resync of each property the edit added
+    /// or removed at a name. A property the edit added leaves an empty info
+    /// row at its first name, and one reparented resyncs both names. Each
+    /// row reads as C++ prints it, `R` for a resync and `I` for info, with
+    /// its changed fields.
+    #[test]
+    fn property_renames() {
+        use std::cell::RefCell;
+
+        use crate::{usd, vt};
+
+        #[derive(Debug)]
+        enum Op {
+            Move(&'static str, &'static str),
+            Remove(&'static str),
+            Create(&'static str),
+            Set(&'static str),
+        }
+        use Op::*;
+
+        // The rows C++ would print, and the paths a rename flags.
+        let rows = |ops: &[Op]| -> (String, Vec<String>) {
+            let stage = Stage::builder().in_memory("root.usda").unwrap();
+            for prim in ["/N", "/X"] {
+                stage.define_prim(prim).unwrap();
+            }
+            for (attr, value) in [("/N.x", 1.0), ("/N.y", 2.0), ("/X.a", 3.0), ("/X.x", 4.0)] {
+                stage.create_attribute(attr, "double").unwrap().set(value).unwrap();
+            }
+            stage.create_relationship("/N.r").unwrap();
+            stage.traverse(usd::PrimPredicate::DEFAULT, |_| {}).unwrap();
+            let heard = Rc::new(RefCell::new(Vec::new()));
+            let renamed = Rc::new(RefCell::new(Vec::new()));
+            let (sink, flagged) = (Rc::clone(&heard), Rc::clone(&renamed));
+            let _subscription = stage.add_sink(ObjectsSink(move |_: &Stage, change: &ObjectsChanged<'_>| {
+                for object in change.objects.iter() {
+                    if object.renamed() {
+                        flagged.borrow_mut().push(object.path().to_string());
+                    }
+                    let mark = match object.coverage() {
+                        Some(coverage) if coverage.is_resync() => "R",
+                        Some(_) => "I",
+                        None => continue,
+                    };
+                    let fields: Vec<&str> = object.changed_fields().map(tf::Token::as_str).collect();
+                    sink.borrow_mut()
+                        .push(format!("{mark}{}[{}]", object.path(), fields.join(",")));
+                }
+            }));
+            stage
+                .root_layer()
+                .edit(|e| {
+                    for op in ops {
+                        match *op {
+                            Move(src, dst) => {
+                                sdf::move_spec(e.data_mut(), &p(src), &p(dst))?;
+                            }
+                            Remove(path) => {
+                                e.remove_spec(&p(path))?;
+                            }
+                            Create(path) => {
+                                sdf::AttributeSpec::new(
+                                    e.data_mut(),
+                                    path,
+                                    "double",
+                                    sdf::Variability::Varying,
+                                    false,
+                                )?;
+                            }
+                            Set(path) => e.data_mut().set_field(&p(path), "default", vt::Value::Double(9.0)),
+                        }
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            let mut heard = heard.take();
+            heard.sort_by(|a, b| (a.starts_with('I'), a).cmp(&(b.starts_with('I'), b)));
+            (heard.join(" "), renamed.take())
+        };
+        let cases: &[(&[Op], &str)] = &[
+            (&[Move("/N.x", "/N.z")], "I/N.z[]"),
+            (&[Move("/N.x", "/N.z"), Move("/N.z", "/N.w")], "I/N.w[]"),
+            (&[Move("/N.x", "/N.z"), Move("/N.z", "/N.x")], "I/N.x[]"),
+            (
+                &[Move("/N.x", "/N.t"), Move("/N.y", "/N.x"), Move("/N.t", "/N.y")],
+                "I/N.x[] I/N.y[]",
+            ),
+            (&[Move("/N.x", "/N.z"), Move("/N.z", "/N.x"), Remove("/N.x")], "R/N.x[]"),
+            (
+                &[Move("/N.x", "/N.z"), Move("/N.y", "/N.x"), Remove("/N.x")],
+                "R/N.x[] I/N.z[]",
+            ),
+            (
+                &[
+                    Move("/N.x", "/N.t"),
+                    Move("/N.y", "/N.x"),
+                    Move("/N.t", "/N.y"),
+                    Remove("/N.x"),
+                ],
+                "R/N.x[] I/N.y[]",
+            ),
+            (
+                &[Remove("/N.r"), Move("/X.a", "/N.r"), Move("/N.r", "/N.z")],
+                "R/N.r[] R/N.z[] R/X.a[]",
+            ),
+            (
+                &[Remove("/X.x"), Move("/N.x", "/X.x"), Move("/X.x", "/X.z")],
+                "R/N.x[] R/X.x[] R/X.z[]",
+            ),
+            (&[Move("/N.x", "/N.z"), Move("/N.z", "/X.q")], "R/N.z[] R/X.q[]"),
+            (&[Move("/N.x", "/N.z"), Remove("/N.z"), Move("/N.y", "/N.z")], "R/N.z[]"),
+            (&[Move("/N.x", "/X.q"), Move("/X.q", "/X.z")], "R/N.x[] R/X.z[] I/X.q[]"),
+            (&[Create("/N.z"), Move("/N.z", "/N.w")], "R/N.w[typeName] I/N.z[]"),
+            (
+                &[Create("/N.z"), Move("/N.z", "/N.w"), Move("/N.w", "/N.t")],
+                "R/N.t[typeName] I/N.z[]",
+            ),
+            (&[Move("/N.x", "/N.z"), Remove("/N.z")], "R/N.z[]"),
+            (
+                &[Remove("/N.y"), Move("/N.x", "/N.y"), Move("/N.y", "/N.z")],
+                "R/N.y[] I/N.z[]",
+            ),
+            (
+                &[Set("/N.y"), Remove("/N.y"), Move("/N.x", "/N.y"), Move("/N.y", "/N.z")],
+                "R/N.y[default] I/N.z[]",
+            ),
+            (
+                &[
+                    Set("/N.x"),
+                    Move("/N.x", "/N.z"),
+                    Remove("/N.z"),
+                    Move("/N.y", "/N.z"),
+                    Move("/N.z", "/N.w"),
+                ],
+                "R/N.z[default] I/N.w[]",
+            ),
+            (
+                &[Move("/N.x", "/N.z"), Set("/N.z"), Move("/N.z", "/X.q")],
+                "R/N.z[default] R/X.q[]",
+            ),
+            (&[Set("/N.x"), Move("/N.x", "/N.z")], "I/N.z[default]"),
+            (&[Move("/N.x", "/N.z"), Create("/N.x")], "R/N.x[typeName] I/N.z[]"),
+            (
+                &[Move("/N.x", "/N.z"), Move("/X.a", "/N.x"), Move("/N.x", "/N.w")],
+                "R/N.w[] R/X.a[] I/N.x[] I/N.z[]",
+            ),
+            (
+                &[Move("/N.x", "/N.z"), Create("/N.x"), Move("/N.x", "/N.w")],
+                "R/N.w[typeName] I/N.x[] I/N.z[]",
+            ),
+            (
+                &[
+                    Create("/N.z"),
+                    Move("/N.z", "/N.w"),
+                    Move("/N.x", "/N.z"),
+                    Move("/N.z", "/N.t"),
+                ],
+                "R/N.w[typeName] I/N.t[]",
+            ),
+            (
+                &[
+                    Create("/N.z"),
+                    Move("/N.z", "/N.w"),
+                    Move("/N.w", "/N.z"),
+                    Move("/N.z", "/N.t"),
+                ],
+                "R/N.t[typeName]",
+            ),
+            (
+                &[
+                    Move("/N.x", "/N.z"),
+                    Move("/X.a", "/N.x"),
+                    Move("/N.x", "/N.w"),
+                    Move("/N.y", "/N.x"),
+                    Move("/N.x", "/N.t"),
+                ],
+                "R/N.w[] R/X.a[] I/N.t[] I/N.z[]",
+            ),
+            (
+                &[
+                    Move("/N.x", "/N.z"),
+                    Remove("/N.z"),
+                    Move("/N.y", "/N.z"),
+                    Move("/N.z", "/N.w"),
+                ],
+                "R/N.z[] I/N.w[]",
+            ),
+            (
+                &[
+                    Move("/N.x", "/N.z"),
+                    Set("/N.z"),
+                    Remove("/N.z"),
+                    Move("/N.y", "/N.z"),
+                    Move("/N.z", "/N.w"),
+                ],
+                "R/N.z[default] I/N.w[]",
+            ),
+            (
+                &[
+                    Move("/N.x", "/N.z"),
+                    Set("/N.z"),
+                    Remove("/N.z"),
+                    Move("/N.y", "/N.z"),
+                    Set("/N.z"),
+                    Move("/N.z", "/N.w"),
+                ],
+                "R/N.z[default] I/N.w[default]",
+            ),
+            (
+                &[Set("/N.x"), Remove("/N.x"), Create("/N.x"), Move("/N.x", "/N.z")],
+                "R/N.x[default] R/N.z[typeName]",
+            ),
+            (
+                &[
+                    Set("/N.x"),
+                    Remove("/N.x"),
+                    Create("/N.x"),
+                    Set("/N.x"),
+                    Remove("/N.x"),
+                    Create("/N.x"),
+                    Move("/N.x", "/N.z"),
+                ],
+                "R/N.x[default,typeName] R/N.z[typeName]",
+            ),
+            (
+                &[
+                    Create("/N.z"),
+                    Set("/N.z"),
+                    Remove("/N.z"),
+                    Move("/N.x", "/N.z"),
+                    Move("/N.z", "/N.w"),
+                ],
+                "R/N.z[default,typeName] I/N.w[]",
+            ),
+            (
+                &[Set("/N.x"), Remove("/N.x"), Create("/N.x"), Move("/N.x", "/X.q")],
+                "R/N.x[default,typeName] R/X.q[]",
+            ),
+            (
+                &[Move("/N.x", "/N.z"), Move("/N.z", "/N.x"), Set("/N.x")],
+                "I/N.x[default]",
+            ),
+            (&[Move("/N.x", "/X.q"), Move("/X.q", "/N.x")], "R/N.x[] R/X.q[]"),
+            (&[Move("/N.x", "/N.z"), Move("/N.r", "/N.x")], "I/N.x[] I/N.z[]"),
+        ];
+        let failed: Vec<String> = cases
+            .iter()
+            .filter_map(|(ops, expected)| {
+                let (heard, _) = rows(ops);
+                (heard != *expected).then(|| format!("{ops:?}\n    heard    {heard}\n    expected {expected}"))
+            })
+            .collect();
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
+        // Both names of a rename in place are flagged, the old one with no
+        // coverage of its own, and a reparent flags neither.
+        assert_eq!(rows(&[Move("/N.x", "/N.z")]).1, ["/N.x", "/N.z"]);
+        assert_eq!(
+            rows(&[Move("/N.x", "/N.z"), Move("/N.z", "/N.w")]).1,
+            ["/N.w", "/N.x", "/N.z"]
+        );
+        assert!(rows(&[Move("/N.x", "/X.q")]).1.is_empty());
+    }
+
+    /// A property renamed in place in a layer two instances reference is
+    /// named at each instance, the rename's ends flagged at both, and not at
+    /// the prototype root, which holds no property of its own: C++ 26.08
+    /// reports `I/I1.w[] I/I2.w[]`.
+    #[test]
+    fn instance_rename_rows() {
+        use std::cell::RefCell;
+        use std::fs;
+        use std::path::Path as FsPath;
+
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("t.usda"),
+            "#usda 1.0\ndef \"K\" {\n    double z = 0\n}\n",
+        )
+        .unwrap();
+        let root = dir.path().join("root.usda");
+        fs::write(
+            &root,
+            "#usda 1.0\n\
+             def \"I1\" (\n    instanceable = true\n    references = @./t.usda@</K>\n) {}\n\
+             def \"I2\" (\n    instanceable = true\n    references = @./t.usda@</K>\n) {}\n",
+        )
+        .unwrap();
+        let stage = Stage::open(root.to_str().unwrap()).unwrap();
+        for path in ["/I1.z", "/I2.z", "/I1/C.y", "/I2/C.y"] {
+            stage.attribute(path).unwrap().get::<f64>().unwrap();
+        }
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&heard);
+        let _subscription = stage.add_sink(ObjectsSink(move |_: &Stage, change: &ObjectsChanged<'_>| {
+            let rows = change.objects.iter();
+            let rows = rows.map(|object| (object.path().to_string(), object.coverage(), object.renamed()));
+            sink.borrow_mut().extend(rows);
+        }));
+        let target = stage
+            .layer_identifiers()
+            .into_iter()
+            .find(|id| FsPath::new(id).ends_with("t.usda"))
+            .unwrap();
+        stage
+            .edit_layer(&target, |e| {
+                sdf::move_spec(e.data_mut(), &p("/K.z"), &p("/K.w"))?;
+                Ok(())
+            })
+            .unwrap();
+        let info = Some(ObjectCoverage::Info);
+        assert_eq!(
+            *heard.borrow(),
+            [
+                ("/I1.w".to_owned(), info, true),
+                ("/I1.z".to_owned(), None, true),
+                ("/I2.w".to_owned(), info, true),
+                ("/I2.z".to_owned(), None, true),
+            ]
+        );
     }
 }

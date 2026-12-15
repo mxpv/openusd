@@ -52,7 +52,10 @@ impl Pending {
     /// a prim's built-in fields alone notifies nothing: openusd reports
     /// those C++ `UsdStage` resyncs for (`typeName`, `apiSchemas`, `kind`,
     /// ...) as resyncs. An asset subtree is queued for its asset-valued
-    /// attributes beside whatever else its row reports. A prototype a read
+    /// attributes beside whatever else its row reports. A property renamed in
+    /// place is resynced at both of its names (`usd::PathChange::renamed`),
+    /// where C++ UsdImaging, told of the new name alone, keeps what it read
+    /// at the old one. A prototype a read
     /// discovered waits for [`admit_read`](Self::admit_read).
     fn record(&mut self, change: &usd::ObjectsChanged<'_>, plugin: impl Fn(&tf::Token) -> bool) {
         for object in change.objects.iter() {
@@ -62,6 +65,9 @@ impl Pending {
                     self.resynced.insert(path.clone());
                 }
                 Some(usd::ObjectCoverage::PropertyResync) => Self::property(&mut self.resynced_properties, path),
+                Some(usd::ObjectCoverage::Info) | None if object.renamed() => {
+                    Self::property(&mut self.resynced_properties, path);
+                }
                 Some(usd::ObjectCoverage::Info) if path.is_property() => {
                     Self::property(&mut self.updated_properties, path);
                 }

@@ -2364,11 +2364,10 @@ def "A" (
 
 /// A namespace move reports no field it carried, as C++ 26.08 reports a
 /// moved spec's entry: both prims of a move resync with no field, a
-/// property rename reports none at its new name, and a target the move
-/// rewrites reports its field. Each row reads as C++ prints it, `R` for a
-/// resync and `I` for info, with its changed fields. A property move is
-/// checked at its new name alone: C++ reports a property rename as info
-/// there, and the stage resyncs both names.
+/// property renamed in place is info at its new name alone, a property
+/// reparented resyncs both names, and a target the move rewrites reports
+/// its field. Each row reads as C++ prints it, `R` for a resync and `I`
+/// for info, with its changed fields.
 #[test]
 fn move_fields() -> Result<()> {
     let cases: &[(&[(&str, &str)], &str)] = &[
@@ -2404,9 +2403,23 @@ fn move_fields() -> Result<()> {
         ),
         (&[("/K", "/R"), ("/R", "/K")], "R/K[]"),
         (&[("/K", "/X/K"), ("/X/K", "/K")], "R/K[] R/X/K[]"),
-        (&[("/N.r", "/N.s")], "/N.s[targetPaths]"),
-        (&[("/N.y", "/N.z")], "/N.z[connectionPaths]"),
-        (&[("/N.x", "/N.z")], "/N.z[]"),
+        (&[("/N.x", "/N.z")], "I/N.z[]"),
+        (&[("/N.r", "/N.s")], "I/N.s[targetPaths]"),
+        (&[("/N.y", "/N.z")], "I/N.z[connectionPaths]"),
+        (&[("/N.q", "/N.w")], "I/N.w[]"),
+        (&[("/N/C.k", "/N/C.m")], "I/N/C.m[]"),
+        (&[("/G.out", "/G.o2")], "I/G.o2[]"),
+        (&[("/N.x", "/X.x")], "R/N.x[] R/X.x[]"),
+        (&[("/N.x", "/X.q")], "R/N.x[] R/X.q[]"),
+        (&[("/N.x", "/N.z"), ("/N.z", "/N.w")], "I/N.w[]"),
+        (&[("/N.x", "/N.z"), ("/N.z", "/N.x")], "I/N.x[]"),
+        (&[("/N.x", "/X.x"), ("/X.x", "/X.z")], "R/N.x[] R/X.z[] I/X.x[]"),
+        // The editor rewrites `/N.y`'s connection to itself as it moves
+        // it, as C++ `UsdNamespaceEditor` does for one rename.
+        (
+            &[("/N.x", "/N.t"), ("/N.y", "/N.x"), ("/N.t", "/N.y")],
+            "I/N.x[connectionPaths] I/N.y[]",
+        ),
     ];
     let mut failed = Vec::new();
     for (moves, expected) in cases {
@@ -2426,20 +2439,53 @@ fn move_fields() -> Result<()> {
         }
         editor.apply()?;
         let heard = heard.borrow();
-        let rows = match property {
-            true => heard
-                .iter()
-                .flatten()
-                .filter(|row| row.path == moves[0].1)
-                .map(print_row)
-                .collect(),
-            false => cpp_rows(&heard),
-        };
+        let rows = cpp_rows(&heard);
         if rows != *expected {
             failed.push(format!("{moves:?}\n    heard    {rows}\n    expected {expected}"));
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+    Ok(())
+}
+
+/// A property renamed in place reads at its new name alone. The notice names
+/// the rename as info at the new name, yet the property names, value, timed
+/// queries and targets the stage composed before the rename all read anew, a
+/// read at the new name that found nothing included.
+#[test]
+fn property_rename_reads() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.usda");
+    fs::write(&root, MOVES)?;
+    let stage = usd::Stage::open(root.to_str().expect("utf-8 temp path"))?;
+    let prim = stage.prim("/N")?;
+    let names = |prim: &usd::Prim| -> Result<Vec<String>> {
+        let mut names: Vec<_> = prim.property_names()?.iter().map(|name| name.to_string()).collect();
+        names.sort();
+        Ok(names)
+    };
+    assert_eq!(names(&prim)?, ["q", "r", "x", "y"]);
+    assert_eq!(stage.attribute("/N.x")?.get::<f64>()?, Some(3.0));
+    assert_eq!(stage.relationship("/N.q")?.targets()?, [sdf::path("/N/C")?]);
+    // The new names read empty first, and a timed query of the old name has
+    // its source.
+    assert_eq!(stage.attribute("/N.z")?.get::<f64>()?, None);
+    assert!(stage.relationship("/N.w")?.targets()?.is_empty());
+    let old = stage.attribute("/N.x")?.query();
+    let new = stage.attribute("/N.z")?.query();
+    let time = usd::TimeCode::new(1.0);
+    assert_eq!(old.get_at::<f64>(time)?, Some(3.0));
+    assert_eq!(new.get_at::<f64>(time)?, None);
+    let mut editor = usd::NamespaceEditor::new(&stage);
+    editor.move_property("/N.x", "/N.z")?.move_property("/N.q", "/N.w")?;
+    editor.apply()?;
+    assert_eq!(names(&prim)?, ["r", "w", "y", "z"]);
+    assert_eq!(stage.attribute("/N.z")?.get::<f64>()?, Some(3.0));
+    assert_eq!(stage.attribute("/N.x")?.get::<f64>()?, None);
+    assert_eq!(old.get_at::<f64>(time)?, None);
+    assert_eq!(new.get_at::<f64>(time)?, Some(3.0));
+    assert_eq!(stage.relationship("/N.w")?.targets()?, [sdf::path("/N/C")?]);
+    assert!(stage.relationship("/N.q")?.targets()?.is_empty());
     Ok(())
 }
 
@@ -2451,7 +2497,7 @@ fn cpp_rows(heard: &[Vec<Row>]) -> String {
     let rows: Vec<&Row> = heard.iter().flatten().collect();
     let print = |resync: bool| {
         rows.iter()
-            .filter(move |row| row.coverage.is_some_and(usd::ObjectCoverage::is_resync) == resync)
+            .filter(move |row| row.coverage.is_some_and(|coverage| coverage.is_resync() == resync))
             .map(move |row| {
                 let mark = match row.coverage {
                     Some(usd::ObjectCoverage::ExactPrimRefresh) => "E",

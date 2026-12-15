@@ -68,7 +68,7 @@
 //!   it prefers, and to every other set the preferred variant.
 //! - `moves` renames 1,000 `def`s, each with a `kind`, an attribute and a
 //!   child, in one [`usd::NamespaceEditor`] batch, then reparents 1,000 inert
-//!   `over`s in another.
+//!   `over`s in another, then renames the 1,000 attributes in a third.
 //!
 //! # Usage
 //! ```bash
@@ -888,7 +888,7 @@ fn fallback(listeners: Listeners) -> openusd::Result<()> {
 
 /// Renames 1,000 `def`s, each with a `kind`, an attribute and a child, in one
 /// [`usd::NamespaceEditor`] batch, then reparents 1,000 inert `over`s in
-/// another.
+/// another, then renames the 1,000 attributes in a third.
 fn moves(listeners: Listeners) -> openusd::Result<()> {
     const PRIMS: usize = 1_000;
     let dir = tempfile::tempdir()?;
@@ -917,6 +917,17 @@ fn moves(listeners: Listeners) -> openusd::Result<()> {
             Ok(())
         })?;
     }
+    for i in 0..PRIMS {
+        black_box(stage.attribute(format!("/Q{i}.x").as_str())?.get::<f64>()?);
+    }
+    measure("rename 1k attributes", PRIMS as u32, &[&stage], &heard, |_| {
+        let mut editor = usd::NamespaceEditor::new(&stage);
+        for i in 0..PRIMS {
+            editor.move_property(format!("/Q{i}.x").as_str(), format!("/Q{i}.y").as_str())?;
+        }
+        editor.apply()?;
+        Ok(())
+    })?;
     Ok(())
 }
 

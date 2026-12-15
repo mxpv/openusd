@@ -284,6 +284,15 @@ pub trait AbstractData: Send + Sync {
     fn record_move(&mut self, from: &Path, to: &Path) {
         let _ = (from, to);
     }
+
+    /// Marks the namespace move of the spec at `from` to `to` as under way,
+    /// until a call with `None`: the spec it creates at `to` and the one it
+    /// erases at `from` are its own ends, whose change entries C++
+    /// `SdfChangeList::DidChangePropertyName` carries from one name to the
+    /// other when it renames a property in place. The default ignores it.
+    fn moving(&mut self, ends: Option<(&Path, &Path)>) {
+        let _ = ends;
+    }
 }
 
 /// A failure reading a field value through [`AbstractData::try_field`] /
@@ -609,6 +618,10 @@ impl<T: AbstractData + ?Sized> AbstractData for Box<T> {
         (**self).uproot(root);
     }
 
+    fn moving(&mut self, ends: Option<(&Path, &Path)>) {
+        (**self).moving(ends);
+    }
+
     fn note_moved(&mut self, from: &Path, to: &Path) {
         (**self).note_moved(from, to);
     }
@@ -715,6 +728,10 @@ impl<T: AbstractData + ?Sized> AbstractData for &mut T {
 
     fn uproot(&mut self, root: Option<&Path>) {
         (**self).uproot(root);
+    }
+
+    fn moving(&mut self, ends: Option<(&Path, &Path)>) {
+        (**self).moving(ends);
     }
 
     fn note_moved(&mut self, from: &Path, to: &Path) {
@@ -864,6 +881,55 @@ pub struct CowData<T: AbstractData> {
     /// The namespace moves the overlay made, in order
     /// ([`AbstractData::record_move`]).
     moves: Vec<(Path, Path)>,
+    /// What became of the property at each path a rename in place or a
+    /// re-create touched, keyed by path; see [`Life`].
+    lives: PathMap<Life>,
+    /// The rename in place of a property under way
+    /// ([`AbstractData::moving`]).
+    pending: Option<PendingRename>,
+}
+
+/// The lifetimes of the properties a [`CowData`] overlay renamed in place or
+/// created again at one path, which C++ `SdfChangeList` keeps as separate
+/// entries: a rename carries the renamed property's entry to its new name
+/// (`DidChangePropertyName`), and leaves the removal of another lifetime at
+/// the path where it was.
+#[derive(Debug, Default)]
+pub(crate) struct Life {
+    /// The property at the path is one the base held, reached by renames
+    /// in place alone.
+    pub(crate) base: bool,
+    /// The property at the path arrived by a rename in place (C++ sets the
+    /// entry's `oldPath`).
+    pub(crate) renamed: bool,
+    /// A property the edit removed at the path, and did not take away by a
+    /// rename, stays on record beside the one there now.
+    pub(crate) genuine: bool,
+    /// What the last property to leave the path left of its entry there,
+    /// while no property holds it: nothing when a rename in place carried
+    /// the entry away ([`Away`](sdf::Rename::Away)), or an empty one
+    /// ([`Marker`](sdf::Rename::Marker)). `None` once a property was removed
+    /// there, which C++ reports.
+    pub(crate) left: Option<sdf::Rename>,
+    /// The writes of the properties whose lifetimes ended at the path,
+    /// apart from those of the one there now, which a rename carries away.
+    pub(crate) prior: HashSet<String>,
+}
+/// The rename in place of a property under way: its old path, its new one,
+/// and what the property at the old path brings.
+#[derive(Debug)]
+struct PendingRename {
+    from: Path,
+    to: Path,
+    /// The property is one the base held, reached by renames alone.
+    base: bool,
+    /// The writes the property's lifetime made, and the shape flags they
+    /// raised, which the rename carries to its new path.
+    departing: Option<(HashSet<String>, sdf::ChangeFlags)>,
+    /// The specs beneath the property the overlay created and the rename's
+    /// removal erased, which go with the property, but for one that took the
+    /// record of a spec erased there before.
+    beneath: Vec<Path>,
 }
 
 /// A spec a [`CowData`] overlay created and erased again, which the change
@@ -899,7 +965,9 @@ pub enum Patch {
         /// Fields a write this transaction changed from the value the spec
         /// held, or an erase removed, whatever they end holding, as
         /// [`Edited`](Patch::Edited) records them, those of a spec the
-        /// create replaced among them.
+        /// create replaced among them. A property holds its own writes alone:
+        /// the overlay keeps those of a spec the create replaced apart, since
+        /// a rename of the new one leaves them at the path.
         changed: HashSet<String>,
         /// How the change list weighs the removal of the base spec the
         /// create replaces, where it took the place of a tombstone.
@@ -913,6 +981,10 @@ pub enum Patch {
         /// ([`AbstractData::install`]): its fields came with it, and only
         /// those in `changed` were written.
         moved: bool,
+        /// Whether the create took the record of a spec the overlay erased at
+        /// the path before, whose writes `changed` holds, or for a property
+        /// the overlay's record of the lifetimes that ended there.
+        inherited: bool,
     },
     /// A pre-existing base spec erased in the overlay.
     Tombstone {
@@ -1046,6 +1118,8 @@ impl<T: AbstractData> CowData<T> {
             installing: None,
             uprooting: None,
             moves: Vec::new(),
+            lives: PathMap::default(),
+            pending: None,
         }
     }
 
@@ -1069,12 +1143,35 @@ impl<T: AbstractData> CowData<T> {
                 Patch::Created {
                     spec,
                     removal,
-                    changed,
+                    mut changed,
                     moved,
+                    inherited,
                     ..
                 } => {
+                    let life = match self.lives.is_empty() {
+                        true => None,
+                        false => self.lives.remove(&path),
+                    };
                     if let Some(removal) = removal {
                         self.base.erase_spec_as(&path, removal);
+                    }
+                    // The specs erased at the path before the one there now
+                    // reach the base ahead of it, as the add, removal and
+                    // writes they were: those of the properties whose
+                    // lifetimes ended there, which C++ keeps on their own
+                    // entry, or every write a spec of another kind took on.
+                    let structural = sdf::ChangeFlags::ADD | sdf::ChangeFlags::REMOVE;
+                    let ended = match (life, inherited) {
+                        (Some(life), _) => Some(life.prior),
+                        (None, true) if !matches!(spec.ty, SpecType::Attribute | SpecType::Relationship) => {
+                            Some(mem::take(&mut changed))
+                        }
+                        _ => None,
+                    };
+                    let mut raised = raised;
+                    if let Some(writes) = ended.filter(|writes| !writes.is_empty() || raised.intersects(structural)) {
+                        self.base.note_writes(&path, raised & structural, writes);
+                        raised -= structural;
                     }
                     if moved {
                         self.base.install(Some(&path));
@@ -1149,6 +1246,9 @@ impl<T: AbstractData> CowData<T> {
                 self.base.record_move(&from, &to);
             }
         }
+        // The base records its own lifetimes from the writes replayed into
+        // it, which carry no rename.
+        self.lives.clear();
     }
 
     /// Drop the staged patch, restoring the base view. Free — `base` was never
@@ -1157,6 +1257,8 @@ impl<T: AbstractData> CowData<T> {
         self.overlay.clear();
         self.transient.clear();
         self.moves.clear();
+        self.lives.clear();
+        self.pending = None;
     }
 
     /// Consume the staging layer and return the base backend. Pending staged
@@ -1196,6 +1298,119 @@ impl<T: AbstractData> CowData<T> {
     /// new one, in order.
     pub(crate) fn moves(&self) -> &[(Path, Path)] {
         &self.moves
+    }
+
+    /// What became of the property at `path`, where a rename in place or a
+    /// re-create touched it.
+    pub(crate) fn life(&self, path: &Path) -> Option<&Life> {
+        match self.lives.is_empty() {
+            true => None,
+            false => self.lives.get(path),
+        }
+    }
+
+    /// Whether the erase of the spec at `path` ends a property lifetime the
+    /// overlay follows: one it recorded, or one a rename under way reaches.
+    /// Any other property's erase removes it, as a prim's does.
+    fn tracks(&self, path: &Path) -> bool {
+        (!self.lives.is_empty() || self.pending.is_some()) && path.is_property()
+    }
+
+    /// Whether the rename under way creates `path`, its new name.
+    fn arrives(&self, path: &Path) -> bool {
+        self.pending.as_ref().is_some_and(|rename| rename.to == *path) && self.installs(path)
+    }
+
+    /// Whether the rename under way erases `path`, its old name.
+    fn departs(&self, path: &Path) -> bool {
+        self.pending.as_ref().is_some_and(|rename| rename.from == *path) && self.uproots(path)
+    }
+
+    /// Begins the lifetime of the property a create makes at `path`, after
+    /// writes `prior` made there: those of the lifetimes that ended at the
+    /// path, which a rename of the new property leaves there. `departed`
+    /// tells whether the create absorbs the record of a spec the edit erased
+    /// (`Some(true)`), replaces one the overlay holds (`Some(false)`), or
+    /// neither. The new property starts with no writes of its own.
+    // Out of line: a create that starts no recorded lifetime returns at
+    // once, and the bookkeeping stays out of every `create_spec`.
+    #[inline(never)]
+    fn arrive(&mut self, path: &Path, mut prior: HashSet<String>, departed: Option<bool>) {
+        // A first create, with no rename under way, starts a lifetime with
+        // nothing to record.
+        if departed.is_none() && self.pending.is_none() && self.lives.is_empty() {
+            return;
+        }
+        let held = self.lives.remove(path);
+        // A property removed at the path and not renamed away stays on
+        // record beside the new one. A create over a base property with no
+        // patch replaced it, which the erase of the new one finds from the
+        // base, and only a rename's own create reads it here.
+        let genuine = match departed {
+            Some(true) => held.as_ref().is_none_or(|life| life.left.is_none()),
+            Some(false) => true,
+            None => self.arrives(path) && self.base.has_spec(path),
+        };
+        if let Some(held) = held {
+            prior.extend(held.prior);
+        }
+        let (base, renamed) = match self.arrives(path) {
+            true => (self.pending.as_ref().is_some_and(|rename| rename.base), true),
+            false => (false, false),
+        };
+        // A create that absorbs the record of an erase keeps what became of
+        // the erased property, which the new one's erase reads.
+        if genuine || base || renamed || departed == Some(true) || !prior.is_empty() {
+            let life = Life {
+                base,
+                renamed,
+                genuine,
+                left: None,
+                prior,
+            };
+            self.lives.insert(path.clone(), life);
+        }
+    }
+
+    /// Ends the lifetime of the property at `path`, which the erase of its
+    /// spec closes, holding `life` and having made `writes` raising
+    /// `raised`. Returns the writes and flags that stay at the path, and
+    /// what the property left of its entry there, for [`leave`](Self::leave).
+    /// A rename in place takes the property's own writes to its new name;
+    /// any other erase removes the property.
+    fn depart(
+        &mut self,
+        path: &Path,
+        life: Life,
+        mut writes: HashSet<String>,
+        raised: sdf::ChangeFlags,
+    ) -> (HashSet<String>, sdf::ChangeFlags, Option<sdf::Rename>) {
+        let rename = self.departs(path);
+        let left = (rename && !life.genuine).then_some(match life.base || life.renamed {
+            true => sdf::Rename::Away,
+            false => sdf::Rename::Marker,
+        });
+        let structural = sdf::ChangeFlags::ADD | sdf::ChangeFlags::REMOVE;
+        if !rename {
+            writes.extend(life.prior);
+            return (writes, raised, left);
+        }
+        if let Some(pending) = &mut self.pending {
+            pending.departing = Some((writes, raised - structural));
+        }
+        (life.prior, raised & structural, left)
+    }
+
+    /// Records `left`, what a property leaving `path` left of its entry
+    /// there ([`depart`](Self::depart)), once the erase staged its record.
+    fn leave(&mut self, path: &Path, left: Option<sdf::Rename>) {
+        if left.is_some() {
+            let record = Life {
+                left,
+                ..Life::default()
+            };
+            self.lives.insert(path.clone(), record);
+        }
     }
 
     /// Where a read of `field` at `path` finds its answer.
@@ -1409,17 +1624,35 @@ impl<T: AbstractData> AbstractData for CowData<T> {
     }
 
     fn create_spec(&mut self, path: Path, ty: SpecType) {
-        let (changed, removal, raised) = match self.overlay.remove(&path) {
+        // Whether the create absorbs the record of a spec the edit erased,
+        // and whether it takes on such a record, held by the patch it absorbs
+        // or replaces.
+        let (changed, removal, raised, departed, inherited) = match self.overlay.remove(&path) {
             Some(patch) => {
                 let (removal, raised) = (patch.removal(), patch.raised());
-                (patch.into_changed(&self.base, &path), removal, raised)
+                let departed = matches!(patch, Patch::Tombstone { .. });
+                let inherited = matches!(patch, Patch::Tombstone { .. } | Patch::Created { inherited: true, .. });
+                (
+                    patch.into_changed(&self.base, &path),
+                    removal,
+                    raised,
+                    Some(departed),
+                    inherited,
+                )
             }
             // A spec created again carries on what its erased history raised
             // and changed.
             None => match self.transient.remove(&path) {
-                Some(transient) => (transient.changed, None, transient.flags),
-                None => (HashSet::new(), None, sdf::ChangeFlags::empty()),
+                Some(transient) => (transient.changed, None, transient.flags, Some(true), true),
+                None => (HashSet::new(), None, sdf::ChangeFlags::empty(), None, false),
             },
+        };
+        let changed = match ty {
+            SpecType::Attribute | SpecType::Relationship => {
+                self.arrive(&path, changed, departed);
+                HashSet::new()
+            }
+            _ => changed,
         };
         let moved = self.installs(&path);
         self.overlay.insert(
@@ -1430,6 +1663,7 @@ impl<T: AbstractData> AbstractData for CowData<T> {
                 removal,
                 raised,
                 moved,
+                inherited,
             },
         );
     }
@@ -1440,15 +1674,24 @@ impl<T: AbstractData> AbstractData for CowData<T> {
             // staged entry restores the (absent) base view. What it went through
             // stays on record: its add, its removal weighed as the spec stands,
             // and every field it held or a write changed.
-            let Some(Patch::Created { spec, moved, .. }) = self.overlay.get(path) else {
+            let Some(Patch::Created {
+                spec, moved, inherited, ..
+            }) = self.overlay.get(path)
+            else {
                 return;
             };
-            let moved = *moved;
+            let (moved, inherited) = (*moved, *inherited);
             let flags = super::change::add_flag(spec) | super::change::remove_flag(self, path, spec.ty, removal);
             let patch = self.overlay.remove(path).expect("patch read above");
-            let raised = patch.raised();
-            let changed = patch.into_changed(&self.base, path);
+            let mut raised = patch.raised();
+            let mut changed = patch.into_changed(&self.base, path);
+            let mut left = None;
+            if self.tracks(path) {
+                let life = self.lives.remove(path).unwrap_or_default();
+                (changed, raised, left) = self.depart(path, life, changed, raised);
+            }
             self.note_writes(path, flags | raised, changed);
+            self.leave(path, left);
             // The record reads as the last spec created there was made and
             // erased: the fields a move installed are not among its changes,
             // and a removal a move made went with the moved spec.
@@ -1459,9 +1702,17 @@ impl<T: AbstractData> AbstractData for CowData<T> {
                 transient.moved = moved;
                 transient.carried = carried;
             }
+            if let Some(rename) = self.pending.as_mut()
+                && !inherited
+                && *path != rename.from
+                && path.has_prefix(&rename.from)
+            {
+                rename.beneath.push(path.clone());
+            }
             return;
         }
-        let (changed, removal, raised) = match self.overlay.remove(path) {
+        // Whether the overlay created the spec it erases, over the base's.
+        let (changed, removal, raised, created) = match self.overlay.remove(path) {
             // An erased spec is erased already.
             Some(patch @ Patch::Tombstone { .. }) => {
                 self.overlay.insert(path.clone(), patch);
@@ -1483,9 +1734,25 @@ impl<T: AbstractData> AbstractData for CowData<T> {
                 // A reorder before the erase stands with it, as C++ keeps the
                 // reorder on the removal's entry.
                 let raised = patch.raised() | patch.reordered();
-                (patch.into_changed(&self.base, path), removal, raised)
+                let created = matches!(patch, Patch::Created { .. });
+                (patch.into_changed(&self.base, path), removal, raised, created)
             }
-            None => (HashSet::new(), removal, sdf::ChangeFlags::empty()),
+            None => (HashSet::new(), removal, sdf::ChangeFlags::empty(), false),
+        };
+        // A property with no record is the base's own, or one a create made
+        // over it with no patch before, which replaced it.
+        let (changed, raised) = match self.tracks(path) {
+            true => {
+                let life = self.lives.remove(path).unwrap_or(Life {
+                    base: !created,
+                    genuine: created,
+                    ..Life::default()
+                });
+                let (changed, raised, left) = self.depart(path, life, changed, raised);
+                self.leave(path, left);
+                (changed, raised)
+            }
+            false => (changed, raised),
         };
         let patch = Patch::Tombstone {
             changed,
@@ -1713,11 +1980,55 @@ impl<T: AbstractData> AbstractData for CowData<T> {
         self.moves.push((from.clone(), to.clone()));
     }
 
+    /// Records the rename in place of a property under way, with whether the
+    /// property is one the base held, reached by renames alone. Any other
+    /// move adds at its new path and removes at its old one.
+    fn moving(&mut self, ends: Option<(&Path, &Path)>) {
+        // A rename that failed before its end leaves its new name a plain add.
+        if let Some(rename) = self.pending.take()
+            && let Some(life) = self.lives.get_mut(&rename.to)
+        {
+            life.base = false;
+            life.renamed = false;
+        }
+        self.pending = ends
+            .filter(|(from, to)| from.is_property() && from.parent() == to.parent())
+            .map(|(from, to)| PendingRename {
+                base: match self.overlay.get(from) {
+                    Some(Patch::Created { .. }) => self.lives.get(from).is_some_and(|life| life.base),
+                    Some(Patch::Tombstone { .. }) => false,
+                    Some(Patch::Edited { .. }) | None => self.base.has_spec(from),
+                },
+                beneath: Vec::new(),
+                from: from.clone(),
+                to: to.clone(),
+                departing: None,
+            });
+    }
+
     /// Carries a renamed spec's writes to its new name: the fields they
     /// changed and the flags they raised, its removal staying behind. The
-    /// records of the specs at and beneath `from` the overlay created and
-    /// erased are dropped.
+    /// records of the specs beneath `from` the overlay created and erased
+    /// are dropped, and that of a prim at `from`. A property's own record
+    /// stays, with what its rename left of its entry there.
     fn note_moved(&mut self, from: &Path, to: &Path) {
+        // A rename in place of a property under way renames in place.
+        if let Some(rename) = self.pending.as_mut() {
+            let departing = rename.departing.take();
+            // The records of the specs the overlay created beneath the
+            // property and the rename erased are dropped.
+            for path in mem::take(&mut rename.beneath) {
+                self.transient.remove(&path);
+            }
+            if let Some((changed, flags)) =
+                departing.filter(|(changed, flags)| !changed.is_empty() || !flags.is_empty())
+            {
+                self.note_writes(to, flags, changed);
+            }
+            // The rename is done.
+            self.pending = None;
+            return;
+        }
         if from.parent() != to.parent() {
             return;
         }
@@ -1733,9 +2044,11 @@ impl<T: AbstractData> AbstractData for CowData<T> {
                 None => (HashSet::new(), sdf::ChangeFlags::empty()),
             },
         };
-        // TODO: C++ moves the renamed spec's own entry alone, so a spec the
+        // TODO: C++ moves the renamed prim's own entry alone, so a spec the
         // edit created or moved beneath it keeps its entry at its old path,
-        // and a spec created and then renamed leaves an empty entry there.
+        // and a prim created and then renamed leaves an empty entry there:
+        // the per-path lifetimes `Life` records for a property, extended to
+        // a prim's rename.
         // Dropping these records loses both, which a composed notice folds
         // under the renamed spec's resync; keeping them needs the overlay to
         // tell a spec the move installed from one the edit made beneath it.
@@ -1753,6 +2066,14 @@ impl<T: AbstractData> AbstractData for CowData<T> {
     /// every field back stage nothing else. Writes to a spec neither holds,
     /// one created and erased again, go on its record.
     fn note_writes(&mut self, path: &Path, flags: sdf::ChangeFlags, changed: HashSet<String>) {
+        // A removal a nested overlay hands on is no rename's: the property
+        // it removed stays on record.
+        if flags.intersects(sdf::ChangeFlags::REMOVE)
+            && !self.lives.is_empty()
+            && let Some(life) = self.lives.get_mut(path)
+        {
+            life.left = None;
+        }
         let Some(patch) = self.overlay.get_mut(path) else {
             if self.base.has_spec(path) {
                 self.overlay.insert(path.clone(), Patch::edited(HashSet::new()));

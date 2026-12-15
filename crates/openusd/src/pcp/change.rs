@@ -277,6 +277,15 @@ pub(crate) enum Report {
     /// index stays valid (C++ `recomposeChanges`, which `UsdStage` fills for
     /// a children reorder and the fields [`Changes::rebuilds`] names).
     Subtree,
+    /// A property renamed in place left the path, which C++ names in no
+    /// notice, as `SdfChangeList::DidChangePropertyName` carries the old
+    /// name's entry to the new one. A consumer that holds a property by its
+    /// path is told the old name here, with no entry.
+    Renamed,
+    /// [`Info`](Self::Info) at the path a property renamed in place arrived
+    /// at, or one the edit created and renamed away left: the end of a
+    /// rename a consumer that holds a property by its path is told of.
+    RenamedInfo,
 }
 
 /// One edited entry's projection onto a composed stage path.
@@ -742,7 +751,16 @@ impl Changes {
                 .flags
                 .intersects(sdf::ChangeFlags::ADD_PROPERTY | sdf::ChangeFlags::REMOVE_PROPERTY);
             effects.properties = shape;
-            effects.report = Some(if shape { Report::Property } else { Report::Info });
+            // A rename in place reports the property at its new name alone,
+            // as C++ `SdfChangeList::DidChangePropertyName` carries the old
+            // name's entry there, and info, as C++ reports an entry with no
+            // add or removal of its own.
+            effects.report = Some(match entry.rename {
+                Some(sdf::Rename::Away) => Report::Renamed,
+                Some(sdf::Rename::In | sdf::Rename::Marker) => Report::RenamedInfo,
+                None if shape => Report::Property,
+                None => Report::Info,
+            });
             return effects;
         }
 
