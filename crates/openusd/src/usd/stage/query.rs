@@ -399,6 +399,37 @@ impl Stage {
         self.query_at(path, true, Reads::spec_of(path), |g, c| c.has_spec(g, path))
     }
 
+    /// The composed properties on the stage beside the one at each `path` of
+    /// `sites` that a rename of the property spec at its `site` in `layers`
+    /// renames, at the prims `keep` keeps
+    /// ([`pcp::IndexCache::property_dependents`]), each with the index in
+    /// `sites` of the site it reads. A property is on the stage when the
+    /// stage's population reaches its prim, as C++
+    /// `UsdStage::GetPropertyAtPath` finds it. Composes no prim it names.
+    pub(crate) fn property_dependents(
+        &self,
+        layers: &[pcp::LayerId],
+        sites: &[(sdf::Path, sdf::Path)],
+        keep: impl Fn(&sdf::Path) -> bool,
+    ) -> Result<Vec<(usize, sdf::Path)>, pcp::QueryError> {
+        self.composition.query(
+            |view, cache| {
+                let mut found = Vec::new();
+                let mut paths = Vec::new();
+                for (i, (path, site)) in sites.iter().enumerate() {
+                    cache.property_dependents(view, layers, (site, path), &mut paths);
+                    for dependent in paths.drain(..) {
+                        let prim = dependent.prim_path();
+                        if keep(&prim) && cache.population_reaches(view, &prim)? {
+                            found.push((i, dependent));
+                        }
+                    }
+                }
+                Ok(found)
+            },
+            self,
+        )
+    }
     /// Returns the spec type at a composed path from the strongest contributing layer.
     pub(crate) fn spec_type(&self, path: impl sdf::IntoPath) -> Result<Option<sdf::SpecType>, pcp::QueryError> {
         let path = sdf::try_into_path(path)?;

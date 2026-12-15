@@ -755,6 +755,12 @@ impl Path {
         Path::from_str_unchecked(&self.path[..len])
     }
 
+    /// Whether this path and `other` name the same [`prim_path`](Self::prim_path),
+    /// compared without building either.
+    pub(crate) fn same_prim(&self, other: &Path) -> bool {
+        self.path[..self.prim_len()] == other.path[..other.prim_len()]
+    }
+
     /// The byte length of this path's [`prim_path`](Self::prim_path) prefix,
     /// found without building it.
     fn prim_len(&self) -> usize {

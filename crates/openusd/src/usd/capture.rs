@@ -255,7 +255,7 @@ impl UndoStage {
         let ids: Vec<pcp::LayerId> = transaction.layers.iter().map(|inverse| inverse.layer).collect();
         let committed: Result<sdf::Committed, StageAuthoringError> =
             self.capture
-                .commit_layers_txn(&ids, transaction.mapping.as_ref(), Some(id), |realized, edits| {
+                .commit_layers_txn(&ids, transaction.mapping.as_ref(), Some(id), None, |realized, edits| {
                     for (edit, &id) in edits.iter_mut().zip(realized) {
                         if let Some(inverse) = transaction.layers.iter().find(|inverse| inverse.layer == id) {
                             apply_exact(edit, &inverse.edits, Removals::Weighed).map_err(StageAuthoringError::from)?;

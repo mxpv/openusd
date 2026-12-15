@@ -59,9 +59,10 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 
-use super::composition::StackPin;
+use super::composition::{CompositionHooks, StackPin};
+use super::sink::Renamed;
 use super::{EditTarget, Prim, Stage, StageAuthoringError};
-use crate::{Result, pcp, sdf, vt};
+use crate::{Result, pcp, sdf, tf, vt};
 
 /// Batches namespace edits — prim/property renames, reparents, and deletes —
 /// and applies them to a [`Stage`] with full target/connection/reference fixup.
@@ -393,6 +394,7 @@ impl NamespaceEditor {
     ) -> Result<(), NamespaceEditError> {
         let resolved = relocate_plan.resolve(seeds)?;
         let written = self.local_writes(&layer_ids, &resolved)?;
+        let renamed = self.renamed(commit, &written, |path| Some(path.clone()))?;
         let moves = self.edits.iter().zip(&mut plan).filter_map(|(edit, plan)| match edit {
             NamespaceEdit::Move { dst, .. } => Some((dst, &mut plan.occupied)),
             NamespaceEdit::Delete { .. } => None,
@@ -404,7 +406,7 @@ impl NamespaceEditor {
         // Collecting every rewrite for a layer written for its fixup alone
         // would let the transaction skip rescanning it.
         self.stage
-            .author_layers_txn(&written, None, commit, |ids, edits| {
+            .author_layers_txn(&written, None, commit, renamed, |ids, edits| {
                 for (edit, plan) in self.edits.iter().zip(&plan) {
                     apply_edit(edits, edit, plan)?;
                 }
@@ -455,6 +457,7 @@ impl NamespaceEditor {
             Some((dst.as_ref()?, occupied))
         });
         self.mark_held_outside(&stack_layer_ids, &written, moves)?;
+        let renamed = self.renamed(commit, &written, |path| target.map_to_spec_path(path))?;
         // The reads are done: the edit's end may sweep the stack once it no
         // longer holds the transaction's layers.
         drop(pin);
@@ -462,7 +465,7 @@ impl NamespaceEditor {
         // TODO(perf): as in `execute_local_stack`, the embedded paths are
         // scanned before validation and again in the fixup.
         self.stage
-            .author_layers_txn(&written, Some(target.map_function()), commit, |ids, edits| {
+            .author_layers_txn(&written, Some(target.map_function()), commit, renamed, |ids, edits| {
                 for mapped in &per_edit {
                     apply_mapped_edit(edits, mapped)?;
                 }
@@ -478,6 +481,63 @@ impl NamespaceEditor {
             .map(|_changed| ())
     }
 
+    /// The properties the batch renames in place, for the notice that names
+    /// them ([`ObjectsChanged::renamed_properties`]), or `None` unless the
+    /// edit commits, a sink asks for that notice and the batch renames one.
+    ///
+    /// Each property the batch renames in place ([`renamed_in_place`]) is
+    /// named by its stage path before the batch and the name the batch
+    /// leaves it with. So is each composed property reading the spec
+    /// `site` gives for that path in one of `layers`, the layers the batch
+    /// writes, at its own path (C++ `UsdNamespaceEditor` gathering the
+    /// dependent namespace edits), when the batch leaves its prim where it
+    /// is.
+    ///
+    /// TODO: C++ also moves the dependent prims' own specs of a renamed
+    /// property (`PcpGatherDependentNamespaceEdits`), so the property it names
+    /// at a dependent composes at the new name alone. The editor moves only
+    /// the specs at the edited path, and a dependent holding its own opinion
+    /// keeps the old name too. Whether a dependent's prim stays is judged by
+    /// projecting it through the batch's own edits, so a prim that goes with
+    /// another the batch moves or deletes (`/Alias/R` when `/Alias`
+    /// references `/Parent` and the batch deletes `/Parent/R`) is still named.
+    ///
+    /// [`ObjectsChanged::renamed_properties`]: super::ObjectsChanged::renamed_properties
+    fn renamed(
+        &self,
+        commit: bool,
+        layers: &[pcp::LayerId],
+        site: impl Fn(&sdf::Path) -> Option<sdf::Path>,
+    ) -> Result<Option<Renamed>, NamespaceEditError> {
+        if !commit || !self.stage.wants_objects() {
+            return Ok(None);
+        }
+        let mut renamed = renamed_in_place(&self.edits);
+        if renamed.is_empty() {
+            return Ok(None);
+        }
+        let (at, sites): (Vec<usize>, Vec<(sdf::Path, sdf::Path)>) = (renamed.iter().enumerate())
+            .filter_map(|(i, (origin, _))| Some((i, (origin.clone(), site(origin)?))))
+            .unzip();
+        // Property edits leave every prim where it is.
+        let prim_edits = self.edits.iter().any(|edit| !edit.source().is_property());
+        let stays = |prim: &sdf::Path| !prim_edits || project_path(prim, &self.edits).as_ref() == Some(prim);
+        let found = self.stage.property_dependents(layers, &sites, stays)?;
+        // A property the batch renames itself keeps the name it gives it.
+        let own: sdf::PathSet = match found.is_empty() {
+            true => sdf::PathSet::default(),
+            false => renamed.iter().map(|(origin, _)| origin.clone()).collect(),
+        };
+        for (i, path) in found {
+            if !own.contains(&path) {
+                let name = renamed[at[i]].1.clone();
+                renamed.push((path, name));
+            }
+        }
+        renamed.sort_unstable();
+        renamed.dedup();
+        Ok(Some(renamed.into()))
+    }
     /// Resolve the current edit target into a [`BatchPlan`], the read-only first
     /// half of [`execute`](Self::execute) shared with
     /// [`layers_to_edit`](Self::layers_to_edit). An identity local-stack target
@@ -1946,6 +2006,50 @@ fn remap_embedded_path(
 /// not start with `from`.
 fn rebased(path: &sdf::Path, from: &sdf::Path, to: &sdf::Path) -> sdf::Path {
     path.replace_prefix(from, to).unwrap_or_else(|| path.clone())
+}
+
+/// The properties `edits` rename in place, each by its path before the
+/// batch and the name the batch leaves it with: a property the batch moves
+/// that it leaves on the prim it started on under another name. Each moved
+/// property is followed by path through the batch, a prim move carrying the
+/// properties beneath it and a prim deletion dropping them.
+fn renamed_in_place(edits: &[NamespaceEdit]) -> Vec<(sdf::Path, tf::Token)> {
+    // Each moved property's path as the batch goes, to the path it started at.
+    let mut at: sdf::PathMap<sdf::Path> = sdf::PathMap::default();
+    // The prim moves made so far, through which a property moved after them
+    // is traced back to where it started.
+    let mut prim_moves: Vec<(&sdf::Path, &sdf::Path)> = Vec::new();
+    for edit in edits {
+        match edit {
+            NamespaceEdit::Move { src, dst, .. } if src.is_property() => {
+                let origin = at.remove(src).unwrap_or_else(|| {
+                    (prim_moves.iter().rev()).fold(src.clone(), |path, (from, to)| rebased(&path, to, from))
+                });
+                at.insert(dst.clone(), origin);
+            }
+            NamespaceEdit::Move { src, dst, .. } => {
+                prim_moves.push((src, dst));
+                if at.keys().any(|path| path.has_prefix(src)) {
+                    at = at
+                        .into_iter()
+                        .map(|(path, origin)| (rebased(&path, src, dst), origin))
+                        .collect();
+                }
+            }
+            NamespaceEdit::Delete { path, .. } if path.is_property() => {
+                at.remove(path);
+            }
+            NamespaceEdit::Delete { path, .. } => at.retain(|end, _| !end.has_prefix(path)),
+        }
+    }
+    at.into_iter()
+        .map(|(end, origin)| (origin, end))
+        .filter(|(origin, end)| end != origin && end.same_prim(origin))
+        .filter_map(|(origin, end)| match end.last_element()? {
+            sdf::PathElement::Property(name) => Some((origin, tf::Token::from(name))),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Apply the batch in order to one path, returning its post-batch path or
@@ -4481,6 +4585,12 @@ mod tests {
         stage
             .set_edit_target(EditTarget::for_local_direct_variant(root, path("/Prim{set=sel}").unwrap()).unwrap())
             .unwrap();
+        stage.attribute("/Prim/child.out").unwrap().is_defined().unwrap();
+        let heard = Rc::new(Cell::new(Vec::new()));
+        let sink = Rc::clone(&heard);
+        let _subscription = stage.add_sink(usd::ObjectsSink(move |_: &Stage, change: &usd::ObjectsChanged<'_>| {
+            sink.set(change.renamed_properties.to_vec());
+        }));
         NamespaceEditor::new(&stage)
             .move_property(path("/Prim/child.out").unwrap(), path("/Prim/child.renamed").unwrap())
             .unwrap()
@@ -4488,6 +4598,229 @@ mod tests {
             .unwrap();
         let layer = stage.root_layer().borrow();
         assert!(layer.data().has_spec(&path("/Prim{set=sel}child.renamed").unwrap()));
+        // The notice names the property at its stage path, the variant
+        // selection stripped.
+        assert_eq!(
+            heard.take(),
+            [(path("/Prim/child.out").unwrap(), tf::Token::from("renamed"))]
+        );
+    }
+
+    /// A rename of a property in a layer two layer stacks share names it at
+    /// each prim reading it, through either stack, whichever names the edit:
+    /// `model.usda` is a sublayer of the root and the asset `/Ref`
+    /// references, so renaming `/Model.x` names `/Ref.x` too, and renaming
+    /// `/Ref.x` through the reference names `/Model.x` (C++ gathering the
+    /// dependents of each layer holding the spec). Neither old name composes
+    /// after the edit.
+    #[test]
+    fn renamed_shared_layer() {
+        let shared = || {
+            let mut root = sdf::Layer::new_in_memory("root.usda");
+            edit_layer(&mut root, |e| {
+                e.data_mut().set_field(
+                    &sdf::Path::abs_root(),
+                    FieldKey::SubLayers.as_str(),
+                    vt::Value::StringVec(vec!["model.usda".into()].into()),
+                );
+                sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
+                e.data_mut().set_field(
+                    &path("/Ref").unwrap(),
+                    FieldKey::References.as_str(),
+                    vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
+                        asset_path: "model.usda".into(),
+                        prim_path: path("/Model").unwrap(),
+                        ..Default::default()
+                    }])),
+                );
+            });
+            let mut model = sdf::Layer::new_in_memory("model.usda");
+            edit_layer(&mut model, |e| {
+                sdf::PrimSpec::new(e.data_mut(), "/Model", Specifier::Def, "").unwrap();
+                sdf::AttributeSpec::new(e.data_mut(), "/Model.x", "double", Variability::Varying, false).unwrap();
+            });
+            let stage = Stage::builder().make_stage(vec![root, model], 0, pcp::Diagnostics::default());
+            for attr in ["/Model.x", "/Ref.x"] {
+                assert!(stage.has_spec(&path(attr).unwrap()).unwrap());
+            }
+            stage
+        };
+        let renamed = |stage: &Stage, src: &str, dst: &str| {
+            let heard = Rc::new(Cell::new(Vec::new()));
+            let sink = Rc::clone(&heard);
+            let _subscription = stage.add_sink(usd::ObjectsSink(move |_: &Stage, change: &usd::ObjectsChanged<'_>| {
+                sink.set(change.renamed_properties.to_vec());
+            }));
+            NamespaceEditor::new(stage)
+                .move_property(path(src).unwrap(), path(dst).unwrap())
+                .unwrap()
+                .apply()
+                .unwrap();
+            let heard = heard.take();
+            for (old, _) in &heard {
+                assert!(!stage.has_spec(old).unwrap(), "{old} still composes");
+            }
+            heard
+                .iter()
+                .map(|(old, name)| format!("{old}:{name}"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(renamed(&shared(), "/Model.x", "/Model.z"), ["/Model.x:z", "/Ref.x:z"]);
+        let stage = shared();
+        let target = stage
+            .edit_target_for_node(&path("/Ref").unwrap(), EditTargetArc::Reference)
+            .unwrap();
+        stage.set_edit_target(target).unwrap();
+        assert_eq!(renamed(&stage, "/Ref.x", "/Ref.z"), ["/Model.x:z", "/Ref.x:z"]);
+    }
+
+    /// A rename names a prim reading the property only once the stage has
+    /// composed it, as C++ names the dependents its cache holds, and composes
+    /// none to name them: `/Ref` references `/N`, and renaming `/N/C.x`
+    /// names `/Ref/C.x` only after `/Ref/C` was read.
+    #[test]
+    fn renamed_cached_only() {
+        let renamed = |read_child: bool| {
+            let stage = usda_stage(
+                r#"#usda 1.0
+def "N" {
+    def "C" {
+        double x
+    }
+}
+def "Ref" (
+    references = </N>
+) {
+}
+"#,
+            );
+            assert!(stage.has_spec(&path("/N/C.x").unwrap()).unwrap());
+            assert!(stage.has_spec(&path("/Ref").unwrap()).unwrap());
+            if read_child {
+                assert!(stage.has_spec(&path("/Ref/C.x").unwrap()).unwrap());
+            }
+            let heard = Rc::new(Cell::new(Vec::new()));
+            let sink = Rc::clone(&heard);
+            let _subscription = stage.add_sink(usd::ObjectsSink(move |_: &Stage, change: &usd::ObjectsChanged<'_>| {
+                sink.set(change.renamed_properties.to_vec());
+            }));
+            NamespaceEditor::new(&stage)
+                .move_property(path("/N/C.x").unwrap(), path("/N/C.z").unwrap())
+                .unwrap()
+                .apply()
+                .unwrap();
+            heard
+                .take()
+                .iter()
+                .map(|(old, name)| format!("{old}:{name}"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(renamed(false), ["/N/C.x:z"]);
+        assert_eq!(renamed(true), ["/N/C.x:z", "/Ref/C.x:z"]);
+    }
+
+    /// A batch traces each moved property through the prim moves and
+    /// deletions around it, naming the properties it leaves on the prim they
+    /// started on under another name.
+    #[test]
+    fn renamed_through_prims() {
+        let mv = |src: &str, dst: &str| NamespaceEdit::Move {
+            src: path(src).unwrap(),
+            dst: path(dst).unwrap(),
+            kind: if src.contains('.') {
+                ObjectKind::Property
+            } else {
+                ObjectKind::Prim
+            },
+        };
+        let delete = |at: &str| NamespaceEdit::Delete {
+            path: path(at).unwrap(),
+            kind: ObjectKind::Prim,
+        };
+        let names = |edits: &[NamespaceEdit]| -> Vec<String> {
+            let mut named: Vec<String> = renamed_in_place(edits)
+                .iter()
+                .map(|(old, name)| format!("{old}:{name}"))
+                .collect();
+            named.sort();
+            named
+        };
+        // Moved away and back with its prim.
+        assert_eq!(names(&[mv("/N", "/M"), mv("/M.x", "/M.z"), mv("/M", "/N")]), ["/N.x:z"]);
+        // Carried to another prim.
+        assert!(names(&[mv("/N.x", "/N.z"), mv("/N", "/M")]).is_empty());
+        // Beneath a moved parent, then the parent back.
+        assert_eq!(
+            names(&[
+                mv("/P", "/Q"),
+                mv("/Q/C.x", "/Q/C.z"),
+                mv("/Q", "/P"),
+                mv("/O.y", "/O.w")
+            ]),
+            ["/O.y:w", "/P/C.x:z"]
+        );
+        // Its prim deleted.
+        assert!(names(&[mv("/P/C.x", "/P/C.z"), delete("/P")]).is_empty());
+        // A sibling prim's deletion leaves it.
+        assert_eq!(names(&[mv("/P/C.x", "/P/C.z"), delete("/P/D")]), ["/P/C.x:z"]);
+    }
+
+    /// A rename names a prim reading the property only when the stage's
+    /// population reaches it, as C++ 26.08 names one `GetPropertyAtPath`
+    /// finds: an inactive prim reading it is named, one beneath an inactive
+    /// prim or outside the population mask is not, though the stage composed
+    /// each. One that reads the property from a spec the edit leaves is
+    /// named too, as C++ 26.08 names `/R.x` when `/R` references `/A` and
+    /// `/B` and only `/A.x` is renamed: `/Own` holds its own `x`.
+    #[test]
+    fn renamed_population() {
+        let text = r#"#usda 1.0
+def "N" {
+    double x
+}
+def "Off" (
+    active = false
+    references = </N>
+) {
+}
+def "H" (
+    active = false
+) {
+    def "R" (
+        references = </N>
+    ) {
+    }
+}
+def "Own" (
+    references = </N>
+) {
+    double x = 5
+}
+def "Out" (
+    references = </N>
+) {
+}
+"#;
+        let data = usda::parser::Parser::new(text).parse().expect("parse usda");
+        let layer = sdf::Layer::new("root.usda", Box::new(sdf::Data::from_specs(data)));
+        let stage = Stage::builder()
+            .mask(usd::StagePopulationMask::new(["/N", "/Off", "/H", "/Own"]).unwrap())
+            .make_stage(vec![layer], 0, pcp::Diagnostics::default());
+        for prim in ["/N", "/Off", "/H/R", "/Own", "/Out"] {
+            stage.prim_index(prim).unwrap().graph().unwrap();
+        }
+        let heard = Rc::new(Cell::new(Vec::new()));
+        let sink = Rc::clone(&heard);
+        let _subscription = stage.add_sink(usd::ObjectsSink(move |_: &Stage, change: &usd::ObjectsChanged<'_>| {
+            sink.set(change.renamed_properties.to_vec());
+        }));
+        NamespaceEditor::new(&stage)
+            .move_property(path("/N.x").unwrap(), path("/N.z").unwrap())
+            .unwrap()
+            .apply()
+            .unwrap();
+        let heard: Vec<String> = heard.take().iter().map(|(old, name)| format!("{old}:{name}")).collect();
+        assert_eq!(heard, ["/N.x:z", "/Off.x:z", "/Own.x:z"]);
     }
 
     /// A relational attribute is not a property the editor moves.

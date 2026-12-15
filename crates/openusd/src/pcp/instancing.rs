@@ -1225,23 +1225,30 @@ impl IndexCache {
     /// prototype until it names a stage prim; `path` itself otherwise, and
     /// where a prototype on the way has no canonical instance.
     pub(crate) fn source_index_path(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<Path, QueryError> {
-        let Some(mut source) = self.prim_in_prototype(graph, path)? else {
+        let Some(source) = self.prim_in_prototype(graph, path)? else {
             return Ok(path.clone());
         };
+        Ok(self.outside_prototypes(&source).unwrap_or_else(|| path.clone()))
+    }
+
+    /// `path` named outside prototype namespace: a path in a prototype at the
+    /// same place beneath the prototype's canonical instance, followed out of
+    /// each enclosing prototype until it names a stage path, as C++ names a
+    /// prototype prim's source index (`Usd_PrimData::GetSourcePrimIndex`);
+    /// `path` itself outside prototype namespace. `None` when a prototype on
+    /// the way has no canonical instance.
+    pub(super) fn outside_prototypes(&self, path: &Path) -> Option<Path> {
+        let mut path = path.clone();
         // A canonical instance nested in another prototype lies in that
         // prototype's namespace, which maps out through its own canonical
         // instance. The prototypes a nesting chain registers are distinct,
         // so the chain ends.
-        while is_prototype_namespace(&source) {
-            let Some(mapped) = (source.root_prim())
-                .and_then(|root| Some((self.prototypes.canonical_of(&root)?, root)))
-                .and_then(|(canonical, root)| source.replace_prefix(&root, &canonical))
-            else {
-                return Ok(path.clone());
-            };
-            source = mapped;
+        while is_prototype_namespace(&path) {
+            let root = path.root_prim()?;
+            let canonical = self.prototypes.canonical_of(&root)?;
+            path = path.replace_prefix(&root, &canonical)?;
         }
-        Ok(source)
+        Some(path)
     }
 
     /// Returns the prim in the shared prototype an instance proxy stands in

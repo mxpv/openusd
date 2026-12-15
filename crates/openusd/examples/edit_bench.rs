@@ -928,6 +928,21 @@ fn moves(listeners: Listeners) -> openusd::Result<()> {
         editor.apply()?;
         Ok(())
     })?;
+    measure(
+        "rename 1k attributes and a prim",
+        PRIMS as u32,
+        &[&stage],
+        &heard,
+        |_| {
+            let mut editor = usd::NamespaceEditor::new(&stage);
+            for i in 0..PRIMS {
+                editor.move_property(format!("/Q{i}.y").as_str(), format!("/Q{i}.x").as_str())?;
+            }
+            editor.move_prim("/X/O0", "/X/R0")?;
+            editor.apply()?;
+            Ok(())
+        },
+    )?;
     Ok(())
 }
 

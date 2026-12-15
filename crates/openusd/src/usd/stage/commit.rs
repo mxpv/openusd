@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::usd::composition::{self, PendingEdit};
-use crate::usd::sink::{Interests, PendingChange, Provenance, ReplayId, TxnObserver};
+use crate::usd::sink::{Interests, PendingChange, Provenance, Renamed, ReplayId, TxnObserver};
 use crate::{Result, pcp, sdf, tf};
 
 use super::edit_target::maps_prim_to_self;
@@ -241,13 +241,14 @@ impl Stage {
         layer_ids: &[pcp::LayerId],
         mapping: Option<&pcp::MapFunction>,
         commit: bool,
+        renamed: Option<Renamed>,
         f: impl FnOnce(&[pcp::LayerId], &mut [sdf::LayerEdit<'_>]) -> Result<(), E>,
     ) -> Result<bool, E>
     where
         E: From<sdf::sink::Error> + From<sdf::LayerError>,
     {
         if commit {
-            let committed = self.commit_layers_txn(layer_ids, mapping, None, f);
+            let committed = self.commit_layers_txn(layer_ids, mapping, None, renamed, f);
             return self.deliver_edit(committed);
         }
         // A dry run validates against composed state, so it takes the settled
@@ -262,11 +263,14 @@ impl Stage {
     /// commit undelivered, for [`deliver_edit`](Self::deliver_edit). An undo
     /// replaying one of its revert's transactions passes `replay`, and learns
     /// that the transaction landed before its `after_commit` sinks hear of it.
+    /// A namespace edit passes the properties it `renamed`, each by its old
+    /// stage path and its new name.
     pub(in crate::usd) fn commit_layers_txn<E>(
         &self,
         layer_ids: &[pcp::LayerId],
         mapping: Option<&pcp::MapFunction>,
         replay: Option<ReplayId>,
+        renamed: Option<Renamed>,
         f: impl FnOnce(&[pcp::LayerId], &mut [sdf::LayerEdit<'_>]) -> Result<(), E>,
     ) -> Result<sdf::Committed, E>
     where
@@ -278,7 +282,12 @@ impl Stage {
         // id with no live layer, so the closure keys on these rather than the
         // requested `layer_ids` to stay paired with each `LayerEdit`.
         let (ids, handles): (Vec<pcp::LayerId>, Vec<&sdf::LayerHandle>) = graph.handles(layer_ids).into_iter().unzip();
-        self.commit_attributed(graph.store(), &handles, mapping, replay, None, |edits| f(&ids, edits))
+        let attribution = Attribution {
+            replay,
+            renamed,
+            ..Attribution::default()
+        };
+        self.commit_attributed(graph.store(), &handles, mapping, attribution, |edits| f(&ids, edits))
     }
 
     /// The delivery half of [`author_layers_txn`](Self::author_layers_txn):
@@ -307,7 +316,7 @@ impl Stage {
     where
         F: FnOnce(&mut sdf::LayerEdit<'_>) -> Result<(), sdf::AuthoringError>,
     {
-        self.author_layers_txn(&[layer_id], mapping, true, |_ids, edits| {
+        self.author_layers_txn(&[layer_id], mapping, true, None, |_ids, edits| {
             let edit = edits
                 .first_mut()
                 .expect("the caller resolved `layer_id` against this graph, so it is live");
@@ -343,13 +352,17 @@ impl Stage {
     {
         // The stage's own closure error rides through the layer transaction, so
         // a stage-only failure inside it rolls the layer back like a layer one.
-        self.commit_attributed(layers.store(), &[layers.handle(layer)], mapping, None, group, |edits| {
+        let attribution = Attribution {
+            group,
+            ..Attribution::default()
+        };
+        self.commit_attributed(layers.store(), &[layers.handle(layer)], mapping, attribution, |edits| {
             f(&mut edits[0])
         })
     }
 
     /// Commit `f` over `handles` as one transaction, publishing its
-    /// [`Attribution`] in
+    /// `attribution` in
     /// [`edit_attribution`](super::StageInner::edit_attribution) for the
     /// stage's recorder to tag the queued edit with. Only a remapping arc or
     /// variant target (a non-identity `mapping`) publishes one,
@@ -358,8 +371,10 @@ impl Stage {
     /// resolve from local-layer membership ([`Provenance::LocalStack`] for a
     /// local layer, [`Provenance::DirectLayerEdit`] for a non-local one).
     ///
-    /// An undo replaying one of its revert's transactions passes `replay`,
-    /// which the transaction carries ([`PendingChange::replay`]).
+    /// The [`provenance`](Attribution::provenance) is `mapping`'s, and the
+    /// rest the caller's: an undo replaying one of its revert's transactions
+    /// passes its `replay`, which the transaction carries
+    /// ([`PendingChange::replay`]).
     ///
     /// The stage's recorder queues the edit as it lands. The caller delivers
     /// the landed commit's notifications
@@ -370,8 +385,7 @@ impl Stage {
         store: &sdf::LayerStore,
         handles: &[&sdf::LayerHandle],
         mapping: Option<&pcp::MapFunction>,
-        replay: Option<ReplayId>,
-        group: Option<u64>,
+        attribution: Attribution,
         f: impl FnOnce(&mut [sdf::LayerEdit<'_>]) -> Result<(), E>,
     ) -> Result<sdf::Committed, E> {
         let txn = sdf::TxnContext::new(Some(self.editor));
@@ -380,18 +394,18 @@ impl Stage {
             table: &self.edit_attribution,
             generation,
         };
-        let provenance = mapping
-            .filter(|m| !m.is_identity())
-            .map(|mapping| Rc::new(Provenance::EditTarget(mapping.clone())));
-        if provenance.is_some() || replay.is_some() || group.is_some() {
-            self.edit_attribution.insert(
-                generation,
-                Attribution {
-                    provenance,
-                    replay,
-                    group,
-                },
-            );
+        let attribution = Attribution {
+            provenance: mapping
+                .filter(|m| !m.is_identity())
+                .map(|mapping| Rc::new(Provenance::EditTarget(mapping.clone()))),
+            ..attribution
+        };
+        if attribution.provenance.is_some()
+            || attribution.replay.is_some()
+            || attribution.group.is_some()
+            || attribution.renamed.is_some()
+        {
+            self.edit_attribution.insert(generation, attribution);
         }
         store.commit(handles, txn, f)
     }
@@ -460,6 +474,11 @@ pub(super) struct Attribution {
     /// The group of one stage edit the transaction commits for
     /// ([`Stage::grouped`]).
     group: Option<u64>,
+    /// The properties a namespace edit renamed in place, each by its old
+    /// stage path and its new name ([`ObjectsChanged::renamed_properties`]).
+    ///
+    /// [`ObjectsChanged::renamed_properties`]: crate::usd::ObjectsChanged::renamed_properties
+    renamed: Option<Renamed>,
 }
 
 /// The [`Attribution`] a transaction published, withdrawn as the commit
@@ -561,6 +580,7 @@ impl sdf::Subscriber for StageRecorder {
             provenance,
             replay,
             group,
+            renamed,
         } = own
             .then(|| {
                 stage
@@ -578,6 +598,7 @@ impl sdf::Subscriber for StageRecorder {
             own,
             replay,
             provenance,
+            renamed,
             generation,
             landed: false,
         });
@@ -601,6 +622,8 @@ struct StageRecording {
     replay: Option<ReplayId>,
     /// The [`Provenance`] the stage published for its own edit.
     provenance: Option<Rc<Provenance>>,
+    /// The properties the stage's own namespace edit renamed in place.
+    renamed: Option<Renamed>,
     /// The transaction the commit belongs to.
     generation: u64,
     /// Whether the commit landed.
@@ -618,6 +641,7 @@ impl sdf::Prepared for StageRecording {
             layer: self.layer_id,
             changes: record.changes.clone(),
             provenance: self.provenance.take(),
+            renamed: self.renamed.take(),
             prior_default_prim: self.prior_default_prim.take(),
             footprint: (!stage.observers.borrow().is_empty()).then(|| Rc::clone(&record.footprint)),
         });

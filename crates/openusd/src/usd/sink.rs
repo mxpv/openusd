@@ -472,6 +472,22 @@ pub struct ObjectsChanged<'a> {
     /// source, is a [`resynced`](Self::resynced) row, or one a resynced `/`
     /// stands for.
     pub discovered: &'a [sdf::Path],
+    /// The properties a [`NamespaceEditor`](super::NamespaceEditor) of this
+    /// stage renamed in place, each by its stage path before the edit and its
+    /// new name, sorted (C++ `ObjectsChanged::GetRenamedProperties`). The
+    /// property the edit names is named, and so is the property of each prim
+    /// on the stage reading it that the stage had composed, a prim in a
+    /// prototype beneath the prototype's canonical instance. A batch names a
+    /// property by the name it ends with, and none it ends where it started,
+    /// removes, or moves to another prim.
+    ///
+    /// C++ also moves a reading prim's own opinion of the property to the new
+    /// name. The editor leaves it, so such a prim's property, named here,
+    /// still composes at its old name too.
+    ///
+    /// An edit through a layer or another stage renames none, though its rows
+    /// name the rename ([`renamed`](PathChange::renamed)).
+    pub renamed_properties: &'a [(sdf::Path, tf::Token)],
 }
 
 impl<'a> ObjectsChanged<'a> {
@@ -888,6 +904,11 @@ impl<F: Fn(&Stage, &ObjectsChanged<'_>)> StageSink for ObjectsSink<F> {
     }
 }
 
+/// The properties a namespace edit renamed in place, each by its old stage
+/// path and its new name, shared by the layers of its transaction
+/// ([`ObjectsChanged::renamed_properties`]).
+pub(super) type Renamed = Rc<[(sdf::Path, tf::Token)]>;
+
 /// The owned transaction record behind a [`CommittedChange`]: what every
 /// observer of a transaction reads, built while any sink or observer is
 /// installed, whether or not a composed report ([`Payload`]) is.
@@ -938,6 +959,8 @@ pub(super) struct Payload {
     rows: Vec<Row>,
     /// [`ObjectsChanged::discovered`], sorted, none of them a row.
     discovered: Vec<sdf::Path>,
+    /// [`ObjectsChanged::renamed_properties`], sorted.
+    renamed_properties: Option<Renamed>,
     /// Whether a resynced `/` leaves the `/__Prototype_N` roots beside it
     /// ([`Covering::prototypes_apart`]).
     prototypes_apart: bool,
@@ -1302,6 +1325,12 @@ impl Payload {
         self.reduce(false);
     }
 
+    /// Names the properties a namespace edit renamed in place, each by its
+    /// old stage path and its new name.
+    pub(super) fn rename_properties(&mut self, renamed: Renamed) {
+        self.renamed_properties = Some(renamed);
+    }
+
     /// Whether the report names no stage path.
     pub(super) fn is_empty(&self) -> bool {
         self.rows.is_empty() && self.discovered.is_empty()
@@ -1325,6 +1354,7 @@ impl Payload {
             changed_info_only: &derived.changed_info_only,
             asset_paths_resynced: &derived.asset_paths_resynced,
             discovered: &self.discovered,
+            renamed_properties: self.renamed_properties.as_deref().unwrap_or_default(),
         }
     }
 
@@ -1549,6 +1579,8 @@ fn resolve(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use super::*;
 
     fn p(s: &str) -> sdf::Path {
@@ -1959,8 +1991,6 @@ mod tests {
     /// its changed fields.
     #[test]
     fn property_renames() {
-        use std::cell::RefCell;
-
         use crate::{usd, vt};
 
         #[derive(Debug)]
@@ -2215,13 +2245,188 @@ mod tests {
         assert!(rows(&[Move("/N.x", "/X.q")]).1.is_empty());
     }
 
+    /// Records each `(old path, new name)` pair `stage`'s notices rename, as
+    /// `old:new`.
+    fn listen_renames(stage: &Stage) -> (Rc<RefCell<Vec<String>>>, Subscription) {
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&heard);
+        let subscription = stage.add_sink(ObjectsSink(move |_: &Stage, change: &ObjectsChanged<'_>| {
+            let pairs = change.renamed_properties.iter();
+            sink.borrow_mut()
+                .extend(pairs.map(|(path, name)| format!("{path}:{name}")));
+        }));
+        (heard, subscription.unwrap())
+    }
+
+    /// A namespace edit of the stage names each property it renames in
+    /// place, by its old path and its new name, at the edited prim and at
+    /// each composed prim reading it, as C++ 26.08 names them through
+    /// `GetRenamedProperties`: a rename of `/N.x` to `z` names `/N.x` and
+    /// `/Internal.x`, which references `/N`. A batch names the name a
+    /// property ends with, and none for a property it ends where it started,
+    /// removes, or moves to another prim, and names a prim reading it only
+    /// when the batch leaves that prim where it is. An edit made through the
+    /// layer, a reparent and an undo name none.
+    #[test]
+    fn renamed_properties() {
+        use crate::usd;
+
+        #[derive(Debug)]
+        enum Op {
+            Move(&'static str, &'static str),
+            Delete(&'static str),
+            MovePrim(&'static str, &'static str),
+            DeletePrim(&'static str),
+        }
+        use Op::*;
+
+        let stage_with = || {
+            let stage = Stage::builder().in_memory("root.usda").unwrap();
+            for prim in ["/N", "/X"] {
+                stage.define_prim(prim).unwrap();
+            }
+            for (attr, value) in [("/N.x", 1.0), ("/N.y", 2.0)] {
+                stage.create_attribute(attr, "double").unwrap().set(value).unwrap();
+            }
+            stage.create_relationship("/N.r").unwrap();
+            let internal = stage.define_prim("/Internal").unwrap();
+            internal
+                .references()
+                .add(sdf::Reference {
+                    prim_path: p("/N"),
+                    ..sdf::Reference::default()
+                })
+                .unwrap();
+            stage.traverse(usd::PrimPredicate::DEFAULT, |_| {}).unwrap();
+            stage
+        };
+        let renamed = |ops: &[Op]| -> Vec<String> {
+            let stage = stage_with();
+            let (heard, _subscription) = listen_renames(&stage);
+            let mut editor = usd::NamespaceEditor::new(&stage);
+            for op in ops {
+                match *op {
+                    Move(src, dst) => editor.move_property(src, dst).unwrap(),
+                    Delete(path) => editor.delete_property(path).unwrap(),
+                    MovePrim(src, dst) => editor.move_prim(src, dst).unwrap(),
+                    DeletePrim(path) => editor.delete_prim(path).unwrap(),
+                };
+            }
+            editor.apply().unwrap();
+            heard.take()
+        };
+        assert_eq!(renamed(&[Move("/N.x", "/N.z")]), ["/Internal.x:z", "/N.x:z"]);
+        assert_eq!(
+            renamed(&[Move("/N.x", "/N.z"), Move("/N.z", "/N.w")]),
+            ["/Internal.x:w", "/N.x:w"]
+        );
+        assert!(renamed(&[Move("/N.x", "/N.z"), Move("/N.z", "/N.x")]).is_empty());
+        assert_eq!(
+            renamed(&[Move("/N.x", "/N.t"), Move("/N.y", "/N.x"), Move("/N.t", "/N.y")]),
+            ["/Internal.x:y", "/Internal.y:x", "/N.x:y", "/N.y:x"]
+        );
+        assert!(renamed(&[Move("/N.x", "/N.z"), Delete("/N.z")]).is_empty());
+        assert!(renamed(&[Move("/N.x", "/X.q")]).is_empty());
+        assert!(renamed(&[Move("/N.x", "/N.z"), Move("/N.z", "/X.q")]).is_empty());
+        assert!(renamed(&[MovePrim("/X", "/Y"), Move("/N.x", "/N.z"), MovePrim("/N", "/M")]).is_empty());
+        assert_eq!(
+            renamed(&[MovePrim("/X", "/Y"), Move("/N.x", "/N.z")]),
+            ["/Internal.x:z", "/N.x:z"]
+        );
+        assert_eq!(
+            renamed(&[Move("/N.x", "/N.z"), MovePrim("/Internal", "/Other")]),
+            ["/N.x:z"]
+        );
+        assert_eq!(renamed(&[Move("/N.x", "/N.z"), DeletePrim("/Internal")]), ["/N.x:z"]);
+        assert_eq!(renamed(&[Move("/N.r", "/N.s")]), ["/Internal.r:s", "/N.r:s"]);
+
+        // An edit through the layer, and the undo of an editor rename.
+        let stage = stage_with();
+        let (heard, _subscription) = listen_renames(&stage);
+        stage
+            .root_layer()
+            .edit(|e| sdf::move_spec(e.data_mut(), &p("/N.x"), &p("/N.z")).map(|_| ()))
+            .unwrap();
+        assert!(heard.borrow().is_empty());
+        let undo = usd::UndoStage::from(stage_with());
+        let (heard, _subscription) = listen_renames(&undo);
+        usd::NamespaceEditor::new(&undo)
+            .move_property("/N.x", "/N.z")
+            .unwrap()
+            .apply()
+            .unwrap();
+        assert_eq!(heard.take(), ["/Internal.x:z", "/N.x:z"]);
+        undo.undo().unwrap();
+        assert!(heard.borrow().is_empty());
+    }
+
+    /// A property renamed in place beneath the prim two instances reference
+    /// is named at the prim and at the instance serving the prototype, as
+    /// C++ 26.08 names `/I/C.x` and `/N/C.x`, and not at the prototype.
+    #[test]
+    fn renamed_instance_properties() {
+        use crate::usd;
+
+        let stage = Stage::builder().in_memory("root.usda").unwrap();
+        stage.define_prim("/N/C").unwrap();
+        stage.create_attribute("/N/C.x", "double").unwrap().set(1.0).unwrap();
+        for instance in ["/I1", "/I2"] {
+            let prim = stage.define_prim(instance).unwrap();
+            prim.references()
+                .add(sdf::Reference {
+                    prim_path: p("/N"),
+                    ..sdf::Reference::default()
+                })
+                .unwrap();
+            prim.set_instanceable(true).unwrap();
+        }
+        stage.traverse(usd::PrimPredicate::DEFAULT, |_| {}).unwrap();
+        for path in ["/I1/C.x", "/I2/C.x"] {
+            stage.attribute(path).unwrap().get::<f64>().unwrap();
+        }
+        let (heard, _subscription) = listen_renames(&stage);
+        usd::NamespaceEditor::new(&stage)
+            .move_property("/N/C.x", "/N/C.z")
+            .unwrap()
+            .apply()
+            .unwrap();
+        let heard = heard.take();
+        assert_eq!(heard.len(), 2, "{heard:?}");
+        assert_eq!(heard[1], "/N/C.x:z");
+        assert!(["/I1/C.x:z", "/I2/C.x:z"].contains(&heard[0].as_str()), "{heard:?}");
+
+        // A batch that deletes the instance serving the prototype names none
+        // beneath it.
+        let stage = Stage::builder().in_memory("root.usda").unwrap();
+        stage.define_prim("/N/C").unwrap();
+        stage.create_attribute("/N/C.x", "double").unwrap().set(1.0).unwrap();
+        let instance = stage.define_prim("/I").unwrap();
+        instance
+            .references()
+            .add(sdf::Reference {
+                prim_path: p("/N"),
+                ..sdf::Reference::default()
+            })
+            .unwrap();
+        instance.set_instanceable(true).unwrap();
+        stage.attribute("/I/C.x").unwrap().get::<f64>().unwrap();
+        let (heard, _subscription) = listen_renames(&stage);
+        usd::NamespaceEditor::new(&stage)
+            .move_property("/N/C.x", "/N/C.z")
+            .unwrap()
+            .delete_prim("/I")
+            .unwrap()
+            .apply()
+            .unwrap();
+        assert_eq!(heard.take(), ["/N/C.x:z"]);
+    }
+
     /// A property renamed in place in a layer two instances reference is
     /// named at each instance, the rename's ends flagged at both, and not at
     /// the prototype root, which holds no property of its own: C++ 26.08
     /// reports `I/I1.w[] I/I2.w[]`.
     #[test]
     fn instance_rename_rows() {
-        use std::cell::RefCell;
         use std::fs;
         use std::path::Path as FsPath;
 

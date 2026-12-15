@@ -233,7 +233,7 @@ impl Stage {
                 ids.push(id);
             }
         }
-        self.author_layers_txn(&ids, None, true, |realized, edits| {
+        self.author_layers_txn(&ids, None, true, None, |realized, edits| {
             // `edits[i]` authors `layers[i]` is this method's public contract, so
             // the realized ids must still line up with the requested ones.
             debug_assert_eq!(realized.len(), ids.len(), "batch_edit realized every layer");
@@ -1978,12 +1978,9 @@ def \"Sub\" {}
         let root = stage.root_layer().identifier().to_string();
         let root_id = stage.layers().id_of(&root).expect("root layer id");
         while_queued(&stage, move |stage| {
-            let _ = stage.author_layers_txn(
-                &[root_id],
-                None,
-                false,
-                |_ids, _edits| Ok::<(), StageAuthoringError>(()),
-            );
+            let _ = stage.author_layers_txn(&[root_id], None, false, None, |_ids, _edits| {
+                Ok::<(), StageAuthoringError>(())
+            });
         })
         .expect("direct edit commits");
     }

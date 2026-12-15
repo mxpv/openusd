@@ -163,6 +163,7 @@ mod tests {
             changed_info_only: &[],
             asset_paths_resynced: &[],
             discovered: &roots,
+            renamed_properties: &[],
         };
         let mut pending = Pending::default();
         pending.record(&change, |_| false);

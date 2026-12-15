@@ -441,6 +441,50 @@ impl IndexCache {
         &self.store
     }
 
+    /// Pushes onto `out` the composed properties other than `renamed` that
+    /// read the property spec at `site` in one of `layers`: one at each prim
+    /// the cache holds an index for that reads the site in a layer of
+    /// `layers` holding that spec, named in the prim's namespace, and the one
+    /// at `site` when the root layer stack holds such a layer and `site`
+    /// selects no variant (C++ `PcpCache::FindSiteDependencies` over the
+    /// layers holding the spec, filtered to the indices the cache holds, as
+    /// `UsdNamespaceEditor` gathers a rename's dependent edits). Each is
+    /// named only when its prim's index holds a spec for it, and a property
+    /// of a prim in a prototype is named beneath the prototype's canonical
+    /// instance, as C++ names its cache's indices, and left out for a
+    /// prototype with none. Composes nothing.
+    pub(crate) fn property_dependents(
+        &self,
+        graph: &LayerView<'_>,
+        layers: &[LayerId],
+        (site, renamed): (&Path, &Path),
+        out: &mut Vec<Path>,
+    ) {
+        // With no site registered, only a rename through an arc has a
+        // dependent: the property at the site's own path.
+        if site == renamed && self.store.dependencies().reads_no_site() {
+            return;
+        }
+        for &layer in layers {
+            if !graph.try_layer(layer).is_some_and(|held| held.data().has_spec(site)) {
+                continue;
+            }
+            let root =
+                (site != renamed && !site.has_variant_selection() && graph.in_root_stack(layer)).then(|| site.clone());
+            for dependent in self.store.affected_paths(graph, layer, site).into_iter().chain(root) {
+                if dependent == *renamed {
+                    continue;
+                }
+                let prim = dependent.prim_path();
+                if let Some(index) = self.store.index_at(&prim)
+                    && holds_property(graph, index, &prim, &dependent)
+                    && let Some(named) = self.outside_prototypes(&dependent)
+                {
+                    out.push(named);
+                }
+            }
+        }
+    }
     /// The variant fallbacks every index of this cache selects with, fixed
     /// for its lifetime.
     pub(super) fn variant_fallbacks(&self) -> &VariantFallbackMap {
@@ -568,6 +612,14 @@ impl IndexedPrim {
     }
 }
 
+/// Whether a site of `index`'s spec stack holds a spec for the property
+/// `path` names on `prim`, the index's prim, re-anchored at the site's node.
+fn holds_property(graph: &LayerView<'_>, index: &PrimIndex, prim: &Path, path: &Path) -> bool {
+    index.live_spec_sites().any(|(site, node)| {
+        path.replace_prefix(prim, node.path())
+            .is_some_and(|anchored| graph.layer(site.layer).data().has_spec(&anchored))
+    })
+}
 #[cfg(test)]
 mod tests {
     use std::borrow::Cow;

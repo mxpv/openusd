@@ -394,6 +394,13 @@ impl Dependencies {
         }
     }
 
+    /// Whether no prim reads a site other than its own: neither the
+    /// [`direct`](Self::direct) nor the [`ancestral`](Self::ancestral) tables
+    /// register one.
+    pub(super) fn reads_no_site(&self) -> bool {
+        (self.tables().iter()).all(|(tables, _)| tables.values().all(|table| table.is_empty()))
+    }
+
     /// The [`direct`](Self::direct) and the [`ancestral`](Self::ancestral)
     /// tables, each with whether its registrations are direct.
     fn tables(&self) -> [(&Tables, bool); 2] {

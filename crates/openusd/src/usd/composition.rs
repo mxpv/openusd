@@ -43,7 +43,7 @@ use std::thread;
 
 use crate::{Result, ar, pcp, sdf, tf};
 
-use super::sink::{Cause, Covering, Payload, Provenance, ReplayId, TxnRecord};
+use super::sink::{Cause, Covering, Payload, Provenance, Renamed, ReplayId, TxnRecord};
 use super::stage::TargetLayer;
 
 /// One transaction outcome awaiting reconciliation, in commit order.
@@ -75,6 +75,10 @@ pub(super) struct PendingEdit {
     /// `None` for a direct edit, which resolves against local-layer membership
     /// when the queue drains.
     pub(super) provenance: Option<Rc<Provenance>>,
+    /// The properties the stage's own namespace edit renamed in place, each
+    /// by its old stage path and its new name, shared by the transaction's
+    /// layers.
+    pub(super) renamed: Option<Renamed>,
     /// The layer's `defaultPrim` before this commit, captured at the commit seam
     /// because the change record carries field names, not prior values. See
     /// [`pcp::LayerChanges::prior_default_prim`].
@@ -2103,6 +2107,9 @@ impl StageComposition {
             )
         });
         if let Some(payload) = payload.as_mut() {
+            if let Some(renamed) = group.iter_mut().find_map(|edit| edit.renamed.take()) {
+                payload.rename_properties(renamed);
+            }
             let mut cache = self.cache.borrow_mut();
             // The prims the change resynced are walked for the instances
             // they register, those whose specs it touched included.
@@ -3692,6 +3699,7 @@ mod tests {
             layer: pcp::LayerId::from_raw(0),
             changes: sdf::ChangeList::new(),
             provenance: None,
+            renamed: None,
             prior_default_prim: None,
             footprint: None,
         }
