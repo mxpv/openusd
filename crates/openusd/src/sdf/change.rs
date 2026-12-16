@@ -20,6 +20,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::hash::Hash;
+use std::sync::Arc;
 
 use bitflags::bitflags;
 
@@ -37,16 +38,25 @@ use crate::vt::Value;
 /// closure that returned `ReadOnly` before touching layer state.
 #[derive(Debug, Default, Clone)]
 pub struct ChangeList {
-    entries: Vec<(Path, ChangeEntry)>,
-    /// Each spec the edit created, removed or replaced
-    /// ([`specs`](Self::specs)).
-    specs: Vec<(Path, SpecChange)>,
+    /// The entries and spec changes, which every copy of the list shares: a
+    /// copy costs a reference count, and a write to a shared list copies
+    /// them first.
+    body: Arc<Body>,
     /// Whether the edit reloaded the layer's content from its asset
     /// ([`did_reload_content`](Self::did_reload_content)).
     reloaded: bool,
     /// Whether a package the layer lies in changed what it holds
     /// ([`did_change_package`](Self::did_change_package)).
     package_changed: bool,
+}
+
+/// What a [`ChangeList`] records per path and per spec.
+#[derive(Debug, Default, Clone)]
+struct Body {
+    entries: Vec<(Path, ChangeEntry)>,
+    /// Each spec the edit created, removed or replaced
+    /// ([`specs`](ChangeList::specs)).
+    specs: Vec<(Path, SpecChange)>,
 }
 
 /// Per-path summary of changes.
@@ -430,13 +440,13 @@ impl ChangeList {
     /// removed or replaced, the layer was not reloaded, and no package it lies
     /// in changed.
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty() && self.specs.is_empty() && !self.reloaded && !self.package_changed
+        self.body.entries.is_empty() && self.body.specs.is_empty() && !self.reloaded && !self.package_changed
     }
 
     /// Whether the edit changed the layer's content: it recorded an entry,
     /// or created, removed or replaced a spec.
     pub fn changes_content(&self) -> bool {
-        !self.entries.is_empty() || !self.specs.is_empty()
+        !self.body.entries.is_empty() || !self.body.specs.is_empty()
     }
 
     /// Each spec the edit created, removed or replaced, with what it did:
@@ -444,7 +454,7 @@ impl ChangeList {
     /// particular order. A spec the edit created and removed again is not
     /// listed.
     pub fn specs(&self) -> &[(Path, SpecChange)] {
-        &self.specs
+        &self.body.specs
     }
 
     /// Whether the edit reloaded the layer's content from its asset (C++
@@ -475,32 +485,46 @@ impl ChangeList {
 
     /// Returns the authored entries in insertion order.
     pub fn entries(&self) -> &[(Path, ChangeEntry)] {
-        &self.entries
+        &self.body.entries
     }
 
     /// Returns an iterator over `(path, entry)` pairs.
     pub fn iter(&self) -> std::slice::Iter<'_, (Path, ChangeEntry)> {
-        self.entries.iter()
+        self.body.entries.iter()
     }
 
     /// Get or insert the entry at `path`, allowing the caller to set flags
     /// or extend `info_changed`. Linear scan; the entry count is bounded
     /// by the number of distinct paths in one authoring call.
     pub fn entry_mut(&mut self, path: &Path) -> &mut ChangeEntry {
-        if let Some(pos) = self.entries.iter().position(|(p, _)| p == path) {
-            return &mut self.entries[pos].1;
+        let entries = &mut Arc::make_mut(&mut self.body).entries;
+        if let Some(pos) = entries.iter().position(|(p, _)| p == path) {
+            return &mut entries[pos].1;
         }
-        self.entries.push((path.clone(), ChangeEntry::default()));
-        &mut self.entries.last_mut().expect("just pushed").1
+        entries.push((path.clone(), ChangeEntry::default()));
+        &mut entries.last_mut().expect("just pushed").1
     }
 
     /// Discard all recorded entries and spec changes and the reload and
-    /// package marks, retaining the backing allocation.
+    /// package marks, retaining the backing allocation where no copy of the
+    /// list shares it.
     pub fn clear(&mut self) {
-        self.entries.clear();
-        self.specs.clear();
+        self.empty();
         self.reloaded = false;
         self.package_changed = false;
+    }
+
+    /// Drops the entries and spec changes, keeping their allocation when no
+    /// copy of the list shares it and leaving a shared one to its copies, and
+    /// returns the emptied body, which the list alone holds.
+    fn empty(&mut self) -> &mut Body {
+        if Arc::get_mut(&mut self.body).is_none() {
+            self.body = Arc::default();
+        }
+        let body = Arc::make_mut(&mut self.body);
+        body.entries.clear();
+        body.specs.clear();
+        body
     }
 
     /// Derive a composition-invalidation record from `cow`'s staged overlay,
@@ -526,8 +550,7 @@ impl ChangeList {
     /// a layer keeps one record and refreshes it on each commit, and a commit
     /// whose observers keep the record hands it on and starts the next anew.
     pub(crate) fn update<T: AbstractData>(&mut self, cow: &CowData<T>) {
-        self.entries.clear();
-        self.specs.clear();
+        let body = self.empty();
         let base = cow.base();
         for (path, patch) in cow.overlay() {
             let mut entry = ChangeEntry::default();
@@ -538,7 +561,7 @@ impl ChangeList {
                 Patch::Edited { .. } => None,
             };
             if let Some(spec) = spec {
-                self.specs.push((path.clone(), spec));
+                body.specs.push((path.clone(), spec));
             }
             // The write flags of the prim erased at the path before the one
             // created there now.
@@ -731,7 +754,7 @@ impl ChangeList {
             // Each overlay path is distinct, so the derived entry is new — push it
             // directly (a patch that nets to nothing leaves an empty entry to drop).
             if !entry.is_empty() {
-                self.entries.push((path.clone(), entry));
+                body.entries.push((path.clone(), entry));
             }
         }
         // A spec created and erased again reports its add and its removal,
@@ -749,11 +772,11 @@ impl ChangeList {
             note_restored(&mut entry, transient.changed.iter());
             note_variant_sets(&mut entry, transient.flags);
             if !entry.is_empty() {
-                self.entries.push((path.clone(), entry));
+                body.entries.push((path.clone(), entry));
             }
         }
         if !cow.moves().is_empty() {
-            self.note_moves(cow.moves());
+            Self::note_moves(&mut body.entries, cow.moves());
         }
     }
 
@@ -766,7 +789,7 @@ impl ChangeList {
     /// keeps its role's weight whatever the edit did there after, as C++
     /// keeps the move on the root's entry beside a later add or removal of
     /// its own weight.
-    fn note_moves(&mut self, moves: &[(Path, Path)]) {
+    fn note_moves(entries: &mut [(Path, ChangeEntry)], moves: &[(Path, Path)]) {
         // The weights are a prim's; a property's move leaves them as they are.
         if moves.iter().all(|(from, _)| from.is_property()) {
             return;
@@ -780,7 +803,7 @@ impl ChangeList {
             }
             added.insert(to.clone());
         }
-        for (path, entry) in &mut self.entries {
+        for (path, entry) in entries {
             let add = added.contains(path);
             // An added root the edit then erased lost its add with the spec,
             // and keeps the move's weight on the removal.
@@ -1167,6 +1190,23 @@ mod tests {
     /// Each spec an edit creates, removes or replaces is recorded with what
     /// happened to it, whatever its type, one holding no field included, so
     /// an edit of such specs alone is no empty record.
+    /// A copy of a change list shares its entries, and a write to either
+    /// copy, or a clear of it, leaves the other as it was.
+    #[test]
+    fn copy_shares_entries() {
+        let mut cl = ChangeList::new();
+        cl.entry_mut(&p("/A")).flags |= ChangeFlags::ADD_INERT_PRIM;
+        let copy = cl.clone();
+        assert!(Arc::ptr_eq(&cl.body, &copy.body));
+        cl.entry_mut(&p("/B"));
+        assert_eq!(cl.entries().len(), 2);
+        assert_eq!(copy.entries().len(), 1);
+        let kept = cl.clone();
+        cl.clear();
+        assert!(cl.is_empty());
+        assert_eq!(kept.entries().len(), 2);
+    }
+
     #[test]
     fn spec_lifecycle() {
         let mut base = Data::rooted();
