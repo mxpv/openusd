@@ -1579,13 +1579,24 @@ impl PrimIndex {
     fn resolve_specifier(&self, layers: LayerRead<'_>, prop_suffix: Option<&str>) -> Result<Option<Value>, QueryError> {
         let field = FieldKey::Specifier.as_str();
         let mut specs: Vec<(Specifier, ArcType)> = Vec::new();
-        for opinion in self.opinions(field, layers, prop_suffix) {
-            let Opinion { node, value, .. } = opinion?;
-            if matches!(value.as_ref(), Value::ValueBlock) {
-                break;
-            }
-            if let Value::Specifier(s) = value.into_owned() {
-                specs.push((s, node.arc()));
+        for site in self.contributing_sites(prop_suffix) {
+            let site = site?;
+            let data = layers.layer(site.layer).data();
+            match data.try_field(&site.query_path, field)?.as_deref() {
+                Some(Value::ValueBlock) => break,
+                Some(Value::Specifier(specifier)) => specs.push((*specifier, site.node.arc())),
+                // A prim or variant spec that stores none reads as the
+                // fallback, as C++ `SdfLayer::HasField` answers a required
+                // field. One such `over` is enough: it decides the composed
+                // specifier only where no other opinion stands.
+                None if specs.is_empty()
+                    && data
+                        .spec_type(&site.query_path)
+                        .is_some_and(sdf::SpecType::is_prim_or_variant) =>
+                {
+                    specs.push((Specifier::default(), site.node.arc()));
+                }
+                Some(_) | None => {}
             }
         }
         Ok(compose_specifier(&specs).map(Value::Specifier))

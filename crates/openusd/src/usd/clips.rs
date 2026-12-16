@@ -692,7 +692,7 @@ def "Model" (
         clips.set_clip_prim_path("default", "/Geo")?;
         assert_eq!(clips.clip_prim_path("default")?.as_deref(), Some("/Geo"));
         let over = stage.root_layer().prim("/Model")?.expect("an over on the edit target");
-        assert_eq!(over.specifier()?, Some(sdf::Specifier::Over));
+        assert_eq!(over.specifier()?, sdf::Specifier::Over);
         Ok(())
     }
 }

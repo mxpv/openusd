@@ -105,12 +105,18 @@ pub use unit::{Unit, UnitCategory};
 pub use usd_format::UsdFileFormat;
 pub use value_type::{Dimensions, Role, ValueTypeError, ValueTypeName};
 
+/// Whether a prim spec defines, overrides or holds a class (C++ `SdfSpecifier`).
+///
+/// Its default is `over`, the fallback a prim or variant spec that stores no
+/// `specifier` reads as (C++ `SdfSchema` registers `specifier` with the
+/// fallback `SdfSpecifierOver`).
 #[repr(i32)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, FromRepr)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, FromRepr)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub enum Specifier {
     Def,
+    #[default]
     Over,
     Class,
 }

@@ -1424,7 +1424,7 @@ mod tests {
 
         let flattened = stage.flatten().expect("flattens");
         let prim = flattened.prim("/Schema").expect("a path").expect("the class prim");
-        assert_eq!(prim.specifier(), Some(sdf::Specifier::Class));
+        assert_eq!(prim.specifier(), sdf::Specifier::Class);
         assert_eq!(
             flattened
                 .attribute("/Schema.size")
@@ -2071,7 +2071,7 @@ mod tests {
         );
         assert!(flattened.prim("/A/Geom")?.is_none(), "an instance holds none of them");
         let held = flattened.prim("/Flattened_Prototype_1")?.expect("the stage's own prim");
-        assert_eq!(held.specifier(), Some(sdf::Specifier::Def));
+        assert_eq!(held.specifier(), sdf::Specifier::Def);
 
         let reopened = Stage::builder().open_layer(flattened)?;
         let (a, b) = (reopened.prim("/A")?, reopened.prim("/B")?);

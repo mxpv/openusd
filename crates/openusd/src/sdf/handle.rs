@@ -290,7 +290,7 @@ spec_reads!(PseudoRootHandle);
 
 view_reads! { PrimHandle:
     PrimSpec::type_name -> Option<tf::Token>;
-    PrimSpec::specifier -> Option<Specifier>;
+    PrimSpec::specifier -> Specifier;
     PrimSpec::kind -> Option<tf::Token>;
     PrimSpec::is_active -> Option<bool>;
     PrimSpec::is_hidden -> Option<bool>;

@@ -261,7 +261,7 @@ fn read_classes(layer: &sdf::Layer, identifier: &str, owner: &Owner<'_>, generat
         .filter_map(|name| {
             let path = sdf::Path::abs_root().append_child(&name).ok()?;
             let prim = layer.prim(&path).ok().flatten()?;
-            if prim.specifier() != Some(sdf::Specifier::Class) {
+            if prim.specifier() != sdf::Specifier::Class {
                 return None;
             }
 

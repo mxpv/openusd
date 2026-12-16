@@ -3383,7 +3383,7 @@ pub(crate) mod tests {
 
         let world = layer.prim("/World")?.expect("prim authored");
         assert_eq!(world.type_name().as_deref(), Some("Xform"));
-        assert_eq!(world.specifier(), Some(sdf::Specifier::Def));
+        assert_eq!(world.specifier(), sdf::Specifier::Def);
         assert_eq!(world.kind().as_deref(), Some("group"));
         Ok(())
     }
@@ -3396,18 +3396,9 @@ pub(crate) mod tests {
         });
 
         // Leaf is Def; ancestors are Over.
-        assert_eq!(
-            layer.prim("/A/B/C")?.and_then(|p| p.specifier()),
-            Some(sdf::Specifier::Def)
-        );
-        assert_eq!(
-            layer.prim("/A/B")?.and_then(|p| p.specifier()),
-            Some(sdf::Specifier::Over)
-        );
-        assert_eq!(
-            layer.prim("/A")?.and_then(|p| p.specifier()),
-            Some(sdf::Specifier::Over)
-        );
+        assert_eq!(layer.prim("/A/B/C")?.map(|p| p.specifier()), Some(sdf::Specifier::Def));
+        assert_eq!(layer.prim("/A/B")?.map(|p| p.specifier()), Some(sdf::Specifier::Over));
+        assert_eq!(layer.prim("/A")?.map(|p| p.specifier()), Some(sdf::Specifier::Over));
         Ok(())
     }
 
@@ -3711,14 +3702,8 @@ pub(crate) mod tests {
             sdf::PrimSpec::over(e.data_mut(), "/A/B").unwrap();
         });
 
-        assert_eq!(
-            layer.prim("/A")?.and_then(|p| p.specifier()),
-            Some(sdf::Specifier::Over)
-        );
-        assert_eq!(
-            layer.prim("/A/B")?.and_then(|p| p.specifier()),
-            Some(sdf::Specifier::Over)
-        );
+        assert_eq!(layer.prim("/A")?.map(|p| p.specifier()), Some(sdf::Specifier::Over));
+        assert_eq!(layer.prim("/A/B")?.map(|p| p.specifier()), Some(sdf::Specifier::Over));
 
         // override_prim on an existing def leaves the specifier untouched.
         edit_layer(&mut layer, |e| {
@@ -3726,7 +3711,7 @@ pub(crate) mod tests {
             sdf::PrimSpec::over(e.data_mut(), "/Defined").unwrap();
         });
         assert_eq!(
-            layer.prim("/Defined")?.and_then(|p| p.specifier()),
+            layer.prim("/Defined")?.map(|p| p.specifier()),
             Some(sdf::Specifier::Def)
         );
         Ok(())

@@ -375,7 +375,7 @@ fn layer_held_across_loads() -> Result<()> {
     let guard = root.try_borrow()?;
     let mut prims = Vec::new();
     stage.traverse(PrimPredicate::DEFAULT, |p| {
-        assert!(world.specifier().expect("a live read").is_some());
+        assert!(world.specifier().is_ok());
         assert!(guard.prim("/World").expect("a prim path").is_some());
         prims.push(p.to_string());
     })?;
@@ -6874,6 +6874,30 @@ fn is_loaded_through_prototype_path() -> Result<()> {
     Ok(())
 }
 
+/// A prim spec that stores no `specifier` composes as `over`, as C++ reads a
+/// required field's fallback, ahead of a weaker spec that blocks the field.
+#[test]
+fn specifier_unstored_over() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.usda");
+    fs::write(&root, "#usda 1.0\n(\n    subLayers = [@sub.usda@]\n)\nover \"P\" {}\n")?;
+    fs::write(dir.path().join("sub.usda"), "#usda 1.0\ndef \"P\" {}\n")?;
+    let stage = Stage::open(root.to_str().expect("utf-8 temp path"))?;
+    let field = sdf::FieldKey::Specifier.as_str();
+    let path = sdf::path("/P")?;
+    stage.edit_layer(&identifier_by_leaf(&stage, "sub.usda"), |edit| {
+        edit.data_mut().set_field(&path, field, vt::Value::ValueBlock);
+        Ok(())
+    })?;
+    assert_eq!(stage.prim("/P")?.specifier()?, Some(sdf::Specifier::Over));
+    stage.edit_layer(&identifier_by_leaf(&stage, "root.usda"), |edit| {
+        edit.data_mut().erase_field(&path, field);
+        Ok(())
+    })?;
+    assert_eq!(stage.prim("/P")?.specifier()?, Some(sdf::Specifier::Over));
+    Ok(())
+}
+
 #[test]
 fn defined_abstract() -> Result<()> {
     let stage = open_stage_queries_fixture()?;
@@ -7677,7 +7701,7 @@ fn define_leaves_defined() -> Result<()> {
     // The chain to `/A/B` holds `/A` as an `over`, as the layer tier creates
     // it; the weaker layer's def is left to define it.
     let specifier = stage.root_layer().prim("/A")?.expect("the chain to /A/B").specifier()?;
-    assert_ne!(specifier, Some(sdf::Specifier::Def));
+    assert_ne!(specifier, sdf::Specifier::Def);
     assert!(stage.prim("/A/B")?.is_defined()?);
 
     stage.define_prim("/Rig")?;
@@ -10043,7 +10067,7 @@ fn define_prim_at_variant_leaf() -> Result<()> {
     let layer = stage.root_layer();
     let variant = layer.prim("/Prim{set=sel}")?.expect("the variant spec");
     assert_eq!(variant.type_name()?.as_deref(), Some("Scope"));
-    assert_eq!(variant.specifier()?, Some(sdf::Specifier::Def));
+    assert_eq!(variant.specifier()?, sdf::Specifier::Def);
     Ok(())
 }
 
@@ -15150,10 +15174,10 @@ fn define_typed_prim() -> Result<()> {
     let layer = stage.root_layer();
     assert_eq!(
         layer.prim("/Keep")?.expect("upgraded").specifier()?,
-        Some(sdf::Specifier::Def)
+        sdf::Specifier::Def
     );
     let drop = layer.prim("/Drop")?.expect("authored outside the mask");
-    assert_eq!(drop.specifier()?, Some(sdf::Specifier::Def));
+    assert_eq!(drop.specifier()?, sdf::Specifier::Def);
     assert_eq!(drop.type_name()?.as_deref(), Some("Scope"));
     Ok(())
 }

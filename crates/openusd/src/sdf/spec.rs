@@ -459,9 +459,11 @@ where
         self.get(sdf::FieldKey::TypeName)
     }
 
-    /// Authored `specifier` (`def`, `over`, `class`). `None` if unset.
-    pub fn specifier(&self) -> Option<sdf::Specifier> {
-        self.get(sdf::FieldKey::Specifier)
+    /// The `specifier` (`def`, `over`, `class`): the one the spec stores, or
+    /// the fallback a prim or variant spec that stores none reads as (C++
+    /// `SdfPrimSpec::GetSpecifier`).
+    pub fn specifier(&self) -> sdf::Specifier {
+        self.get(sdf::FieldKey::Specifier).unwrap_or_default()
     }
 
     /// Authored `kind` metadata (e.g. `"component"`, `"group"`).
@@ -2407,7 +2409,7 @@ pub(crate) mod tests {
         prim.set_specifier(sdf::Specifier::Def);
 
         assert_eq!(prim.type_name(), Some(tf::Token::from("Xform")));
-        assert_eq!(prim.specifier(), Some(sdf::Specifier::Def));
+        assert_eq!(prim.specifier(), sdf::Specifier::Def);
     }
 
     #[test]
@@ -3060,11 +3062,11 @@ pub(crate) mod tests {
                 .expect("a prim spec")
                 .specifier()
         };
-        assert_eq!(specifier(&data, "/A"), Some(sdf::Specifier::Def));
+        assert_eq!(specifier(&data, "/A"), sdf::Specifier::Def);
         assert!(data.has_field(&sdf::path("/A")?, sdf::FieldKey::TypeName.as_str()));
-        assert_eq!(specifier(&data, "/A/B"), Some(sdf::Specifier::Over));
-        assert_eq!(specifier(&data, "/A/B/C"), Some(sdf::Specifier::Def));
-        assert_eq!(specifier(&data, "/A/B/D"), Some(sdf::Specifier::Class));
+        assert_eq!(specifier(&data, "/A/B"), sdf::Specifier::Over);
+        assert_eq!(specifier(&data, "/A/B/C"), sdf::Specifier::Def);
+        assert_eq!(specifier(&data, "/A/B/D"), sdf::Specifier::Class);
         assert_eq!(names(&data, "/", sdf::ChildrenKey::PrimChildren), tokens(&["A"]));
         assert_eq!(names(&data, "/A", sdf::ChildrenKey::PrimChildren), tokens(&["X", "B"]));
         assert_eq!(
@@ -3083,7 +3085,7 @@ pub(crate) mod tests {
         );
         assert_eq!(names(&data, "/A{v=b}", sdf::ChildrenKey::PrimChildren), tokens(&["Q"]));
         assert_eq!(names(&data, "/A{v=b}Q", sdf::ChildrenKey::PrimChildren), tokens(&["R"]));
-        assert_eq!(specifier(&data, "/A{v=b}Q"), Some(sdf::Specifier::Over));
+        assert_eq!(specifier(&data, "/A{v=b}Q"), sdf::Specifier::Over);
         Ok(())
     }
 

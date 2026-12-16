@@ -233,7 +233,7 @@ impl Emitter<'_> {
                 Value::Specifier(s) => Some(s),
                 _ => None,
             })
-            .unwrap_or(Specifier::Over);
+            .unwrap_or_default();
         self.out.write_all(specifier_keyword(specifier).as_bytes())?;
 
         // The type that stands for any type is written as no type (C++

@@ -2474,7 +2474,7 @@ mod tests {
         assert!(stage.prim("/Sun")?.has_api_schema("LightAPI")?);
         assert_eq!(stage.prim("/Sun")?.kind()?.as_deref(), Some("component"));
         let over = stage.root_layer().prim("/Sun")?.expect("an over on the edit target");
-        assert_eq!(over.specifier()?, Some(sdf::Specifier::Over));
+        assert_eq!(over.specifier()?, sdf::Specifier::Over);
         assert_eq!(over.type_name()?, None, "the over adds no type of its own");
         assert_eq!(over.kind()?.as_deref(), Some("component"));
         Ok(())
@@ -2852,14 +2852,24 @@ mod tests {
     }
 
     /// `Prim::specifier` mirrors C++ `UsdPrim::GetSpecifier`: `define_prim`
-    /// resolves to `Def`, `override_prim` to `Over`.
+    /// resolves to `Def`, `override_prim` to `Over`, and a prim whose specs
+    /// store no `specifier` to `Over`, which a prim spec reads as.
     #[test]
     fn prim_specifier() -> Result<()> {
         let stage = stage()?;
         stage.define_prim("/Def")?;
         stage.override_prim("/Over")?;
+        stage.define_prim("/Bare")?;
+        let field = sdf::FieldKey::Specifier.as_str();
+        stage.edit_layer(stage.root_layer().identifier(), |edit| {
+            edit.data_mut().erase_field(&sdf::path("/Bare")?, field);
+            Ok(())
+        })?;
         assert_eq!(stage.prim("/Def")?.specifier()?, Some(sdf::Specifier::Def));
         assert_eq!(stage.prim("/Over")?.specifier()?, Some(sdf::Specifier::Over));
+        assert_eq!(stage.prim("/Bare")?.specifier()?, Some(sdf::Specifier::Over));
+        let bare = stage.root_layer().prim("/Bare")?.expect("the prim spec");
+        assert_eq!(bare.specifier()?, sdf::Specifier::Over);
         Ok(())
     }
 

@@ -277,7 +277,7 @@ fn bake_root_becomes_xform() -> Result<(), SchemaError> {
     bake_roots(&[root(&stage)?], ..)?;
     let spec = stage.root_layer().prim("/Root")?.expect("root spec");
     assert_eq!(spec.type_name()?.as_deref(), Some("Xform"));
-    assert_eq!(spec.specifier()?, Some(sdf::Specifier::Def));
+    assert_eq!(spec.specifier()?, sdf::Specifier::Def);
     assert!(Root::get(&stage, "/Root")?.is_none());
     // The binding and the skeleton stay.
     let body = BindingAPI::get(&stage, BODY)?.expect("binding stays applied");
