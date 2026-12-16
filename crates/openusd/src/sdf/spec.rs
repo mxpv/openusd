@@ -407,8 +407,11 @@ impl<'a> PrimSpecMut<'a> {
         let path = sdf::try_into_path(path)?;
         let type_name: String = type_name.into();
         require_prim_leaf(&path)?;
-        ensure_prim_chain(data, &path)?;
-        declare_prim(data, &path, specifier, &type_name);
+        if !ensure_prim_chain(data, &path, specifier)? {
+            declare_prim(data, &path, specifier, &type_name);
+        } else if !type_name.is_empty() {
+            data.set_field(&path, sdf::FieldKey::TypeName.as_str(), vt::Value::token(type_name));
+        }
         Ok(Self::get(data, path).expect("ensure_prim_chain created a prim spec"))
     }
 
@@ -424,8 +427,26 @@ impl<'a> PrimSpecMut<'a> {
     /// [`InvalidPath`](sdf::AuthoringError::InvalidPath).
     pub fn over(data: &'a mut dyn sdf::AbstractData, path: impl sdf::IntoPath) -> Result<Self, sdf::AuthoringError> {
         let path = sdf::try_into_path(path)?;
-        ensure_prim_chain(data, &path)?;
+        ensure_prim_chain(data, &path, sdf::Specifier::Over)?;
         Ok(Self::get(data, path).expect("ensure_prim_chain created a prim or variant spec"))
+    }
+
+    /// Ensure a prim spec exists at `path` as [`over`](Self::over) does, and
+    /// give it `specifier` (C++ `SdfCreatePrimInLayer` and `SetSpecifier`). A
+    /// prim spec it creates takes `specifier` as it is created; a held spec, or
+    /// the variant spec a variant-selection leaf names, is set to it.
+    pub fn ensure(
+        data: &'a mut dyn sdf::AbstractData,
+        path: impl sdf::IntoPath,
+        specifier: sdf::Specifier,
+    ) -> Result<Self, sdf::AuthoringError> {
+        let path = sdf::try_into_path(path)?;
+        let stamped = ensure_prim_chain(data, &path, specifier)?;
+        let mut spec = Self::get(data, path).expect("ensure_prim_chain created a prim or variant spec");
+        if !stamped {
+            spec.set_specifier(specifier);
+        }
+        Ok(spec)
     }
 }
 
@@ -564,7 +585,7 @@ where
     pub fn add_variant(&mut self, set: &str, name: &str) -> Result<bool, sdf::AuthoringError> {
         let path = self.path().append_variant_selection(set, name)?;
         let created = self.0.data.spec_type(&path).is_none();
-        ensure_prim_chain(&mut *self.0.data, &path)?;
+        ensure_prim_chain(&mut *self.0.data, &path, sdf::Specifier::Over)?;
         Ok(created)
     }
 
@@ -1479,7 +1500,7 @@ pub(crate) fn create_property_spec(
         });
     }
     validate_token_vec(data, &prim_path, sdf::ChildrenKey::PropertyChildren)?;
-    ensure_prim_chain(data, &prim_path)?;
+    ensure_prim_chain(data, &prim_path, sdf::Specifier::Over)?;
     // The spec is new: its name is appended without a search, as C++
     // `Sdf_ChildrenUtils::CreateSpec` appends it.
     let entry = sdf::ChildEntry::from(property_name.as_str());
@@ -1640,12 +1661,15 @@ fn set_or_erase(data: &mut dyn sdf::AbstractData, path: &sdf::Path, key: &str, v
 }
 
 /// Ensure prim specs exist for `target` and every ancestor, creating missing
-/// ones as `over` (C++ `Sdf_UncheckedCreatePrimInLayer`). The walk goes up
+/// ones as `over`, a missing prim `target` as `leaf` (C++
+/// `Sdf_UncheckedCreatePrimInLayer`). The walk goes up
 /// from `target` to the first spec the data holds, then creates each missing
 /// spec root-most first, listing its name in its parent's child list. The
 /// spec the walk stops at and everything above it are left as they are, and
-/// a `target` that is held already writes nothing. Idempotent. `target` is an
-/// absolute, non-root prim path, or one whose leaf is a variant selection;
+/// a `target` that is held already writes nothing. Idempotent. Returns
+/// whether it created `target` as a prim spec, which it gives `leaf` as its
+/// specifier. `target` is an absolute, non-root prim path, or one whose leaf
+/// is a variant selection;
 /// the pseudo-root, a property path and a bare variant-set path
 /// (`/Prim{set=}`) are [`sdf::AuthoringError::InvalidPath`].
 ///
@@ -1664,7 +1688,8 @@ fn set_or_erase(data: &mut dyn sdf::AbstractData, path: &sdf::Path, key: &str, v
 pub(crate) fn ensure_prim_chain(
     data: &mut dyn sdf::AbstractData,
     target: &sdf::Path,
-) -> Result<(), sdf::AuthoringError> {
+    leaf: sdf::Specifier,
+) -> Result<bool, sdf::AuthoringError> {
     // Leaf first, up to the first spec held; `parent` ends as that spec, or
     // the pseudo-root when the walk runs past the root prim.
     let mut missing = Vec::new();
@@ -1685,7 +1710,7 @@ pub(crate) fn ensure_prim_chain(
         }
     }
     let Some(top) = missing.last() else {
-        return Ok(());
+        return Ok(false);
     };
     // Every check comes before the first write. A spec already at the
     // pseudo-root must be a `PseudoRoot`, and the one list a new name joins on
@@ -1703,6 +1728,7 @@ pub(crate) fn ensure_prim_chain(
         data.create_spec(parent.clone(), sdf::SpecType::PseudoRoot);
     }
 
+    let mut stamped = false;
     for elem in missing.into_iter().rev() {
         // Each spec here is new: its name is appended without a search, as
         // C++ `Sdf_ChildrenUtils::CreateSpec` appends it.
@@ -1712,15 +1738,17 @@ pub(crate) fn ensure_prim_chain(
         // Only prim specs carry a specifier; variant set / variant specs are
         // pure scaffolding.
         if elem.spec_type == sdf::SpecType::Prim {
+            stamped = elem.path == *target;
+            let specifier = if stamped { leaf } else { sdf::Specifier::Over };
             data.set_field(
                 &elem.path,
                 sdf::FieldKey::Specifier.as_str(),
-                vt::Value::Specifier(sdf::Specifier::Over),
+                vt::Value::Specifier(specifier),
             );
         }
         parent = elem.path;
     }
-    Ok(())
+    Ok(stamped)
 }
 
 /// Ensure the variant-set spec at `vset_path` (a bare `/Prim{set=}` path)
@@ -1742,7 +1770,7 @@ pub(crate) fn ensure_variant_set(
     let set = vset_path
         .variant_set_name()
         .ok_or_else(|| invalid("path is not a variant-set path"))?;
-    ensure_prim_chain(data, &prim)?;
+    ensure_prim_chain(data, &prim, sdf::Specifier::Over)?;
     add_to_token_vec(data, &prim, sdf::ChildrenKey::VariantSetChildren, set)?;
     if data.spec_type(vset_path).is_none() {
         data.create_spec(vset_path.clone(), sdf::SpecType::VariantSet);
@@ -2983,6 +3011,28 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    /// `ensure` gives a prim spec it creates its specifier as it creates it,
+    /// leaving the ancestors it creates `over`, and sets it on a held spec and
+    /// on the variant spec a variant-selection leaf names.
+    #[test]
+    fn ensure_specifier() -> Result<(), sdf::AuthoringError> {
+        let spec = sdf::FieldKey::Specifier.as_str();
+        let mut data = Data::new();
+        PrimSpecMut::ensure(&mut data, "/A/B", sdf::Specifier::Def)?;
+        PrimSpecMut::over(&mut data, "/H")?;
+        PrimSpecMut::ensure(&mut data, "/H", sdf::Specifier::Class)?;
+        PrimSpecMut::ensure(&mut data, "/M{look=wet}", sdf::Specifier::Def)?;
+        for (path, expected) in [
+            ("/A", sdf::Specifier::Over),
+            ("/A/B", sdf::Specifier::Def),
+            ("/H", sdf::Specifier::Class),
+            ("/M{look=wet}", sdf::Specifier::Def),
+        ] {
+            let value = data.try_field(&sdf::path(path)?, spec).expect("a field read");
+            assert_eq!(value.as_deref(), Some(&vt::Value::Specifier(expected)), "{path}");
+        }
+        Ok(())
+    }
     #[test]
     fn over_variant_set_refused() {
         let mut data = Data::new();

@@ -753,15 +753,16 @@ impl PlanState {
             .with_target_layer_at_each(&paths, move |layer, spec_paths| {
                 for (step, spec_path) in steps.into_iter().zip(spec_paths) {
                     match step {
-                        // Each spec is created as `over`, then given its
-                        // specifier and type (C++ `SdfCreatePrimInLayer` and
-                        // `SetSpecifier`), so a path a variant edit target maps
-                        // to `/Prim{set=sel}` writes the variant spec.
+                        // Each spec is created with its ancestors as `over`
+                        // and given its specifier and type (C++
+                        // `SdfCreatePrimInLayer` and `SetSpecifier`), so a path
+                        // a variant edit target maps to `/Prim{set=sel}` writes
+                        // the variant spec.
                         Step::Spec(SpecWrite { specifier, type_name }) => {
-                            let mut spec = sdf::PrimSpec::over(layer.data_mut(), spec_path)?;
-                            if let Some(specifier) = specifier {
-                                spec.set_specifier(specifier);
-                            }
+                            let mut spec = match specifier {
+                                Some(specifier) => sdf::PrimSpec::ensure(layer.data_mut(), spec_path, specifier)?,
+                                None => sdf::PrimSpec::over(layer.data_mut(), spec_path)?,
+                            };
                             if let Some(type_name) = type_name {
                                 spec.set_type_name(type_name);
                             }

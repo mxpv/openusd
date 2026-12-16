@@ -1184,7 +1184,9 @@ fn create_dst_spec(
     spec_type: sdf::SpecType,
 ) -> Result<(), sdf::AuthoringError> {
     match spec_type {
-        sdf::SpecType::Prim | sdf::SpecType::Variant => sdf::spec::ensure_prim_chain(dst, dst_path)?,
+        sdf::SpecType::Prim | sdf::SpecType::Variant => {
+            sdf::spec::ensure_prim_chain(dst, dst_path, sdf::Specifier::Over)?;
+        }
         // A property spec is created bare: the copied fields, `typeName`
         // included, land on it afterwards like any other field.
         sdf::SpecType::Attribute | sdf::SpecType::Relationship if dst_path.is_prim_property() => {
