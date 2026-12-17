@@ -590,9 +590,11 @@ type FieldRead<'r, 'a> = dyn Fn(&sdf::Path, &str) -> Result<Option<Cow<'a, vt::V
 /// changed on a spec it kept, and did not put back, from its value in `old`
 /// to its value in `new`: a [`Relist`](Edit::Relist) for a children field,
 /// else a [`SetField`](Edit::SetField) where `new` holds the field and an
-/// [`EraseField`](Edit::EraseField) where it does not. `kind` gives the
-/// spec's type in `new`. Shared by [`forward_edits`] and [`inverse_diff`],
-/// which read the two states the other way round.
+/// [`EraseField`](Edit::EraseField) where it does not. A field whose storage
+/// alone the edit changed ([`stored`](sdf::ChangeList::stored)) is one it
+/// changed. `kind` gives the spec's type in `new`. Shared by
+/// [`forward_edits`] and [`inverse_diff`], which read the two states the
+/// other way round.
 fn field_edits(
     change: &PendingChange<'_>,
     kind: &dyn Fn(&sdf::Path) -> Option<sdf::SpecType>,
@@ -606,6 +608,31 @@ fn field_edits(
         .iter()
         .map(|(path, _)| path.clone())
         .collect();
+    let mut push = |path: &sdf::Path, spec_type: sdf::SpecType, field: tf::Token| -> Result<()> {
+        let value = new(path, field.as_str())?;
+        if sdf::is_children_field(field.as_str()) {
+            let from = old(path, field.as_str())?;
+            edits.push(Edit::Relist {
+                path: path.clone(),
+                field,
+                change: ListChange::between(from.as_deref(), value.as_deref()),
+            });
+            return Ok(());
+        }
+        edits.push(match value {
+            Some(value) => Edit::SetField {
+                path: path.clone(),
+                spec_type,
+                field,
+                value: value.into_owned(),
+            },
+            None => Edit::EraseField {
+                path: path.clone(),
+                field,
+            },
+        });
+        Ok(())
+    };
     for (path, entry) in change.change_list.entries() {
         if whole.contains(path) {
             continue;
@@ -614,31 +641,14 @@ fn field_edits(
             continue;
         };
         for (field, field_change) in entry.fields() {
-            if field_change == sdf::FieldChange::Restored {
-                continue;
+            if field_change != sdf::FieldChange::Restored {
+                push(path, spec_type, field.clone())?;
             }
-            let value = new(path, field.as_str())?;
-            if sdf::is_children_field(field.as_str()) {
-                let from = old(path, field.as_str())?;
-                edits.push(Edit::Relist {
-                    path: path.clone(),
-                    field: field.clone(),
-                    change: ListChange::between(from.as_deref(), value.as_deref()),
-                });
-                continue;
-            }
-            edits.push(match value {
-                Some(value) => Edit::SetField {
-                    path: path.clone(),
-                    spec_type,
-                    field: field.clone(),
-                    value: value.into_owned(),
-                },
-                None => Edit::EraseField {
-                    path: path.clone(),
-                    field: field.clone(),
-                },
-            });
+        }
+    }
+    for (path, field) in change.change_list.stored() {
+        if let Some(spec_type) = kind(path) {
+            push(path, spec_type, tf::Token::from(field.as_str()))?;
         }
     }
     Ok(())
@@ -1396,7 +1406,7 @@ fn author_translated(
         } => {
             sdf::author_spec(layer.data_mut(), dst, *spec_type, [(field.as_str(), translate(value))])?;
         }
-        Edit::EraseField { field, .. } => layer.data_mut().erase_field(dst, field.as_str()),
+        Edit::EraseField { field, .. } => sdf::author_field(layer.data_mut(), dst, field.as_str(), None),
         Edit::RemoveSpec { .. } | Edit::Relist { .. } => {}
     }
     Ok(())

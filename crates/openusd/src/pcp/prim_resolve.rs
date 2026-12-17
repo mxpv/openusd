@@ -1589,12 +1589,12 @@ impl PrimIndex {
                 // fallback, as C++ `SdfLayer::HasField` answers a required
                 // field. One such `over` is enough: it decides the composed
                 // specifier only where no other opinion stands.
-                None if specs.is_empty()
-                    && data
-                        .spec_type(&site.query_path)
-                        .is_some_and(sdf::SpecType::is_prim_or_variant) =>
-                {
-                    specs.push((Specifier::default(), site.node.arc()));
+                None if specs.is_empty() => {
+                    if let Some(Value::Specifier(fallback)) =
+                        sdf::required_fallback(field, || data.spec_type(&site.query_path))
+                    {
+                        specs.push((fallback, site.node.arc()));
+                    }
                 }
                 Some(_) | None => {}
             }

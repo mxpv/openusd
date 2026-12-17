@@ -1073,10 +1073,10 @@ impl Patch {
     /// The fields a write changed while this patch was staged over `base`'s
     /// spec at `path`, which a patch replacing it carries on. A first write
     /// over a base spec, whose change is otherwise found at commit, counts
-    /// when it staged another value than the base holds; every field of a
-    /// created spec was written into it, but a `specifier` holding its
-    /// default `over`, which C++ reports only as a write that changed it,
-    /// and those of a spec a namespace move installed, which came with it.
+    /// when it staged a value that reads otherwise than the base's
+    /// ([`sdf::reads_alike`]); every field of a created spec was written into
+    /// it, but one holding what the spec reads as without it, and those of a
+    /// spec a namespace move installed, which came with it.
     fn into_changed<D: AbstractData + ?Sized>(self, base: &D, path: &Path) -> HashSet<String> {
         match self {
             Patch::Created {
@@ -1085,17 +1085,25 @@ impl Patch {
                 mut changed,
                 ..
             } => {
-                let fields = spec.fields.into_iter().filter(|(field, value)| {
-                    !(field == FieldKey::Specifier.as_str() && *value == Value::Specifier(sdf::Specifier::Over))
-                });
-                changed.extend(fields.map(|(field, _)| field));
+                let ty = spec.ty;
+                let written = spec
+                    .fields
+                    .into_iter()
+                    .filter(|(field, value)| sdf::required_fallback(field, || Some(ty)).as_ref() != Some(value));
+                changed.extend(written.map(|(field, _)| field));
                 changed
             }
             Patch::Created { changed, .. } | Patch::Tombstone { changed, .. } => changed,
             Patch::Edited { set, mut changed, .. } => {
                 let moved = set
                     .into_iter()
-                    .filter(|(field, value)| !matches!(base.try_field(path, field), Ok(Some(held)) if *held == *value));
+                    .filter(|(field, value)| match base.try_field(path, field) {
+                        Ok(held) => {
+                            let fallback = sdf::required_fallback(field, || base.spec_type(path));
+                            !sdf::reads_alike(fallback.as_ref(), held.as_deref(), Some(value))
+                        }
+                        Err(_) => true,
+                    });
                 changed.extend(moved.map(|(field, _)| field));
                 changed
             }
@@ -1103,11 +1111,11 @@ impl Patch {
     }
 
     /// A fresh field-level edit over a pre-existing base spec, with no staged
-    /// field writes and the given erased fields, each changed by its erase.
-    fn edited(erased: HashSet<String>) -> Self {
+    /// field writes, the given erased fields, and the fields an erase changed.
+    fn edited(erased: HashSet<String>, changed: HashSet<String>) -> Self {
         Patch::Edited {
             set: Vec::new(),
-            changed: erased.clone(),
+            changed,
             erased,
             reordered: sdf::ChangeFlags::empty(),
             raised: sdf::ChangeFlags::empty(),
@@ -1874,7 +1882,8 @@ impl<T: AbstractData> AbstractData for CowData<T> {
         // a write to an absent spec is dropped (matching the eager backends).
         if !self.overlay.contains_key(path) {
             if self.base.has_spec(path) {
-                self.overlay.insert(path.clone(), Patch::edited(HashSet::new()));
+                self.overlay
+                    .insert(path.clone(), Patch::edited(HashSet::new(), HashSet::new()));
             } else {
                 debug_assert!(false, "set_field on absent spec at {path}");
                 return;
@@ -1912,7 +1921,9 @@ impl<T: AbstractData> AbstractData for CowData<T> {
                 ..
             } => {
                 // A first write counts on a spec a move installed, whose
-                // fields came with it, once the move has installed it.
+                // fields came with it, once the move has installed it, when
+                // it changes what the field reads as. Another created spec
+                // reports the fields it holds at commit.
                 if !installing.as_ref().is_some_and(|root| path.has_prefix(root)) {
                     *raised |= flags;
                     // A created spec reorders by a write that permutes a
@@ -1931,7 +1942,7 @@ impl<T: AbstractData> AbstractData for CowData<T> {
                     if !changed.contains(field) {
                         let writes = match spec.get(field) {
                             Some(held) => *held != value,
-                            None => *moved,
+                            None => *moved && sdf::required_fallback(field, || Some(spec.ty)).as_ref() != Some(&value),
                         };
                         if writes {
                             changed.insert(field.to_owned());
@@ -2206,7 +2217,8 @@ impl<T: AbstractData> AbstractData for CowData<T> {
         }
         let Some(patch) = self.overlay.get_mut(path) else {
             if self.base.has_spec(path) {
-                self.overlay.insert(path.clone(), Patch::edited(HashSet::new()));
+                self.overlay
+                    .insert(path.clone(), Patch::edited(HashSet::new(), HashSet::new()));
                 self.note_writes(path, flags, changed);
             } else {
                 let carried = self.uproots(path);
@@ -2244,22 +2256,29 @@ impl<T: AbstractData> AbstractData for CowData<T> {
 
 impl<T: AbstractData> CowData<T> {
     /// Stages the erase of `field` at `path`, which the base holds as
-    /// `base_has_field` says.
+    /// `base_has_field` says. The erase changes the field where it changes
+    /// what the field reads as: a field a spec requires reads alike stored as
+    /// its fallback and unstored ([`sdf::reads_alike`]).
     fn erase_field_staged(&mut self, path: &Path, field: &str, base_has_field: bool) {
+        let fallback = sdf::required_fallback(field, || self.spec_type(path));
+        let unstored = |value: &Value| fallback.as_ref() == Some(value);
+        let base_unstored = base_has_field
+            && fallback.is_some()
+            && matches!(self.base.try_field(path, field), Ok(Some(held)) if unstored(&held));
         if !self.overlay.contains_key(path) {
             // First touch of a pre-existing spec: only a base field needs an
             // erased entry; a staged-only spec has nothing to erase.
             if base_has_field {
-                let mut erased = HashSet::new();
-                erased.insert(field.to_owned());
-                self.overlay.insert(path.clone(), Patch::edited(erased));
+                let erased = HashSet::from([field.to_owned()]);
+                let changed = if base_unstored { HashSet::new() } else { erased.clone() };
+                self.overlay.insert(path.clone(), Patch::edited(erased, changed));
             }
             return;
         }
         let installing = self.installs(path);
         match self.overlay.get_mut(path).expect("entry present") {
             Patch::Created { spec, changed, .. } => {
-                if spec.get(field).is_some() && !installing {
+                if spec.get(field).is_some_and(|held| !unstored(held)) && !installing {
                     changed.insert(field.to_owned());
                 }
                 spec.remove(field);
@@ -2269,9 +2288,15 @@ impl<T: AbstractData> CowData<T> {
                 set, erased, changed, ..
             } => {
                 // The erase changes the field when it removes a staged value
-                // or one the base holds that no earlier erase removed.
-                let staged = set.iter().any(|(f, _)| f == field);
-                if staged || (base_has_field && !erased.contains(field)) {
+                // that reads otherwise than the field unstored, or one the
+                // base holds that no earlier erase removed. A staged value
+                // the base held otherwise came from a first write, whose
+                // change is noted here as the value goes.
+                let changes = match set.iter().find(|(f, _)| f == field) {
+                    Some((_, staged)) => !unstored(staged) || (base_has_field && !base_unstored),
+                    None => base_has_field && !erased.contains(field) && !base_unstored,
+                };
+                if changes {
                     changed.insert(field.to_owned());
                 }
                 set.retain(|(f, _)| f != field);
@@ -2469,6 +2494,74 @@ mod tests {
         cow.commit();
         assert!(!cow.base().has_field(&owner, field));
         Ok(())
+    }
+
+    /// Each write of a prim's `specifier` stores what it is given, flat or
+    /// through a nested overlay, and the change list reports a field whose
+    /// writes changed what it reads as: `def` written and erased leaves a
+    /// stored `over` unstored, and `def` then `over` stores an unstored one,
+    /// each reported and each a change of storage. An erase of a stored
+    /// `over`, or an `over` written where none is stored, changes storage
+    /// alone.
+    #[test]
+    fn specifier_storage() {
+        let field = sdf::FieldKey::Specifier.as_str();
+        let over = || Value::Specifier(sdf::Specifier::Over);
+        let [stored, unstored, erased, written] = ["/O", "/U", "/E", "/W"].map(|p| path(p).unwrap());
+        let mut data = Data::rooted();
+        for path in [&stored, &unstored, &erased, &written] {
+            data.create_spec(path.clone(), SpecType::Prim);
+        }
+        data.set_field(&stored, field, over());
+        data.set_field(&erased, field, over());
+        let edit = |c: &mut dyn AbstractData| {
+            c.set_field(&stored, field, Value::Specifier(sdf::Specifier::Def));
+            c.erase_field(&stored, field);
+            c.set_field(&unstored, field, Value::Specifier(sdf::Specifier::Def));
+            c.set_field(&unstored, field, over());
+            c.erase_field(&erased, field);
+            c.set_field(&written, field, over());
+        };
+        let check = |changes: &sdf::ChangeList| {
+            for path in [&stored, &unstored] {
+                let entry = changes.iter().find(|(at, _)| at == path).map(|(_, entry)| entry);
+                assert!(
+                    entry.is_some_and(|entry| entry.reported_fields().any(|f| f == field)),
+                    "{path}"
+                );
+            }
+            for path in [&erased, &written] {
+                assert!(changes.iter().all(|(at, _)| at != path), "{path}");
+            }
+            let mut stored_only: Vec<_> = changes.stored().iter().map(|(path, _)| path.clone()).collect();
+            stored_only.sort();
+            assert_eq!(
+                stored_only,
+                [erased.clone(), stored.clone(), unstored.clone(), written.clone()]
+            );
+        };
+        let mut flat = CowData::new(data.clone());
+        edit(&mut flat);
+        check(&sdf::ChangeList::from_overlay(&flat));
+        flat.commit();
+        // A nested overlay commits into one that already edits the spec.
+        let mut outer = CowData::new(data.clone());
+        outer.set_field(&stored, sdf::FieldKey::Kind.as_str(), Value::token("group"));
+        let mut inner = CowData::new(&mut outer);
+        edit(&mut inner);
+        inner.commit();
+        drop(inner);
+        check(&sdf::ChangeList::from_overlay(&outer));
+        outer.commit();
+        for committed in [flat.base(), outer.base()] {
+            for path in [&stored, &erased] {
+                assert!(!committed.has_field(path, field), "{path}");
+            }
+            for path in [&unstored, &written] {
+                let held = committed.try_field(path, field).unwrap().map(Cow::into_owned);
+                assert_eq!(held, Some(over()), "{path}");
+            }
+        }
     }
 
     #[test]

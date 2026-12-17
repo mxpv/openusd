@@ -312,14 +312,18 @@ impl<'a, B> Spec<'a, B>
 where
     B: DerefMut<Target = dyn sdf::AbstractData + 'a>,
 {
-    /// Sets (or replaces) `key`.
+    /// Sets (or replaces) `key`. A field a prim or variant spec requires is
+    /// not written where it reads as `value` already, its fallback where the
+    /// spec stores none, as C++ `SdfLayer::SetField` skips such a write.
     pub fn set(&mut self, key: impl AsRef<str>, value: impl Into<vt::Value>) {
-        self.data.set_field(&self.path, key.as_ref(), value.into());
+        author_field(&mut *self.data, &self.path, key.as_ref(), Some(value.into()));
     }
 
-    /// Removes `key` if authored.
+    /// Removes `key` if authored. A field a prim or variant spec requires is
+    /// kept where it stores its fallback, which it reads as erased, as C++
+    /// `SdfLayer::EraseField` keeps one.
     pub fn erase(&mut self, key: &str) {
-        self.data.erase_field(&self.path, key);
+        author_field(&mut *self.data, &self.path, key, None);
     }
 
     /// Rewrites with `f` the list op `key` holds, an op holding nothing
@@ -1610,10 +1614,13 @@ pub(crate) fn declare_prim(
     specifier: sdf::Specifier,
     type_name: &str,
 ) {
-    if !data.has_spec(path) {
+    let specifier = vt::Value::Specifier(specifier);
+    if data.has_spec(path) {
+        author_field(data, path, sdf::FieldKey::Specifier.as_str(), Some(specifier));
+    } else {
         data.create_spec(path.clone(), sdf::SpecType::Prim);
+        data.set_field(path, sdf::FieldKey::Specifier.as_str(), specifier);
     }
-    data.set_field(path, sdf::FieldKey::Specifier.as_str(), vt::Value::Specifier(specifier));
     if !type_name.is_empty() {
         data.set_field(path, sdf::FieldKey::TypeName.as_str(), vt::Value::token(type_name));
     }
@@ -1652,6 +1659,25 @@ pub(crate) fn declare_property(
         sdf::FieldKey::Custom.as_str(),
         custom.then_some(vt::Value::Bool(true)),
     );
+}
+
+/// Writes `value` to `key` of the spec at `path`, or erases the field
+/// where `value` is `None`. A field a prim or variant spec requires is left
+/// as stored where the write would leave it reading as it does, as C++
+/// `SdfLayer::SetField` and `EraseField` author one: it reads as its
+/// fallback where the spec stores none ([`sdf::required_fallback`]), so
+/// writing the fallback there writes nothing, nor does erasing a stored
+/// fallback. Any other field is written as given.
+///
+/// The backend's own `set_field` and `erase_field` store what they are
+/// given, as a reload or an exact copy needs.
+pub(crate) fn author_field(data: &mut dyn sdf::AbstractData, path: &sdf::Path, key: &str, value: Option<vt::Value>) {
+    if let Some(fallback) = sdf::required_fallback(key, || data.spec_type(path))
+        && matches!(data.try_field(path, key), Ok(held) if sdf::reads_alike(Some(&fallback), held.as_deref(), value.as_ref()))
+    {
+        return;
+    }
+    set_or_erase(data, path, key, value);
 }
 
 /// Author `value` at `key`, or erase the field when `value` is `None`.

@@ -1,6 +1,6 @@
 use strum::VariantArray;
 
-use super::{ValueTypeName, Variability};
+use super::{SpecType, Specifier, ValueTypeName, Variability};
 use crate::vt::{self, ValueKind};
 
 /// The following fields are pre-registered by Sdf.
@@ -459,6 +459,23 @@ pub fn property_fallback(field: &str) -> Option<vt::Value> {
     } else {
         None
     }
+}
+
+/// What `field` reads as on a spec of the type `ty` gives that stores none,
+/// where the spec requires the field: the `specifier` of a prim or variant
+/// spec reads as `over` (C++ `SdfSchema`'s required fields, which
+/// `SdfLayer::GetField` answers with their fallback). `ty` is asked only for
+/// such a field.
+pub(crate) fn required_fallback(field: &str, ty: impl FnOnce() -> Option<SpecType>) -> Option<vt::Value> {
+    (field == FieldKey::Specifier.as_str() && ty().is_some_and(SpecType::is_prim_or_variant))
+        .then(|| vt::Value::Specifier(Specifier::default()))
+}
+
+/// Whether a field reads alike stored as `a` and as `b`, `None` standing for
+/// a field the spec stores none of, which reads as `fallback` where the spec
+/// requires the field ([`required_fallback`]).
+pub(crate) fn reads_alike(fallback: Option<&vt::Value>, a: Option<&vt::Value>, b: Option<&vt::Value>) -> bool {
+    a == b || fallback.is_some_and(|fallback| a.unwrap_or(fallback) == b.unwrap_or(fallback))
 }
 
 /// Whether generic field resolution folds list-op opinions authored for

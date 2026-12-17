@@ -1107,7 +1107,7 @@ pub(crate) fn author_spec<'a>(
     let mut authored_type_name = false;
     for (field, value) in fields {
         authored_type_name |= field == sdf::FieldKey::TypeName.as_str();
-        dst.set_field(path, field, value);
+        sdf::author_field(dst, path, field, Some(value));
     }
     if !exists && spec_type == sdf::SpecType::Attribute && !authored_type_name {
         return Err(sdf::AuthoringError::InvalidPath {

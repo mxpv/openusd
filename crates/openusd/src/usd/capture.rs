@@ -1275,6 +1275,54 @@ mod tests {
         Ok(())
     }
 
+    /// Undo puts back how a prim's `specifier` is stored: an edit writing
+    /// `def` and erasing the field leaves a stored `over` unstored, and one
+    /// erasing the stored `over` alone changes its storage alone, each one
+    /// step that undo reverts. An erase of the stored `over` through the spec
+    /// API writes nothing and records no step.
+    #[test]
+    fn undo_specifier_storage() -> Result<()> {
+        let stage = UndoStage::from(in_memory_stage()?);
+        let layer = stage.root_layer().identifier().to_string();
+        let field = sdf::FieldKey::Specifier.as_str();
+        let over = sdf::path("/O")?;
+        let held = || -> Result<Option<vt::Value>> {
+            let guard = stage.root_layer().try_borrow()?;
+            Ok(guard.data().try_field(&over, field)?.map(|value| value.into_owned()))
+        };
+        let stored = Some(vt::Value::Specifier(sdf::Specifier::Over));
+        stage.edit_layer(&layer, |l| {
+            sdf::PrimSpec::new(l.data_mut(), "/O", sdf::Specifier::Over, "")?;
+            Ok(())
+        })?;
+        let depth = stage.undo_depth();
+        stage.edit_layer(&layer, |l| {
+            if let Some(mut spec) = sdf::PrimSpecMut::get(l.data_mut(), over.clone()) {
+                spec.erase(field);
+            }
+            Ok(())
+        })?;
+        assert_eq!((stage.undo_depth(), held()?), (depth, stored.clone()));
+        stage.edit_layer(&layer, |l| {
+            l.data_mut()
+                .set_field(&over, field, vt::Value::Specifier(sdf::Specifier::Def));
+            l.data_mut().erase_field(&over, field);
+            Ok(())
+        })?;
+        assert_eq!((stage.undo_depth(), held()?), (depth + 1, None));
+        assert!(stage.undo()?);
+        assert_eq!(held()?, stored);
+        stage.edit_layer(&layer, |l| {
+            l.data_mut().erase_field(&over, field);
+            Ok(())
+        })?;
+        assert_eq!((stage.undo_depth(), held()?), (depth + 1, None));
+        assert!(stage.undo()?);
+        assert_eq!((stage.undo_depth(), held()?), (depth, stored));
+        assert_eq!(stage.prim("/O")?.specifier()?, Some(sdf::Specifier::Over));
+        Ok(())
+    }
+
     /// Undo restores a field's prior value, not merely its absence.
     #[test]
     fn undo_restores_value() -> Result<()> {

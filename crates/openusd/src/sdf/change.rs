@@ -18,14 +18,17 @@
 // reference shape. The overlay records its moves (`CowData::moves`), which
 // the list weighs as a removal and an add that resync both roots.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::hash::Hash;
+use std::mem;
 use std::sync::Arc;
 
 use bitflags::bitflags;
 
 use super::{
-    AbstractData, ChildrenKey, CowData, FieldKey, Patch, Path, PathMap, PathSet, SpecData, SpecType, Specifier,
+    AbstractData, ChildrenKey, CowData, DataError, FieldKey, Patch, Path, PathMap, PathSet, SpecData, SpecType,
+    Specifier,
 };
 use crate::tf;
 use crate::vt::Value;
@@ -62,6 +65,9 @@ struct Body {
     /// The lifetimes of each variant the edit removed and created again
     /// ([`replaced`](ChangeList::replaced)).
     replaced: PathMap<Replaced>,
+    /// Each field whose storage alone the edit changed
+    /// ([`stored`](ChangeList::stored)).
+    stored: Vec<(Path, String)>,
 }
 
 /// Per-path summary of changes.
@@ -89,7 +95,7 @@ pub struct ChangeEntry {
     /// deciding which are significant is the consumer's job — `pcp::Changes`
     /// filters them against its own structural-field list, so appearing here
     /// does not by itself imply a composition change.
-    fields: BTreeMap<tf::Token, Noted>,
+    fields: Fields,
     /// Whether the spec came and went within the edit, its add and its
     /// removal on record. C++ keeps the removal as an entry of its own,
     /// with no field.
@@ -156,6 +162,62 @@ impl Lifetime {
             .iter()
             .fold(flags, |flags, field| flags | order_flag(field.as_str()));
         Lifetime { flags, fields }
+    }
+}
+
+/// The fields a [`ChangeEntry`] records, sorted by name. An entry holding
+/// one field, as the `specifier` of a created `def` alone, keeps it inline.
+#[derive(Debug, Clone, Default)]
+enum Fields {
+    #[default]
+    Empty,
+    One(tf::Token, Noted),
+    Many(BTreeMap<tf::Token, Noted>),
+}
+
+impl Fields {
+    fn is_empty(&self) -> bool {
+        matches!(self, Fields::Empty)
+    }
+
+    /// Each field and how it is noted, sorted by name.
+    fn iter(&self) -> impl Iterator<Item = (&tf::Token, &Noted)> {
+        let (one, many) = match self {
+            Fields::Empty => (None, None),
+            Fields::One(field, noted) => (Some((field, noted)), None),
+            Fields::Many(fields) => (None, Some(fields.iter())),
+        };
+        one.into_iter().chain(many.into_iter().flatten())
+    }
+
+    fn get(&self, field: &str) -> Option<&Noted> {
+        match self {
+            Fields::One(held, noted) if held.as_str() == field => Some(noted),
+            Fields::Many(fields) => fields.get(field),
+            _ => None,
+        }
+    }
+
+    fn get_mut(&mut self, field: &str) -> Option<&mut Noted> {
+        match self {
+            Fields::One(held, noted) if held.as_str() == field => Some(noted),
+            Fields::Many(fields) => fields.get_mut(field),
+            _ => None,
+        }
+    }
+
+    /// Adds `field`, which the entry does not hold.
+    fn insert(&mut self, field: tf::Token, noted: Noted) {
+        match mem::take(self) {
+            Fields::Empty => *self = Fields::One(field, noted),
+            Fields::One(held, held_noted) => {
+                *self = Fields::Many(BTreeMap::from([(held, held_noted), (field, noted)]));
+            }
+            Fields::Many(mut fields) => {
+                fields.insert(field, noted);
+                *self = Fields::Many(fields);
+            }
+        }
     }
 }
 
@@ -350,7 +412,7 @@ impl ChangeEntry {
     /// [`net_fields`](Self::net_fields) leaves out those it put back, and
     /// [`reported_fields`](Self::reported_fields) keeps those C++ reports.
     pub fn info_changed(&self) -> impl Iterator<Item = &tf::Token> {
-        self.fields.keys()
+        self.fields.iter().map(|(field, _)| field)
     }
 
     /// The fields whose authored/unauthored state flipped, as opposed to fields
@@ -383,7 +445,7 @@ impl ChangeEntry {
     /// Whether this edit changed `field` at the path, putting it back
     /// ([`FieldChange::Restored`]) among the changes.
     pub fn changed(&self, field: &str) -> bool {
-        self.fields.keys().any(|held| held == field)
+        self.fields.get(field).is_some()
     }
 
     /// Whether this edit changed `field` at the path and did not put it back:
@@ -418,9 +480,8 @@ impl ChangeEntry {
     /// sets write ([`ChangeList::update`] marks them).
     fn record(&mut self, field: &str, change: FieldChange, written: bool) {
         let written = written && field != ChildrenKey::VariantSetChildren.as_str();
-        self.fields
-            .entry(tf::Token::from(field))
-            .and_modify(|held| {
+        match self.fields.get_mut(field) {
+            Some(held) => {
                 let prior = held.change();
                 let merged = if change == FieldChange::Presence || prior == FieldChange::Restored {
                     change
@@ -428,8 +489,9 @@ impl ChangeEntry {
                     prior
                 };
                 *held = Noted::new(merged, held.written() || written);
-            })
-            .or_insert(Noted::new(change, written));
+            }
+            None => self.fields.insert(field_token(field), Noted::new(change, written)),
+        }
         // The shape flag a target/connection write implies travels with the
         // field, so a consumer reading the flag and one reading the field name
         // cannot disagree. A write of `variantSetNames` changes the prim's
@@ -481,17 +543,17 @@ impl ChangeList {
         Self::default()
     }
 
-    /// Returns `true` if no entries were recorded, no spec was created,
-    /// removed or replaced, the layer was not reloaded, and no package it lies
-    /// in changed.
+    /// Returns `true` if the edit did not change the layer's content
+    /// ([`changes_content`](Self::changes_content)), the layer was not
+    /// reloaded, and no package it lies in changed.
     pub fn is_empty(&self) -> bool {
-        self.body.entries.is_empty() && self.body.specs.is_empty() && !self.reloaded && !self.package_changed
+        !self.changes_content() && !self.reloaded && !self.package_changed
     }
 
     /// Whether the edit changed the layer's content: it recorded an entry,
-    /// or created, removed or replaced a spec.
+    /// created, removed or replaced a spec, or changed how a field is stored.
     pub fn changes_content(&self) -> bool {
-        !self.body.entries.is_empty() || !self.body.specs.is_empty()
+        !self.body.entries.is_empty() || !self.body.specs.is_empty() || !self.body.stored.is_empty()
     }
 
     /// Each spec the edit created, removed or replaced, with what it did:
@@ -538,6 +600,18 @@ impl ChangeList {
         self.package_changed = changed;
     }
 
+    /// Each field of a spec the edit kept whose storage alone the edit
+    /// changed: a field the spec requires, which reads as its fallback where
+    /// the spec stores none (C++ `SdfSchema`'s required fields), written as
+    /// that fallback where it stored none or erased where it stored it. It
+    /// reads as it did, so nothing composed from it changed. A field the edit
+    /// also wrote to another value and put back, such as `def` written over a
+    /// stored `over` and then erased, is listed here and noted
+    /// [`FieldChange::Restored`] on its entry too.
+    pub fn stored(&self) -> &[(Path, String)] {
+        &self.body.stored
+    }
+
     /// Returns the authored entries in insertion order.
     pub fn entries(&self) -> &[(Path, ChangeEntry)] {
         &self.body.entries
@@ -580,6 +654,7 @@ impl ChangeList {
         body.entries.clear();
         body.specs.clear();
         body.replaced.clear();
+        body.stored.clear();
         body
     }
 
@@ -660,21 +735,20 @@ impl ChangeList {
                         | SpecType::Attribute
                         | SpecType::Relationship => {
                             // A created prim, variant or property carries its
-                            // shape in the add flag; record every field except the
-                            // auto-stamped `specifier` (significant on every spec,
-                            // and already implied by the flag). Over a fresh path
-                            // every field is new, so only a replacement diffs
-                            // against the base. A move wrote none of the fields
-                            // it installed.
+                            // shape in the add flag; record every field but one
+                            // holding what the spec reads as without it, as the
+                            // `over` a create stamps. Over a fresh path every field
+                            // is new, so only a replacement diffs against the base.
+                            // A move wrote none of the fields it installed.
                             entry.flags |= add_flag(spec);
                             for (field, value) in &spec.fields {
-                                if field == FieldKey::Specifier.as_str() {
-                                    continue;
-                                }
+                                let fallback =
+                                    super::required_fallback(field, || Some(spec.ty)).as_ref() == Some(value);
                                 if replaced {
-                                    let reorder = note_field_change(&mut entry, base, path, field, value, !moved);
+                                    let written = !moved && !fallback;
+                                    let reorder = note_field_change(&mut entry, base, path, field, value, written);
                                     entry.flags |= reorder;
-                                } else {
+                                } else if !fallback {
                                     note_presence(&mut entry, field, !moved);
                                 }
                             }
@@ -694,26 +768,34 @@ impl ChangeList {
                     // spec does not re-author is gone. A replacement keeps the
                     // spec, so every base field counts here — unlike a removal,
                     // which surfaces only what a consumer must see torn down.
-                    // The removal took it, so no write changed it.
-                    for field in base_fields
-                        .iter()
-                        .filter(|field| *field != FieldKey::Specifier.as_str())
-                    {
+                    // The removal took it, so no write changed it. A required
+                    // field the new spec leaves unstored reads as its fallback.
+                    for field in &base_fields {
                         if !spec.fields.iter().any(|(authored, _)| authored == field) {
-                            note_presence(&mut entry, field, false);
+                            match super::required_fallback(field, || Some(spec.ty)) {
+                                Some(fallback) => match base.try_field(path, field) {
+                                    Ok(Some(held)) if *held == fallback => {}
+                                    Ok(_) => note_presence(&mut entry, field, false),
+                                    Err(_) => entry.record(field, FieldChange::Value, false),
+                                },
+                                None => note_presence(&mut entry, field, false),
+                            }
                         }
                     }
-                    // The `specifier` a create stamps is implied by its flag.
                     // A replacement writes every field into a spec the removal
                     // emptied, as C++ does, so each it authors is changed,
-                    // one holding the base's value among them. A move installs
-                    // them, and a write of the moved spec's `specifier` is one.
+                    // one holding the base's value among them, but one holding
+                    // what an empty spec reads as. A move installs them.
                     let authored = spec
                         .fields
                         .iter()
-                        .map(|(field, _)| field)
-                        .filter(|_| replaced && !moved);
-                    let written = changed.iter().chain(authored).filter(|field| !stamped(field, *moved));
+                        .filter(|(field, value)| {
+                            replaced
+                                && !moved
+                                && super::required_fallback(field, || Some(spec.ty)).as_ref() != Some(value)
+                        })
+                        .map(|(field, _)| field);
+                    let written = changed.iter().chain(authored);
                     // A variant removed and created again once judges each
                     // lifetime apart, as C++ `UsdStage` does each entry: the
                     // writes made to the removed variant, and those made to
@@ -781,13 +863,32 @@ impl ChangeList {
                     // against the base. An edited one reorders for the writes
                     // that permuted it (`reordered`), as C++ judges each write.
                     entry.flags |= *raised;
+                    // A field the spec requires reads alike stored as its
+                    // fallback and unstored: a write or erase moving it
+                    // between the two changes its storage alone.
+                    let fallback = |field: &str| super::required_fallback(field, || base.spec_type(path));
                     for (field, value) in set {
-                        note_field_change(&mut entry, base, path, field, value, true);
+                        let held = base.try_field(path, field);
+                        if matches!(held, Ok(None)) && fallback(field).is_some_and(|fallback| fallback == *value) {
+                            body.stored.push((path.clone(), field.clone()));
+                        } else {
+                            note_held_change(&mut entry, base, path, field, held, value, true);
+                        }
                     }
                     // CowData only tombstones a field the base actually held, so
-                    // every erased field is a real removal worth recording.
+                    // every erased field is a real removal, one the spec
+                    // requires reading as its fallback once erased.
                     for field in erased {
-                        note_presence(&mut entry, field, true);
+                        match fallback(field) {
+                            Some(fallback) => match base.try_field(path, field) {
+                                Ok(Some(held)) if *held == fallback => {
+                                    body.stored.push((path.clone(), field.clone()));
+                                }
+                                Ok(Some(_)) => note_presence(&mut entry, field, true),
+                                _ => entry.record(field, FieldChange::Value, true),
+                            },
+                            None => note_presence(&mut entry, field, true),
+                        }
                     }
                     note_restored(&mut entry, changed);
                     // A child-name list a write permuted raises its reorder
@@ -839,9 +940,8 @@ impl ChangeList {
             }
         }
         // A spec created and erased again reports its add and its removal,
-        // with every field it held or a write changed but the `specifier` a
-        // prim's create stamped. It leaves no patch, so its path is not one
-        // above.
+        // with every field a write changed. It leaves no patch, so its path is
+        // not one above.
         for (path, transient) in cow.transient() {
             let mut entry = ChangeEntry {
                 flags: transient.flags,
@@ -906,32 +1006,26 @@ impl ChangeList {
     }
 }
 
-/// Whether `field` is the `specifier` a create stamps, which its add flag
-/// implies. A spec a namespace move installed came with its `specifier`, so
-/// one among its changed fields was written.
-fn stamped(field: &str, moved: bool) -> bool {
-    !moved && field == FieldKey::Specifier.as_str()
-}
-
 /// Notes in `entry` the `variantSetChildren` of a spec whose writes raised
 /// `flags` as written when one changed the prim's variant sets. The appends
 /// that extend the list are silent, as C++ `SdfLayer::_PrimPushChild` makes
 /// them.
 fn note_variant_sets(entry: &mut ChangeEntry, flags: ChangeFlags) {
     if flags.contains(ChangeFlags::CHANGE_VARIANT_SETS) {
-        let sets = tf::Token::from(ChildrenKey::VariantSetChildren.as_str());
-        entry
-            .fields
-            .entry(sets)
-            .and_modify(|held| *held = Noted::new(held.change(), true))
-            .or_insert(Noted::Restored);
+        let sets = ChildrenKey::VariantSetChildren.as_str();
+        match entry.fields.get_mut(sets) {
+            Some(held) => *held = Noted::new(held.change(), true),
+            None => entry.fields.insert(field_token(sets), Noted::Restored),
+        }
     }
 }
 
 /// Notes in `entry` how staging `value` at `path`.`field` changes the base,
 /// by a write as `written` says, and returns the reorder flag a child-name
 /// list holding the base's names in another order raises. Re-authoring an
-/// unchanged value records no change.
+/// unchanged value records no change, nor does one a field the base's spec
+/// requires reads as unstored ([`required_fallback`](super::required_fallback)),
+/// where the base stores none.
 fn note_field_change(
     entry: &mut ChangeEntry,
     base: &dyn AbstractData,
@@ -940,9 +1034,25 @@ fn note_field_change(
     value: &Value,
     written: bool,
 ) -> ChangeFlags {
-    let held = base.try_field(path, field);
+    note_held_change(entry, base, path, field, base.try_field(path, field), value, written)
+}
+
+/// Notes in `entry` how staging `value` at `path`.`field` changes the base,
+/// as [`note_field_change`] does, given `held`, the base's read of the field.
+fn note_held_change(
+    entry: &mut ChangeEntry,
+    base: &dyn AbstractData,
+    path: &Path,
+    field: &str,
+    held: Result<Option<Cow<'_, Value>>, DataError>,
+    value: &Value,
+    written: bool,
+) -> ChangeFlags {
     let change = match &held {
-        Ok(None) => FieldChange::Presence,
+        Ok(None) => match super::required_fallback(field, || base.spec_type(path)) {
+            Some(fallback) if fallback == *value => return ChangeFlags::empty(),
+            _ => FieldChange::Presence,
+        },
         Ok(Some(held)) if **held != *value => FieldChange::Value,
         Ok(Some(_)) => return ChangeFlags::empty(),
         // A backend that cannot read the old value cannot say the field is
@@ -962,6 +1072,17 @@ fn note_field_change(
 fn note_presence(entry: &mut ChangeEntry, field: &str, written: bool) {
     entry.flags |= order_flag(field);
     entry.record(field, FieldChange::Presence, written);
+}
+
+/// The token naming `field`, a static one for `specifier`, which every
+/// created `def` records.
+fn field_token(field: &str) -> tf::Token {
+    const SPECIFIER: tf::Token = tf::Token::new(FieldKey::Specifier.as_str());
+    if field == SPECIFIER.as_str() {
+        SPECIFIER
+    } else {
+        tf::Token::from(field)
+    }
 }
 
 /// The reorder flag any change to `primOrder` or `propertyOrder` raises, its
@@ -1224,8 +1345,8 @@ mod tests {
 
     use crate::sdf::spec::remove_spec;
     use crate::sdf::{
-        AttributeSpec, ChildEntry, ChildrenKey, Data, PathListOp, PrimSpec, ReferenceListOp, RelationshipSpec,
-        StringListOp, Variability, copy_spec,
+        AttributeSpec, ChildEntry, ChildrenKey, Data, PathListOp, PrimSpec, PrimSpecMut, ReferenceListOp,
+        RelationshipSpec, StringListOp, Variability, copy_spec,
     };
     use crate::sdf::{copy_spec_within, move_spec};
 
@@ -1243,6 +1364,33 @@ mod tests {
     /// Whether the derived entry at `path` carries `flag`.
     fn has_flag(cl: &ChangeList, path: &str, flag: ChangeFlags) -> bool {
         cl.iter().any(|(pp, e)| pp == &p(path) && e.flags.contains(flag))
+    }
+
+    /// An entry lists its fields sorted and once each, whether it holds one
+    /// or several: a field noted again merges into the one held, and fields
+    /// added on either side of the first keep their order.
+    #[test]
+    fn entry_fields_sorted() {
+        let mut entry = ChangeEntry::default();
+        entry.note("kind", FieldChange::Restored);
+        entry.note("kind", FieldChange::Value);
+        assert_eq!(
+            entry.fields().collect::<Vec<_>>(),
+            [(&tf::Token::from("kind"), FieldChange::Value)]
+        );
+        entry.note("typeName", FieldChange::Presence);
+        entry.note("active", FieldChange::Value);
+        entry.note("kind", FieldChange::Presence);
+        let fields: Vec<_> = entry.fields().map(|(field, change)| (field.as_str(), change)).collect();
+        assert_eq!(
+            fields,
+            [
+                ("active", FieldChange::Value),
+                ("kind", FieldChange::Presence),
+                ("typeName", FieldChange::Presence),
+            ]
+        );
+        assert!(entry.changed("typeName") && !entry.changed("specifier"));
     }
 
     /// Whether the derived entry at `path` records a removal of any kind.
@@ -2587,9 +2735,9 @@ mod tests {
 
     /// Authoring a `def` prim tree through [`PrimSpec`] — the real layer path —
     /// records a non-inert add at the leaf, inert adds for the auto-created
-    /// `over` ancestors, and a property add for an attribute. The auto-stamped
-    /// `specifier` folds into the add; an explicit `typeName` surfaces in
-    /// `info_changed`.
+    /// `over` ancestors, and a property add for an attribute. The leaf's
+    /// `specifier` and `typeName` surface in `info_changed`, and the `over`
+    /// stamped on an ancestor does not.
     #[test]
     fn records_prim_tree_adds() {
         let cl = derive(Data::rooted(), |c| {
@@ -2602,7 +2750,136 @@ mod tests {
         assert!(has_flag(&cl, "/A/B/C.size", ChangeFlags::ADD_PROPERTY));
         let leaf = entry_at(&cl, "/A/B/C");
         assert!(leaf.info_changed().any(|t| t == FieldKey::TypeName.as_str()));
-        assert!(!leaf.info_changed().any(|t| specifier(t)));
+        assert!(leaf.info_changed().any(|t| specifier(t)));
+        assert!(!entry_at(&cl, "/A/B").info_changed().any(|t| specifier(t)));
+    }
+
+    /// A prim's `specifier` is changed where a write moved it off the `over`
+    /// the spec reads as without it: a created `def` is new, one set back to
+    /// `over` is put back, and a created `over`, or one whose `specifier` is
+    /// erased, leaves it as it was. Through the spec API, an erase of the
+    /// `over` a held spec stores, or an `over` written where it stores none,
+    /// writes nothing. The backend's own erase of a stored `over` changes its
+    /// storage alone, and `def` written where none is stored, or a stored
+    /// `def` erased, changes the field's presence.
+    #[test]
+    fn specifier_fallback() {
+        let spec = FieldKey::Specifier.as_str();
+        let mut base = Data::rooted();
+        for path in ["/K", "/S"] {
+            PrimSpec::new(&mut base, path, Specifier::Over, "").unwrap();
+        }
+        base.create_spec(p("/N"), SpecType::Prim);
+        base.create_spec(p("/P"), SpecType::Prim);
+        PrimSpec::new(&mut base, "/Q", Specifier::Def, "").unwrap();
+        let cl = derive(base, |c| {
+            c.set_field(&p("/P"), spec, Value::Specifier(Specifier::Def));
+            c.erase_field(&p("/Q"), spec);
+            PrimSpecMut::get(c, p("/K")).unwrap().erase(spec);
+            PrimSpecMut::get(c, p("/N")).unwrap().set_specifier(Specifier::Over);
+            for path in ["/K", "/N"] {
+                assert!(!c.overlay().contains_key(&p(path)), "{path}");
+            }
+            assert!(c.has_field(&p("/K"), spec) && !c.has_field(&p("/N"), spec));
+            c.erase_field(&p("/S"), spec);
+            assert!(!c.has_field(&p("/S"), spec));
+            PrimSpec::new(c, "/D", Specifier::Def, "").unwrap();
+            PrimSpec::new(c, "/R", Specifier::Def, "").unwrap();
+            c.set_field(&p("/R"), spec, Value::Specifier(Specifier::Over));
+            PrimSpec::new(c, "/O", Specifier::Over, "").unwrap();
+            PrimSpec::new(c, "/E", Specifier::Over, "").unwrap();
+            c.erase_field(&p("/E"), spec);
+        });
+        assert!(entry_at(&cl, "/D").net_changed(spec));
+        assert!(entry_at(&cl, "/R").changed(spec) && !entry_at(&cl, "/R").net_changed(spec));
+        for path in ["/O", "/E"] {
+            assert!(!entry_at(&cl, path).changed(spec), "{path}");
+        }
+        for path in ["/K", "/N", "/S"] {
+            assert!(cl.iter().all(|(at, _)| *at != p(path)), "{path}");
+        }
+        assert_eq!(cl.stored(), [(p("/S"), spec.to_owned())]);
+        for path in ["/P", "/Q"] {
+            assert!(entry_at(&cl, path).presence_changed().any(|f| f == spec), "{path}");
+        }
+    }
+
+    /// A replacement's `specifier` reports the net change from the spec the
+    /// layer held, and reports it where a write made it: over a held `def`, a fresh
+    /// `over` changes it unwritten, a fresh `def` puts it back, and a fresh
+    /// `def` set to `over`, or a held `def` set to `over` and replaced by a
+    /// fresh `over`, change it as written, and a fresh spec storing none
+    /// changes its presence. A prim moved away and back holds the `over` a
+    /// write gives its variant that stores none.
+    #[test]
+    fn replaced_specifier_net() {
+        fn replace(c: &mut CowData<Data>, specifier: Specifier) {
+            remove_spec(c, &p("/E")).unwrap();
+            PrimSpec::new(c, "/E", specifier, "").unwrap();
+        }
+        fn specify(c: &mut CowData<Data>, path: &str, specifier: Specifier) {
+            c.set_field(&p(path), FieldKey::Specifier.as_str(), Value::Specifier(specifier));
+        }
+        let spec = FieldKey::Specifier.as_str();
+        /// A case's name, its edit, and whether `specifier` changes net and is reported.
+        type Case = (&'static str, fn(&mut CowData<Data>), bool, bool);
+        let cases: [Case; 4] = [
+            ("fresh over", |c| replace(c, Specifier::Over), true, false),
+            ("fresh def", |c| replace(c, Specifier::Def), false, true),
+            (
+                "fresh def, then over",
+                |c| {
+                    replace(c, Specifier::Def);
+                    specify(c, "/E", Specifier::Over);
+                },
+                true,
+                true,
+            ),
+            (
+                "held def set over, then fresh over",
+                |c| {
+                    specify(c, "/E", Specifier::Over);
+                    replace(c, Specifier::Over);
+                },
+                true,
+                true,
+            ),
+        ];
+        for (name, edit, net, written) in cases {
+            let mut base = Data::rooted();
+            PrimSpec::new(&mut base, "/E", Specifier::Def, "").unwrap();
+            let mut cow = CowData::new(base);
+            edit(&mut cow);
+            let cl = ChangeList::from_overlay(&cow);
+            let entry = entry_at(&cl, "/E");
+            assert_eq!(entry.net_changed(spec), net, "{name}");
+            assert_eq!(entry.reported_fields().any(|field| field == spec), written, "{name}");
+        }
+        // A fresh spec that stores no `specifier` drops the held `def`.
+        let mut base = Data::rooted();
+        PrimSpec::new(&mut base, "/E", Specifier::Def, "").unwrap();
+        let mut cow = CowData::new(base);
+        remove_spec(&mut cow, &p("/E")).unwrap();
+        cow.create_spec(p("/E"), SpecType::Prim);
+        let cl = ChangeList::from_overlay(&cow);
+        assert!(entry_at(&cl, "/E").presence_changed().any(|field| field == spec));
+        let mut base = Data::rooted();
+        PrimSpec::new(&mut base, "/A", Specifier::Def, "").unwrap();
+        PrimSpec::<&mut dyn AbstractData>::get(&mut base, p("/A"))
+            .unwrap()
+            .add_variant("v", "x")
+            .unwrap();
+        base.erase_field(&p("/A{v=x}"), spec);
+        let cl = derive(base, |c| {
+            assert!(move_spec(c, &p("/A"), &p("/T")).unwrap());
+            assert!(move_spec(c, &p("/T"), &p("/A")).unwrap());
+            c.set_field(&p("/A{v=x}"), spec, Value::Specifier(Specifier::Over));
+        });
+        assert!(
+            cl.iter()
+                .all(|(_, entry)| entry.reported_fields().all(|field| field != spec)),
+            "{cl:?}"
+        );
     }
 
     /// `PrimSpec::over` creates missing specs as `over`, recording inert adds.
@@ -2861,6 +3138,10 @@ mod tests {
                 "/N[] /V[specifier] /X[]",
             ),
             (&[Remove("/X"), Over("/X"), Remove("/X"), Over("/X")], "/X[]"),
+            (
+                &[Define("/V"), Remove("/V"), Move("/N", "/V"), Move("/V", "/T")],
+                "/N[] /T[] /V[kind,specifier,typeName]",
+            ),
             (
                 &[Remove("/X"), Raw("/X", Specifier::Def), Move("/X", "/T")],
                 "/T[specifier] /X[]",

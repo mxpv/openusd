@@ -130,7 +130,8 @@ impl Footprint {
     /// The footprint of the edits staged in `overlay`, in path order, with
     /// the fields `changes`, the change list derived from it, records a net
     /// change of: a field the edit puts back
-    /// ([`FieldChange::Restored`]) is left out.
+    /// ([`FieldChange::Restored`]) is left out, and one whose storage alone
+    /// it changed ([`ChangeList::stored`]) is in.
     pub(crate) fn of(overlay: &PathMap<Patch>, changes: &ChangeList) -> Self {
         let mut footprint = Self::default();
         for (path, patch) in overlay {
@@ -146,6 +147,7 @@ impl Footprint {
                     .extend(fields.map(|(field, _)| (path.clone(), field.as_str().to_owned())));
             }
         }
+        footprint.fields.extend(changes.stored().iter().cloned());
         // `PathMap` iterates in hash order; sort so the record is stable.
         footprint.specs.sort();
         footprint.fields.sort();

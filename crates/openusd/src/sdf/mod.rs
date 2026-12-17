@@ -92,14 +92,15 @@ pub use schema::{
     ANY_TYPE, ChildrenKey, FieldKey, FieldType, folds_list_ops, is_vector_field, property_fallback,
     registered_field_type, schema_field_type,
 };
+pub(crate) use schema::{reads_alike, required_fallback};
 pub use spec::{
     AttributeSpec, AttributeSpecMut, AttributeSpecRef, PrimSpec, PrimSpecMut, PrimSpecRef, PropertySpec,
     PropertySpecMut, PropertySpecRef, PseudoRootSpec, PseudoRootSpecMut, PseudoRootSpecRef, RelationshipSpec,
     RelationshipSpecMut, RelationshipSpecRef, Spec, SpecData, SpecError, SpecMut, SpecRef, SpecType,
 };
 pub(crate) use spec::{
-    declare_prim, declare_property, erase_weighed, is_inert, place_at, prim_chain, remove_inert, remove_name_child,
-    weigh, weigh_removals,
+    author_field, declare_prim, declare_property, erase_weighed, is_inert, place_at, prim_chain, remove_inert,
+    remove_name_child, weigh, weigh_removals,
 };
 pub use unit::{Unit, UnitCategory};
 pub use usd_format::UsdFileFormat;

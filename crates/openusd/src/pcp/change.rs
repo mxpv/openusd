@@ -783,6 +783,7 @@ impl Changes {
         // ([`sdf::ChangeList::replaced`]). A variant a namespace move carried
         // came with its prim, which C++ reports as the move's entry alone.
         let removed = entry.flags.intersects(sdf::ChangeFlags::REMOVE);
+        let added = entry.flags.intersects(sdf::ChangeFlags::ADD);
         let recomposes = || match changes.replaced(path) {
             Some(replaced) => {
                 Self::rebuild(replaced.removed.flags, &replaced.removed.fields) == Rebuild::Recompose
@@ -792,7 +793,7 @@ impl Changes {
         };
         effects.variant_children = path.is_variant_selection()
             && !entry.carried
-            && (removed || entry.flags.intersects(sdf::ChangeFlags::ADD))
+            && (removed || added)
             && (entry.transient && removed || !recomposes());
 
         // The fields a prim's schema identity is composed from. `apiSchemas` is
@@ -814,9 +815,12 @@ impl Changes {
             || entry.flags.intersects(sdf::ChangeFlags::NON_INERT_PRIM)
             || entry.fields().any(|(field, change)| {
                 // Relocates put back relocate as before, as C++ compares the
-                // old and new relocations.
+                // old and new relocations. A created spec's add flag says
+                // whether its `specifier` defines it, a replacement's merging
+                // both lifetimes' writes.
                 let restored = change == sdf::FieldChange::Restored && *field == FieldKey::Relocates.as_str();
-                (Self::field_promotes_to_significant(field.as_str()) && !restored)
+                let defines = added && *field == FieldKey::Specifier.as_str();
+                (Self::field_promotes_to_significant(field.as_str()) && !restored && !defines)
                     || (change == sdf::FieldChange::Presence && clip::is_clip_field(field.as_str()))
             });
         if significant {
@@ -1179,10 +1183,10 @@ impl Changes {
 
     /// Authoring this field on a prim path forces a graph rebuild.
     ///
-    /// Mirrors C++ `Pcp_EntryRequiresPrimIndexChange` (changes.cpp:264-298):
-    /// the composition-arc and instancing opinions, and `specifier`, whose
+    /// Mirrors C++ `Pcp_EntryRequiresPrimIndexChange` (changes.cpp:264-298)
+    /// for the composition-arc and instancing opinions. `specifier`, whose
     /// def↔over↔class transitions change whether the prim and its subtree
-    /// compose. `active`, `apiSchemas`, and `relocates` are added
+    /// compose, and `active`, `apiSchemas` and `relocates` are added
     /// conservatively (see the module-level edit-type → tier table).
     fn field_promotes_to_significant(field: &str) -> bool {
         field == FieldKey::References.as_str()
@@ -2179,6 +2183,24 @@ mod tests {
         );
         let effects = Changes::effects_of(&p("/P"), entry_at(&cl, "/P"), &cl, true);
         assert_ne!(effects.report, Some(Report::Subtree));
+    }
+
+    /// A created spec's add flag decides whether its `specifier` restructures
+    /// composition: an `over` set to `def` and back is an inert add, while a
+    /// `specifier` written on a spec the layer held drops the index.
+    #[test]
+    fn created_specifier_inert() {
+        for (flags, change, significant) in [
+            (ChangeFlags::ADD_INERT_PRIM, sdf::FieldChange::Restored, false),
+            (ChangeFlags::empty(), sdf::FieldChange::Value, true),
+        ] {
+            let mut cl = ChangeList::new();
+            let entry = cl.entry_mut(&p("/P"));
+            entry.flags |= flags;
+            entry.note(FieldKey::Specifier.as_str(), change);
+            let effects = Changes::effects_of(&p("/P"), entry_at(&cl, "/P"), &cl, true);
+            assert_eq!(effects.significant, significant, "{flags:?}");
+        }
     }
 
     /// A time rate, expression variables or `defaultPrim` an edit puts back

@@ -1991,6 +1991,246 @@ fn empty_spec_removal() -> Result<()> {
     Ok(())
 }
 
+/// A created prim reports `specifier` among its changed fields when a write
+/// changed it from the `over` its spec falls back on, as C++ 26.08 reports
+/// `SdfPrimSpec::New` setting it: a `def` or `class` does, set back to `over`
+/// in the same edit or removed again, and an `over` does not, nor a write or
+/// erase that leaves a spec reading as one. A variant created with an explicit
+/// `specifier` recomposes its owner, so it names no `variantChildren`, but
+/// one replaced so still does, as the removal C++ reports apart from the add
+/// names it.
+#[test]
+fn created_specifier() -> Result<()> {
+    use usd::ObjectCoverage::{ExactPrimRefresh, Info, SubtreeResync};
+    const CONTENT: &str = r#"def "A" (
+    variants = { string v = "x" }
+    prepend variantSets = "v"
+) {
+    variantSet "v" = {
+        "x" {
+        }
+        "y" {
+        }
+    }
+}
+over "O" {
+}
+def "E" {
+}
+"#;
+    fn create(e: &mut sdf::LayerEdit<'_>, path: &str, specifier: sdf::Specifier) -> Authored {
+        sdf::PrimSpec::new(e.data_mut(), path, specifier, "")?;
+        Ok(())
+    }
+    fn specify(e: &mut sdf::LayerEdit<'_>, path: &str, specifier: sdf::Specifier) -> Authored {
+        e.data_mut().set_field(
+            &sdf::path(path)?,
+            sdf::FieldKey::Specifier.as_str(),
+            vt::Value::Specifier(specifier),
+        );
+        Ok(())
+    }
+    fn erase(e: &mut sdf::LayerEdit<'_>, path: &str) -> Authored {
+        e.data_mut()
+            .erase_field(&sdf::path(path)?, sdf::FieldKey::Specifier.as_str());
+        Ok(())
+    }
+    /// Sets the spec's `specifier`, or erases it (`None`), through the spec
+    /// API, which authors as C++ `SdfLayer::SetField` and `EraseField` do.
+    fn typed(e: &mut sdf::LayerEdit<'_>, path: &str, specifier: Option<sdf::Specifier>) -> Authored {
+        let mut spec = e.prim_mut(path)?.expect("a prim or variant spec");
+        match specifier {
+            Some(specifier) => spec.set_specifier(specifier),
+            None => spec.erase(sdf::FieldKey::Specifier.as_str()),
+        }
+        Ok(())
+    }
+    const SPEC: &str = "specifier";
+    const VC: &str = "variantChildren";
+    fn kind(e: &mut sdf::LayerEdit<'_>, path: &str) -> Authored {
+        e.data_mut().set_field(
+            &sdf::path(path)?,
+            sdf::FieldKey::Kind.as_str(),
+            vt::Value::Token(tf::Token::from("component")),
+        );
+        Ok(())
+    }
+    let cases: [(&str, Edit, Expected); 24] = [
+        (
+            "def",
+            |e| create(e, "/B", sdf::Specifier::Def),
+            &[("/B", SubtreeResync, Some("/B"), &[SPEC])],
+        ),
+        (
+            "class",
+            |e| create(e, "/B", sdf::Specifier::Class),
+            &[("/B", SubtreeResync, Some("/B"), &[SPEC])],
+        ),
+        (
+            "over",
+            |e| create(e, "/B", sdf::Specifier::Over),
+            &[("/B", ExactPrimRefresh, Some("/B"), &[])],
+        ),
+        (
+            "def restored to over",
+            |e| {
+                create(e, "/B", sdf::Specifier::Def)?;
+                specify(e, "/B", sdf::Specifier::Over)
+            },
+            &[("/B", SubtreeResync, Some("/B"), &[SPEC])],
+        ),
+        (
+            "over made def",
+            |e| {
+                create(e, "/B", sdf::Specifier::Over)?;
+                specify(e, "/B", sdf::Specifier::Def)
+            },
+            &[("/B", SubtreeResync, Some("/B"), &[SPEC])],
+        ),
+        (
+            "def in the selected variant",
+            |e| create(e, "/A{v=x}C", sdf::Specifier::Def),
+            &[("/A/C", SubtreeResync, Some("/A{v=x}C"), &[SPEC])],
+        ),
+        (
+            "def replaces a def",
+            |e| {
+                remove(e, "/E")?;
+                create(e, "/E", sdf::Specifier::Def)
+            },
+            &[("/E", SubtreeResync, Some("/E"), &[SPEC])],
+        ),
+        (
+            "over replaces a def",
+            |e| {
+                remove(e, "/E")?;
+                create(e, "/E", sdf::Specifier::Over)
+            },
+            &[("/E", SubtreeResync, Some("/E"), &[])],
+        ),
+        (
+            "def created and removed",
+            |e| {
+                create(e, "/B", sdf::Specifier::Def)?;
+                remove(e, "/B")
+            },
+            &[("/B", SubtreeResync, Some("/B"), &[SPEC])],
+        ),
+        (
+            "variant with a specifier",
+            |e| {
+                add(e, "/A", "v", "z")?;
+                specify(e, "/A{v=z}", sdf::Specifier::Def)
+            },
+            &[],
+        ),
+        (
+            "over with its specifier erased",
+            |e| {
+                create(e, "/B", sdf::Specifier::Over)?;
+                erase(e, "/B")
+            },
+            &[("/B", ExactPrimRefresh, Some("/B"), &[])],
+        ),
+        (
+            "unselected variant replaced by a def",
+            |e| {
+                remove(e, "/A{v=y}")?;
+                add(e, "/A", "v", "y")?;
+                specify(e, "/A{v=y}", sdf::Specifier::Def)
+            },
+            &[("/A", Info, None, &[VC])],
+        ),
+        (
+            "selected variant replaced by a def",
+            |e| {
+                remove(e, "/A{v=x}")?;
+                add(e, "/A", "v", "x")?;
+                specify(e, "/A{v=x}", sdf::Specifier::Def)
+            },
+            &[("/A", SubtreeResync, Some("/A{v=x}"), &[SPEC, VC])],
+        ),
+        (
+            "over written, variant removed and recreated",
+            |e| {
+                specify(e, "/A{v=y}", sdf::Specifier::Over)?;
+                remove(e, "/A{v=y}")?;
+                add(e, "/A", "v", "y")
+            },
+            &[("/A", Info, None, &[VC])],
+        ),
+        (
+            "over written on a variant",
+            |e| specify(e, "/A{v=y}", sdf::Specifier::Over),
+            &[],
+        ),
+        (
+            "def set over, erased and set def",
+            |e| {
+                specify(e, "/E", sdf::Specifier::Over)?;
+                erase(e, "/E")?;
+                specify(e, "/E", sdf::Specifier::Def)
+            },
+            &[("/E", SubtreeResync, Some("/E"), &[SPEC])],
+        ),
+        (
+            "def set over, erased and removed",
+            |e| {
+                specify(e, "/E", sdf::Specifier::Over)?;
+                erase(e, "/E")?;
+                remove(e, "/E")
+            },
+            &[("/E", SubtreeResync, Some("/E"), &[SPEC])],
+        ),
+        ("held over erased", |e| erase(e, "/O"), &[]),
+        ("held over erased by the spec", |e| typed(e, "/O", None), &[]),
+        (
+            "held def erased by the spec",
+            |e| typed(e, "/E", None),
+            &[("/E", SubtreeResync, Some("/E"), &[SPEC])],
+        ),
+        (
+            "def set, variant removed, recreated and set def",
+            |e| {
+                specify(e, "/A{v=y}", sdf::Specifier::Def)?;
+                remove(e, "/A{v=y}")?;
+                add(e, "/A", "v", "y")?;
+                specify(e, "/A{v=y}", sdf::Specifier::Def)
+            },
+            &[],
+        ),
+        (
+            "variant removed, recreated and set kind and def",
+            |e| {
+                remove(e, "/A{v=y}")?;
+                add(e, "/A", "v", "y")?;
+                kind(e, "/A{v=y}")?;
+                specify(e, "/A{v=y}", sdf::Specifier::Def)
+            },
+            &[("/A", Info, None, &[VC])],
+        ),
+        (
+            "kind set, variant removed, recreated and set def",
+            |e| {
+                kind(e, "/A{v=y}")?;
+                remove(e, "/A{v=y}")?;
+                add(e, "/A", "v", "y")?;
+                specify(e, "/A{v=y}", sdf::Specifier::Def)
+            },
+            &[],
+        ),
+        (
+            "over set and erased on a variant by the spec",
+            |e| {
+                typed(e, "/A{v=y}", Some(sdf::Specifier::Over))?;
+                typed(e, "/A{v=y}", None)
+            },
+            &[],
+        ),
+    ];
+    run_variant_cases(CONTENT, &cases)
+}
+
 /// Emptying an arc node keeps an instance's notice as C++ 26.08 gives it: an
 /// instance whose key holds the node recomposes, even after an edit that
 /// left it cached, and one whose key does not (the node is ancestral) reports
@@ -2150,7 +2390,7 @@ def "N" {}
         remove(e, "/A{v=y}")?;
         add(e, "/A", "v", "y")
     }
-    let cases: [(&str, Edit, Expected); 30] = [
+    let cases: [(&str, Edit, Expected); 31] = [
         (
             "unselected variant",
             |e| {
@@ -2414,6 +2654,18 @@ def "N" {}
                 let order = vt::Value::TokenVec(vec![tf::Token::from("Y2"), tf::Token::from("Y1")].into());
                 e.data_mut()
                     .set_field(&sdf::path("/A{v=y}")?, sdf::ChildrenKey::PrimChildren.as_str(), order);
+                Ok(())
+            },
+            &[],
+        ),
+        (
+            "variant replaced, with a kind before and a def after",
+            |e| {
+                kind(e, "/A{v=y}")?;
+                readd(e)?;
+                let def = vt::Value::Specifier(sdf::Specifier::Def);
+                e.data_mut()
+                    .set_field(&sdf::path("/A{v=y}")?, sdf::FieldKey::Specifier.as_str(), def);
                 Ok(())
             },
             &[],
@@ -2844,8 +3096,8 @@ fn object_rows_contract() -> Result<()> {
             row("/M2.x", Some(Info), &[("t.usda", "/S.x")], &["default"]),
         ],
         vec![
-            row("/M1/N", Some(SubtreeResync), &[("t.usda", "/S/N")], &[]),
-            row("/M2/N", Some(SubtreeResync), &[("t.usda", "/S/N")], &[]),
+            row("/M1/N", Some(SubtreeResync), &[("t.usda", "/S/N")], &["specifier"]),
+            row("/M2/N", Some(SubtreeResync), &[("t.usda", "/S/N")], &["specifier"]),
         ],
         vec![
             row("/M1/O", Some(ExactPrimRefresh), &[("t.usda", "/S/O")], &[]),
