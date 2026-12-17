@@ -1982,6 +1982,59 @@ mod tests {
         assert_eq!((layer.identifier.as_str(), path.as_str()), ("weak.usda", "/A"));
     }
 
+    /// A variant created where a namespace move took one away is no
+    /// replacement of it, so a write that recomposes its owner names no
+    /// `variantChildren`, as C++ 26.08 reports it: `/C` renamed to `/T`,
+    /// `/B` renamed to `/C`, then `/C{v=y}` added with a `kind`. C++ reports
+    /// the renamed `/T` as info.
+    #[test]
+    fn variant_move_rows() {
+        use crate::{usd, vt};
+        let stage = Stage::builder().in_memory("root.usda").unwrap();
+        stage
+            .root_layer()
+            .edit(|e| {
+                for (prim, variants) in [("/B", &["x"][..]), ("/C", &["x", "y"][..])] {
+                    sdf::PrimSpec::new(e.data_mut(), prim, sdf::Specifier::Def, "")?;
+                    for name in variants {
+                        e.prim_mut(prim)?
+                            .expect("the prim is authored")
+                            .add_variant("v", name)?;
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+        stage.traverse(usd::PrimPredicate::DEFAULT, |_| {}).unwrap();
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&heard);
+        let _subscription = stage.add_sink(ObjectsSink(move |_: &Stage, change: &ObjectsChanged<'_>| {
+            for object in change.objects.iter() {
+                let mark = match object.coverage() {
+                    Some(coverage) if coverage.is_resync() => "R",
+                    Some(_) => "I",
+                    None => continue,
+                };
+                let fields: Vec<&str> = object.changed_fields().map(tf::Token::as_str).collect();
+                sink.borrow_mut()
+                    .push(format!("{mark}{}[{}]", object.path(), fields.join(",")));
+            }
+        }));
+        stage
+            .root_layer()
+            .edit(|e| {
+                sdf::move_spec(e.data_mut(), &p("/C"), &p("/T"))?;
+                sdf::move_spec(e.data_mut(), &p("/B"), &p("/C"))?;
+                e.prim_mut("/C")?.expect("the prim is authored").add_variant("v", "y")?;
+                e.data_mut()
+                    .set_field(&p("/C{v=y}"), "kind", vt::Value::Token("group".into()));
+                Ok(())
+            })
+            .unwrap();
+        let mut heard = heard.take();
+        heard.sort();
+        assert_eq!(heard.join(" "), "R/B[] R/C[] R/T[]");
+    }
     /// A property renamed in place reports as C++ 26.08 reports one renamed
     /// in an `SdfChangeBlock`: info at its last name alone, with the writes
     /// its lifetime made, beside the resync of each property the edit added

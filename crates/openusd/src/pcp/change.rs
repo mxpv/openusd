@@ -559,7 +559,7 @@ impl Changes {
                 {
                     fallback_sets.insert((edit.layer, path.clone()));
                 }
-                let effects = Self::effects_of(path, entry, stage_layer);
+                let effects = Self::effects_of(path, entry, edit.changes, stage_layer);
                 // Only a report or the significant tier reads whether the
                 // path is a stage path. Where neither does, the root stack
                 // and the path's variant selections are not looked at.
@@ -692,8 +692,9 @@ impl Changes {
     /// [rebuild](Self::rebuild) is reported as a resync of its subtree, as
     /// C++ `UsdStage` reports it, and a properties reorder names the prim as
     /// an info change. `stage_layer` says whether the edited layer is one the
-    /// stage reads its own metadata from: its root or session layer.
-    fn effects_of(path: &Path, entry: &ChangeEntry, stage_layer: bool) -> InvalidationEffects {
+    /// stage reads its own metadata from: its root or session layer, and
+    /// `changes` is the list holding the entry.
+    fn effects_of(path: &Path, entry: &ChangeEntry, changes: &ChangeList, stage_layer: bool) -> InvalidationEffects {
         let mut effects = InvalidationEffects::default();
         // A prim's property-type conflicts are found from the names its spec
         // sites list in `propertyChildren`, so a change to a list refreshes
@@ -738,7 +739,9 @@ impl Changes {
             effects.value = Some(ValueScope::Prim);
             // A `fallbackPrimTypes` edit the stage reads recomposes the whole
             // stage (C++ `_IsFallbackPrimTypesChange`).
-            effects.report = Some(report(Self::rebuild(entry) != Rebuild::None || fallbacks));
+            effects.report = Some(report(
+                Self::rebuild(entry.flags, entry.reported_fields()) != Rebuild::None || fallbacks,
+            ));
             return effects;
         }
         if path.is_property() {
@@ -768,20 +771,29 @@ impl Changes {
         // A significant one projects once, as subtree resyncs onto the
         // dependents it restructures (`apply_effects`), and a prim to rebuild
         // is named as a resync of its subtree.
-        let rebuild = Self::rebuild(entry);
+        let rebuild = Self::rebuild(entry.flags, entry.reported_fields());
         effects.report = Some(report(rebuild != Rebuild::None || variant_sets));
-        // A variant or variant set came or went. Unless the entry recomposes
-        // the prim that owns it, the prim's composed variant options may have
-        // changed, whichever variant it selects. A spec that came and went
-        // within the edit stands for two entries in C++, and the removal's
-        // holds no field, so it reports the variant whatever the add's fields
-        // recompose. A variant a namespace move carried came with its prim,
-        // which C++ reports as the move's entry alone.
+        // A variant or variant set came or went. Each entry C++ keeps for it,
+        // a removal's and an add's apart, names the prim that owns it unless
+        // the entry recomposes the prim, whose composed variant options may
+        // have changed, whichever variant it selects. A spec created and
+        // erased within the edit leaves a removal entry holding no field, which
+        // names it whatever the add's fields recompose. A variant removed and
+        // created again once is judged by each lifetime's writes
+        // ([`sdf::ChangeList::replaced`]). A variant a namespace move carried
+        // came with its prim, which C++ reports as the move's entry alone.
         let removed = entry.flags.intersects(sdf::ChangeFlags::REMOVE);
+        let recomposes = || match changes.replaced(path) {
+            Some(replaced) => {
+                Self::rebuild(replaced.removed.flags, &replaced.removed.fields) == Rebuild::Recompose
+                    && Self::rebuild(replaced.added.flags, &replaced.added.fields) == Rebuild::Recompose
+            }
+            None => rebuild == Rebuild::Recompose,
+        };
         effects.variant_children = path.is_variant_selection()
             && !entry.carried
             && (removed || entry.flags.intersects(sdf::ChangeFlags::ADD))
-            && (rebuild != Rebuild::Recompose || entry.transient && removed);
+            && (entry.transient && removed || !recomposes());
 
         // The fields a prim's schema identity is composed from. `apiSchemas` is
         // significant as well, so this rides alongside that effect rather than
@@ -1138,22 +1150,22 @@ impl Changes {
         dependents
     }
 
-    /// How a prim entry makes C++ `UsdStage` rebuild the prim for
-    /// notification (`_ProcessPendingChanges`). It recomposes the prim (its
-    /// `willRecompose`) for children reordered, or for `active`, `kind`,
-    /// `specifier` or clip metadata among the fields the entry reports
-    /// changed ([`ChangeEntry::reported_fields`]), and rebuilds it for
-    /// `typeName` or `apiSchemas`, which change its type info. A removal
-    /// reports only the fields the edit wrote before it. The prim's index
-    /// need not drop; a consumer rebuilds the prim and its subtree.
-    fn rebuild(entry: &ChangeEntry) -> Rebuild {
+    /// How a prim entry's writes, the `flags` they raised and the `fields` it
+    /// reports changed ([`ChangeEntry::reported_fields`]), make C++ `UsdStage`
+    /// rebuild the prim for notification (`_ProcessPendingChanges`). They
+    /// recompose the prim (its `willRecompose`) for children reordered, or for
+    /// `active`, `kind`, `specifier` or clip metadata among the fields, and
+    /// rebuild it for `typeName` or `apiSchemas`, which change its type info.
+    /// A removal reports only the fields the edit wrote before it. The prim's
+    /// index need not drop; a consumer rebuilds the prim and its subtree.
+    fn rebuild<'a>(flags: sdf::ChangeFlags, fields: impl IntoIterator<Item = &'a tf::Token>) -> Rebuild {
         const RECOMPOSE: [FieldKey; 3] = [FieldKey::Active, FieldKey::Kind, FieldKey::Specifier];
         const TYPE_INFO: [FieldKey; 2] = [FieldKey::TypeName, FieldKey::ApiSchemas];
-        if entry.flags.contains(sdf::ChangeFlags::REORDER_CHILDREN) {
+        if flags.contains(sdf::ChangeFlags::REORDER_CHILDREN) {
             return Rebuild::Recompose;
         }
         let mut rebuild = Rebuild::None;
-        for field in entry.reported_fields() {
+        for field in fields {
             let field = field.as_str();
             if RECOMPOSE.iter().any(|key| key.as_str() == field) || clip::is_clip_field(field) {
                 return Rebuild::Recompose;
@@ -2120,7 +2132,7 @@ mod tests {
             ChangeFlags::REMOVE_NON_INERT_PRIM | ChangeFlags::ADD_INERT_PRIM | ChangeFlags::REORDER_CHILDREN;
         let effects = |path: &str| {
             let entry = entry_at(&cl, path);
-            Changes::effects_of(&p(path), entry, true)
+            Changes::effects_of(&p(path), entry, &cl, true)
         };
 
         let children = effects("/C");
@@ -2165,7 +2177,7 @@ mod tests {
             sdf::ChildrenKey::VariantSetChildren.as_str(),
             sdf::FieldChange::Presence,
         );
-        let effects = Changes::effects_of(&p("/P"), entry_at(&cl, "/P"), true);
+        let effects = Changes::effects_of(&p("/P"), entry_at(&cl, "/P"), &cl, true);
         assert_ne!(effects.report, Some(Report::Subtree));
     }
 
@@ -2189,7 +2201,7 @@ mod tests {
                 if matches!(field, FieldKey::FramesPerSecond) && moves {
                     entry.flags |= sdf::ChangeFlags::CHANGE_TIME_RATE;
                 }
-                let effects = Changes::effects_of(&Path::abs_root(), entry_at(&cl, "/"), true);
+                let effects = Changes::effects_of(&Path::abs_root(), entry_at(&cl, "/"), &cl, true);
                 assert_eq!(effects.report, Some(Report::Info), "{field:?} {change:?}");
                 assert_eq!(
                     !effects.stack.is_empty() || effects.default_prim,
@@ -2219,7 +2231,7 @@ mod tests {
             let mut cl = ChangeList::new();
             cl.entry_mut(&p(path)).note(field.as_str(), sdf::FieldChange::Value);
             let entry = entry_at(&cl, path);
-            let effects = Changes::effects_of(&p(path), entry, stage_layer);
+            let effects = Changes::effects_of(&p(path), entry, &cl, stage_layer);
             assert_eq!(
                 effects.report == Some(Report::Subtree),
                 rebuild,
@@ -2241,7 +2253,7 @@ mod tests {
             }
             cow.erase_spec(&p("/Foo"));
             let cl = ChangeList::from_overlay(&cow);
-            let effects = Changes::effects_of(&p("/Foo"), entry_at(&cl, "/Foo"), true);
+            let effects = Changes::effects_of(&p("/Foo"), entry_at(&cl, "/Foo"), &cl, true);
             assert_eq!(effects.report == Some(Report::Subtree), rebuild, "kind written {write}");
         }
 
@@ -2253,7 +2265,7 @@ mod tests {
         added.note(FieldKey::Kind.as_str(), sdf::FieldChange::Presence);
         let entry = entry_at(&cl, "/Foo");
         assert_eq!(
-            Changes::effects_of(&p("/Foo"), entry, true).report,
+            Changes::effects_of(&p("/Foo"), entry, &cl, true).report,
             Some(Report::Subtree)
         );
     }

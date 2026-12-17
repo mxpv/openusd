@@ -2074,7 +2074,12 @@ def "Q" (
 /// names it on the owner's resync. A prim or property that came and went is
 /// resynced. A reorder of a variant's children before its removal recomposes
 /// its owner, so the variant is not named, nor is a variant removed and
-/// created again with fields that recompose its owner on both sides.
+/// created again with fields that recompose its owner on both sides. One
+/// whose removed or new lifetime holds no such field is named, as is one
+/// that went through a lifetime created and removed in between. A lifetime
+/// reorders by an order it writes or a children list it permutes, as C++
+/// `_IsOrderChangeOnly` judges it, and the new variant's children are its
+/// own.
 #[test]
 fn created_then_removed() -> Result<()> {
     use usd::ObjectCoverage::{ExactPrimRefresh, Info, PropertyResync, SubtreeResync};
@@ -2133,7 +2138,19 @@ def "N" {}
             .set_field(&sdf::path(path)?, sdf::FieldKey::Kind.as_str(), kind);
         Ok(())
     }
-    let cases: [(&str, Edit, Expected); 18] = [
+    /// Writes the order `Y2`, `Y1` of the children of the prim at `path`.
+    fn order(e: &mut sdf::LayerEdit<'_>, path: &str) -> Authored {
+        let order = vt::Value::TokenVec(vec![tf::Token::from("Y2"), tf::Token::from("Y1")].into());
+        e.data_mut()
+            .set_field(&sdf::path(path)?, sdf::FieldKey::PrimOrder.as_str(), order);
+        Ok(())
+    }
+    /// Removes the variant `/A{v=y}` and adds it again, empty.
+    fn readd(e: &mut sdf::LayerEdit<'_>) -> Authored {
+        remove(e, "/A{v=y}")?;
+        add(e, "/A", "v", "y")
+    }
+    let cases: [(&str, Edit, Expected); 30] = [
         (
             "unselected variant",
             |e| {
@@ -2279,6 +2296,125 @@ def "N" {}
                 remove(e, "/A{v=y}")?;
                 add(e, "/A", "v", "y")?;
                 kind(e, "/A{v=y}")
+            },
+            &[],
+        ),
+        (
+            "variant replaced, with a kind after alone",
+            |e| {
+                readd(e)?;
+                kind(e, "/A{v=y}")
+            },
+            &[("/A", Info, None, &[VC])],
+        ),
+        (
+            "variant replaced, with a kind before alone",
+            |e| {
+                kind(e, "/A{v=y}")?;
+                readd(e)
+            },
+            &[("/A", Info, None, &[VC])],
+        ),
+        (
+            "variant replaced twice, with a kind before and after",
+            |e| {
+                kind(e, "/A{v=y}")?;
+                readd(e)?;
+                readd(e)?;
+                kind(e, "/A{v=y}")
+            },
+            &[("/A", Info, None, &[VC])],
+        ),
+        (
+            "variant replaced twice, with a kind on each new one",
+            |e| {
+                readd(e)?;
+                kind(e, "/A{v=y}")?;
+                readd(e)?;
+                kind(e, "/A{v=y}")
+            },
+            &[("/A", Info, None, &[VC])],
+        ),
+        (
+            "variant replaced and removed again",
+            |e| {
+                kind(e, "/A{v=y}")?;
+                readd(e)?;
+                kind(e, "/A{v=y}")?;
+                remove(e, "/A{v=y}")
+            },
+            &[("/A", Info, None, &[VC])],
+        ),
+        (
+            "variant created twice, with a kind each time",
+            |e| {
+                add(e, "/A", "v", "z")?;
+                kind(e, "/A{v=z}")?;
+                remove(e, "/A{v=z}")?;
+                add(e, "/A", "v", "z")?;
+                kind(e, "/A{v=z}")
+            },
+            &[("/A", Info, None, &[VC])],
+        ),
+        (
+            "variant replaced, with a kind before and an order after",
+            |e| {
+                kind(e, "/A{v=y}")?;
+                readd(e)?;
+                order(e, "/A{v=y}")
+            },
+            &[],
+        ),
+        (
+            "variant replaced, with an order before and a kind after",
+            |e| {
+                order(e, "/A{v=y}")?;
+                readd(e)?;
+                kind(e, "/A{v=y}")
+            },
+            &[],
+        ),
+        (
+            "variant replaced, with an order before alone",
+            |e| {
+                order(e, "/A{v=y}")?;
+                readd(e)
+            },
+            &[("/A", Info, None, &[VC])],
+        ),
+        (
+            "variant replaced, with a kind before and its children in another order",
+            |e| {
+                kind(e, "/A{v=y}")?;
+                readd(e)?;
+                sdf::PrimSpec::new(e.data_mut(), "/A{v=y}Y2", sdf::Specifier::Def, "")?;
+                sdf::PrimSpec::new(e.data_mut(), "/A{v=y}Y1", sdf::Specifier::Def, "")?;
+                Ok(())
+            },
+            &[("/A", Info, None, &[VC])],
+        ),
+        (
+            "variant replaced, with a kind before and its children again",
+            |e| {
+                kind(e, "/A{v=y}")?;
+                readd(e)?;
+                sdf::PrimSpec::new(e.data_mut(), "/A{v=y}Y1", sdf::Specifier::Def, "")?;
+                sdf::PrimSpec::new(e.data_mut(), "/A{v=y}Y2", sdf::Specifier::Def, "")?;
+                Ok(())
+            },
+            &[("/A", Info, None, &[VC])],
+        ),
+        (
+            "variant replaced, with a kind before and its children reordered",
+            |e| {
+                kind(e, "/A{v=y}")?;
+                readd(e)?;
+                sdf::PrimSpec::new(e.data_mut(), "/A{v=y}Y1", sdf::Specifier::Def, "")?;
+                sdf::PrimSpec::new(e.data_mut(), "/A{v=y}Y2", sdf::Specifier::Def, "")?;
+                let order = vt::Value::TokenVec(vec![tf::Token::from("Y2"), tf::Token::from("Y1")].into());
+                e.data_mut()
+                    .set_field(&sdf::path("/A{v=y}")?, sdf::ChildrenKey::PrimChildren.as_str(), order);
+                Ok(())
             },
             &[],
         ),

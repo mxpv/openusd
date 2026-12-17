@@ -24,7 +24,9 @@ use std::sync::Arc;
 
 use bitflags::bitflags;
 
-use super::{AbstractData, ChildrenKey, CowData, FieldKey, Patch, Path, PathSet, SpecData, SpecType, Specifier};
+use super::{
+    AbstractData, ChildrenKey, CowData, FieldKey, Patch, Path, PathMap, PathSet, SpecData, SpecType, Specifier,
+};
 use crate::tf;
 use crate::vt::Value;
 
@@ -57,6 +59,9 @@ struct Body {
     /// Each spec the edit created, removed or replaced
     /// ([`specs`](ChangeList::specs)).
     specs: Vec<(Path, SpecChange)>,
+    /// The lifetimes of each variant the edit removed and created again
+    /// ([`replaced`](ChangeList::replaced)).
+    replaced: PathMap<Replaced>,
 }
 
 /// Per-path summary of changes.
@@ -112,6 +117,46 @@ pub(crate) enum Rename {
     /// A property the edit added was renamed away from the path, its first
     /// rename: C++ `SdfChangeList::_MoveEntry` keeps an empty entry there.
     Marker,
+}
+
+/// The two lifetimes of a variant an edit removed and created again at its
+/// path, which C++ `SdfChangeList` keeps as entries of their own
+/// (`DidAddPrim`): the removal's, holding the writes made to the removed
+/// variant, and the add's, holding those made to the new one. The
+/// [`ChangeEntry`] at the path holds the writes of both.
+#[derive(Debug, Clone)]
+pub(crate) struct Replaced {
+    /// The removed variant's lifetime.
+    pub(crate) removed: Lifetime,
+    /// The new variant's lifetime.
+    pub(crate) added: Lifetime,
+}
+
+/// What the writes of one lifetime of a spec did: the flags they raised and
+/// the fields they changed.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Lifetime {
+    /// The flags the writes raised, a reorder of the spec's children among
+    /// them.
+    pub(crate) flags: ChangeFlags,
+    /// The fields the writes changed.
+    pub(crate) fields: Vec<tf::Token>,
+}
+
+impl Lifetime {
+    /// The lifetime whose writes raised `flags` and changed `fields`. It
+    /// reorders the spec's children by a list it permuted, among `flags`, or
+    /// by an order it wrote among `fields`.
+    fn new<'a>(flags: ChangeFlags, fields: impl IntoIterator<Item = &'a String>) -> Lifetime {
+        let fields: Vec<tf::Token> = fields
+            .into_iter()
+            .map(|field| tf::Token::from(field.as_str()))
+            .collect();
+        let flags = fields
+            .iter()
+            .fold(flags, |flags, field| flags | order_flag(field.as_str()));
+        Lifetime { flags, fields }
+    }
 }
 
 /// One field of a [`ChangeEntry`]: how it changed ([`FieldChange`]), and
@@ -457,6 +502,16 @@ impl ChangeList {
         &self.body.specs
     }
 
+    /// The lifetimes of the variant the edit removed at `path` and created
+    /// there again, once. A variant the edit also created and removed in
+    /// between marks the entry at `path` `transient` ([`ChangeEntry`]).
+    pub(crate) fn replaced(&self, path: &Path) -> Option<&Replaced> {
+        match self.body.replaced.is_empty() {
+            true => None,
+            false => self.body.replaced.get(path),
+        }
+    }
+
     /// Whether the edit reloaded the layer's content from its asset (C++
     /// `SdfChangeList::Entry::flags.didReloadContent`): its entries are the
     /// specs the reload changed, and anything derived from the layer as a
@@ -524,6 +579,7 @@ impl ChangeList {
         let body = Arc::make_mut(&mut self.body);
         body.entries.clear();
         body.specs.clear();
+        body.replaced.clear();
         body
     }
 
@@ -657,8 +713,30 @@ impl ChangeList {
                         .iter()
                         .map(|(field, _)| field)
                         .filter(|_| replaced && !moved);
-                    let changed = changed.iter().chain(authored).filter(|field| !stamped(field, *moved));
-                    note_restored(&mut entry, changed);
+                    let written = changed.iter().chain(authored).filter(|field| !stamped(field, *moved));
+                    // A variant removed and created again once judges each
+                    // lifetime apart, as C++ `UsdStage` does each entry: the
+                    // writes made to the removed variant, and those made to
+                    // the new one.
+                    let occupant = cow.occupant(path);
+                    // A variant a namespace move took from the path left no
+                    // removal of its own, as C++ moves its entry with it, so
+                    // the one created there is judged with the move's record.
+                    if spec.ty == SpecType::Variant
+                        && replaced
+                        && !moved
+                        && !entry.transient
+                        && !occupant.is_some_and(|occupant| occupant.carried)
+                    {
+                        // The new variant's children are its own, so its
+                        // lifetime reorders only by its own writes.
+                        let removed = occupant
+                            .map(|occupant| Lifetime::new(occupant.flags, &occupant.changed))
+                            .unwrap_or_default();
+                        let added = Lifetime::new(*raised - (ChangeFlags::ADD | ChangeFlags::REMOVE), written.clone());
+                        body.replaced.insert(path.clone(), Replaced { removed, added });
+                    }
+                    note_restored(&mut entry, written);
                     // A property's lifetimes that ended at the path report
                     // their writes beside it.
                     if let Some(life) = cow.life(path) {
@@ -668,7 +746,7 @@ impl ChangeList {
                         }
                     }
                     // So does the prim erased there before the one there now.
-                    if let Some(occupant) = cow.occupant(path) {
+                    if let Some(occupant) = occupant {
                         note_restored(&mut entry, occupant.changed.iter());
                         entry.flags |= occupant.flags;
                         prior = occupant.flags;
@@ -683,7 +761,10 @@ impl ChangeList {
                     entry.carried = *carried;
                     // The removal that covers a spec reports for it. The
                     // writes made to it before stand, as C++ records each.
+                    // An add among them is that of a spec the edit created
+                    // over the base's and erased.
                     entry.flags |= *raised;
+                    entry.transient = raised.intersects(ChangeFlags::ADD);
                     let removal = settle_covered(cow, path, *removal);
                     note_removal(&mut entry, base, path, removal);
                     note_restored(&mut entry, changed);
@@ -2619,6 +2700,14 @@ mod tests {
                     c.create_spec(p(path), SpecType::Prim);
                     c.set_field(&p(path), FieldKey::Specifier.as_str(), Value::Specifier(*specifier));
                 }
+                Children(path, names) => {
+                    let names = names.iter().map(|name| tf::Token::from(*name)).collect::<Vec<_>>();
+                    c.set_field(
+                        &p(path),
+                        ChildrenKey::PrimChildren.as_str(),
+                        Value::TokenVec(names.into()),
+                    );
+                }
                 VariantSet(path) => {
                     PrimSpec::<&mut dyn AbstractData>::get(c, p(path))
                         .unwrap()
@@ -2643,6 +2732,7 @@ mod tests {
         rows.join(" ")
     }
     /// One step of a move test's edit.
+    #[derive(Clone, Copy)]
     enum Step {
         /// Write `kind` on the prim at the path.
         Kind(&'static str, &'static str),
@@ -2666,6 +2756,8 @@ mod tests {
         Copy(&'static str, &'static str),
         /// Create a prim spec and write its `specifier`, beneath the spec API.
         Raw(&'static str, Specifier),
+        /// Write the prim's `primChildren`.
+        Children(&'static str, &'static [&'static str]),
     }
 
     /// Writes and namespace moves in one edit report the fields C++ 26.08
@@ -2921,6 +3013,140 @@ mod tests {
             assert_eq!(printed(&cl, &watched), *expected, "nested {expected}");
         }
     }
+    /// A variant removed and created again once keeps the writes of each
+    /// lifetime apart, as C++ keeps the removal's entry apart from the add's,
+    /// and one that went through a lifetime created and removed in between
+    /// is marked so. Each record reads the same whatever overlay committed
+    /// each step.
+    #[test]
+    fn variant_replacements() {
+        use Step::*;
+        let base = || {
+            let mut base = move_base();
+            run_steps(&mut base, &[Variant("/N", "a")]);
+            base
+        };
+        let (held, fresh) = ("/N{v=a}", "/N{v=b}");
+        let readd = [Remove(held), Variant("/N", "a")];
+        let cases: &[(&str, Vec<Step>, &str)] = &[
+            (
+                held,
+                [&readd[..], &[Kind(held, "group")]].concat(),
+                "removed[] added[kind]",
+            ),
+            (
+                held,
+                [&[Kind(held, "group")], &readd[..]].concat(),
+                "removed[kind] added[]",
+            ),
+            (
+                held,
+                [&[Kind(held, "group")], &readd[..], &[Kind(held, "group")]].concat(),
+                "removed[kind] added[kind]",
+            ),
+            (
+                held,
+                [
+                    &[Kind(held, "group")],
+                    &readd[..],
+                    &[Kind(held, "group"), EraseKind(held)],
+                ]
+                .concat(),
+                "removed[kind] added[kind]",
+            ),
+            (
+                held,
+                [&[Kind(held, "group")], &readd[..], &readd[..], &[Kind(held, "group")]].concat(),
+                "transient",
+            ),
+            (
+                held,
+                [&readd[..], &[Kind(held, "group")], &readd[..], &[Kind(held, "group")]].concat(),
+                "transient",
+            ),
+            (
+                held,
+                [&[Kind(held, "group")], &readd[..], &[Kind(held, "group"), Remove(held)]].concat(),
+                "transient",
+            ),
+            (
+                held,
+                [
+                    &[Kind(held, "group")],
+                    &readd[..],
+                    &[Over("/N{v=a}C1"), Over("/N{v=a}C2"), Children(held, &["C2", "C1"])],
+                ]
+                .concat(),
+                "removed[kind] added[primChildren] reorders",
+            ),
+            (
+                fresh,
+                vec![
+                    Variant("/N", "b"),
+                    Kind(fresh, "group"),
+                    Remove(fresh),
+                    Variant("/N", "b"),
+                    Kind(fresh, "group"),
+                ],
+                "transient",
+            ),
+        ];
+        let read = |cl: &ChangeList, path: &str| {
+            let names = |life: &Lifetime| {
+                let mut names: Vec<&str> = life.fields.iter().map(|field| field.as_str()).collect();
+                names.sort_unstable();
+                names.dedup();
+                names.join(",")
+            };
+            match (entry_at(cl, path).transient, cl.replaced(&p(path))) {
+                (true, _) => "transient".to_owned(),
+                (false, Some(replaced)) => {
+                    let reorders = match replaced.added.flags.contains(ChangeFlags::REORDER_CHILDREN) {
+                        true => " reorders",
+                        false => "",
+                    };
+                    format!(
+                        "removed[{}] added[{}]{reorders}",
+                        names(&replaced.removed),
+                        names(&replaced.added)
+                    )
+                }
+                (false, None) => "none".to_owned(),
+            }
+        };
+        let nested = |base: &dyn Fn() -> Data, path: &str, steps: &[Step], expected: &str| {
+            for first in 0..=steps.len() {
+                for last in first..=steps.len() {
+                    let mut outer = CowData::new(base());
+                    run_steps(&mut outer, &steps[..first]);
+                    let mut inner = CowData::new(&mut outer);
+                    run_steps(&mut inner, &steps[first..last]);
+                    inner.commit();
+                    run_steps(&mut outer, &steps[last..]);
+                    let cl = ChangeList::from_overlay(&outer);
+                    assert_eq!(read(&cl, path), expected, "{expected}, nested {first}..{last}");
+                }
+            }
+        };
+        for (path, steps, expected) in cases {
+            nested(&base, path, steps, expected);
+        }
+        // A variant created where a namespace move took one away is no
+        // replacement: the move carried the one it took.
+        let moved = || {
+            let mut base = move_base();
+            run_steps(&mut base, &[Variant("/N", "a"), Variant("/N", "b"), Variant("/X", "a")]);
+            base
+        };
+        let steps = [
+            Move("/N", "/T"),
+            Move("/X", "/N"),
+            Variant("/N", "b"),
+            Kind("/N{v=b}", "group"),
+        ];
+        nested(&moved, "/N{v=b}", &steps, "none");
+    }
+
     /// A variant's lifetimes report as C++ 26.08 reports them: one created
     /// again over the record of a variant a move took away reports as its own
     /// lifetime, whatever overlay committed it, and the default `over` a copy
@@ -3015,6 +3241,20 @@ mod tests {
         base.set_field(&rel, ChildrenKey::RelationshipTargetChildren.as_str(), listed);
         let structural = ChangeFlags::INERT_PRIM | ChangeFlags::NON_INERT_PRIM;
         let carried = |cl: &ChangeList, path: &str| entry_at(cl, path).carried;
+        // A prim created over the base's and erased again leaves no add for
+        // a move into its path to keep: the move's root, erased after it,
+        // weighs its removal.
+        let cl = derive(base.clone(), |c| {
+            assert!(remove_spec(c, &p("/F")).unwrap());
+            PrimSpec::new(c, "/F", Specifier::Over, "").unwrap();
+            assert!(remove_spec(c, &p("/F")).unwrap());
+            assert!(move_spec(c, &p("/E"), &p("/F")).unwrap());
+            assert!(remove_spec(c, &p("/F")).unwrap());
+        });
+        assert_eq!(
+            entry_at(&cl, "/F").flags & structural,
+            ChangeFlags::REMOVE_NON_INERT_PRIM
+        );
         for dst in ["/Q", "/X/O"] {
             let cl = derive(base.clone(), |c| assert!(move_spec(c, &p("/O"), &p(dst)).unwrap()));
             assert_eq!(

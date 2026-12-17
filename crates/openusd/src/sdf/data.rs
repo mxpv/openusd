@@ -884,9 +884,10 @@ pub struct CowData<T: AbstractData> {
     /// What became of the property at each path a rename in place or a
     /// re-create touched, keyed by path; see [`Life`].
     lives: PathMap<Life>,
-    /// The record of the prim the edit erased at each path where it created a
-    /// prim since, which a rename of the new prim leaves at the path (C++
-    /// `SdfChangeList::DidChangePrimName`).
+    /// The record of the prim or variant the edit erased at each path where it
+    /// created one since, which C++ `SdfChangeList` keeps on the removal's own
+    /// entry (`DidAddPrim`), and a rename of a new prim leaves at the path
+    /// (`DidChangePrimName`).
     occupants: PathMap<Transient>,
     /// Whether a namespace move is under way ([`AbstractData::moving`]).
     relocating: bool,
@@ -1174,8 +1175,18 @@ impl<T: AbstractData> CowData<T> {
                         true => None,
                         false => self.lives.remove(&path),
                     };
+                    // A spec a namespace move took from the path leaves the
+                    // base its removal as the move's.
                     if let Some(removal) = removal {
+                        let carried = !self.occupants.is_empty()
+                            && self.occupants.get(&path).is_some_and(|occupant| occupant.carried);
+                        if carried {
+                            self.base.uproot(Some(&path));
+                        }
                         self.base.erase_spec_as(&path, removal);
+                        if carried {
+                            self.base.uproot(None);
+                        }
                     }
                     let structural = sdf::ChangeFlags::ADD | sdf::ChangeFlags::REMOVE;
                     let mut raised = raised;
@@ -1194,7 +1205,7 @@ impl<T: AbstractData> CowData<T> {
                     }
                     let ended = match (life, inherited) {
                         (Some(life), _) => Some(life.prior),
-                        (None, true) if spec.ty == SpecType::Prim => Some(HashSet::new()),
+                        (None, true) if spec.ty.is_prim_or_variant() => Some(HashSet::new()),
                         (None, true) if !matches!(spec.ty, SpecType::Attribute | SpecType::Relationship) => {
                             Some(mem::take(&mut changed))
                         }
@@ -1339,8 +1350,8 @@ impl<T: AbstractData> CowData<T> {
         }
     }
 
-    /// The record of the prim the edit erased at `path` before the prim the
-    /// overlay created there since.
+    /// The record of the prim or variant the edit erased at `path` before the
+    /// one the overlay created there since.
     pub(crate) fn occupant(&self, path: &Path) -> Option<&Transient> {
         match self.occupants.is_empty() {
             true => None,
@@ -1348,18 +1359,18 @@ impl<T: AbstractData> CowData<T> {
         }
     }
 
-    /// Stores `record`, that of the prim the edit erased at `path`, for the
-    /// prim a create makes there. Returns the flags the new prim keeps: the
-    /// add and removal of a prim the overlay created and erased there.
+    /// Stores `record`, that of the prim or variant the edit erased at `path`,
+    /// for the one a create makes there. Returns the flags the new spec keeps:
+    /// the add and removal of a spec the overlay created and erased there.
     fn occupy(&mut self, path: &Path, record: Transient) -> sdf::ChangeFlags {
         let structural = record.flags & (sdf::ChangeFlags::ADD | sdf::ChangeFlags::REMOVE);
-        if !record.changed.is_empty() || !record.flags.is_empty() {
+        if !record.changed.is_empty() || !record.flags.is_empty() || record.carried {
             self.occupants.entry(path.clone()).or_default().absorb(record);
         }
         structural
     }
 
-    /// Folds the record of the prim erased at `path` before the one an erase
+    /// Folds the record of the spec erased at `path` before the one an erase
     /// there removes into `changed` and `raised`, that one's, but for the
     /// prim a namespace move takes away, whose rename carries its own writes
     /// alone ([`note_moved`](AbstractData::note_moved)).
@@ -1711,10 +1722,11 @@ impl<T: AbstractData> AbstractData for CowData<T> {
                 let (removal, raised) = (patch.removal(), patch.raised());
                 let departed = matches!(patch, Patch::Tombstone { .. });
                 let inherited = matches!(patch, Patch::Tombstone { .. } | Patch::Created { inherited: true, .. });
+                let carried = matches!(patch, Patch::Tombstone { carried: true, .. });
                 let record = Transient {
                     changed: patch.into_changed(&self.base, &path),
                     flags: raised,
-                    ..Transient::default()
+                    carried,
                 };
                 (record, removal, Some(departed), inherited)
             }
@@ -1731,7 +1743,7 @@ impl<T: AbstractData> AbstractData for CowData<T> {
                 self.arrive(&path, record.changed, departed);
                 (HashSet::new(), raised)
             }
-            SpecType::Prim if inherited => (HashSet::new(), self.occupy(&path, record)),
+            ty if ty.is_prim_or_variant() && inherited => (HashSet::new(), self.occupy(&path, record)),
             _ => (record.changed, record.flags),
         };
         let moved = self.installs(&path);
@@ -1791,13 +1803,22 @@ impl<T: AbstractData> AbstractData for CowData<T> {
             }
             return;
         }
+        // A variant the overlay created over the base's, which the erase
+        // removes, came and went: its add and its removal, weighed as it
+        // stands, stay on record beside the base variant's removal, as C++
+        // `SdfChangeList::DidRemovePrim` keeps the removal of an added spec on
+        // an entry of its own, which names the variant's owner. A namespace
+        // move installed or took no such spec: C++ records the move instead.
+        let came = match self.overlay.get(path) {
+            // An erased spec is erased already.
+            Some(Patch::Tombstone { .. }) => return,
+            Some(Patch::Created { spec, moved: false, .. }) if spec.ty == SpecType::Variant && !self.uproots(path) => {
+                super::change::add_flag(spec) | super::change::remove_flag(self, path, spec.ty, removal)
+            }
+            _ => sdf::ChangeFlags::empty(),
+        };
         // Whether the overlay created the spec it erases, over the base's.
         let (changed, removal, raised, created) = match self.overlay.remove(path) {
-            // An erased spec is erased already.
-            Some(patch @ Patch::Tombstone { .. }) => {
-                self.overlay.insert(path.clone(), patch);
-                return;
-            }
             Some(patch) => {
                 // A spec removed, recreated and removed again keeps the
                 // greater weight of its removals. A create over the base spec
@@ -1813,11 +1834,11 @@ impl<T: AbstractData> AbstractData for CowData<T> {
                 });
                 // A reorder before the erase stands with it, as C++ keeps the
                 // reorder on the removal's entry.
-                let mut raised = patch.raised() | patch.reordered();
+                let mut raised = patch.raised() | patch.reordered() | came;
                 let created = matches!(patch, Patch::Created { .. });
                 let mut changed = patch.into_changed(&self.base, path);
-                // Only a prim the overlay created holds the record of one the
-                // edit erased at the path before it.
+                // Only a prim or variant the overlay created holds the record
+                // of one the edit erased at the path before it.
                 self.vacate(path, &mut changed, &mut raised);
                 (changed, removal, raised, created)
             }
@@ -1894,6 +1915,19 @@ impl<T: AbstractData> AbstractData for CowData<T> {
                 // fields came with it, once the move has installed it.
                 if !installing.as_ref().is_some_and(|root| path.has_prefix(root)) {
                     *raised |= flags;
+                    // A created spec reorders by a write that permutes a
+                    // list it holds.
+                    if sdf::is_ordered_children(field)
+                        && !raised.contains(reorder)
+                        && installing
+                            .as_ref()
+                            .is_none_or(|root| root.parent().as_ref() != Some(path))
+                        && spec
+                            .get(field)
+                            .is_some_and(|held| super::change::permutes(field, held, &value))
+                    {
+                        *raised |= reorder;
+                    }
                     if !changed.contains(field) {
                         let writes = match spec.get(field) {
                             Some(held) => *held != value,
