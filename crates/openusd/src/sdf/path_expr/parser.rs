@@ -525,19 +525,43 @@ fn pred_binding_power(op: PredOp) -> u8 {
     }
 }
 
-/// The postfix nodes and calls of the predicate expression being parsed.
+/// The predicate expression being parsed: its first call alone, until a
+/// second node moves it into the postfix nodes and calls.
 #[derive(Default)]
 struct PredOut {
+    lone: Option<FnCall>,
     nodes: Vec<PredNode>,
     calls: Vec<FnCall>,
 }
 
 impl PredOut {
-    /// The expression of the parsed nodes and calls.
+    /// Appends a call.
+    fn push_call(&mut self, call: FnCall) {
+        if self.lone.is_none() && self.nodes.is_empty() {
+            self.lone = Some(call);
+        } else {
+            self.push(PredNode::Call);
+            self.calls.push(call);
+        }
+    }
+
+    /// Appends a node, moving a lone call into the lists first.
+    fn push(&mut self, node: PredNode) {
+        if let Some(call) = self.lone.take() {
+            self.nodes.push(PredNode::Call);
+            self.calls.push(call);
+        }
+        self.nodes.push(node);
+    }
+
+    /// The expression of the parsed calls and nodes.
     fn into_expression(self) -> PredicateExpression {
-        PredicateExpression(PredRepr::Expr {
-            nodes: self.nodes,
-            calls: self.calls,
+        PredicateExpression(match self.lone {
+            Some(call) => PredRepr::Call(call),
+            None => PredRepr::Expr {
+                nodes: self.nodes,
+                calls: self.calls,
+            },
         })
     }
 }
@@ -569,7 +593,7 @@ fn parse_pred_expr(cursor: &mut Cursor, min_bp: u8, depth: usize, out: &mut Pred
         cursor.pos += keyword;
         cursor.skip_blanks();
         parse_pred_expr(cursor, pred_binding_power(op) + 1, depth, out)?;
-        out.nodes.push(PredNode::Op(op));
+        out.push(PredNode::Op(op));
     }
 }
 
@@ -585,7 +609,7 @@ fn parse_pred_unary(cursor: &mut Cursor, depth: usize, out: &mut PredOut) -> Res
         cursor.pos += 3;
         cursor.skip_blanks();
         parse_pred_unary(cursor, depth + 1, out)?;
-        out.nodes.push(PredNode::Not);
+        out.push(PredNode::Not);
         return Ok(());
     }
     if cursor.eat('(') {
@@ -598,8 +622,7 @@ fn parse_pred_unary(cursor: &mut Cursor, depth: usize, out: &mut PredOut) -> Res
         }
         return Ok(());
     }
-    out.calls.push(parse_pred_call(cursor)?);
-    out.nodes.push(PredNode::Call);
+    out.push_call(parse_pred_call(cursor)?);
     Ok(())
 }
 
@@ -824,10 +847,7 @@ mod tests {
         use super::super::{FnCallKind, PredicateArg};
         let expr = PredicateExpression::parse("f(1, 2.5, true, name, kw=\"quo ted\")");
         assert!(expr.parse_error().is_none(), "{:?}", expr.parse_error());
-        let super::PredRepr::Expr { calls, .. } = &expr.0 else {
-            panic!("expected a call");
-        };
-        let [call] = calls.as_slice() else {
+        let super::PredRepr::Call(call) = &expr.0 else {
             panic!("expected a single call");
         };
         assert_eq!(call.kind, FnCallKind::Paren);
@@ -999,5 +1019,12 @@ mod tests {
         });
         // The unmappable atom collapses to nothing under the union.
         assert_eq!(mapped.to_string(), "/Root/geo// %/Root/Sets:b");
+    }
+
+    #[test]
+    fn complement_cancels() {
+        assert_eq!(PathExpression::parse("~(~/a)"), PathExpression::parse("/a"));
+        assert_eq!(PathExpression::parse("~(~%:b)"), PathExpression::parse("%:b"));
+        assert_eq!(PathExpression::parse("~(~(/a /b))"), PathExpression::parse("/a /b"));
     }
 }

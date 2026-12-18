@@ -16,7 +16,7 @@ use crate::sdf::Path;
 use super::glob::GlobPattern;
 use super::pattern::PathPattern;
 use super::predicate::{PredResult, PredicateLibrary, PredicateProgram, link_predicate};
-use super::{EvalError, ExprNode, PathExpression, Repr, SetOp, walk};
+use super::{EvalError, ExprNode, PathExpression, SetOp, walk};
 
 /// A compiled path expression over predicate domain `D` (C++
 /// `SdfPathExpressionEval`).
@@ -128,7 +128,7 @@ impl<D> PathExpressionEval<D> {
             ops: Vec::new(),
             patterns: Vec::new(),
         };
-        if let Repr::Expr { nodes, patterns, .. } = &expr.0 {
+        if let Some((nodes, patterns, _)) = expr.parts() {
             eval.compile(nodes, patterns, library)?;
         }
         Ok(eval)

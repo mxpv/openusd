@@ -125,6 +125,11 @@ impl PathPattern {
         self.prefix.is_abs_root() && self.components.first().is_some_and(Component::is_stretch)
     }
 
+    /// Whether the pattern is [`everything`](Self::everything), `//`.
+    pub(super) fn is_everything(&self) -> bool {
+        self.has_leading_stretch() && self.components.len() == 1 && self.pred_exprs.is_empty() && !self.is_property
+    }
+
     /// Whether the pattern ends with `//`, so a match extends to every
     /// descendant.
     pub fn has_trailing_stretch(&self) -> bool {
