@@ -1009,6 +1009,50 @@ mod tests {
         Ok(())
     }
 
+    /// An `int64[]` or `uint64[]` long enough to compress reads back when its
+    /// deltas need more than 32 bits, each stored in 8 bytes as C++
+    /// `Sdf_IntegerCompression64` stores it. The fixture is written by
+    /// OpenUSD.
+    #[test]
+    fn int64_wide_deltas() -> Result<()> {
+        // Each delta is above 2^32 and flips sign.
+        let wide = |count: i64| -> Vec<i64> {
+            (0..count)
+                .map(|i| if i % 2 == 0 { (i << 32) + i } else { -(i << 32) - i })
+                .collect()
+        };
+        let mut extremes = wide(16);
+        extremes[3..7].copy_from_slice(&[i64::MIN, i64::MAX, i64::MIN, -1]);
+        let mut values = Vec::new();
+        for (name, ints) in [
+            ("extremes", extremes),
+            ("15", wide(15)),
+            ("16", wide(16)),
+            ("40", wide(40)),
+        ] {
+            let unsigned = ints.iter().map(|&i| i as u64).collect();
+            values.push((format!("uint64_{name}"), vt::Value::Uint64Vec(unsigned)));
+            values.push((format!("int64_{name}"), vt::Value::Int64Vec(ints.into())));
+        }
+
+        let fixture = read_file("fixtures/int64_wide_deltas.usdc")?;
+        let path = sdf::path("/Prim")?;
+        let mut layer = sdf::Data::rooted();
+        layer.create_spec(path.clone(), sdf::SpecType::Prim);
+        for (name, value) in &values {
+            let read = fixture.field(&sdf::path(format!("/Prim.{name}"))?, "default")?;
+            assert_eq!(&*read, value, "{name}");
+            layer.set_field(&path, name, value.clone());
+        }
+
+        let file = CrateWriter::write_file(&layer)?;
+        let data = CrateData::open(file.bytes().clone(), true)?;
+        for (name, value) in &values {
+            assert_eq!(&*data.field(&path, name)?, value, "{name}");
+        }
+        Ok(())
+    }
+
     /// No value type holds a single path, so the writer refuses one.
     #[test]
     fn single_path_refused() -> Result<()> {
