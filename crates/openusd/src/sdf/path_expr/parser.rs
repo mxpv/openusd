@@ -44,15 +44,16 @@ pub(super) fn parse_predicate_expression(input: &str) -> PredicateExpression {
         if cursor.at_end() {
             return Ok(None);
         }
-        let node = parse_pred_expr(&mut cursor, 0, 0)?;
+        let mut out = PredOut::default();
+        parse_pred_expr(&mut cursor, 0, 0, &mut out)?;
         cursor.skip_blanks();
         if !cursor.at_end() {
             return Err(cursor.fail("expected end of predicate expression"));
         }
-        Ok(Some(node))
+        Ok(Some(out.into_expression()))
     })();
     match parsed {
-        Ok(Some(root)) => PredicateExpression(PredRepr::Expr(root)),
+        Ok(Some(expr)) => expr,
         Ok(None) => PredicateExpression::default(),
         Err(fail) => PredicateExpression(PredRepr::Invalid {
             text: input.to_string(),
@@ -486,12 +487,13 @@ fn parse_element(
 
     let predicate = if cursor.eat('{') {
         cursor.skip_blanks();
-        let node = parse_pred_expr(cursor, 0, 0)?;
+        let mut out = PredOut::default();
+        parse_pred_expr(cursor, 0, 0, &mut out)?;
         cursor.skip_blanks();
         if !cursor.eat('}') {
             return Err(cursor.fail("expected '}' to close predicate expression"));
         }
-        Some(PredicateExpression(PredRepr::Expr(node)))
+        Some(out.into_expression())
     } else {
         None
     };
@@ -523,11 +525,29 @@ fn pred_binding_power(op: PredOp) -> u8 {
     }
 }
 
+/// The postfix nodes and calls of the predicate expression being parsed.
+#[derive(Default)]
+struct PredOut {
+    nodes: Vec<PredNode>,
+    calls: Vec<FnCall>,
+}
+
+impl PredOut {
+    /// The expression of the parsed nodes and calls.
+    fn into_expression(self) -> PredicateExpression {
+        PredicateExpression(PredRepr::Expr {
+            nodes: self.nodes,
+            calls: self.calls,
+        })
+    }
+}
+
 /// Parses a chain of unary operands joined by `and`, `or`, or the
-/// whitespace that spells an implied and, loosest operator first. Left
-/// associativity comes from re-entering with `bp + 1`.
-fn parse_pred_expr(cursor: &mut Cursor, min_bp: u8, depth: usize) -> Result<PredNode, ParseFail> {
-    let mut lhs = parse_pred_unary(cursor, depth)?;
+/// whitespace that spells an implied and, loosest operator first, into
+/// `out` in postfix order. Left associativity comes from re-entering with
+/// `bp + 1`.
+fn parse_pred_expr(cursor: &mut Cursor, min_bp: u8, depth: usize, out: &mut PredOut) -> Result<(), ParseFail> {
+    parse_pred_unary(cursor, depth, out)?;
     loop {
         let save = cursor.pos;
         let blanks = cursor.skip_blanks();
@@ -540,16 +560,16 @@ fn parse_pred_expr(cursor: &mut Cursor, min_bp: u8, depth: usize) -> Result<Pred
             .or_else(|| (blanks > 0 && at_pred_unary_start(cursor)).then_some((PredOp::ImpliedAnd, 0)));
         let Some((op, keyword)) = op else {
             cursor.pos = save;
-            return Ok(lhs);
+            return Ok(());
         };
         if pred_binding_power(op) < min_bp {
             cursor.pos = save;
-            return Ok(lhs);
+            return Ok(());
         }
         cursor.pos += keyword;
         cursor.skip_blanks();
-        let rhs = parse_pred_expr(cursor, pred_binding_power(op) + 1, depth)?;
-        lhs = PredNode::Op(op, Box::new(lhs), Box::new(rhs));
+        parse_pred_expr(cursor, pred_binding_power(op) + 1, depth, out)?;
+        out.nodes.push(PredNode::Op(op));
     }
 }
 
@@ -557,27 +577,30 @@ fn at_pred_unary_start(cursor: &Cursor) -> bool {
     cursor.peek() == Some('(') || cursor.peek().is_some_and(is_identifier_start)
 }
 
-fn parse_pred_unary(cursor: &mut Cursor, depth: usize) -> Result<PredNode, ParseFail> {
+fn parse_pred_unary(cursor: &mut Cursor, depth: usize, out: &mut PredOut) -> Result<(), ParseFail> {
     if depth >= MAX_NESTING {
         return Err(cursor.fail("expression nesting too deep"));
     }
     if at_keyword(cursor, "not") {
         cursor.pos += 3;
         cursor.skip_blanks();
-        let operand = parse_pred_unary(cursor, depth + 1)?;
-        return Ok(PredNode::Not(Box::new(operand)));
+        parse_pred_unary(cursor, depth + 1, out)?;
+        out.nodes.push(PredNode::Not);
+        return Ok(());
     }
     if cursor.eat('(') {
         cursor.skip_blanks();
         // A group resets precedence, as its parentheses spell out.
-        let inner = parse_pred_expr(cursor, 0, depth + 1)?;
+        parse_pred_expr(cursor, 0, depth + 1, out)?;
         cursor.skip_blanks();
         if !cursor.eat(')') {
             return Err(cursor.fail("expected ')' to close predicate group"));
         }
-        return Ok(inner);
+        return Ok(());
     }
-    Ok(PredNode::Call(parse_pred_call(cursor)?))
+    out.calls.push(parse_pred_call(cursor)?);
+    out.nodes.push(PredNode::Call);
+    Ok(())
 }
 
 fn parse_pred_call(cursor: &mut Cursor) -> Result<FnCall, ParseFail> {
@@ -801,7 +824,10 @@ mod tests {
         use super::super::{FnCallKind, PredicateArg};
         let expr = PredicateExpression::parse("f(1, 2.5, true, name, kw=\"quo ted\")");
         assert!(expr.parse_error().is_none(), "{:?}", expr.parse_error());
-        let super::PredRepr::Expr(super::PredNode::Call(call)) = &expr.0 else {
+        let super::PredRepr::Expr { calls, .. } = &expr.0 else {
+            panic!("expected a call");
+        };
+        let [call] = calls.as_slice() else {
             panic!("expected a single call");
         };
         assert_eq!(call.kind, FnCallKind::Paren);

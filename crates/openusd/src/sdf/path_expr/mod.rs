@@ -23,6 +23,7 @@ mod pattern;
 mod predicate;
 
 use std::borrow::Cow;
+use std::convert::Infallible;
 use std::fmt;
 use std::str::FromStr;
 
@@ -67,28 +68,35 @@ impl EvalError {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PathExpression(Repr);
 
-/// The three states an expression can be in. The tree stays private to the
-/// module, so the wrapper is what the crate surface sees.
+/// The three states an expression can be in. The representation stays
+/// private to the module, so the wrapper is what the crate surface sees.
 #[derive(Debug, Clone, PartialEq, Default)]
 enum Repr {
     /// The empty expression.
     #[default]
     Nothing,
-    /// A parsed, non-empty expression tree.
-    Expr(ExprNode),
+    /// A parsed, non-empty expression, as C++ `SdfPathExpression` holds one:
+    /// its nodes in postfix order, each operator after its operands, and the
+    /// atoms' patterns and references in the order they are written.
+    Expr {
+        nodes: Vec<ExprNode>,
+        patterns: Vec<PathPattern>,
+        references: Vec<ExpressionReference>,
+    },
     /// What a failed parse leaves behind: empty for evaluation, but keeping
     /// the authored text so serializing the value back out preserves the
     /// opinion instead of erasing it.
     Invalid { text: String, message: String },
 }
 
-/// One node of the expression tree.
-#[derive(Debug, Clone, PartialEq)]
+/// One node of an expression's postfix list (C++ `SdfPathExpression::Op`).
+/// An atom takes the next pattern or reference of the expression.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExprNode {
-    Pattern(PathPattern),
-    Reference(ExpressionReference),
-    Complement(Box<ExprNode>),
-    Op(SetOp, Box<ExprNode>, Box<ExprNode>),
+    Pattern,
+    Reference,
+    Complement,
+    Op(SetOp),
 }
 
 /// One atom handed to [`PathExpression::map_atoms`]'s mapper.
@@ -169,12 +177,20 @@ impl PathExpression {
 
     /// An expression of one pattern.
     pub fn make_atom_pattern(pattern: PathPattern) -> Self {
-        PathExpression(Repr::Expr(ExprNode::Pattern(pattern)))
+        PathExpression(Repr::Expr {
+            nodes: vec![ExprNode::Pattern],
+            patterns: vec![pattern],
+            references: Vec::new(),
+        })
     }
 
     /// An expression of one reference.
     pub fn make_atom_reference(reference: ExpressionReference) -> Self {
-        PathExpression(Repr::Expr(ExprNode::Reference(reference)))
+        PathExpression(Repr::Expr {
+            nodes: vec![ExprNode::Reference],
+            patterns: Vec::new(),
+            references: vec![reference],
+        })
     }
 
     /// What a failed parse leaves behind: an empty expression carrying the
@@ -187,14 +203,21 @@ impl PathExpression {
     /// `~Everything` is `Nothing`, `~Nothing` is `Everything`, and a double
     /// complement cancels.
     pub fn make_complement(expr: PathExpression) -> Self {
-        if expr == Self::everything() {
+        if expr.is_everything() {
             return Self::nothing();
         }
-        match expr.0 {
-            Repr::Nothing | Repr::Invalid { .. } => Self::everything(),
-            Repr::Expr(ExprNode::Complement(inner)) => PathExpression(Repr::Expr(*inner)),
-            Repr::Expr(node) => PathExpression(Repr::Expr(ExprNode::Complement(Box::new(node)))),
+        let mut expr = expr;
+        match &mut expr.0 {
+            Repr::Nothing | Repr::Invalid { .. } => return Self::everything(),
+            Repr::Expr { nodes, .. } => {
+                if nodes.last() == Some(&ExprNode::Complement) {
+                    nodes.pop();
+                } else {
+                    nodes.push(ExprNode::Complement);
+                }
+            }
         }
+        expr
     }
 
     /// Combines two expressions, absorbing the constants: an empty operand
@@ -205,7 +228,7 @@ impl PathExpression {
     pub fn make_op(op: SetOp, left: PathExpression, right: PathExpression) -> Self {
         let mut op = op;
         let mut right = right;
-        let is_constant = |e: &PathExpression| e.is_empty() || *e == Self::everything();
+        let is_constant = |e: &PathExpression| e.is_empty() || e.is_everything();
         if op == SetOp::Difference && (is_constant(&left) || is_constant(&right)) {
             op = SetOp::Intersection;
             right = Self::make_complement(right);
@@ -225,14 +248,14 @@ impl PathExpression {
                 left
             };
         }
-        if left == Self::everything() {
+        if left.is_everything() {
             return if op == SetOp::Intersection {
                 right
             } else {
                 Self::everything()
             };
         }
-        if right == Self::everything() {
+        if right.is_everything() {
             return if op == SetOp::Intersection {
                 left
             } else {
@@ -241,8 +264,27 @@ impl PathExpression {
         }
 
         match (left.0, right.0) {
-            (Repr::Expr(left), Repr::Expr(right)) => {
-                PathExpression(Repr::Expr(ExprNode::Op(op, Box::new(left), Box::new(right))))
+            (
+                Repr::Expr {
+                    mut nodes,
+                    mut patterns,
+                    mut references,
+                },
+                Repr::Expr {
+                    nodes: right_nodes,
+                    patterns: right_patterns,
+                    references: right_references,
+                },
+            ) => {
+                nodes.extend(right_nodes);
+                nodes.push(ExprNode::Op(op));
+                patterns.extend(right_patterns);
+                references.extend(right_references);
+                PathExpression(Repr::Expr {
+                    nodes,
+                    patterns,
+                    references,
+                })
             }
             _ => unreachable!("empty operands were absorbed above"),
         }
@@ -251,7 +293,20 @@ impl PathExpression {
     /// Whether nothing was parsed — true for both [`nothing`](Self::nothing)
     /// and a failed parse (which still carries its error).
     pub fn is_empty(&self) -> bool {
-        !matches!(self.0, Repr::Expr(_))
+        !matches!(self.0, Repr::Expr { .. })
+    }
+
+    /// Whether this is [`everything`](Self::everything).
+    fn is_everything(&self) -> bool {
+        match &self.0 {
+            Repr::Expr { nodes, patterns, .. } => {
+                nodes.len() == 1
+                    && patterns
+                        .first()
+                        .is_some_and(|pattern| *pattern == PathPattern::everything())
+            }
+            _ => false,
+        }
     }
 
     /// The parse error, when this expression came from a malformed string.
@@ -290,19 +345,21 @@ impl PathExpression {
     /// Anchors every relative pattern prefix and reference path to `anchor`.
     /// The empty reference paths of `%_` and `%:name` stay empty — they are
     /// resolved by name, not by path.
-    pub fn make_absolute(self, anchor: &Path) -> Self {
-        self.map_atoms(&mut |atom| match atom {
-            Atom::Pattern(mut pattern) => {
+    pub fn make_absolute(mut self, anchor: &Path) -> Self {
+        if let Repr::Expr {
+            patterns, references, ..
+        } = &mut self.0
+        {
+            for pattern in patterns {
                 pattern.set_prefix(anchor_path(anchor, pattern.prefix()));
-                Self::make_atom_pattern(pattern)
             }
-            Atom::Reference(mut reference) => {
+            for reference in references {
                 if !reference.path.is_empty() && !reference.path.is_abs() {
                     reference.path = anchor.make_absolute(&reference.path);
                 }
-                Self::make_atom_reference(reference)
             }
-        })
+        }
+        self
     }
 
     /// Rewrites every pattern prefix and reference path with `f`, replacing
@@ -336,9 +393,12 @@ impl PathExpression {
     /// Replaces the `old` path prefix with `new` in every atom it prefixes;
     /// atoms elsewhere in the namespace are left alone (C++
     /// `SdfPathExpression::ReplacePrefix`).
-    pub fn replace_prefix(self, old: &Path, new: &Path) -> Self {
-        self.map_atoms(&mut |atom| match atom {
-            Atom::Pattern(mut pattern) => {
+    pub fn replace_prefix(mut self, old: &Path, new: &Path) -> Self {
+        if let Repr::Expr {
+            patterns, references, ..
+        } = &mut self.0
+        {
+            for pattern in patterns {
                 if let Some(replaced) = pattern
                     .prefix()
                     .has_prefix(old)
@@ -347,9 +407,8 @@ impl PathExpression {
                 {
                     pattern.set_prefix(replaced);
                 }
-                Self::make_atom_pattern(pattern)
             }
-            Atom::Reference(mut reference) => {
+            for reference in references {
                 if let Some(replaced) = reference
                     .path
                     .has_prefix(old)
@@ -358,9 +417,9 @@ impl PathExpression {
                 {
                     reference.path = replaced;
                 }
-                Self::make_atom_reference(reference)
             }
-        })
+        }
+        self
     }
 
     /// Substitutes every reference with `resolve`'s expression, rebuilding
@@ -400,20 +459,10 @@ impl PathExpression {
         pattern: impl Fn(&PathPattern) -> bool,
         reference: impl Fn(&ExpressionReference) -> bool,
     ) -> bool {
-        fn walk(
-            node: &ExprNode,
-            pattern: &impl Fn(&PathPattern) -> bool,
-            reference: &impl Fn(&ExpressionReference) -> bool,
-        ) -> bool {
-            match node {
-                ExprNode::Pattern(p) => pattern(p),
-                ExprNode::Reference(r) => reference(r),
-                ExprNode::Complement(inner) => walk(inner, pattern, reference),
-                ExprNode::Op(_, left, right) => walk(left, pattern, reference) || walk(right, pattern, reference),
-            }
-        }
         match &self.0 {
-            Repr::Expr(root) => walk(root, &pattern, &reference),
+            Repr::Expr {
+                patterns, references, ..
+            } => patterns.iter().any(pattern) || references.iter().any(reference),
             _ => false,
         }
     }
@@ -422,75 +471,55 @@ impl PathExpression {
     /// Rebuilding runs through the constructor algebra, so a substituted
     /// constant collapses its surroundings.
     fn map_atoms(self, f: &mut impl FnMut(Atom) -> PathExpression) -> Self {
-        fn rebuild(node: ExprNode, f: &mut impl FnMut(Atom) -> PathExpression) -> PathExpression {
-            match node {
-                ExprNode::Pattern(pattern) => f(Atom::Pattern(pattern)),
-                ExprNode::Reference(reference) => f(Atom::Reference(reference)),
-                ExprNode::Complement(inner) => PathExpression::make_complement(rebuild(*inner, f)),
-                ExprNode::Op(op, left, right) => PathExpression::make_op(op, rebuild(*left, f), rebuild(*right, f)),
-            }
-        }
-        let Repr::Expr(root) = self.0 else {
+        let Repr::Expr {
+            nodes,
+            patterns,
+            references,
+        } = self.0
+        else {
             return self;
         };
-        rebuild(root, f)
-    }
-
-    /// The expression tree, for the evaluator's walk.
-    pub(super) fn root(&self) -> Option<&ExprNode> {
-        match &self.0 {
-            Repr::Expr(root) => Some(root),
-            _ => None,
-        }
-    }
-
-    fn fmt_node(node: &ExprNode, parent_rank: u8, right_operand: bool, out: &mut String) {
-        // A child that binds looser than its parent parenthesizes, as does
-        // the right operand of an equal-rank operator (left associativity).
-        let rank = match node {
-            ExprNode::Pattern(_) | ExprNode::Reference(_) => 0,
-            ExprNode::Complement(_) => 1,
-            ExprNode::Op(SetOp::ImpliedUnion, ..) => 2,
-            ExprNode::Op(SetOp::Union, ..) => 3,
-            ExprNode::Op(SetOp::Intersection, ..) => 4,
-            ExprNode::Op(SetOp::Difference, ..) => 5,
-        };
-        let parenthesize = rank > parent_rank || (rank == parent_rank && right_operand);
-        if parenthesize {
-            out.push('(');
-        }
-        match node {
-            ExprNode::Pattern(pattern) => out.push_str(&pattern.to_string()),
-            ExprNode::Reference(reference) => {
-                out.push('%');
-                out.push_str(reference.path.as_str());
-                // Only the true weaker reference drops the colon; a named
-                // collection that happens to be called `_` keeps it, so the
-                // text re-parses as the same reference.
-                if reference.is_weaker() {
-                    out.push('_');
-                } else {
-                    out.push(':');
-                    out.push_str(&reference.name);
+        let mut patterns = patterns.into_iter();
+        let mut references = references.into_iter();
+        // The rebuilt operands not yet taken by an operator.
+        let mut operands = Vec::new();
+        for node in nodes {
+            let rebuilt = match node {
+                ExprNode::Pattern => f(Atom::Pattern(patterns.next().expect("a pattern per pattern node"))),
+                ExprNode::Reference => f(Atom::Reference(
+                    references.next().expect("a reference per reference node"),
+                )),
+                ExprNode::Complement => Self::make_complement(operands.pop().expect("an operand")),
+                ExprNode::Op(op) => {
+                    let right = operands.pop().expect("a right operand");
+                    Self::make_op(op, operands.pop().expect("a left operand"), right)
                 }
-            }
-            ExprNode::Complement(inner) => {
-                out.push('~');
-                Self::fmt_node(inner, rank, false, out);
-            }
-            ExprNode::Op(op, left, right) => {
-                Self::fmt_node(left, rank, false, out);
-                out.push_str(match op {
-                    SetOp::ImpliedUnion => " ",
-                    SetOp::Union => " + ",
-                    SetOp::Intersection => " & ",
-                    SetOp::Difference => " - ",
-                });
-                Self::fmt_node(right, rank, true, out);
-            }
+            };
+            operands.push(rebuilt);
         }
-        if parenthesize {
-            out.push(')');
+        operands.pop().expect("one expression")
+    }
+}
+
+impl ExprNode {
+    /// The number of operands the node takes.
+    fn arity(self) -> usize {
+        match self {
+            ExprNode::Pattern | ExprNode::Reference => 0,
+            ExprNode::Complement => 1,
+            ExprNode::Op(_) => 2,
+        }
+    }
+
+    /// How loosely the node binds, tightest first.
+    fn rank(self) -> u8 {
+        match self {
+            ExprNode::Pattern | ExprNode::Reference => 0,
+            ExprNode::Complement => 1,
+            ExprNode::Op(SetOp::ImpliedUnion) => 2,
+            ExprNode::Op(SetOp::Union) => 3,
+            ExprNode::Op(SetOp::Intersection) => 4,
+            ExprNode::Op(SetOp::Difference) => 5,
         }
     }
 }
@@ -499,9 +528,57 @@ impl fmt::Display for PathExpression {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.0 {
             Repr::Nothing => Ok(()),
-            Repr::Expr(root) => {
+            Repr::Expr {
+                nodes,
+                patterns,
+                references,
+            } => {
+                let mut patterns = patterns.iter();
+                let mut references = references.iter();
                 let mut out = String::new();
-                Self::fmt_node(root, u8::MAX, false, &mut out);
+                let Ok(()) = walk::<_, Infallible>(nodes, ExprNode::arity, |node, operand, parent| {
+                    // A node that binds looser than its parent parenthesizes,
+                    // as does the right operand of an equal-rank operator
+                    // (left associativity).
+                    let parenthesize = parent.is_some_and(|(parent, index)| {
+                        node.rank() > parent.rank() || (node.rank() == parent.rank() && index == 1)
+                    });
+                    if parenthesize && operand == 0 {
+                        out.push('(');
+                    }
+                    match (node, operand) {
+                        (ExprNode::Pattern, _) => {
+                            out.push_str(&patterns.next().expect("a pattern per pattern node").to_string());
+                        }
+                        (ExprNode::Reference, _) => {
+                            let reference = references.next().expect("a reference per reference node");
+                            out.push('%');
+                            out.push_str(reference.path.as_str());
+                            // Only the true weaker reference drops the colon;
+                            // a named collection that happens to be called `_`
+                            // keeps it, so the text re-parses as the same
+                            // reference.
+                            if reference.is_weaker() {
+                                out.push('_');
+                            } else {
+                                out.push(':');
+                                out.push_str(&reference.name);
+                            }
+                        }
+                        (ExprNode::Complement, 0) => out.push('~'),
+                        (ExprNode::Op(op), 1) => out.push_str(match op {
+                            SetOp::ImpliedUnion => " ",
+                            SetOp::Union => " + ",
+                            SetOp::Intersection => " & ",
+                            SetOp::Difference => " - ",
+                        }),
+                        _ => {}
+                    }
+                    if parenthesize && operand == node.arity() {
+                        out.push(')');
+                    }
+                    Ok(())
+                });
                 f.write_str(&out)
             }
             // Printing the authored text keeps a rejected opinion intact
@@ -512,7 +589,7 @@ impl fmt::Display for PathExpression {
 }
 
 impl FromStr for PathExpression {
-    type Err = std::convert::Infallible;
+    type Err = Infallible;
 
     /// Parsing never fails the caller; a malformed string yields an empty
     /// expression carrying [`parse_error`](PathExpression::parse_error).
@@ -564,6 +641,60 @@ impl Value {
             _ => None,
         })
     }
+}
+
+/// Visits a postfix node list depth first, operands left to right, on a stack
+/// of its own (C++ `SdfPathExpression::WalkWithOpStack`). `visit` is called
+/// once for an atom and, for an operator, before each operand and after the
+/// last. It gets the node, the index of the operand it comes before (the
+/// node's arity after the last), and the enclosing operator with the index
+/// of the operand the node is.
+fn walk<N: Copy, E>(
+    nodes: &[N],
+    arity: impl Fn(N) -> usize,
+    mut visit: impl FnMut(N, usize, Option<(N, usize)>) -> Result<(), E>,
+) -> Result<(), E> {
+    // A lone atom, the common expression, is visited without the stacks.
+    if let [atom] = nodes {
+        return visit(*atom, 0, None);
+    }
+    // The index of the first node of the subtree each node ends.
+    let mut starts: Vec<usize> = Vec::with_capacity(nodes.len());
+    for (index, &node) in nodes.iter().enumerate() {
+        starts.push(match arity(node) {
+            0 => index,
+            1 => starts[index - 1],
+            _ => starts[starts[index - 1] - 1],
+        });
+    }
+    // Each node being visited, with the operand it visits next.
+    let mut stack = Vec::new();
+    if !nodes.is_empty() {
+        stack.push((nodes.len() - 1, 0));
+    }
+    while let Some(&(index, operand)) = stack.last() {
+        let parent = stack
+            .len()
+            .checked_sub(2)
+            .map(|parent| (nodes[stack[parent].0], stack[parent].1 - 1));
+        let node = nodes[index];
+        visit(node, operand, parent)?;
+        let arity = arity(node);
+        if operand == arity {
+            stack.pop();
+            continue;
+        }
+        stack.last_mut().expect("the node visited").1 += 1;
+        // The last operand ends right before its operator, and each operand
+        // before it right before the start of the next.
+        let operand_end = if operand + 1 == arity {
+            index - 1
+        } else {
+            starts[index - 1] - 1
+        };
+        stack.push((operand_end, 0));
+    }
+    Ok(())
 }
 
 /// Anchors one pattern prefix: the reflexive `.` becomes the anchor itself,

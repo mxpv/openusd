@@ -16,7 +16,7 @@ use crate::sdf::Path;
 use super::glob::GlobPattern;
 use super::pattern::PathPattern;
 use super::predicate::{PredResult, PredicateLibrary, PredicateProgram, link_predicate};
-use super::{EvalError, ExprNode, PathExpression, SetOp};
+use super::{EvalError, ExprNode, PathExpression, Repr, SetOp, walk};
 
 /// A compiled path expression over predicate domain `D` (C++
 /// `SdfPathExpressionEval`).
@@ -128,8 +128,8 @@ impl<D> PathExpressionEval<D> {
             ops: Vec::new(),
             patterns: Vec::new(),
         };
-        if let Some(root) = expr.root() {
-            eval.compile_node(root, library)?;
+        if let Repr::Expr { nodes, patterns, .. } = &expr.0 {
+            eval.compile(nodes, patterns, library)?;
         }
         Ok(eval)
     }
@@ -217,38 +217,43 @@ impl<D> PathExpressionEval<D> {
         result
     }
 
-    /// Emits `node`'s instructions: patterns in leftmost order, `Not`
-    /// postfix, and each binary operator between its operands with the right
-    /// operand fenced — a difference becomes `And` with a complemented right
-    /// side.
-    fn compile_node(&mut self, node: &ExprNode, library: &PredicateLibrary<D>) -> Result<(), EvalError> {
-        match node {
-            ExprNode::Pattern(pattern) => {
-                self.patterns.push(PatternImpl::compile(pattern, library)?);
-                self.ops.push(EvalOp::EvalPattern);
-            }
-            ExprNode::Reference(_) => {
-                unreachable!("a complete expression contains no references")
-            }
-            ExprNode::Complement(inner) => {
-                self.compile_node(inner, library)?;
-                self.ops.push(EvalOp::Not);
-            }
-            ExprNode::Op(op, left, right) => {
-                self.compile_node(left, library)?;
-                self.ops.push(match op {
-                    SetOp::Intersection | SetOp::Difference => EvalOp::And,
-                    SetOp::Union | SetOp::ImpliedUnion => EvalOp::Or,
-                });
-                self.ops.push(EvalOp::Open);
-                self.compile_node(right, library)?;
-                if *op == SetOp::Difference {
-                    self.ops.push(EvalOp::Not);
+    /// Emits the instructions of an expression's postfix `nodes`: patterns
+    /// in leftmost order, `Not` postfix, and each binary operator between its
+    /// operands with the right operand fenced — a difference becomes `And`
+    /// with a complemented right side.
+    fn compile(
+        &mut self,
+        nodes: &[ExprNode],
+        patterns: &[PathPattern],
+        library: &PredicateLibrary<D>,
+    ) -> Result<(), EvalError> {
+        let mut patterns = patterns.iter();
+        walk(nodes, ExprNode::arity, |node, operand, _| {
+            match (node, operand) {
+                (ExprNode::Pattern, _) => {
+                    let pattern = patterns.next().expect("a pattern per pattern node");
+                    self.patterns.push(PatternImpl::compile(pattern, library)?);
+                    self.ops.push(EvalOp::EvalPattern);
                 }
-                self.ops.push(EvalOp::Close);
+                (ExprNode::Reference, _) => unreachable!("a complete expression contains no references"),
+                (ExprNode::Complement, 1) => self.ops.push(EvalOp::Not),
+                (ExprNode::Op(op), 1) => {
+                    self.ops.push(match op {
+                        SetOp::Intersection | SetOp::Difference => EvalOp::And,
+                        SetOp::Union | SetOp::ImpliedUnion => EvalOp::Or,
+                    });
+                    self.ops.push(EvalOp::Open);
+                }
+                (ExprNode::Op(op), 2) => {
+                    if op == SetOp::Difference {
+                        self.ops.push(EvalOp::Not);
+                    }
+                    self.ops.push(EvalOp::Close);
+                }
+                _ => {}
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 }
 
@@ -816,6 +821,7 @@ fn last_elements(path: &Path, count: usize) -> Vec<Element<'_>> {
 #[cfg(test)]
 mod tests {
     use std::rc::Rc;
+    use std::thread;
 
     use super::super::{PathExpression, PredResult, PredicateArg, PredicateLibrary};
     use super::*;
@@ -1298,5 +1304,34 @@ mod tests {
         );
         let named = eval("/a//b");
         assert_eq!(check(&named, "/a{set=sel}b"), PredResult::constant(false));
+    }
+
+    /// An expression of many terms parses, anchors, prints, compares,
+    /// compiles and matches on a small stack: no step recurses per term.
+    #[test]
+    fn long_expression() {
+        let run = || {
+            for (term, separator, matches) in [
+                ("a", " ", true),
+                ("a", " + ", true),
+                ("a", " & ", true),
+                ("a", " - ", false),
+                ("always", " and ", true),
+                ("always", " or ", true),
+            ] {
+                let terms = vec![term; 20_000].join(separator);
+                let text = if term == "a" { terms } else { format!("//{{{terms}}}") };
+                let expr = PathExpression::parse(&text).make_absolute(&path("/r").unwrap());
+                assert_eq!(PathExpression::parse(&expr.to_string()), expr.clone(), "{separator}");
+                let evaluator = PathExpressionEval::build(&expr, &library()).expect("builds");
+                assert_eq!(check(&evaluator, "/r/a").value, matches, "{separator}");
+            }
+        };
+        thread::Builder::new()
+            .stack_size(256 << 10)
+            .spawn(run)
+            .expect("spawns")
+            .join()
+            .expect("runs");
     }
 }
