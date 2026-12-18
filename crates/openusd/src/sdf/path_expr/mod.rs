@@ -438,36 +438,24 @@ impl PathExpression {
     }
 
     /// Replaces the `old` path prefix with `new` in every atom it prefixes;
-    /// atoms elsewhere in the namespace are left alone (C++
+    /// atoms elsewhere in the namespace are left alone. An atom left with no
+    /// path, as an empty `new` leaves one, becomes
+    /// [`nothing`](Self::nothing), and an expression with a replaced atom
+    /// rebuilds through the constructor algebra (C++
     /// `SdfPathExpression::ReplacePrefix`).
-    pub fn replace_prefix(mut self, old: &Path, new: &Path) -> Self {
-        let (patterns, references): (&mut [PathPattern], &mut [ExpressionReference]) = match &mut self.0 {
-            Repr::Atom(Atom::Pattern(pattern)) => (slice::from_mut(pattern), &mut []),
-            Repr::Atom(Atom::Reference(reference)) => (&mut [], slice::from_mut(reference)),
-            Repr::Expr(postfix) => (&mut postfix.patterns, &mut postfix.references),
-            Repr::Nothing | Repr::Invalid { .. } => return self,
+    pub fn replace_prefix(self, old: &Path, new: &Path) -> Self {
+        // The atom's new path, `None` when it has none left. An empty path
+        // has no prefix and is no prefix (C++ `SdfPath::HasPrefix`).
+        let replace = |path: &Path| {
+            if path.is_empty() || old.is_empty() || !path.has_prefix(old) {
+                Some(path.clone())
+            } else if new.is_empty() {
+                None
+            } else {
+                path.replace_prefix(old, new)
+            }
         };
-        for pattern in patterns {
-            if let Some(replaced) = pattern
-                .prefix()
-                .has_prefix(old)
-                .then(|| pattern.prefix().replace_prefix(old, new))
-                .flatten()
-            {
-                pattern.set_prefix(replaced);
-            }
-        }
-        for reference in references {
-            if let Some(replaced) = reference
-                .path
-                .has_prefix(old)
-                .then(|| reference.path.replace_prefix(old, new))
-                .flatten()
-            {
-                reference.path = replaced;
-            }
-        }
-        self
+        self.map_paths(replace)
     }
 
     /// Substitutes every reference with `resolve`'s expression, rebuilding

@@ -1054,4 +1054,19 @@ mod tests {
         let anchored = PathExpression::parse(".// + /a").make_absolute(&sdf::Path::abs_root());
         assert_eq!(anchored.to_string(), "// + /a");
     }
+
+    #[test]
+    fn replace_prefix_rebuilds() {
+        let a = sdf::path("/A").unwrap();
+        // A replaced atom that becomes `//` absorbs its union.
+        let expr = PathExpression::parse("/A// + /B").replace_prefix(&a, &sdf::Path::abs_root());
+        assert_eq!(expr, PathExpression::everything());
+        // An atom left with no path drops out.
+        let expr =
+            PathExpression::parse("%/A:foo + /A/X// + %/A/Y:bar + /B/C").replace_prefix(&a, &sdf::Path::default());
+        assert_eq!(expr.to_string(), "/B/C");
+        // An empty `old` prefixes nothing.
+        let expr = PathExpression::parse("/A %_").replace_prefix(&sdf::Path::default(), &sdf::Path::default());
+        assert_eq!(expr.to_string(), "/A %_");
+    }
 }
