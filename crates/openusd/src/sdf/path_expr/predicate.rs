@@ -5,12 +5,12 @@
 //! `SdfPredicateProgram`).
 
 use std::collections::HashMap;
-use std::convert::Infallible;
 use std::fmt;
 use std::ops::Not;
 use std::rc::Rc;
+use std::slice;
 
-use super::{EvalError, walk};
+use super::{EvalError, walk, write_infix};
 
 /// A logical expression of named predicate functions, as written between
 /// `{` and `}` in a path pattern (`{isa:Imageable and not abstract}`).
@@ -27,16 +27,18 @@ use super::{EvalError, walk};
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PredicateExpression(pub(super) PredRepr);
 
-/// The three states a predicate expression can be in; the representation
-/// stays private to the module.
+/// The states a predicate expression can be in; the representation stays
+/// private to the module.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(super) enum PredRepr {
     /// The empty expression.
     #[default]
     Empty,
-    /// A parsed, non-empty expression, as C++ `SdfPredicateExpression` holds
-    /// one: its nodes in postfix order, each operator after its operands, and
-    /// the calls in the order they are written.
+    /// An expression of one call, the common one, held inline.
+    Call(FnCall),
+    /// An expression of two or more nodes, as C++ `SdfPredicateExpression`
+    /// holds one: its nodes in postfix order, each operator after its
+    /// operands, and the calls in the order they are written.
     Expr { nodes: Vec<PredNode>, calls: Vec<FnCall> },
     /// What a failed parse leaves behind: empty for evaluation, keeping the
     /// authored text so it survives serialization.
@@ -174,7 +176,16 @@ impl PredicateExpression {
     /// Whether nothing was parsed — true for both the empty expression and a
     /// failed parse (which still carries its error).
     pub fn is_empty(&self) -> bool {
-        !matches!(self.0, PredRepr::Expr { .. })
+        !matches!(self.0, PredRepr::Call(_) | PredRepr::Expr { .. })
+    }
+
+    /// The expression's postfix nodes and calls, `None` for an empty one.
+    fn parts(&self) -> Option<(&[PredNode], &[FnCall])> {
+        match &self.0 {
+            PredRepr::Call(call) => Some((&[PredNode::Call], slice::from_ref(call))),
+            PredRepr::Expr { nodes, calls } => Some((nodes, calls)),
+            PredRepr::Empty | PredRepr::Invalid { .. } => None,
+        }
     }
 
     /// The parse error, when this expression came from a malformed string.
@@ -210,40 +221,26 @@ impl PredNode {
 
 impl fmt::Display for PredicateExpression {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.0 {
-            PredRepr::Empty => Ok(()),
-            PredRepr::Expr { nodes, calls } => {
-                let mut calls = calls.iter();
-                let mut out = String::new();
-                let Ok(()) = walk::<_, Infallible>(nodes, PredNode::arity, |node, operand, parent| {
-                    // A node that binds looser than its parent needs
-                    // parentheses, as does the right operand of an
-                    // equal-rank operator (left associativity).
-                    let parenthesize = parent.is_some_and(|(parent, index)| {
-                        node.rank() > parent.rank() || (node.rank() == parent.rank() && index == 1)
-                    });
-                    if parenthesize && operand == 0 {
-                        out.push('(');
-                    }
-                    match (node, operand) {
-                        (PredNode::Call, _) => out.push_str(&calls.next().expect("a call per call node").to_string()),
-                        (PredNode::Not, 0) => out.push_str("not "),
-                        (PredNode::Op(op), 1) => out.push_str(match op {
-                            PredOp::ImpliedAnd => " ",
-                            PredOp::And => " and ",
-                            PredOp::Or => " or ",
-                        }),
-                        _ => {}
-                    }
-                    if parenthesize && operand == node.arity() {
-                        out.push(')');
-                    }
-                    Ok(())
-                });
-                f.write_str(&out)
-            }
-            PredRepr::Invalid { text, .. } => f.write_str(text),
+        if let PredRepr::Invalid { text, .. } = &self.0 {
+            return f.write_str(text);
         }
+        let Some((nodes, calls)) = self.parts() else {
+            return Ok(());
+        };
+        let mut calls = calls.iter();
+        write_infix(f, nodes, PredNode::arity, PredNode::rank, |f, node, operand| {
+            match (node, operand) {
+                (PredNode::Call, _) => write!(f, "{}", calls.next().expect("a call per call node"))?,
+                (PredNode::Not, 0) => f.write_str("not ")?,
+                (PredNode::Op(op), 1) => f.write_str(match op {
+                    PredOp::ImpliedAnd => " ",
+                    PredOp::And => " and ",
+                    PredOp::Or => " or ",
+                })?,
+                _ => {}
+            }
+            Ok(())
+        })
     }
 }
 
@@ -428,7 +425,7 @@ pub fn link_predicate<D>(
     // Calls in leftmost order, `Not` postfix, and each binary operator
     // between its operands with its right operand fenced by `Open`/`Close`
     // so evaluation can skip it.
-    if let PredRepr::Expr { nodes, calls } = &expr.0 {
+    if let Some((nodes, calls)) = expr.parts() {
         let mut calls = calls.iter();
         walk(nodes, PredNode::arity, |node, operand, _| {
             match (node, operand) {
