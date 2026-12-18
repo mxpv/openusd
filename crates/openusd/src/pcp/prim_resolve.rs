@@ -1042,10 +1042,11 @@ impl PrimIndex {
     /// Maps a path expression authored at a node into the stage's root
     /// namespace (C++ `_PathExprToStage`): relative patterns and reference
     /// paths anchor to the authoring prim first, then every path maps through
-    /// the node's map function. An atom whose path does not translate has no
-    /// meaning at the root and becomes the empty expression.
+    /// the node's map function, except a pattern opening with `//`. An atom
+    /// whose path does not translate has no meaning at the root and becomes
+    /// the empty expression.
     fn map_expression_to_root(expr: sdf::PathExpression, anchor: &Path, map: &MapFunction) -> sdf::PathExpression {
-        expr.make_absolute(anchor).map_paths(|path| {
+        expr.make_absolute(anchor).map_across(|path| {
             // An authored path can carry a variant selection, which map
             // functions never do.
             let mut absolute = path.clone();

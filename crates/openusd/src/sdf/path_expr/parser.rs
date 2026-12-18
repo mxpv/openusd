@@ -754,6 +754,7 @@ fn parse_pred_value(cursor: &mut Cursor) -> Result<PredicateArg, ParseFail> {
 #[cfg(test)]
 mod tests {
     use super::super::{ExpressionReference, PathExpression, PredicateExpression};
+    use crate::sdf;
 
     /// Parses and asserts the canonical text form.
     fn round_trip(input: &str, expected: &str) {
@@ -1022,9 +1023,35 @@ mod tests {
     }
 
     #[test]
+    fn map_across_keeps_stretch() {
+        let asset = sdf::path("/Asset").unwrap();
+        let shot = sdf::path("/Shot").unwrap();
+        // `..//` anchors to `//`, which no map translates but every
+        // namespace shares, so its complement stays nothing.
+        let expr = PathExpression::parse("~..// //geo").make_absolute(&asset);
+        let mapped = expr.map_across(|path| path.replace_prefix(&asset, &shot));
+        assert_eq!(mapped.to_string(), "//geo");
+        // An identity rewrite leaves the expression as it is.
+        let anchored = PathExpression::parse("..// + /B").make_absolute(&asset);
+        assert_eq!(anchored.clone().map_paths(|path| Some(path.clone())), anchored);
+        // A plain rewrite maps a `//` pattern's prefix like any other.
+        let rerooted =
+            PathExpression::parse("//geo").map_paths(|path| Some(path.reroot(&sdf::Path::abs_root(), &shot)));
+        assert_eq!(rerooted.to_string(), "/Shot//geo");
+    }
+
+    #[test]
     fn complement_cancels() {
         assert_eq!(PathExpression::parse("~(~/a)"), PathExpression::parse("/a"));
         assert_eq!(PathExpression::parse("~(~%:b)"), PathExpression::parse("%:b"));
         assert_eq!(PathExpression::parse("~(~(/a /b))"), PathExpression::parse("/a /b"));
+    }
+
+    #[test]
+    fn make_absolute_keeps_ops() {
+        // Anchoring rewrites the atoms alone: an anchored `//` does not
+        // absorb its union.
+        let anchored = PathExpression::parse(".// + /a").make_absolute(&sdf::Path::abs_root());
+        assert_eq!(anchored.to_string(), "// + /a");
     }
 }
