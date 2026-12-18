@@ -1509,7 +1509,7 @@ pub(crate) fn create_property_spec(
     ensure_prim_chain(data, &prim_path, sdf::Specifier::Over)?;
     // The spec is new: its name is appended without a search, as C++
     // `Sdf_ChildrenUtils::CreateSpec` appends it.
-    let entry = sdf::ChildEntry::from(property_name.as_str());
+    let entry = sdf::ChildEntry::from(property_name);
     data.push_child(&prim_path, sdf::ChildrenKey::PropertyChildren.as_str(), entry)?;
     declare_property(data, path, spec_type, type_name, variability, custom);
     Ok(())
@@ -1574,9 +1574,10 @@ pub(crate) fn listed_slot<'a>(
     Ok(slot)
 }
 
-/// Move the entry naming the spec of `spec_type` at `path` to index `at` of
-/// its owner's children field, or to its end when the field holds fewer
-/// entries, every element kept as written. No-op when no entry names it.
+/// Move the last entry naming the spec of `spec_type` at `path`, the one a
+/// create appended, to index `at` of its owner's children field, or to its
+/// end when the field holds fewer entries, every element kept as written.
+/// No-op when no entry names it.
 pub(crate) fn place_at(
     data: &mut dyn sdf::AbstractData,
     path: &sdf::Path,
@@ -1589,7 +1590,7 @@ pub(crate) fn place_at(
     let Some(list) = data.try_field(&slot.owner, slot.key.as_str())? else {
         return Ok(());
     };
-    let (Some(from), Some(mut entries)) = (slot.position(path, &list), slot.key.entries(&slot.owner, &list)) else {
+    let (Some(from), Some(mut entries)) = (slot.rposition(path, &list), slot.key.entries(&slot.owner, &list)) else {
         return Ok(());
     };
     if from == at {
@@ -1831,7 +1832,7 @@ struct ChainElement {
 /// must be absolute, non-root, and non-property, every prim name and variant
 /// set / selection must be a USD identifier, and the whole path must parse (no
 /// malformed tail). Allocates nothing.
-fn require_prim_path(target: &sdf::Path) -> Result<(), sdf::AuthoringError> {
+pub(crate) fn require_prim_path(target: &sdf::Path) -> Result<(), sdf::AuthoringError> {
     let invalid = |reason: &'static str| sdf::AuthoringError::InvalidPath {
         path: target.clone(),
         reason,
@@ -2331,7 +2332,7 @@ fn holds_prim(data: &dyn sdf::AbstractData, path: &sdf::Path) -> bool {
 /// [`PrimSpec::new`] cannot author a `def` or `class` there. (Properties and
 /// children *inside* a variant — `/Prim{set=sel}.attr`, `/Prim{set=sel}child` —
 /// remain valid; only the bare variant selection as the leaf is rejected.)
-fn require_prim_leaf(path: &sdf::Path) -> Result<(), sdf::AuthoringError> {
+pub(crate) fn require_prim_leaf(path: &sdf::Path) -> Result<(), sdf::AuthoringError> {
     if path.is_variant_selection() {
         return Err(sdf::AuthoringError::InvalidPath {
             path: path.clone(),
@@ -2344,7 +2345,7 @@ fn require_prim_leaf(path: &sdf::Path) -> Result<(), sdf::AuthoringError> {
 /// Split a property path like `/World/Mesh.points` into `(/World/Mesh,
 /// "points")`. Returns an error if `path` is not an absolute property path
 /// whose owning prim portion is itself a valid prim path.
-fn split_property_path(path: &sdf::Path) -> Result<(sdf::Path, String), sdf::AuthoringError> {
+pub(crate) fn split_property_path(path: &sdf::Path) -> Result<(sdf::Path, &str), sdf::AuthoringError> {
     let (prim_path, suffix) = path.split_property().ok_or(sdf::AuthoringError::InvalidPath {
         path: path.clone(),
         reason: "expected property path",
@@ -2361,7 +2362,7 @@ fn split_property_path(path: &sdf::Path) -> Result<(sdf::Path, String), sdf::Aut
             reason: "property name must be a colon-separated identifier",
         });
     }
-    Ok((prim_path, suffix.to_owned()))
+    Ok((prim_path, suffix))
 }
 
 #[cfg(test)]

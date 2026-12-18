@@ -2753,9 +2753,9 @@ def "A" (
 /// A namespace move reports no field it carried, as C++ 26.08 reports a
 /// moved spec's entry: both prims of a move resync with no field, a
 /// property renamed in place is info at its new name alone, a property
-/// reparented resyncs both names, and a target the move rewrites reports
-/// its field. Each row reads as C++ prints it, `R` for a resync and `I`
-/// for info, with its changed fields.
+/// reparented resyncs both names, and a target the editor rewrites after the
+/// moves reports its field where the batch leaves it. Each row reads as C++
+/// prints it, `R` for a resync and `I` for info, with its changed fields.
 #[test]
 fn move_fields() -> Result<()> {
     let cases: &[(&[(&str, &str)], &str)] = &[
@@ -2802,11 +2802,11 @@ fn move_fields() -> Result<()> {
         (&[("/N.x", "/N.z"), ("/N.z", "/N.w")], "I/N.w[]"),
         (&[("/N.x", "/N.z"), ("/N.z", "/N.x")], "I/N.x[]"),
         (&[("/N.x", "/X.x"), ("/X.x", "/X.z")], "R/N.x[] R/X.z[] I/X.x[]"),
-        // A path a property passes through keeps the writes made there
-        // when another property comes and goes through it.
+        // The target fixup writes `/X.s` once, after the moves, as C++
+        // writes it after the Sdf moves.
         (
             &[("/N.r", "/N.m"), ("/N.m", "/X.s"), ("/N.x", "/N.m"), ("/N.m", "/N.z")],
-            "R/N.m[targetPaths] R/X.s[targetPaths] I/N.z[]",
+            "R/N.m[] R/X.s[targetPaths] I/N.z[]",
         ),
         // The editor rewrites `/N.y`'s connection to itself as it moves
         // it, as C++ `UsdNamespaceEditor` does for one rename.
@@ -2818,9 +2818,7 @@ fn move_fields() -> Result<()> {
     let mut failed = Vec::new();
     for (moves, expected) in cases {
         let dir = tempfile::tempdir()?;
-        let root = dir.path().join("root.usda");
-        fs::write(&root, MOVES)?;
-        let stage = usd::Stage::open(root.to_str().expect("utf-8 temp path"))?;
+        let stage = open_text(&dir, MOVES)?;
         stage.traverse(usd::PrimPredicate::DEFAULT, |_| {})?;
         let (heard, _sink) = capture_rows(&stage);
         let property = sdf::path(moves[0].0)?.is_property();
@@ -2839,6 +2837,134 @@ fn move_fields() -> Result<()> {
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+    Ok(())
+}
+
+/// A target spec a moved relationship holds, and a relational attribute
+/// beneath it with its connections, move with it as part of the move, which
+/// reports the relationship alone, as C++ 26.08 records the moved root's
+/// entry alone.
+#[test]
+fn move_carried_target() -> Result<()> {
+    for (dst, expected) in [("/N.s", "I/N.s[targetPaths]"), ("/X.r", "R/N.r[] R/X.r[targetPaths]")] {
+        let dir = tempfile::tempdir()?;
+        let stage = open_text(&dir, MOVES)?;
+        let rel = sdf::path("/N.r")?;
+        let target = sdf::path("/N/C")?;
+        let held = rel.append_target(&target)?;
+        stage.root_layer().edit(|e| {
+            let data = e.data_mut();
+            data.create_spec(held.clone(), sdf::SpecType::RelationshipTarget);
+            data.set_field(&held, sdf::FieldKey::Documentation.as_str(), vt::Value::from("kept"));
+            let listed = vt::Value::PathVec(vec![target.clone()]);
+            data.set_field(&rel, sdf::ChildrenKey::RelationshipTargetChildren.as_str(), listed);
+            let weight = held.append_property("weight").expect("relational attribute");
+            data.create_spec(weight.clone(), sdf::SpecType::Attribute);
+            let connected = sdf::PathListOp::explicit([sdf::path("/N.x").expect("a property path")]);
+            data.set_field(
+                &weight,
+                sdf::FieldKey::ConnectionPaths.as_str(),
+                vt::Value::PathListOp(connected),
+            );
+            let names = vt::Value::TokenVec(vec![tf::Token::from("weight")].into());
+            data.set_field(&held, sdf::ChildrenKey::PropertyChildren.as_str(), names);
+            Ok(())
+        })?;
+        stage.traverse(usd::PrimPredicate::DEFAULT, |_| {})?;
+        let (heard, _sink) = capture_rows(&stage);
+        let mut editor = usd::NamespaceEditor::new(&stage);
+        editor.move_property("/N.r", dst)?;
+        editor.apply()?;
+        assert_eq!(cpp_rows(&heard.borrow()), expected, "{dst}");
+    }
+    Ok(())
+}
+
+/// The stage over a root layer holding `text`, written into `dir`.
+fn open_text(dir: &tempfile::TempDir, text: &str) -> Result<usd::Stage> {
+    let root = dir.path().join("root.usda");
+    fs::write(&root, text)?;
+    usd::Stage::open(root.to_str().expect("utf-8 temp path"))
+}
+
+/// The targets and connections a namespace edit leaves authored: each path a
+/// moved spec holds follows the batch once, to where the batch leaves what it
+/// names, as C++ `UsdNamespaceEditor` fixes targets up after the Sdf moves.
+#[test]
+fn move_targets() -> Result<()> {
+    type Read = fn(&usd::Stage, &str) -> Result<Vec<String>>;
+    let targets: Read = |stage, at| {
+        let read = stage.relationship(sdf::path(at)?)?.targets()?;
+        Ok(read.iter().map(|path| path.as_str().to_owned()).collect())
+    };
+    let connections: Read = |stage, at| {
+        let read = stage.attribute(sdf::path(at)?)?.connections()?;
+        Ok(read.iter().map(|path| path.as_str().to_owned()).collect())
+    };
+    // The moves, the property read after them, how to read it, and what it reads.
+    type Case<'a> = (&'a [(&'a str, &'a str)], &'a str, Read, &'a [&'a str]);
+    let cases: &[Case<'_>] = &[
+        (&[("/N", "/X/T")], "/X/T.q", targets, &["/X/T/C"]),
+        (&[("/N", "/X/T")], "/G.out", targets, &["/X/T"]),
+        (&[("/N.r", "/N.s")], "/N.s", targets, &["/N.s"]),
+        (&[("/N.y", "/N.z")], "/N.z", connections, &["/N.z"]),
+        (
+            &[("/N.r", "/N.m"), ("/N.m", "/X.s"), ("/N.x", "/N.m"), ("/N.m", "/N.z")],
+            "/X.s",
+            targets,
+            &["/X.s"],
+        ),
+        (
+            &[("/N.x", "/N.t"), ("/N.y", "/N.x"), ("/N.t", "/N.y")],
+            "/N.x",
+            connections,
+            &["/N.x"],
+        ),
+    ];
+    for (moves, at, read, expected) in cases {
+        let dir = tempfile::tempdir()?;
+        let stage = open_text(&dir, MOVES)?;
+        let property = sdf::path(moves[0].0)?.is_property();
+        let mut editor = usd::NamespaceEditor::new(&stage);
+        for (src, dst) in *moves {
+            match property {
+                true => editor.move_property(*src, *dst)?,
+                false => editor.move_prim(*src, *dst)?,
+            };
+        }
+        editor.apply()?;
+        assert_eq!(read(&stage, at)?, *expected, "{moves:?} at {at}");
+    }
+    Ok(())
+}
+
+/// A path a field holds follows the batch in each of its brackets too: a
+/// relationship targeting another relationship's target takes the moved
+/// prim's new path inside the brackets, and drops out when the prim is
+/// deleted.
+#[test]
+fn move_bracket_targets() -> Result<()> {
+    const LAYER: &str = r#"#usda 1.0
+def "N" {
+}
+def "G" {
+    rel out = </N>
+    rel t = </G.out[/N]>
+}
+"#;
+    for (moved, expected) in [(Some("/T"), &["/G.out[/T]"][..]), (None, &[][..])] {
+        let dir = tempfile::tempdir()?;
+        let stage = open_text(&dir, LAYER)?;
+        let mut editor = usd::NamespaceEditor::new(&stage);
+        match moved {
+            Some(dst) => editor.move_prim("/N", dst)?,
+            None => editor.delete_prim("/N")?,
+        };
+        editor.apply()?;
+        let read = stage.relationship(sdf::path("/G.t")?)?.targets()?;
+        let read: Vec<&str> = read.iter().map(|path| path.as_str()).collect();
+        assert_eq!(read, expected, "{moved:?}");
+    }
     Ok(())
 }
 

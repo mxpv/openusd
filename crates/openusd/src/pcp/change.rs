@@ -721,6 +721,20 @@ impl Changes {
         if entry.is_child_bookkeeping() {
             return effects;
         }
+        // A spec a namespace move carried beneath the moved property, holding
+        // only what it held before, is the move's, which C++ records as the
+        // entry of the moved root alone. The targets it took or left still
+        // drop their memo.
+        let targets = sdf::ChangeFlags::CHANGE_ATTRIBUTE_CONNECTION | sdf::ChangeFlags::CHANGE_RELATIONSHIP_TARGETS;
+        if entry.carried && targets.contains(entry.flags) && entry.reported_fields().next().is_none() {
+            if path.is_property() {
+                effects.targets = Self::target_keys(path, entry);
+                if !effects.targets.is_empty() {
+                    effects.value = Some(ValueScope::Prim);
+                }
+            }
+            return effects;
+        }
         let report = |rebuild| if rebuild { Report::Subtree } else { Report::Info };
         if path.is_abs_root() {
             effects.stack = Self::stack_flags(entry);
@@ -2097,6 +2111,26 @@ mod tests {
         let restaled = restaled_keys(&changes, "/P");
         assert!(restaled.contains(&key(PropertyTargetKind::Relationship)));
         assert!(restaled.contains(&key(PropertyTargetKind::Connection)));
+    }
+
+    /// A relational attribute a move carried, holding the connections it
+    /// held, reports nothing and still drops its connection memo.
+    #[test]
+    fn carried_connection_restales() {
+        let (graph, cache) = rooted_cache();
+        let mut cl = ChangeList::new();
+        let path = p("/P.r[/T].w");
+        let entry = cl.entry_mut(&path);
+        entry.carried = true;
+        entry.flags = sdf::ChangeFlags::CHANGE_ATTRIBUTE_CONNECTION;
+        let mut changes = Changes::reporting();
+        changes.did_change(&cache, &graph, &[LayerChanges::plain(first_layer(&graph), &cl)]);
+        let key = TargetMemoKey {
+            kind: PropertyTargetKind::Connection,
+            property_suffix: path.property_suffix().to_owned(),
+        };
+        assert!(restaled_keys(&changes, "/P").contains(&key));
+        assert!(changes.cache.reported.projections.is_empty());
     }
 
     /// A children reorder resyncs the prim and a properties reorder reports it

@@ -21,8 +21,8 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::hash::Hash;
-use std::mem;
 use std::sync::Arc;
+use std::{iter, mem};
 
 use bitflags::bitflags;
 
@@ -971,6 +971,26 @@ impl ChangeList {
     /// keeps the move on the root's entry beside a later add or removal of
     /// its own weight.
     fn note_moves(entries: &mut [(Path, ChangeEntry)], moves: &[(Path, Path)]) {
+        // A spec a property's move carried, a relational attribute beneath a
+        // moved relationship among them, came and went with the property,
+        // whose entry alone records the move.
+        let ends = ChangeFlags::ADD_PROPERTY | ChangeFlags::REMOVE_PROPERTY;
+        let mut properties: Option<PathSet> = None;
+        for (path, entry) in entries.iter_mut() {
+            if !entry.carried || !entry.flags.intersects(ends) {
+                continue;
+            }
+            let properties = properties.get_or_insert_with(|| {
+                moves
+                    .iter()
+                    .filter(|(from, _)| from.is_property())
+                    .flat_map(|(from, to)| [from.clone(), to.clone()])
+                    .collect()
+            });
+            if iter::successors(path.parent(), Path::parent).any(|up| properties.contains(&up)) {
+                entry.flags.remove(ends);
+            }
+        }
         // The weights are a prim's; a property's move leaves them as they are.
         if moves.iter().all(|(from, _)| from.is_property()) {
             return;
@@ -3740,6 +3760,50 @@ mod tests {
         assert_eq!(entry_at(&cl, "/N.z").rename, Some(Rename::Away));
         assert_eq!(entry_at(&cl, "/N.w").rename, Some(Rename::In));
         assert!(cl.entries().iter().all(|(path, _)| path.as_str() != "/N.x"));
+    }
+
+    /// An overlay's move windows end with its edit: after a rollback or a
+    /// commit taken while a move was under way, a spec created and written
+    /// is the edit's own, its write reported.
+    #[test]
+    fn move_windows_reset() {
+        for commit in [false, true] {
+            let mut cow = CowData::new(Data::rooted());
+            let (src, dst) = (p("/S"), p("/A"));
+            cow.moving(Some((&src, &dst)));
+            cow.install(Some(&dst));
+            cow.uproot(Some(&src));
+            match commit {
+                true => cow.commit(),
+                false => cow.rollback(),
+            }
+            PrimSpec::new(&mut cow, "/A", Specifier::Def, "").unwrap();
+            cow.set_field(&dst, FieldKey::Documentation.as_str(), Value::from("doc"));
+            let cl = ChangeList::from_overlay(&cow);
+            let entry = entry_at(&cl, "/A");
+            assert!(!entry.carried, "commit {commit}");
+            let documentation = FieldKey::Documentation.as_str();
+            assert!(
+                entry.reported_fields().any(|field| field.as_str() == documentation),
+                "commit {commit}"
+            );
+        }
+    }
+
+    /// A property rename left under way when the overlay commits ends with
+    /// it: a later create at the new name, in an install window, is a plain
+    /// add.
+    #[test]
+    fn rename_pending_reset() {
+        let mut cow = CowData::new(renamable());
+        let (from, to) = (p("/N.x"), p("/N.z"));
+        cow.moving(Some((&from, &to)));
+        cow.commit();
+        cow.install(Some(&to));
+        cow.create_spec(to.clone(), SpecType::Attribute);
+        cow.install(None);
+        let cl = ChangeList::from_overlay(&cow);
+        assert_eq!(entry_at(&cl, "/N.z").rename, None);
     }
 
     /// A rename takes a property's expression with it: the expression the

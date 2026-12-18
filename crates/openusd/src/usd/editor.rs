@@ -41,10 +41,11 @@
 //! ([`DestinationExists`](NamespaceEditError::DestinationExists)) rather than
 //! silently merging.
 //!
-//! In both shapes the structural move is `sdf::move_spec`: the copy of
-//! [`copy_spec_within`](crate::sdf::copy_spec_within), which installs the
-//! specs it creates, plus the removal of the source. A rename then
-//! returns the new name to the old one's place in the owner's child list. A
+//! In both shapes the structural move is `sdf::move_spec`, which moves each
+//! record beneath the source as it is held, the paths its fields hold left as
+//! authored, and removes the source; the fixup then rewrites those paths. A
+//! rename returns the new name to the old one's place in the owner's child
+//! list. A
 //! reparent removes the ancestors of its source it leaves as inert `over`s in
 //! each layer it moved the source out of, as C++ applies each reparent under
 //! `SdfCleanupEnabler`, so a later edit in the batch finds no spec there to
@@ -797,7 +798,9 @@ impl NamespaceEditor {
         resolved: &ResolvedRelocates,
     ) -> Result<Vec<pcp::LayerId>, NamespaceEditError> {
         let sources: Vec<&sdf::Path> = self.edits.iter().map(NamespaceEdit::source).collect();
-        self.touched_layers(layer_ids, resolved, &sources, |p| Ok(project_path(p, &self.edits)))
+        self.touched_layers(layer_ids, resolved, &sources, |p| {
+            Ok(project_value_path(p, &self.edits))
+        })
     }
 
     /// The layers of a mapped target's stack in `layer_ids` a successful apply
@@ -911,8 +914,7 @@ enum BatchPlan<'a> {
 }
 
 /// One batch edit translated into a mapped target layer's namespace. A move
-/// copies the source spec subtree to the destination and removes the source; a
-/// delete (`dst` is `None`) removes the source spec. When `relocated`, the
+/// moves the source spec subtree to the destination; a delete (`dst` is `None`) removes the source spec. When `relocated`, the
 /// source's content arrives across an arc nested below the edit target, so a
 /// synthesized relocate (authored separately into the target's layer stack)
 /// realizes the edit and the structural op authors nothing for it.
@@ -1828,8 +1830,8 @@ fn stage_across_layers(
 }
 
 /// Author one translated batch edit across the mapped target's layer stack: a
-/// move copies the source spec subtree to the destination and removes the
-/// source, a delete removes the source spec, in whichever stack layers hold it.
+/// move moves the source spec subtree to the destination, a delete removes the
+/// source spec, in whichever stack layers hold it.
 /// A destination is blocked by an occupant found before staging
 /// ([`MappedEdit::occupied`]) or a spec in a layer the batch writes. A source
 /// the structural op could not author anywhere is reported through
@@ -1863,9 +1865,11 @@ fn apply_mapped_edit(layers: &mut [sdf::LayerEdit<'_>], edit: &MappedEdit) -> Re
 
 /// Rewrite every embedded namespace path in `layer` for an identity local-stack
 /// edit: a path under a move source re-roots onto the destination, one under a
-/// deletion source drops out of its list op.
+/// deletion source drops out of its list op. The target in each of a path's
+/// brackets follows the batch too, and a path whose target a deletion removed
+/// drops out with it.
 fn fixup_embedded_paths(layer: &mut sdf::LayerEdit<'_>, edits: &[NamespaceEdit]) -> Result<(), NamespaceEditError> {
-    rewrite_embedded_paths(layer, |p| Ok(project_path(p, edits)))
+    rewrite_embedded_paths(layer, |p| Ok(project_value_path(p, edits)))
 }
 
 /// Rewrite every embedded namespace path in `layer` for a mapped edit, through
@@ -1891,7 +1895,10 @@ fn fixup_mapped_paths(
 /// different meaning, and a deleted target becomes the empty sentinel rather than
 /// dropping out, so it is owned by [`RelocateStackPlan`] for a local-stack edit
 /// and not modeled for a mapped target. Spec-level `relocates` are ordinary
-/// embedded paths and are rewritten here.
+/// embedded paths and are rewritten here. The children fields are skipped too:
+/// a target, connection or mapper entry names a child spec by the key its
+/// record is stored under, which a move keeps, as C++ keeps a moved target
+/// spec's key and rewrites the `targetPaths` and `connectionPaths` list ops.
 ///
 /// The shared scan behind [`rewrite_embedded_paths`], which applies the
 /// rewrites, and [`layer_fixup_touches`], which only asks whether any exist.
@@ -1911,7 +1918,7 @@ fn embedded_path_rewrites(
     for path in data.spec_paths() {
         let fields = data.list_fields(&path).unwrap_or_default();
         for field in &fields {
-            if field == sdf::FieldKey::LayerRelocates.as_str() {
+            if field == sdf::FieldKey::LayerRelocates.as_str() || sdf::is_children_field(field) {
                 continue;
             }
             let Some(value) = data
@@ -1979,26 +1986,42 @@ fn layer_fixup_touches(
 
 /// Rewrite one embedded namespace path for a mapped edit: lift it to composed
 /// stage namespace through the target's mapping, follow the batch's moves with
-/// [`project_path`], then map it back into the target layer's namespace.
-/// `Ok(None)` drops a path whose target a deletion removed; an `Err` rejects a
-/// projected target the arc cannot express
-/// ([`StageAuthoringError::OutsideEditTarget`]). A path the mapping cannot lift
-/// names nothing in the arc's stage projection, so no stage-namespace move can
-/// affect it and it is left as authored.
+/// [`project_path`], then map it back into the target layer's namespace, and
+/// the target in each of its brackets the same way. `Ok(None)` drops a path
+/// whose target, or one of whose bracketed targets, a deletion removed; an
+/// `Err` rejects a projected target the arc cannot express
+/// ([`StageAuthoringError::OutsideEditTarget`]). A path, or a bracketed
+/// target, the mapping cannot lift names nothing in the arc's stage
+/// projection, so no stage-namespace move can affect it and it is left as
+/// authored.
 fn remap_embedded_path(
     path: &sdf::Path,
     target: &EditTarget,
     edits: &[NamespaceEdit],
 ) -> Result<Option<sdf::Path>, NamespaceEditError> {
-    let Some(scene) = target.map_function().map_source_to_target(path) else {
-        return Ok(Some(path.clone()));
+    let outer = match target.map_function().map_source_to_target(path) {
+        None => path.clone(),
+        Some(scene) => match project_path(&scene, edits) {
+            None => return Ok(None),
+            Some(projected) => target
+                .map_function()
+                .map_target_to_source(&projected)
+                .map(|mapped| mapped.strip_variant_selections())
+                .ok_or_else(|| StageAuthoringError::OutsideEditTarget { path: projected })?,
+        },
     };
-    match project_path(&scene, edits) {
-        None => Ok(None),
-        Some(projected) => target
-            .map_to_spec_target_path(&projected)
-            .map(Some)
-            .map_err(NamespaceEditError::Stage),
+    // The walk stops at the first target that fails, which is the error kept.
+    let failed = Cell::new(None);
+    let mapped = outer.map_targets(&|target_path| match remap_embedded_path(target_path, target, edits) {
+        Ok(mapped) => mapped,
+        Err(error) => {
+            failed.set(Some(error));
+            None
+        }
+    });
+    match failed.into_inner() {
+        Some(error) => Err(error),
+        None => Ok(mapped),
     }
 }
 
@@ -2050,6 +2073,14 @@ fn renamed_in_place(edits: &[NamespaceEdit]) -> Vec<(sdf::Path, tf::Token)> {
             _ => None,
         })
         .collect()
+}
+
+/// [`project_path`] for a path a field holds: the path and the target in each
+/// of its brackets, a nested one included, follow the batch, each kept as
+/// authored where no edit touches it. `None` when a deletion removed the
+/// path or one of its targets.
+fn project_value_path(path: &sdf::Path, edits: &[NamespaceEdit]) -> Option<sdf::Path> {
+    project_path(path, edits)?.map_targets(&|target| project_value_path(target, edits))
 }
 
 /// Apply the batch in order to one path, returning its post-batch path or
@@ -2322,6 +2353,52 @@ mod tests {
             .try_as_reference_list_op()
             .unwrap();
         assert_eq!(references.prepended_items()[0].prim_path.as_str(), "/B");
+    }
+
+    /// A held target spec moves with its relationship under the key it was
+    /// stored by, its children entry with it, while the `targetPaths` list op
+    /// follows the batch, as C++ leaves `/T.r[/N/C]` beside a list op
+    /// targeting `/T/C`.
+    #[test]
+    fn rename_keeps_target_key() {
+        let mut root = sdf::Layer::new_in_memory("root.usda");
+        let target = path("/A/C").unwrap();
+        edit_layer(&mut root, |e| {
+            sdf::PrimSpec::new(e.data_mut(), "/A", Specifier::Def, "").unwrap();
+            sdf::PrimSpec::new(e.data_mut(), "/A/C", Specifier::Def, "").unwrap();
+            sdf::RelationshipSpec::new(e.data_mut(), "/A.r", Variability::Varying, false).unwrap();
+            let rel = path("/A.r").unwrap();
+            let targets = vt::Value::PathListOp(sdf::PathListOp::explicit([target.clone()]));
+            e.data_mut().set_field(&rel, FieldKey::TargetPaths.as_str(), targets);
+            let held = rel.append_target(&target).unwrap();
+            e.data_mut()
+                .create_spec(held.clone(), sdf::SpecType::RelationshipTarget);
+            e.data_mut()
+                .set_field(&held, FieldKey::Documentation.as_str(), vt::Value::from("kept"));
+            let listed = vt::Value::PathVec(vec![target.clone()]);
+            e.data_mut()
+                .set_field(&rel, sdf::ChildrenKey::RelationshipTargetChildren.as_str(), listed);
+        });
+        let stage = Stage::builder().make_stage(vec![root], 0, pcp::Diagnostics::default());
+
+        NamespaceEditor::new(&stage)
+            .rename_prim(&stage.prim(path("/A").unwrap()).unwrap(), "B")
+            .unwrap()
+            .apply()
+            .unwrap();
+
+        assert_eq!(rel_targets(&stage, "/B.r"), vec!["/B/C"]);
+        let layer = stage.root_layer().borrow();
+        let rel = path("/B.r").unwrap();
+        let listed = layer
+            .data()
+            .try_field(&rel, sdf::ChildrenKey::RelationshipTargetChildren.as_str())
+            .unwrap()
+            .unwrap()
+            .into_owned();
+        assert_eq!(listed, vt::Value::PathVec(vec![target.clone()]));
+        let held = rel.append_target(&target).unwrap();
+        assert!(layer.data().has_field(&held, FieldKey::Documentation.as_str()));
     }
 
     #[test]
@@ -2643,6 +2720,59 @@ mod tests {
         assert!(valid(&stage, "/B"));
         assert!(!valid(&stage, "/A"));
         assert_eq!(rel_targets(&stage, "/Other.rel"), vec!["/B"]);
+    }
+
+    /// A path naming a moved prim only inside its brackets follows the move in
+    /// a layer that holds nothing else the edit touches.
+    #[test]
+    fn fixup_bracket_sublayer() {
+        let stage = Stage::builder().in_memory("root.usda").unwrap();
+        let mut sub = sdf::Layer::new_in_memory("sub.usda");
+        edit_layer(&mut sub, |e| {
+            sdf::PrimSpec::new(e.data_mut(), "/A", Specifier::Def, "").unwrap();
+            sdf::PrimSpec::new(e.data_mut(), "/G", Specifier::Def, "").unwrap();
+            sdf::RelationshipSpec::new(e.data_mut(), "/G.out", Variability::Varying, false).unwrap();
+        });
+        let root_id = stage.root_layer().identifier().to_string();
+        stage.insert_layer(&root_id, 0, sub, LayerOffset::IDENTITY).unwrap();
+        stage
+            .root_layer()
+            .edit(|e| {
+                sdf::PrimSpec::new(e.data_mut(), "/G", Specifier::Over, "")?;
+                sdf::RelationshipSpec::new(e.data_mut(), "/G.t", Variability::Varying, false)?;
+                let targets = sdf::PathListOp::explicit([path("/G.out[/A]").unwrap()]);
+                e.data_mut().set_field(
+                    &path("/G.t").unwrap(),
+                    FieldKey::TargetPaths.as_str(),
+                    vt::Value::PathListOp(targets),
+                );
+                Ok(())
+            })
+            .unwrap();
+
+        NamespaceEditor::new(&stage)
+            .rename_prim(&stage.prim(path("/A").unwrap()).unwrap(), "B")
+            .unwrap()
+            .apply()
+            .unwrap();
+
+        assert_eq!(rel_targets(&stage, "/G.t"), vec!["/G.out[/B]"]);
+    }
+
+    /// A path a field holds keeps the variant selections of a bracketed
+    /// target no edit touches, and a bracketed target an edit moves follows
+    /// it.
+    #[test]
+    fn project_keeps_variants() {
+        let edits = [NamespaceEdit::Move {
+            src: path("/N").unwrap(),
+            dst: path("/T").unwrap(),
+            kind: ObjectKind::Prim,
+        }];
+        let held = path("/G.r[/Other{v=a}Child]").unwrap();
+        assert_eq!(project_value_path(&held, &edits), Some(held.clone()));
+        let moved = path("/G.r[/N/C]").unwrap();
+        assert_eq!(project_value_path(&moved, &edits), Some(path("/G.r[/T/C]").unwrap()));
     }
 
     /// A root referencing `model.usda` so `/Ref/Geom` composes across the arc
@@ -2972,6 +3102,48 @@ mod tests {
             .unwrap();
         stage.set_edit_target(target).unwrap();
         stage
+    }
+
+    /// A path in the arc's layer naming the moved prim, inside its brackets or
+    /// outside them beside a target the arc does not reach, follows a move
+    /// through the reference edit target, in the layer's namespace.
+    #[test]
+    fn arc_move_bracket_target() {
+        let stage = arc_target_stage();
+        let model = stage.layer("model.usda").unwrap().expect("model layer");
+        let t = path("/Model/B.t").unwrap();
+        model
+            .edit(|e| {
+                sdf::RelationshipSpec::new(e.data_mut(), "/Model/B.out", Variability::Varying, false)?;
+                sdf::RelationshipSpec::new(e.data_mut(), "/Model/B.t", Variability::Varying, false)?;
+                let targets = sdf::PathListOp::explicit([
+                    path("/Model/B.out[/Model/A]").unwrap(),
+                    path("/Model/A.r[/Outside]").unwrap(),
+                ]);
+                e.data_mut()
+                    .set_field(&t, FieldKey::TargetPaths.as_str(), vt::Value::PathListOp(targets));
+                Ok(())
+            })
+            .unwrap();
+
+        NamespaceEditor::new(&stage)
+            .move_prim(path("/Ref/A").unwrap(), path("/Ref/C").unwrap())
+            .unwrap()
+            .apply()
+            .unwrap();
+
+        let model = model.borrow();
+        let targets = model
+            .data()
+            .try_field(&t, FieldKey::TargetPaths.as_str())
+            .unwrap()
+            .unwrap()
+            .into_owned();
+        let expected = sdf::PathListOp::explicit([
+            path("/Model/B.out[/Model/C]").unwrap(),
+            path("/Model/C.r[/Outside]").unwrap(),
+        ]);
+        assert_eq!(targets, vt::Value::PathListOp(expected));
     }
 
     /// A cross-arc move authors the structural move into the arc source layer

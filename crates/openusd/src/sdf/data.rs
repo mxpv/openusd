@@ -1297,6 +1297,10 @@ impl<T: AbstractData> CowData<T> {
         // it, which carry no rename.
         self.lives.clear();
         self.occupants.clear();
+        self.installing = None;
+        self.uprooting = None;
+        self.relocating = false;
+        self.pending = None;
     }
 
     /// Drop the staged patch, restoring the base view. Free — `base` was never
@@ -1307,6 +1311,9 @@ impl<T: AbstractData> CowData<T> {
         self.moves.clear();
         self.lives.clear();
         self.occupants.clear();
+        self.installing = None;
+        self.uprooting = None;
+        self.relocating = false;
         self.pending = None;
     }
 

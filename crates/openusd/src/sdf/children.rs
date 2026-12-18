@@ -205,6 +205,31 @@ impl sdf::ChildrenKey {
         }
     }
 
+    /// The path of the child each element of `list`, a value of this field on
+    /// the spec at `parent`, names, in order: a name through
+    /// [`named_child`](Self::named_child), a target through
+    /// [`target_child`](Self::target_child), and `None` for an element that
+    /// names no child. A list of another kind of value yields nothing.
+    pub(crate) fn child_paths<'a>(
+        self,
+        parent: &'a sdf::Path,
+        list: &'a vt::Value,
+    ) -> impl Iterator<Item = Option<sdf::Path>> + 'a {
+        let names = match list {
+            vt::Value::TokenVec(names) => Some(names.iter()),
+            _ => None,
+        };
+        let targets = match list {
+            vt::Value::PathVec(targets) => Some(targets.iter()),
+            _ => None,
+        };
+        let named = names.into_iter().flatten();
+        let targeted = targets.into_iter().flatten();
+        named
+            .map(move |name| self.named_child(parent, name.as_str()))
+            .chain(targeted.map(move |target| self.target_child(parent, target)))
+    }
+
     /// The entries of `list`, a value of this field on the spec at `owner`,
     /// each as the [`Slot`] of the spec it names gives it: a mapper's target
     /// made absolute at the owner's nearest prim, any other entry as it is.
@@ -385,6 +410,19 @@ impl<'a> Slot<'a> {
             _ => None,
         }
     }
+
+    /// The index of the last entry of the owner's field value `list` that
+    /// names the spec at `path`, as [`position`](Self::position) finds the
+    /// first.
+    pub(crate) fn rposition(&self, path: &sdf::Path, list: &vt::Value) -> Option<usize> {
+        match (&self.entry, list) {
+            (Entry::Name(name), vt::Value::TokenVec(names)) => names.iter().rposition(|held| held.as_str() == *name),
+            (Entry::Path(_), vt::Value::PathVec(targets)) => targets
+                .iter()
+                .rposition(|target| self.key.target_child(&self.owner, target).as_ref() == Some(path)),
+            _ => None,
+        }
+    }
 }
 
 /// Every spec the children fields reach from the spec at `root`, `root`
@@ -432,15 +470,7 @@ pub(crate) fn traverse_within(
             let Some(value) = data.try_field(&path, key.as_str())? else {
                 continue;
             };
-            match &*value {
-                vt::Value::TokenVec(names) => {
-                    children.extend(names.iter().filter_map(|name| key.named_child(&path, name.as_str())));
-                }
-                vt::Value::PathVec(targets) => {
-                    children.extend(targets.iter().filter_map(|target| key.target_child(&path, target)));
-                }
-                _ => {}
-            }
+            children.extend(key.child_paths(&path, &value).flatten());
         }
         if children.len() > 1 {
             seen.clear();
