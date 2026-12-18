@@ -1018,7 +1018,10 @@ mod tests {
         // Each delta is above 2^32 and flips sign.
         let wide = |count: i64| -> Vec<i64> {
             (0..count)
-                .map(|i| if i % 2 == 0 { (i << 32) + i } else { -(i << 32) - i })
+                .map(|i| {
+                    let delta = (i << 32) + i;
+                    if i % 2 == 0 { delta } else { -delta }
+                })
                 .collect()
         };
         let mut extremes = wide(16);
@@ -1036,19 +1039,11 @@ mod tests {
         }
 
         let fixture = read_file("fixtures/int64_wide_deltas.usdc")?;
-        let path = sdf::path("/Prim")?;
-        let mut layer = sdf::Data::rooted();
-        layer.create_spec(path.clone(), sdf::SpecType::Prim);
+        let rewritten = CrateData::open(CrateWriter::write_file(fixture.as_ref())?.bytes().clone(), true)?;
         for (name, value) in &values {
-            let read = fixture.field(&sdf::path(format!("/Prim.{name}"))?, "default")?;
-            assert_eq!(&*read, value, "{name}");
-            layer.set_field(&path, name, value.clone());
-        }
-
-        let file = CrateWriter::write_file(&layer)?;
-        let data = CrateData::open(file.bytes().clone(), true)?;
-        for (name, value) in &values {
-            assert_eq!(&*data.field(&path, name)?, value, "{name}");
+            let path = sdf::path(format!("/Prim.{name}"))?;
+            assert_eq!(&*fixture.field(&path, "default")?, value, "{name}");
+            assert_eq!(&*rewritten.field(&path, "default")?, value, "{name} rewritten");
         }
         Ok(())
     }
