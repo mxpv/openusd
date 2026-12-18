@@ -891,68 +891,24 @@ mod tests {
         assert_eq!(op.deleted_items(), [3]);
     }
 
-    /// Explicit mode replaces the weaker list entirely, regardless of its contents.
+    /// Prepending and appending move existing items. Adding keeps them
+    /// in place and appends only the missing items.
     #[test]
-    fn list_op_compose_explicit_replaces_all() {
-        let op = ListOp {
-            explicit: true,
-            explicit_items: vec![10, 20],
-            ..Default::default()
-        };
-        assert_eq!(op.compose_over(&[1, 2, 3]), vec![10, 20]);
-    }
-
-    /// Prepended items are inserted at the front of the weaker list in order.
-    #[test]
-    fn list_op_compose_prepend() {
-        let op = ListOp {
-            prepended_items: vec![1, 2],
-            ..Default::default()
-        };
-        assert_eq!(op.compose_over(&[3, 4]), vec![1, 2, 3, 4]);
-    }
-
-    /// When a prepended item already exists in the weaker list, the duplicate
-    /// is removed from its old position and the item appears at the front.
-    #[test]
-    fn list_op_compose_prepend_deduplicates() {
-        let op = ListOp {
-            prepended_items: vec![2],
-            ..Default::default()
-        };
-        assert_eq!(op.compose_over(&[1, 2, 3]), vec![2, 1, 3]);
-    }
-
-    /// Appended items are added to the back of the weaker list in order.
-    #[test]
-    fn list_op_compose_append() {
-        let op = ListOp {
-            appended_items: vec![5, 6],
-            ..Default::default()
-        };
-        assert_eq!(op.compose_over(&[1, 2]), vec![1, 2, 5, 6]);
-    }
-
-    /// When an appended item already exists in the weaker list, the duplicate
-    /// is removed from its old position and the item appears at the back.
-    #[test]
-    fn list_op_compose_append_deduplicates() {
-        let op = ListOp {
-            appended_items: vec![1],
-            ..Default::default()
-        };
-        assert_eq!(op.compose_over(&[1, 2, 3]), vec![2, 3, 1]);
-    }
-
-    /// Added items are appended only if they are not already present. Unlike
-    /// prepend/append, `add` never moves existing items.
-    #[test]
-    fn list_op_compose_add_only_if_absent() {
-        let op = ListOp {
-            added_items: vec![2, 4],
-            ..Default::default()
-        };
-        assert_eq!(op.compose_over(&[1, 2, 3]), vec![1, 2, 3, 4]);
+    fn compose_single_list() {
+        let base: &[i32] = &[1, 2, 3];
+        let cases: [(ListOp<i32>, &[i32], &[i32]); 8] = [
+            (ListOp::default(), base, base),
+            (ListOp::explicit([10, 20]), base, &[10, 20]),
+            (ListOp::prepended([1, 2]), &[3, 4], &[1, 2, 3, 4]),
+            (ListOp::prepended([2]), base, &[2, 1, 3]),
+            (ListOp::appended([5, 6]), &[1, 2], &[1, 2, 5, 6]),
+            (ListOp::appended([1]), base, &[2, 3, 1]),
+            (ListOp::added([2, 4]), base, &[1, 2, 3, 4]),
+            (ListOp::deleted([2]), base, &[1, 3]),
+        ];
+        for (op, weaker, expected) in cases {
+            assert_eq!(op.compose_over(weaker), expected, "{op:?} over {weaker:?}");
+        }
     }
 
     /// Successive single-operator opinions on one spec accumulate into distinct
@@ -996,39 +952,17 @@ mod tests {
         assert_eq!(op.appended_items, vec![3]);
     }
 
-    /// Deleted items are removed from the result regardless of origin.
+    /// Deletion runs first, even when the same item is prepended.
     #[test]
-    fn list_op_compose_delete() {
-        let op = ListOp {
-            deleted_items: vec![2],
-            ..Default::default()
-        };
-        assert_eq!(op.compose_over(&[1, 2, 3]), vec![1, 3]);
-    }
-
-    /// Operations are applied in order: delete, prepend, append. This test
-    /// exercises all three together to verify correct sequencing.
-    #[test]
-    fn list_op_compose_combined() {
-        let op = ListOp {
-            prepended_items: vec![0],
-            appended_items: vec![99],
-            deleted_items: vec![2],
-            ..Default::default()
-        };
-        assert_eq!(op.compose_over(&[1, 2, 3]), vec![0, 1, 3, 99]);
-    }
-
-    /// An item the op deletes and prepends is deleted from the weaker list
-    /// first, then put at the front.
-    #[test]
-    fn list_op_compose_deleted_readded() {
-        let op = ListOp {
-            deleted_items: vec![2],
-            prepended_items: vec![2],
-            ..Default::default()
-        };
-        assert_eq!(op.compose_over(&[1, 2, 3]), vec![2, 1, 3]);
+    fn compose_combined() {
+        let delete = ListOp::deleted([2]);
+        let combined = delete
+            .clone()
+            .with(ListOpType::Prepended, [0])
+            .with(ListOpType::Appended, [99]);
+        assert_eq!(combined.compose_over(&[1, 2, 3]), [0, 1, 3, 99]);
+        let readded = delete.with(ListOpType::Prepended, [2]);
+        assert_eq!(readded.compose_over(&[1, 2, 3]), [2, 1, 3]);
     }
 
     /// Each ordered item carries the run of following unordered items into the
@@ -1055,13 +989,6 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(op.compose_over(&[]), vec![1, 3, 2]);
-    }
-
-    /// A default (no-op) `ListOp` preserves the weaker list unchanged.
-    #[test]
-    fn list_op_compose_noop() {
-        let op: ListOp<i32> = ListOp::default();
-        assert_eq!(op.compose_over(&[1, 2, 3]), vec![1, 2, 3]);
     }
 
     /// An explicit stronger op replaces weaker items but still carries its own

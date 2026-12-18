@@ -737,24 +737,18 @@ mod tests {
     }
 
     #[test]
-    fn resolver_resolve_absolute_path() {
-        let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
-        let abs_path = Path::new(&manifest).join("Cargo.toml");
-
+    fn absolute_path_normalized() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let expected = manifest.join("Cargo.toml");
+        let path = manifest.join("src").join("..").join("Cargo.toml");
+        let asset = path.to_str().unwrap();
         let resolver = DefaultResolver::new();
-        let resolved = resolver.resolve(abs_path.to_str().unwrap(), ResolverContext::empty());
-        assert!(resolved.is_some());
-    }
-
-    #[test]
-    fn resolver_create_identifier_absolute() {
-        let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
-        let abs_path = Path::new(&manifest).join("Cargo.toml");
-        let abs_str = abs_path.to_str().unwrap();
-
-        let resolver = DefaultResolver::new();
-        let id = resolver.create_identifier(abs_str, None, ResolverContext::empty());
-        assert!(!id.is_empty());
+        let context = ResolverContext::empty();
+        assert_eq!(
+            resolver.create_identifier(asset, None, context),
+            expected.to_str().unwrap()
+        );
+        assert_eq!(resolver.resolve(asset, context), Some(location(expected)));
     }
 
     /// With no anchor, the working directory is the anchor directory. A
@@ -779,17 +773,6 @@ mod tests {
             resolver.create_identifier("./missing.usda", None, ResolverContext::empty()),
             cwd.join("missing.usda").to_str().unwrap()
         );
-    }
-
-    #[test]
-    fn resolver_create_identifier_anchored() {
-        let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
-        let anchor = location(PathBuf::from(&manifest).join("src/lib.rs"));
-
-        let resolver = DefaultResolver::new();
-        let id = resolver.create_identifier("ar.rs", Some(&anchor), ResolverContext::empty());
-        // The identifier should resolve relative to the anchor's directory.
-        assert!(id.contains("ar.rs"));
     }
 
     /// A `.`-relative asset path whose target does not exist on disk, as for

@@ -2197,9 +2197,10 @@ def "Test" {
     float value = -inf
 }
 "#;
-        let parser = Parser::new(data);
-        let result = parser.parse();
-        assert!(result.is_ok(), "Parse failed: {:?}", result.err());
+        assert_eq!(
+            field(data, "/Test.value", FieldKey::Default.as_str()),
+            Some(vt::Value::Float(f32::NEG_INFINITY))
+        );
     }
 
     #[test]

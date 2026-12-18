@@ -15581,19 +15581,6 @@ fn permission_private_inherit_composes_normally() -> Result<()> {
     Ok(())
 }
 
-/// Reading a field from a single-layer stage should return the authored value.
-#[test]
-fn field_single_layer() -> Result<()> {
-    let path = composition_path("active.usda");
-    let stage = Stage::open(&path)?;
-
-    // CubeInactive composes as inactive; CubeActive as active.
-    assert!(!stage.prim("/World/CubeInactive")?.is_active()?);
-    assert!(stage.prim("/World/CubeActive")?.is_active()?);
-
-    Ok(())
-}
-
 // --- Sublayer composition ---
 
 /// `sublayer_override.usda` sublayers `sublayer_base.usda`. Both layers define
@@ -15606,18 +15593,11 @@ fn sublayer_stronger_opinion_wins() -> Result<()> {
 
     assert_eq!(stage.layer_count(), 2);
 
-    // /World/Cube.primvars:displayColor is overridden to blue [(0,0,1)] in
-    // the stronger layer, base has red [(1,0,0)].
-    let prop_path = sdf::Path::new("/World/Cube")?.append_property("primvars:displayColor")?;
-    let value = stage.attribute(&prop_path)?.get::<vt::Value>()?;
-    assert!(value.is_some(), "displayColor should have a composed value");
-
-    // The composed value must come from the stronger layer (blue),
-    // not the weaker layer (red). Verify by checking it's not the base red.
-    let value = value.unwrap();
-    let base_red = vt::Value::Vec3fVec(vec![gf::vec3f(1.0, 0.0, 0.0)].into());
-    assert_ne!(value, base_red, "stronger layer opinion should win over weaker");
-
+    let color = stage
+        .attribute("/World/Cube.primvars:displayColor")?
+        .get::<vt::Value>()?;
+    let blue = vt::Value::Vec3fVec(vec![gf::vec3f(0.0, 0.0, 1.0)].into());
+    assert_eq!(color, Some(blue));
     Ok(())
 }
 

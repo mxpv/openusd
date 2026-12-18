@@ -874,9 +874,8 @@ mod tests {
                 let mut data = sdf::usda::parse("#usda 1.0\n")?;
                 let mut paths = vec![sdf::Path::abs_root()];
                 for depth in 0..DEPTH {
-                    let name = format!("D{depth}");
-                    let path = paths[depth].append_child(&name)?;
-                    let children = Value::TokenVec(vec![Token::from(name)].into());
+                    let path = paths[depth].append_child("D")?;
+                    let children = Value::TokenVec(vec![Token::from("D")].into());
                     data.set_field(&paths[depth], ChildrenKey::PrimChildren.as_str(), children);
                     data.create_spec(path.clone(), SpecType::Prim);
                     data.set_field(
@@ -893,7 +892,7 @@ mod tests {
                 for path in &paths {
                     cache.ensure_index(&graph.read_view(), path)?;
                 }
-                edit_field(&mut graph, &mut cache, "/D0", FieldKey::References)?;
+                edit_field(&mut graph, &mut cache, "/D", FieldKey::References)?;
                 let cost = settle_cost(&graph, &mut cache)?;
                 assert!(evicted(&cache).is_empty());
                 assert!(cache.is_indexed(&paths[DEPTH - 1]), "the leaf is rebuilt");

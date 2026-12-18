@@ -563,8 +563,7 @@ mod tests {
     }
 
     /// A subtree lists each node before its descendants, and a removal
-    /// returns each node's descendants before it, siblings in path order,
-    /// down a chain deeper than a thread's stack would recurse.
+    /// returns each node's descendants before it, siblings in path order.
     #[test]
     fn subtree_walk_order() {
         let mut t: PathTable<i32> = PathTable::new();
@@ -579,17 +578,25 @@ mod tests {
             .map(|(path, _)| path.to_string())
             .collect();
         assert_eq!(removed, ["/A/B/C", "/A/B", "/A/D", "/A"]);
-
-        const DEPTH: usize = 3_000;
-        let mut path = Path::abs_root();
-        for depth in 0..DEPTH {
-            path = path.append_child(format!("D{depth}")).unwrap();
-            t.insert(path.clone(), depth as i32);
-        }
-        assert_eq!(t.subtree(&p("/D0")).count(), DEPTH);
-        assert_eq!(t.remove_subtree(&p("/D0")).len(), DEPTH);
         assert!(t.is_empty());
     }
+
+    #[test]
+    fn deep_subtree_walk() {
+        crate::tf::par::tests::on_small_stack(|| {
+            const DEPTH: usize = 1_000;
+            let mut t = PathTable::new();
+            let mut path = Path::abs_root();
+            for depth in 0..DEPTH {
+                path = path.append_child("D").unwrap();
+                t.insert(path.clone(), depth);
+            }
+            assert_eq!(t.subtree(&p("/D")).count(), DEPTH);
+            assert_eq!(t.remove_subtree(&p("/D")).len(), DEPTH);
+            assert!(t.is_empty());
+        });
+    }
+
     /// A covering answers alike scanned and hashed: a descendant, a property,
     /// a variant child and a target path under a covered property are
     /// covered; a sibling sharing the text prefix and the prim owning a

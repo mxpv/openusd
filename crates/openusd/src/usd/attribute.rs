@@ -2655,7 +2655,10 @@ class Marker "Marker"
         attr.set_at(vt::Value::Double(1.0), TimeCode::new(0.0))?;
         attr.set_at(vt::Value::Double(3.0), TimeCode::new(10.0))?;
         // Linear interpolation default → halfway = 2.0.
-        assert_eq!(attr.get_at(TimeCode::new(5.0))?, Some(vt::Value::Double(2.0)));
+        let time = TimeCode::new(5.0);
+        assert_eq!(attr.get_at(time)?, Some(vt::Value::Double(2.0)));
+        assert_eq!(attr.get_at(Some(time))?, Some(vt::Value::Double(2.0)));
+        assert_eq!(attr.get_at::<vt::Value>(None)?, None);
         let samples = attr.time_samples()?.expect("samples");
         assert_eq!(samples.len(), 2);
         Ok(())

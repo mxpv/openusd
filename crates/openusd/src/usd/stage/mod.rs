@@ -1505,15 +1505,12 @@ pub(crate) mod tests {
         Ok(())
     }
 
-    /// A panic while a read builds an index, anchoring a reference through
-    /// the resolver, poisons the stage.
-    #[test]
-    fn index_build_panic_poisons() -> Result<()> {
-        let dir = tempfile::tempdir()?;
+    /// Once armed, the resolver panics when it identifies the reference target.
+    fn panicking_resolver(dir: &FsPath) -> Result<(Stage, Arc<AtomicBool>)> {
         let armed = Arc::new(AtomicBool::new(false));
         let trigger = Arc::clone(&armed);
         let stage = resolving_stage(
-            dir.path(),
+            dir,
             REFERENCED,
             &[("a.usda", TARGET)],
             |_| {},
@@ -1523,6 +1520,15 @@ pub(crate) mod tests {
                 }
             },
         )?;
+        Ok((stage, armed))
+    }
+
+    /// A panic while a read builds an index, anchoring a reference through
+    /// the resolver, poisons the stage.
+    #[test]
+    fn index_build_panic_poisons() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (stage, armed) = panicking_resolver(dir.path())?;
         armed.store(true, Ordering::Relaxed);
 
         let message = panic_message(|| {
@@ -1672,19 +1678,7 @@ pub(crate) mod tests {
     #[test]
     fn delivery_stops_when_poisoned() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let armed = Arc::new(AtomicBool::new(false));
-        let trigger = Arc::clone(&armed);
-        let stage = resolving_stage(
-            dir.path(),
-            REFERENCED,
-            &[("a.usda", TARGET)],
-            |_| {},
-            move |asset_path| {
-                if trigger.load(Ordering::Relaxed) && asset_path == "a.usda" {
-                    panic!("the resolver failed");
-                }
-            },
-        )?;
+        let (stage, armed) = panicking_resolver(dir.path())?;
         let delivered = Rc::new(Cell::new(0));
         let count = Rc::clone(&delivered);
         let _sink = stage.add_sink(move |stage: &Stage, _: &usd::CommittedChange<'_>| {
@@ -1781,19 +1775,7 @@ pub(crate) mod tests {
     #[test]
     fn poisoned_stage_detaches() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let armed = Arc::new(AtomicBool::new(false));
-        let trigger = Arc::clone(&armed);
-        let stage = resolving_stage(
-            dir.path(),
-            REFERENCED,
-            &[("a.usda", TARGET)],
-            |_| {},
-            move |asset_path| {
-                if trigger.load(Ordering::Relaxed) && asset_path == "a.usda" {
-                    panic!("the resolver failed");
-                }
-            },
-        )?;
+        let (stage, armed) = panicking_resolver(dir.path())?;
         let log = Endings::default();
         let first = ending(&stage, "a", &log, None, false)?;
         let second = ending(&stage, "b", &log, None, false)?;
@@ -1816,19 +1798,7 @@ pub(crate) mod tests {
     #[test]
     fn poisoned_flush_detaches() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let armed = Arc::new(AtomicBool::new(false));
-        let trigger = Arc::clone(&armed);
-        let stage = resolving_stage(
-            dir.path(),
-            REFERENCED,
-            &[("a.usda", TARGET)],
-            |_| {},
-            move |asset_path| {
-                if trigger.load(Ordering::Relaxed) && asset_path == "a.usda" {
-                    panic!("the resolver failed");
-                }
-            },
-        )?;
+        let (stage, armed) = panicking_resolver(dir.path())?;
         let poisoning = stage.add_sink(move |stage: &Stage, _: &usd::CommittedChange<'_>| {
             armed.store(true, Ordering::Relaxed);
             let read = panic::catch_unwind(AssertUnwindSafe(|| {

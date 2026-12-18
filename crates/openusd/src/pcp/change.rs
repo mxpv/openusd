@@ -1733,26 +1733,21 @@ mod tests {
         assert!(value_changed_stacks(&[source_only]).is_empty());
     }
 
-    #[test]
-    fn references_promotes_to_significant() {
+    fn field_change(field: FieldKey) -> Changes {
         let (graph, cache) = empty_cache();
         let mut cl = ChangeList::new();
-        cl.entry_mut(&p("/Foo"))
-            .note(FieldKey::References.as_str(), sdf::FieldChange::Value);
+        cl.entry_mut(&p("/Foo")).note(field.as_str(), sdf::FieldChange::Value);
         let mut changes = Changes::new();
         changes.did_change(&cache, &graph, &[LayerChanges::plain(first_layer(&graph), &cl)]);
-        assert!(changes.cache.authored_significant.contains(&p("/Foo")));
+        changes
     }
 
     #[test]
-    fn variant_selection_promotes_to_significant() {
-        let (graph, cache) = empty_cache();
-        let mut cl = ChangeList::new();
-        cl.entry_mut(&p("/Foo"))
-            .note(FieldKey::VariantSelection.as_str(), sdf::FieldChange::Value);
-        let mut changes = Changes::new();
-        changes.did_change(&cache, &graph, &[LayerChanges::plain(first_layer(&graph), &cl)]);
-        assert!(changes.cache.authored_significant.contains(&p("/Foo")));
+    fn significant_fields() {
+        for field in [FieldKey::References, FieldKey::VariantSelection] {
+            let changes = field_change(field);
+            assert!(changes.cache.authored_significant.contains(&p("/Foo")), "{field:?}");
+        }
     }
 
     /// An opinion authored inside a variant is fanned out twice — from the
@@ -1777,35 +1772,15 @@ mod tests {
         );
     }
 
-    /// `permission` is inert metadata for composition (C++ only enforces it for
-    /// legacy non-Usd caches), so editing it resolves live against the bumped
-    /// revision like any other non-composition field — the over-invalidation
-    /// guard mirroring `kind_metadata_drops_nothing`.
+    /// Reads pick up these metadata edits through the layer revision.
+    /// Both the significant and spec tiers keep their cached indices.
     #[test]
-    fn permission_metadata_drops_nothing() {
-        let (graph, cache) = empty_cache();
-        let mut cl = ChangeList::new();
-        cl.entry_mut(&p("/Foo"))
-            .note(FieldKey::Permission.as_str(), sdf::FieldChange::Value);
-        let mut changes = Changes::new();
-        changes.did_change(&cache, &graph, &[LayerChanges::plain(first_layer(&graph), &cl)]);
-        assert!(changes.cache.all_significant().next().is_none());
-        assert!(changes.cache.did_change_specs.is_empty());
-    }
-
-    /// A non-composition metadata edit (`kind`) on an existing prim resolves
-    /// live against the bumped revision, so the classifier drops no index in
-    /// either the significant or the spec tier — the over-invalidation guard.
-    #[test]
-    fn kind_metadata_drops_nothing() {
-        let (graph, cache) = empty_cache();
-        let mut cl = ChangeList::new();
-        cl.entry_mut(&p("/Foo"))
-            .note(FieldKey::Kind.as_str(), sdf::FieldChange::Value);
-        let mut changes = Changes::new();
-        changes.did_change(&cache, &graph, &[LayerChanges::plain(first_layer(&graph), &cl)]);
-        assert!(changes.cache.all_significant().next().is_none());
-        assert!(changes.cache.did_change_specs.is_empty());
+    fn inert_metadata() {
+        for field in [FieldKey::Permission, FieldKey::Kind] {
+            let changes = field_change(field);
+            assert!(changes.cache.all_significant().next().is_none(), "{field:?}");
+            assert!(changes.cache.did_change_specs.is_empty(), "{field:?}");
+        }
     }
 
     /// Editing what `clips` holds leaves the cached "can clips source this

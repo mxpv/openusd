@@ -1408,22 +1408,23 @@ mod tests {
         assert_eq!(seen, ["/A", "/A/X", "/A/X/Z", "/A/X.b", "/A/Y", "/A.a"]);
     }
 
-    /// A chain deeper than the thread's stack would hold frames for copies
-    /// whole.
+    /// Copying the full chain fits on a small stack.
     #[test]
     fn copy_deep_chain() {
-        const DEPTH: usize = 3_000;
-        let mut src = Data::rooted();
-        let mut leaf = path("/A").unwrap();
-        for depth in 1..DEPTH {
-            leaf = leaf.append_child(format!("D{depth}")).unwrap();
-        }
-        sdf::PrimSpecMut::new(&mut src, leaf.clone(), sdf::Specifier::Def, "").unwrap();
-        let mut dst = Data::rooted();
-        assert!(copy_spec(&src, &path("/A").unwrap(), &mut dst, &path("/B").unwrap()).unwrap());
-        assert_eq!(dst.len(), DEPTH + 1);
-        let copied = leaf.replace_prefix(&path("/A").unwrap(), &path("/B").unwrap()).unwrap();
-        assert_eq!(dst.spec_type(&copied), Some(SpecType::Prim));
+        crate::tf::par::tests::on_small_stack(|| {
+            const DEPTH: usize = 1_000;
+            let mut src = Data::rooted();
+            let mut leaf = path("/A").unwrap();
+            for _ in 1..DEPTH {
+                leaf = leaf.append_child("D").unwrap();
+            }
+            sdf::PrimSpecMut::new(&mut src, leaf.clone(), sdf::Specifier::Def, "").unwrap();
+            let mut dst = Data::rooted();
+            assert!(copy_spec(&src, &path("/A").unwrap(), &mut dst, &path("/B").unwrap()).unwrap());
+            assert_eq!(dst.len(), DEPTH + 1);
+            let copied = leaf.replace_prefix(&path("/A").unwrap(), &path("/B").unwrap()).unwrap();
+            assert_eq!(dst.spec_type(&copied), Some(SpecType::Prim));
+        });
     }
 
     /// A source spec of a kind the destination path cannot name fails the

@@ -115,7 +115,19 @@ pub fn drop_async<T: Default + Send + 'static>(value: &mut T) {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::thread;
+
     use crate::Result;
+
+    /// A small stack lets a short chain expose a recursive walk.
+    pub(crate) fn on_small_stack(test: impl FnOnce() + Send + 'static) {
+        thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(test)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
 
     /// Runs `test` on a pool of `threads` threads under the `rayon` feature,
     /// so the load passes read ahead whatever the host's thread count, and on

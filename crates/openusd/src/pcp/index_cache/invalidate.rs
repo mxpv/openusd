@@ -1875,73 +1875,33 @@ mod tests {
         Ok(())
     }
 
-    /// The same un-cull path works for an empty *inherit* target: authoring the
-    /// class via an inert `over` recomposes the dependent, since the spec-tier
-    /// rescan now sees the inherit as culled and rebuilds rather than flipping
-    /// `has_specs` in place.
+    /// An inert `over` at an empty class target restores the culled arc.
+    /// For `specializes`, the copy at the root carries the dependency.
     #[test]
-    fn inert_add_unculls_inherit() -> Result<()> {
-        // /A inherits a class the layer does not define, so the inherit is
-        // culled until the class is authored.
-        let root = parse_named_layer("root.usd", "#usda 1.0\ndef \"A\" ( inherits = </_class_Foo> ) {}\n");
-        let mut graph = LayerGraph::from_layers(vec![root], 0, sdf::LayerRegistry::default());
-        let root_id = graph.id_of("root.usd").unwrap();
-        let mut cache = fresh_cache();
-        let a = sdf::path("/A")?;
+    fn inert_add_unculls_class() -> Result<()> {
+        for arc in ["inherits", "specializes"] {
+            let text = format!("#usda 1.0\ndef \"A\" ( {arc} = </_class_Foo> ) {{}}\n");
+            let root = parse_named_layer("root.usd", &text);
+            let mut graph = LayerGraph::from_layers(vec![root], 0, sdf::LayerRegistry::default());
+            let root_id = graph.id_of("root.usd").unwrap();
+            let mut cache = fresh_cache();
+            let a = sdf::path("/A")?;
 
-        // The empty class makes /A's inherit culled — no composition arc.
-        assert!(!cache.has_composition_arc(&graph.read_view(), &a)?);
+            assert!(!cache.has_composition_arc(&graph.read_view(), &a)?, "{arc}");
 
-        // Author `over "_class_Foo"` so the class now exists.
-        let cl = edit_layer(graph.handle(root_id), |l| {
-            sdf::PrimSpecMut::over(l.data_mut(), "/_class_Foo")?;
-            Ok(())
-        })
-        .unwrap();
-        let mut changes = Changes::new();
-        changes.did_change(&cache, &graph, &[LayerChanges::plain(root_id, &cl)]);
-        assert!(
-            changes
-                .cache
-                .did_change_specs
-                .contains(&(root_id, sdf::path("/_class_Foo")?))
-        );
-        changes.apply(&mut cache, &mut graph);
+            let class = sdf::path("/_class_Foo")?;
+            let cl = edit_layer(graph.handle(root_id), |l| {
+                sdf::PrimSpecMut::over(l.data_mut(), &class)?;
+                Ok(())
+            })
+            .unwrap();
+            let mut changes = Changes::new();
+            changes.did_change(&cache, &graph, &[LayerChanges::plain(root_id, &cl)]);
+            assert!(changes.cache.did_change_specs.contains(&(root_id, class)), "{arc}");
+            changes.apply(&mut cache, &mut graph);
 
-        // The inherit un-culled: /A now composes the arc.
-        assert!(cache.has_composition_arc(&graph.read_view(), &a)?);
-        Ok(())
-    }
-
-    /// An empty *specialize* target un-culls the same way: the culled
-    /// copy-to-root node carries the dependency, so authoring the class
-    /// recomposes the dependent.
-    #[test]
-    fn inert_add_unculls_specialize() -> Result<()> {
-        let root = parse_named_layer("root.usd", "#usda 1.0\ndef \"A\" ( specializes = </_class_Foo> ) {}\n");
-        let mut graph = LayerGraph::from_layers(vec![root], 0, sdf::LayerRegistry::default());
-        let root_id = graph.id_of("root.usd").unwrap();
-        let mut cache = fresh_cache();
-        let a = sdf::path("/A")?;
-
-        assert!(!cache.has_composition_arc(&graph.read_view(), &a)?);
-
-        let cl = edit_layer(graph.handle(root_id), |l| {
-            sdf::PrimSpecMut::over(l.data_mut(), "/_class_Foo")?;
-            Ok(())
-        })
-        .unwrap();
-        let mut changes = Changes::new();
-        changes.did_change(&cache, &graph, &[LayerChanges::plain(root_id, &cl)]);
-        assert!(
-            changes
-                .cache
-                .did_change_specs
-                .contains(&(root_id, sdf::path("/_class_Foo")?))
-        );
-        changes.apply(&mut cache, &mut graph);
-
-        assert!(cache.has_composition_arc(&graph.read_view(), &a)?);
+            assert!(cache.has_composition_arc(&graph.read_view(), &a)?, "{arc}");
+        }
         Ok(())
     }
 

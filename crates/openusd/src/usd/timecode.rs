@@ -112,11 +112,6 @@ mod tests {
         assert!(!TimeCode::new(0.0).is_earliest());
     }
 
-    #[test]
-    fn numeric_round_trip() {
-        assert_eq!(TimeCode::new(12.5).value(), 12.5);
-    }
-
     /// `safe_step` yields a positive delta that perturbs a time within the
     /// stated range, and the default matches the explicit C++ defaults.
     #[test]
@@ -136,18 +131,5 @@ mod tests {
         assert_eq!(TimeCode::from(5_u32).value(), 5.0);
         assert_eq!(TimeCode::from(sdf::TimeCode(7.0)).value(), 7.0);
         assert_eq!(f64::from(TimeCode::new(9.0)), 9.0);
-    }
-
-    /// A bare `TimeCode` coerces into the `impl Into<Option<TimeCode>>`
-    /// parameter via the std blanket `From<T> for Option<T>`, alongside
-    /// `None` and `Some(..)`.
-    #[test]
-    fn into_option_coerces() {
-        fn take(t: impl Into<Option<TimeCode>>) -> Option<TimeCode> {
-            t.into()
-        }
-        assert_eq!(take(None), None);
-        assert_eq!(take(TimeCode::new(3.0)), Some(TimeCode::new(3.0)));
-        assert_eq!(take(Some(TimeCode::new(3.0))), Some(TimeCode::new(3.0)));
     }
 }

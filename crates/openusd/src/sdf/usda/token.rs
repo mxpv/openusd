@@ -362,42 +362,17 @@ mod tests {
 
     use super::*;
 
-    // Helper function for asserting token sequences
-    fn assert_tokens(input: &str, expected_tokens: &[(Token<'_>, &str)]) {
-        let mut lexer = Token::lexer(input);
+    fn assert_tokens(input: &str, expected: &[Token<'_>]) {
+        let tokens = Token::lexer(input).collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(tokens, expected, "{input:?}");
+    }
 
-        for (expected_token, expected_str) in expected_tokens {
-            let token = lexer.next().expect("Unexpected end of tokens").unwrap();
-
-            // For string-bearing tokens, check the string content matches
-            match &token {
-                Token::String(s) => {
-                    assert_eq!(s.as_ref(), *expected_str, "String content mismatch for token {token:?}");
-                }
-                Token::Magic(s)
-                | Token::Number(s)
-                | Token::PathRef(s)
-                | Token::AssetRef(s)
-                | Token::NamespacedIdentifier(s)
-                | Token::Identifier(s) => {
-                    assert_eq!(*s, *expected_str, "String content mismatch for token {token:?}");
-                }
-                Token::Punctuation(c) => {
-                    let expected_char = expected_str.chars().next().unwrap();
-                    assert_eq!(*c, expected_char, "Punctuation char mismatch for token {token:?}");
-                }
-                _ => {
-                    // For keywords, just check the type matches (we'll check discriminant below)
-                }
-            }
-
-            // Check token type matches using discriminant comparison
-            assert_eq!(
-                std::mem::discriminant(expected_token),
-                std::mem::discriminant(&token),
-                "Token type mismatch: expected {expected_token:?}, got {token:?}"
-            );
-        }
+    fn assert_prefix(input: &str, expected: &[Token<'_>]) {
+        let tokens = Token::lexer(input)
+            .take(expected.len())
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(tokens, expected);
     }
 
     #[test]
@@ -421,32 +396,32 @@ mod tests {
         let f = fs::read_to_string("fixtures/payload.usda").unwrap();
 
         let tokens = [
-            (Token::Magic("1.0"), "1.0"),
+            Token::Magic("1.0"),
             // MySphere1
-            (Token::Def, "def"),
-            (Token::Identifier("Sphere"), "Sphere"),
-            (Token::String("MySphere1".into()), "MySphere1"),
-            (Token::Punctuation('('), "("),
-            (Token::Payload, "payload"),
-            (Token::Punctuation('='), "="),
-            (Token::AssetRef("./payload.usda"), "./payload.usda"),
-            (Token::PathRef("/MySphere"), "/MySphere"),
-            (Token::Punctuation(')'), ")"),
-            (Token::Punctuation('{'), "{"),
-            (Token::Punctuation('}'), "}"),
+            Token::Def,
+            Token::Identifier("Sphere"),
+            Token::String("MySphere1".into()),
+            Token::Punctuation('('),
+            Token::Payload,
+            Token::Punctuation('='),
+            Token::AssetRef("./payload.usda"),
+            Token::PathRef("/MySphere"),
+            Token::Punctuation(')'),
+            Token::Punctuation('{'),
+            Token::Punctuation('}'),
             // MySphere2
-            (Token::Def, "def"),
-            (Token::Identifier("Sphere"), "Sphere"),
-            (Token::String("MySphere2".into()), "MySphere2"),
-            (Token::Punctuation('('), "("),
-            (Token::Prepend, "prepend"),
-            (Token::Payload, "payload"),
-            (Token::Punctuation('='), "="),
-            (Token::AssetRef("./cube_payload.usda"), "./cube_payload.usda"),
-            (Token::PathRef("/PayloadCube"), "/PayloadCube"),
-            (Token::Punctuation(')'), ")"),
-            (Token::Punctuation('{'), "{"),
-            (Token::Punctuation('}'), "}"),
+            Token::Def,
+            Token::Identifier("Sphere"),
+            Token::String("MySphere2".into()),
+            Token::Punctuation('('),
+            Token::Prepend,
+            Token::Payload,
+            Token::Punctuation('='),
+            Token::AssetRef("./cube_payload.usda"),
+            Token::PathRef("/PayloadCube"),
+            Token::Punctuation(')'),
+            Token::Punctuation('{'),
+            Token::Punctuation('}'),
         ];
 
         assert_tokens(&f, &tokens);
@@ -457,33 +432,27 @@ mod tests {
         let f = fs::read_to_string("fixtures/connection.usda").unwrap();
 
         let tokens = [
-            (Token::Magic("1.0"), "1.0"),
+            Token::Magic("1.0"),
             // def Material "boardMat"
-            (Token::Def, "def"),
-            (Token::Identifier("Material"), "Material"),
-            (Token::String("boardMat".into()), "boardMat"),
-            (Token::Punctuation('{'), "{"),
+            Token::Def,
+            Token::Identifier("Material"),
+            Token::String("boardMat".into()),
+            Token::Punctuation('{'),
             // token inputs:frame:stPrimvarName = "st"
-            (Token::Identifier("token"), "token"),
-            (
-                Token::NamespacedIdentifier("inputs:frame:stPrimvarName"),
-                "inputs:frame:stPrimvarName",
-            ),
-            (Token::Punctuation('='), "="),
-            (Token::String("st".into()), "st"),
+            Token::Identifier("token"),
+            Token::NamespacedIdentifier("inputs:frame:stPrimvarName"),
+            Token::Punctuation('='),
+            Token::String("st".into()),
             // token outputs:surface.connect = </TexModel/boardMat/PBRShader.outputs:surface>
-            (Token::Identifier("token"), "token"),
-            (Token::NamespacedIdentifier("outputs:surface"), "outputs:surface"),
-            (Token::Punctuation('.'), "."),
-            (Token::Connect, "connect"),
-            (Token::Punctuation('='), "="),
-            (
-                Token::PathRef("/TexModel/boardMat/PBRShader.outputs:surface"),
-                "/TexModel/boardMat/PBRShader.outputs:surface",
-            ),
+            Token::Identifier("token"),
+            Token::NamespacedIdentifier("outputs:surface"),
+            Token::Punctuation('.'),
+            Token::Connect,
+            Token::Punctuation('='),
+            Token::PathRef("/TexModel/boardMat/PBRShader.outputs:surface"),
         ];
 
-        assert_tokens(&f, &tokens);
+        assert_prefix(&f, &tokens);
     }
 
     #[test]
@@ -491,79 +460,45 @@ mod tests {
         let f = fs::read_to_string("fixtures/fields.usda").expect("Failed to read fields.usda");
 
         let tokens = [
-            (Token::Magic("1.0"), "1.0"),
-            (Token::Punctuation('('), "("),
+            Token::Magic("1.0"),
+            Token::Punctuation('('),
             // doc = """test string"""
-            (Token::Doc, "doc"),
-            (Token::Punctuation('='), "="),
-            (Token::String("test string".into()), "test string"),
+            Token::Doc,
+            Token::Punctuation('='),
+            Token::String("test string".into()),
             // customLayerData = { string test = "Test string" }
-            (Token::Identifier("customLayerData"), "customLayerData"),
-            (Token::Punctuation('='), "="),
-            (Token::Punctuation('{'), "{"),
-            (Token::Identifier("string"), "string"),
-            (Token::Identifier("test"), "test"),
-            (Token::Punctuation('='), "="),
-            (Token::String("Test string".into()), "Test string"),
-            (Token::Punctuation('}'), "}"),
+            Token::Identifier("customLayerData"),
+            Token::Punctuation('='),
+            Token::Punctuation('{'),
+            Token::Identifier("string"),
+            Token::Identifier("test"),
+            Token::Punctuation('='),
+            Token::String("Test string".into()),
+            Token::Punctuation('}'),
             // upAxis = "Y"
-            (Token::Identifier("upAxis"), "upAxis"),
-            (Token::Punctuation('='), "="),
-            (Token::String("Y".into()), "Y"),
+            Token::Identifier("upAxis"),
+            Token::Punctuation('='),
+            Token::String("Y".into()),
             // metersPerUnit = 0.01
-            (Token::Identifier("metersPerUnit"), "metersPerUnit"),
-            (Token::Punctuation('='), "="),
-            (Token::Number("0.01"), "0.01"),
+            Token::Identifier("metersPerUnit"),
+            Token::Punctuation('='),
+            Token::Number("0.01"),
         ];
 
-        assert_tokens(&f, &tokens);
+        assert_prefix(&f, &tokens);
     }
 
     #[test]
-    fn parse_empty_array() {
-        let mut lexer = Token::lexer("[]");
+    fn array_tokens() {
+        use Token::{Identifier, Number, Punctuation as P};
 
-        let open = lexer.next().unwrap().unwrap();
-        assert_eq!(open, Token::Punctuation('['));
-
-        let close = lexer.next().unwrap().unwrap();
-        assert_eq!(close, Token::Punctuation(']'));
-    }
-
-    #[test]
-    fn parse_array_with_one_element() {
-        let tokens = [
-            (Token::Punctuation('['), "["),
-            (Token::Number("1"), "1"),
-            (Token::Punctuation(']'), "]"),
-        ];
-        assert_tokens("[1]", &tokens);
-    }
-
-    #[test]
-    fn parse_bool_array() {
-        let input = "[true, false]";
-
-        let tokens = [
-            (Token::Punctuation('['), "["),
-            (Token::Identifier("true"), "true"),
-            (Token::Punctuation(','), ","),
-            (Token::Identifier("false"), "false"),
-            (Token::Punctuation(']'), "]"),
-        ];
-
-        assert_tokens(input, &tokens);
-    }
-
-    #[test]
-    fn parse_array_type() {
-        let input = "bool[]";
-        let tokens = [
-            (Token::Identifier("bool"), "bool"),
-            (Token::Punctuation('['), "["),
-            (Token::Punctuation(']'), "]"),
-        ];
-        assert_tokens(input, &tokens);
+        assert_tokens("[]", &[P('['), P(']')]);
+        assert_tokens("[1]", &[P('['), Number("1"), P(']')]);
+        assert_tokens(
+            "[true, false]",
+            &[P('['), Identifier("true"), P(','), Identifier("false"), P(']')],
+        );
+        assert_tokens("bool[]", &[Identifier("bool"), P('['), P(']')]);
     }
 
     #[test]
@@ -571,51 +506,14 @@ mod tests {
         let input = "(1.0, 2.0)";
 
         let tokens = [
-            (Token::Punctuation('('), "("),
-            (Token::Number("1.0"), "1.0"),
-            (Token::Punctuation(','), ","),
-            (Token::Number("2.0"), "2.0"),
-            (Token::Punctuation(')'), ")"),
+            Token::Punctuation('('),
+            Token::Number("1.0"),
+            Token::Punctuation(','),
+            Token::Number("2.0"),
+            Token::Punctuation(')'),
         ];
 
         assert_tokens(input, &tokens);
-    }
-
-    #[test]
-    fn test_token_helpers() {
-        let punct_token = Token::Punctuation('=');
-        assert!(punct_token.is_punctuation()); // EnumIs generated method
-        assert_eq!(punct_token.clone().try_as_punctuation(), Some('=')); // EnumTryAs generated method
-
-        let ident_token = Token::Identifier("test");
-        assert!(ident_token.is_identifier()); // EnumIs generated method
-        assert_eq!(ident_token.clone().try_as_identifier(), Some("test")); // EnumTryAs generated method
-
-        // Test that wrong types return None
-        assert_eq!(punct_token.try_as_identifier(), None);
-        assert_eq!(ident_token.try_as_punctuation(), None);
-    }
-
-    #[test]
-    fn test_string_content_access() {
-        // Test direct access to string content in tokens
-        let token = Token::String("test".into());
-        if let Token::String(s) = token {
-            assert_eq!(s, "test");
-        } else {
-            panic!("Expected String token");
-        }
-
-        let token = Token::Number("123.45");
-        if let Token::Number(s) = token {
-            assert_eq!(s, "123.45");
-        } else {
-            panic!("Expected Number token");
-        }
-
-        // Test that keyword tokens don't have string content
-        let token = Token::Def;
-        assert!(matches!(token, Token::Def));
     }
 
     #[test]
@@ -760,22 +658,19 @@ mod tests {
     fn block_comments() {
         assert_tokens(
             "int /* padding */ a:b",
-            &[
-                (Token::Identifier("int"), "int"),
-                (Token::NamespacedIdentifier("a:b"), "a:b"),
-            ],
+            &[Token::Identifier("int"), Token::NamespacedIdentifier("a:b")],
         );
 
         // Multiline block comment.
         assert_tokens(
             "float /* multi\nline\ncomment */ x",
-            &[(Token::Identifier("float"), "float"), (Token::Identifier("x"), "x")],
+            &[Token::Identifier("float"), Token::Identifier("x")],
         );
 
         // Adjacent block comments.
         assert_tokens(
             "a /* one */ /* two */ b",
-            &[(Token::Identifier("a"), "a"), (Token::Identifier("b"), "b")],
+            &[Token::Identifier("a"), Token::Identifier("b")],
         );
     }
 
@@ -783,16 +678,13 @@ mod tests {
     /// and `//` inside a path, an asset path or a string stays part of it.
     #[test]
     fn line_comments() {
-        assert_tokens(
-            "a // one\nb",
-            &[(Token::Identifier("a"), "a"), (Token::Identifier("b"), "b")],
-        );
+        assert_tokens("a // one\nb", &[Token::Identifier("a"), Token::Identifier("b")]);
         assert_tokens(
             "<a//b> @c//d@ \"e//f\" // tail",
             &[
-                (Token::PathRef("a//b"), "a//b"),
-                (Token::AssetRef("c//d"), "c//d"),
-                (Token::String("e//f".into()), "e//f"),
+                Token::PathRef("a//b"),
+                Token::AssetRef("c//d"),
+                Token::String("e//f".into()),
             ],
         );
         assert!(
@@ -812,20 +704,12 @@ mod tests {
             assert!(lexer.next().is_none(), "{source:?}");
         }
     }
-}
 
-#[test]
-fn test_rel_token() {
-    let input = "rel physics:test";
-    let mut lexer = Token::lexer(input);
-
-    let token = lexer.next().unwrap().unwrap();
-    assert!(matches!(token, Token::Rel), "Expected Rel token, got {:?}", token);
-
-    let token = lexer.next().unwrap().unwrap();
-    assert!(
-        matches!(token, Token::NamespacedIdentifier(_)),
-        "Expected NamespacedIdentifier, got {:?}",
-        token
-    );
+    #[test]
+    fn namespaced_relationship() {
+        assert_tokens(
+            "rel physics:test",
+            &[Token::Rel, Token::NamespacedIdentifier("physics:test")],
+        );
+    }
 }

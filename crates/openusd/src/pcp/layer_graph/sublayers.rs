@@ -1726,22 +1726,24 @@ mod tests {
     /// precomputed (the chain has one sublayer-DAG root), so this is O(n).
     #[test]
     fn deep_sublayer_chain_no_overflow() {
-        const DEPTH: usize = 50_000;
-        let mut layers = Vec::with_capacity(DEPTH);
-        for i in 0..DEPTH {
-            let mut layer = sdf::Layer::new_in_memory(format!("layer{i}.usda"));
-            if i + 1 < DEPTH {
-                edit_layer(&mut layer, |e| {
-                    e.pseudo_root_mut()
-                        .unwrap()
-                        .set_sublayers([format!("layer{}.usda", i + 1)]);
-                });
+        crate::tf::par::tests::on_small_stack(|| {
+            const DEPTH: usize = 16_000;
+            let mut layers = Vec::with_capacity(DEPTH);
+            for i in 0..DEPTH {
+                let mut layer = sdf::Layer::new_in_memory(format!("layer{i}.usda"));
+                if i + 1 < DEPTH {
+                    edit_layer(&mut layer, |e| {
+                        e.pseudo_root_mut()
+                            .unwrap()
+                            .set_sublayers([format!("layer{}.usda", i + 1)]);
+                    });
+                }
+                layers.push(layer);
             }
-            layers.push(layer);
-        }
-        let graph = LayerGraph::from_layers(layers, 0, sdf::LayerRegistry::default());
-        let root_id = graph.root_id().unwrap();
-        assert_eq!(graph.sublayer_stack(root_id).len(), DEPTH, "the whole chain composes");
+            let graph = LayerGraph::from_layers(layers, 0, sdf::LayerRegistry::default());
+            let root_id = graph.root_id().unwrap();
+            assert_eq!(graph.sublayer_stack(root_id).len(), DEPTH, "the whole chain composes");
+        });
     }
 
     /// `sublayer_stack` composes a non-precomputed layer's stack on demand: a

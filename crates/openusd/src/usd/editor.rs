@@ -2149,6 +2149,15 @@ mod tests {
             .expect("authored");
     }
 
+    fn reference_model(edit: &mut sdf::LayerEdit<'_>) {
+        sdf::PrimSpec::new(edit.data_mut(), "/Ref", Specifier::Def, "").unwrap();
+        edit.data_mut().set_field(
+            &path("/Ref").unwrap(),
+            FieldKey::References.as_str(),
+            reference("model.usda", "/Model"),
+        );
+    }
+
     /// A stage with `/A` (Xform) → `/A/Child`, a relationship `/Other.rel`
     /// targeting `[/A, /Keep]`, and an attribute `/Other.con` connected to
     /// `/A.out`, all authored in one anonymous root layer.
@@ -2640,18 +2649,7 @@ mod tests {
     /// with no local spec — the case that needs a relocate to edit.
     fn referenced_stage() -> Stage {
         let mut root = sdf::Layer::new_in_memory("root.usda");
-        edit_layer(&mut root, |e| {
-            sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
-            e.data_mut().set_field(
-                &path("/Ref").unwrap(),
-                FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    asset_path: "model.usda".into(),
-                    prim_path: path("/Model").unwrap(),
-                    ..Default::default()
-                }])),
-            );
-        });
+        edit_layer(&mut root, reference_model);
         let mut model = sdf::Layer::new_in_memory("model.usda");
         edit_layer(&mut model, |e| {
             sdf::PrimSpec::new(e.data_mut(), "/Model", Specifier::Def, "Xform").unwrap();
@@ -2961,18 +2959,7 @@ mod tests {
     /// in the `/Model` namespace.
     fn arc_target_stage() -> Stage {
         let mut root = sdf::Layer::new_in_memory("root.usda");
-        edit_layer(&mut root, |e| {
-            sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
-            e.data_mut().set_field(
-                &path("/Ref").unwrap(),
-                FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    asset_path: "model.usda".into(),
-                    prim_path: path("/Model").unwrap(),
-                    ..Default::default()
-                }])),
-            );
-        });
+        edit_layer(&mut root, reference_model);
         let mut model = sdf::Layer::new_in_memory("model.usda");
         edit_layer(&mut model, |e| {
             sdf::PrimSpec::new(e.data_mut(), "/Model", Specifier::Def, "Xform").unwrap();
@@ -3049,16 +3036,7 @@ mod tests {
                 FieldKey::SubLayers.as_str(),
                 vt::Value::StringVec(vec!["model.usda".into()].into()),
             );
-            sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
-            e.data_mut().set_field(
-                &path("/Ref").unwrap(),
-                FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    asset_path: "model.usda".into(),
-                    prim_path: path("/Model").unwrap(),
-                    ..Default::default()
-                }])),
-            );
+            reference_model(e);
         });
         let mut model = sdf::Layer::new_in_memory("model.usda");
         edit_layer(&mut model, |e| {
@@ -3098,18 +3076,7 @@ mod tests {
     #[test]
     fn arc_move_fixes_target() {
         let mut root = sdf::Layer::new_in_memory("root.usda");
-        edit_layer(&mut root, |e| {
-            sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
-            e.data_mut().set_field(
-                &path("/Ref").unwrap(),
-                FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    asset_path: "model.usda".into(),
-                    prim_path: path("/Model").unwrap(),
-                    ..Default::default()
-                }])),
-            );
-        });
+        edit_layer(&mut root, reference_model);
         let mut model = sdf::Layer::new_in_memory("model.usda");
         edit_layer(&mut model, |e| {
             sdf::PrimSpec::new(e.data_mut(), "/Model", Specifier::Def, "Xform").unwrap();
@@ -3185,18 +3152,7 @@ mod tests {
     /// left on the `/Ref` reference arc, writing into `model.usda`.
     fn deep_arc_stage() -> Stage {
         let mut root = sdf::Layer::new_in_memory("root.usda");
-        edit_layer(&mut root, |e| {
-            sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
-            e.data_mut().set_field(
-                &path("/Ref").unwrap(),
-                FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    asset_path: "model.usda".into(),
-                    prim_path: path("/Model").unwrap(),
-                    ..Default::default()
-                }])),
-            );
-        });
+        edit_layer(&mut root, reference_model);
         let mut model = sdf::Layer::new_in_memory("model.usda");
         edit_layer(&mut model, |e| {
             sdf::PrimSpec::new(e.data_mut(), "/Model", Specifier::Def, "Xform").unwrap();
@@ -3309,18 +3265,7 @@ mod tests {
     #[test]
     fn mapped_internal_arc_relocates() {
         let mut root = sdf::Layer::new_in_memory("root.usda");
-        edit_layer(&mut root, |e| {
-            sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
-            e.data_mut().set_field(
-                &path("/Ref").unwrap(),
-                FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    asset_path: "model.usda".into(),
-                    prim_path: path("/Model").unwrap(),
-                    ..Default::default()
-                }])),
-            );
-        });
+        edit_layer(&mut root, reference_model);
         let mut model = sdf::Layer::new_in_memory("model.usda");
         edit_layer(&mut model, |e| {
             sdf::PrimSpec::new(e.data_mut(), "/Model", Specifier::Def, "Xform").unwrap();
@@ -3368,18 +3313,7 @@ mod tests {
     #[test]
     fn mapped_within_stack_residue() {
         let mut root = sdf::Layer::new_in_memory("root.usda");
-        edit_layer(&mut root, |e| {
-            sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
-            e.data_mut().set_field(
-                &path("/Ref").unwrap(),
-                FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    asset_path: "model.usda".into(),
-                    prim_path: path("/Model").unwrap(),
-                    ..Default::default()
-                }])),
-            );
-        });
+        edit_layer(&mut root, reference_model);
         let mut model = sdf::Layer::new_in_memory("model.usda");
         edit_layer(&mut model, |e| {
             e.data_mut().set_field(
@@ -3439,18 +3373,7 @@ mod tests {
     #[test]
     fn mapped_multi_layer_provenance() {
         let mut root = sdf::Layer::new_in_memory("root.usda");
-        edit_layer(&mut root, |e| {
-            sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
-            e.data_mut().set_field(
-                &path("/Ref").unwrap(),
-                FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    asset_path: "model.usda".into(),
-                    prim_path: path("/Model").unwrap(),
-                    ..Default::default()
-                }])),
-            );
-        });
+        edit_layer(&mut root, reference_model);
         let mut model = sdf::Layer::new_in_memory("model.usda");
         edit_layer(&mut model, |e| {
             e.data_mut().set_field(
@@ -3581,18 +3504,7 @@ mod tests {
     #[test]
     fn mapped_relocate_orphans_child() {
         let mut root = sdf::Layer::new_in_memory("root.usda");
-        edit_layer(&mut root, |e| {
-            sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
-            e.data_mut().set_field(
-                &path("/Ref").unwrap(),
-                FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    asset_path: "model.usda".into(),
-                    prim_path: path("/Model").unwrap(),
-                    ..Default::default()
-                }])),
-            );
-        });
+        edit_layer(&mut root, reference_model);
         let mut model = sdf::Layer::new_in_memory("model.usda");
         edit_layer(&mut model, |e| {
             sdf::PrimSpec::new(e.data_mut(), "/Model", Specifier::Def, "Xform").unwrap();
@@ -3679,18 +3591,7 @@ mod tests {
     /// sublayer.
     fn mapped_stage(sub: impl FnOnce(&mut sdf::LayerEdit<'_>)) -> Stage {
         let mut root = sdf::Layer::new_in_memory("root.usda");
-        edit_layer(&mut root, |e| {
-            sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
-            e.data_mut().set_field(
-                &path("/Ref").unwrap(),
-                FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    asset_path: "model.usda".into(),
-                    prim_path: path("/Model").unwrap(),
-                    ..Default::default()
-                }])),
-            );
-        });
+        edit_layer(&mut root, reference_model);
         let mut model = sdf::Layer::new_in_memory("model.usda");
         edit_layer(&mut model, |e| {
             e.data_mut().set_field(
@@ -3808,16 +3709,7 @@ mod tests {
     fn arc_overridden_stage(overrides: &[&str]) -> Stage {
         let mut root = sdf::Layer::new_in_memory("root.usda");
         edit_layer(&mut root, |e| {
-            sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
-            e.data_mut().set_field(
-                &path("/Ref").unwrap(),
-                FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    asset_path: "model.usda".into(),
-                    prim_path: path("/Model").unwrap(),
-                    ..Default::default()
-                }])),
-            );
+            reference_model(e);
             for name in overrides {
                 sdf::PrimSpec::over(e.data_mut(), format!("/Ref/{name}").as_str()).unwrap();
             }
@@ -3971,16 +3863,7 @@ mod tests {
     fn relocate_fold_existing() {
         let mut root = sdf::Layer::new_in_memory("root.usda");
         edit_layer(&mut root, |e| {
-            sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
-            e.data_mut().set_field(
-                &path("/Ref").unwrap(),
-                FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    asset_path: "model.usda".into(),
-                    prim_path: path("/Model").unwrap(),
-                    ..Default::default()
-                }])),
-            );
+            reference_model(e);
             // Pre-existing relocate bringing the referenced /Ref/Orig to /Ref/Geom.
             e.set_relocates(vec![(path("/Ref/Orig").unwrap(), path("/Ref/Geom").unwrap())])
                 .unwrap();
@@ -4031,16 +3914,7 @@ mod tests {
     fn fold_delete_child() {
         let mut root = sdf::Layer::new_in_memory("root.usda");
         edit_layer(&mut root, |e| {
-            sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
-            e.data_mut().set_field(
-                &path("/Ref").unwrap(),
-                FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    asset_path: "model.usda".into(),
-                    prim_path: path("/Model").unwrap(),
-                    ..Default::default()
-                }])),
-            );
+            reference_model(e);
             // Pre-existing relocate with a child of /Ref/Geom as its destination.
             e.set_relocates(vec![(path("/Ref/B").unwrap(), path("/Ref/Geom/Sub").unwrap())])
                 .unwrap();
@@ -4195,18 +4069,7 @@ mod tests {
     #[test]
     fn chain_move_descendant() {
         let mut root = sdf::Layer::new_in_memory("root.usda");
-        edit_layer(&mut root, |e| {
-            sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
-            e.data_mut().set_field(
-                &path("/Ref").unwrap(),
-                FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    asset_path: "model.usda".into(),
-                    prim_path: path("/Model").unwrap(),
-                    ..Default::default()
-                }])),
-            );
-        });
+        edit_layer(&mut root, reference_model);
         let mut model = sdf::Layer::new_in_memory("model.usda");
         edit_layer(&mut model, |e| {
             sdf::PrimSpec::new(e.data_mut(), "/Model", Specifier::Def, "Xform").unwrap();
@@ -4259,18 +4122,7 @@ mod tests {
     #[test]
     fn rejects_property_descendant() {
         let mut root = sdf::Layer::new_in_memory("root.usda");
-        edit_layer(&mut root, |e| {
-            sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
-            e.data_mut().set_field(
-                &path("/Ref").unwrap(),
-                FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    asset_path: "model.usda".into(),
-                    prim_path: path("/Model").unwrap(),
-                    ..Default::default()
-                }])),
-            );
-        });
+        edit_layer(&mut root, reference_model);
         let mut model = sdf::Layer::new_in_memory("model.usda");
         edit_layer(&mut model, |e| {
             sdf::PrimSpec::new(e.data_mut(), "/Model", Specifier::Def, "Xform").unwrap();
@@ -4302,16 +4154,7 @@ mod tests {
     fn rejects_property_across_arc() {
         let mut root = sdf::Layer::new_in_memory("root.usda");
         edit_layer(&mut root, |e| {
-            sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
-            e.data_mut().set_field(
-                &path("/Ref").unwrap(),
-                FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    asset_path: "model.usda".into(),
-                    prim_path: path("/Model").unwrap(),
-                    ..Default::default()
-                }])),
-            );
+            reference_model(e);
             sdf::PrimSpec::new(e.data_mut(), "/Ref/Geom", Specifier::Over, "").unwrap();
             sdf::AttributeSpec::new(e.data_mut(), "/Ref/Geom.attr", "double", Variability::Varying, false).unwrap();
         });
@@ -4838,18 +4681,7 @@ def "Out" (
 
     fn nested_ref_stage(children: &[&str]) -> Stage {
         let mut root = sdf::Layer::new_in_memory("root.usda");
-        edit_layer(&mut root, |e| {
-            sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
-            e.data_mut().set_field(
-                &path("/Ref").unwrap(),
-                FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    asset_path: "model.usda".into(),
-                    prim_path: path("/Model").unwrap(),
-                    ..Default::default()
-                }])),
-            );
-        });
+        edit_layer(&mut root, reference_model);
         let mut model = sdf::Layer::new_in_memory("model.usda");
         edit_layer(&mut model, |e| {
             sdf::PrimSpec::new(e.data_mut(), "/Model", Specifier::Def, "Xform").unwrap();
@@ -4941,18 +4773,7 @@ def "Out" (
     #[test]
     fn move_into_vacated_dst() {
         let mut root = sdf::Layer::new_in_memory("root.usda");
-        edit_layer(&mut root, |e| {
-            sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
-            e.data_mut().set_field(
-                &path("/Ref").unwrap(),
-                FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    asset_path: "model.usda".into(),
-                    prim_path: path("/Model").unwrap(),
-                    ..Default::default()
-                }])),
-            );
-        });
+        edit_layer(&mut root, reference_model);
         let mut model = sdf::Layer::new_in_memory("model.usda");
         edit_layer(&mut model, |e| {
             sdf::PrimSpec::new(e.data_mut(), "/Model", Specifier::Def, "Xform").unwrap();
@@ -5003,16 +4824,7 @@ def "Out" (
     fn move_onto_composed_property() {
         let mut root = sdf::Layer::new_in_memory("root.usda");
         edit_layer(&mut root, |e| {
-            sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
-            e.data_mut().set_field(
-                &path("/Ref").unwrap(),
-                FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    asset_path: "model.usda".into(),
-                    prim_path: path("/Model").unwrap(),
-                    ..Default::default()
-                }])),
-            );
+            reference_model(e);
             sdf::PrimSpec::new(e.data_mut(), "/Src", Specifier::Def, "").unwrap();
             sdf::AttributeSpec::new(e.data_mut(), "/Src.attr", "double", Variability::Varying, false).unwrap();
         });
@@ -5040,16 +4852,7 @@ def "Out" (
     fn fold_relocate_to_empty() {
         let mut root = sdf::Layer::new_in_memory("root.usda");
         edit_layer(&mut root, |e| {
-            sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
-            e.data_mut().set_field(
-                &path("/Ref").unwrap(),
-                FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    asset_path: "model.usda".into(),
-                    prim_path: path("/Model").unwrap(),
-                    ..Default::default()
-                }])),
-            );
+            reference_model(e);
             e.set_relocates(vec![(path("/Ref/Orig").unwrap(), path("/Ref/Geom").unwrap())])
                 .unwrap();
         });
@@ -5081,16 +4884,7 @@ def "Out" (
     fn local_retarget_relocate() {
         let mut root = sdf::Layer::new_in_memory("root.usda");
         edit_layer(&mut root, |e| {
-            sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
-            e.data_mut().set_field(
-                &path("/Ref").unwrap(),
-                FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    asset_path: "model.usda".into(),
-                    prim_path: path("/Model").unwrap(),
-                    ..Default::default()
-                }])),
-            );
+            reference_model(e);
             sdf::PrimSpec::new(e.data_mut(), "/Local", Specifier::Def, "").unwrap();
             // /Ref/Geom is relocated under the local prim /Local.
             e.set_relocates(vec![(path("/Ref/Geom").unwrap(), path("/Local/Geom").unwrap())])
@@ -5184,16 +4978,7 @@ def "Out" (
                 FieldKey::SubLayers.as_str(),
                 vt::Value::StringVec(vec!["sub.usda".into()].into()),
             );
-            sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
-            e.data_mut().set_field(
-                &path("/Ref").unwrap(),
-                FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    asset_path: "model.usda".into(),
-                    prim_path: path("/Model").unwrap(),
-                    ..Default::default()
-                }])),
-            );
+            reference_model(e);
         });
         let mut sub = sdf::Layer::new_in_memory("sub.usda");
         edit_layer(&mut sub, |e| {
@@ -5233,16 +5018,7 @@ def "Out" (
                 FieldKey::SubLayers.as_str(),
                 vt::Value::StringVec(vec!["sub.usda".into()].into()),
             );
-            sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
-            e.data_mut().set_field(
-                &path("/Ref").unwrap(),
-                FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    asset_path: "model.usda".into(),
-                    prim_path: path("/Model").unwrap(),
-                    ..Default::default()
-                }])),
-            );
+            reference_model(e);
         });
         let mut sub = sdf::Layer::new_in_memory("sub.usda");
         edit_layer(&mut sub, |e| {
@@ -5273,16 +5049,7 @@ def "Out" (
     fn new_ignores_invalid() {
         let mut root = sdf::Layer::new_in_memory("root.usda");
         edit_layer(&mut root, |e| {
-            sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
-            e.data_mut().set_field(
-                &path("/Ref").unwrap(),
-                FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    asset_path: "model.usda".into(),
-                    prim_path: path("/Model").unwrap(),
-                    ..Default::default()
-                }])),
-            );
+            reference_model(e);
             // Invalid: a root prim cannot be a relocate source. Pcp drops it.
             e.set_relocates(vec![(path("/B").unwrap(), path("/C").unwrap())])
                 .unwrap();
@@ -5310,16 +5077,7 @@ def "Out" (
     fn invalid_seed_stays_inert() {
         let mut root = sdf::Layer::new_in_memory("root.usda");
         edit_layer(&mut root, |e| {
-            sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
-            e.data_mut().set_field(
-                &path("/Ref").unwrap(),
-                FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    asset_path: "model.usda".into(),
-                    prim_path: path("/Model").unwrap(),
-                    ..Default::default()
-                }])),
-            );
+            reference_model(e);
             e.set_relocates(vec![(path("/A").unwrap(), path("/Ref/Geom").unwrap())])
                 .unwrap();
         });
@@ -5406,16 +5164,7 @@ def "Out" (
                 FieldKey::SubLayers.as_str(),
                 vt::Value::StringVec(vec!["sub.usda".into()].into()),
             );
-            sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
-            e.data_mut().set_field(
-                &path("/Ref").unwrap(),
-                FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    asset_path: "model.usda".into(),
-                    prim_path: path("/Model").unwrap(),
-                    ..Default::default()
-                }])),
-            );
+            reference_model(e);
             e.set_relocates(vec![(path("/Ref/Orig").unwrap(), path("/Ref/Strong").unwrap())])
                 .unwrap();
         });
@@ -5486,16 +5235,7 @@ def "Out" (
     fn rejects_deleted_source() {
         let mut root = sdf::Layer::new_in_memory("root.usda");
         edit_layer(&mut root, |e| {
-            sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
-            e.data_mut().set_field(
-                &path("/Ref").unwrap(),
-                FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    asset_path: "model.usda".into(),
-                    prim_path: path("/Model").unwrap(),
-                    ..Default::default()
-                }])),
-            );
+            reference_model(e);
             sdf::PrimSpec::new(e.data_mut(), "/Local", Specifier::Def, "").unwrap();
         });
         let mut model = sdf::Layer::new_in_memory("model.usda");
@@ -5534,16 +5274,7 @@ def "Out" (
                 FieldKey::SubLayers.as_str(),
                 vt::Value::StringVec(vec!["sub.usda".into()].into()),
             );
-            sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
-            e.data_mut().set_field(
-                &path("/Ref").unwrap(),
-                FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    asset_path: "model.usda".into(),
-                    prim_path: path("/Model").unwrap(),
-                    ..Default::default()
-                }])),
-            );
+            reference_model(e);
         });
         let mut sub = sdf::Layer::new_in_memory("sub.usda");
         edit_layer(&mut sub, |e| {
@@ -5576,16 +5307,7 @@ def "Out" (
                 FieldKey::SubLayers.as_str(),
                 vt::Value::StringVec(vec!["sub.usda".into()].into()),
             );
-            sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
-            e.data_mut().set_field(
-                &path("/Ref").unwrap(),
-                FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    asset_path: "model.usda".into(),
-                    prim_path: path("/Model").unwrap(),
-                    ..Default::default()
-                }])),
-            );
+            reference_model(e);
             sdf::PrimSpec::new(e.data_mut(), "/Local", Specifier::Def, "").unwrap();
         });
         let mut sub = sdf::Layer::new_in_memory("sub.usda");
@@ -5859,16 +5581,7 @@ def "Out" (
         // masking the referenced /Ref/Geom.
         let mut root = sdf::Layer::new_in_memory("root.usda");
         edit_layer(&mut root, |e| {
-            sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
-            e.data_mut().set_field(
-                &path("/Ref").unwrap(),
-                FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    asset_path: "model.usda".into(),
-                    prim_path: path("/Model").unwrap(),
-                    ..Default::default()
-                }])),
-            );
+            reference_model(e);
             e.set_relocates(vec![(path("/Ref/Orig").unwrap(), path("/Ref/Geom").unwrap())])
                 .unwrap();
         });
@@ -5957,18 +5670,7 @@ def "Out" (
     #[test]
     fn mapped_rejects_masking() {
         let mut root = sdf::Layer::new_in_memory("root.usda");
-        edit_layer(&mut root, |e| {
-            sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
-            e.data_mut().set_field(
-                &path("/Ref").unwrap(),
-                FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    asset_path: "model.usda".into(),
-                    prim_path: path("/Model").unwrap(),
-                    ..Default::default()
-                }])),
-            );
-        });
+        edit_layer(&mut root, reference_model);
         let mut model = sdf::Layer::new_in_memory("model.usda");
         edit_layer(&mut model, |e| {
             sdf::PrimSpec::new(e.data_mut(), "/Model", Specifier::Def, "Xform").unwrap();
@@ -6019,16 +5721,7 @@ def "Out" (
     fn rejects_dropped_conflict() {
         let mut root = sdf::Layer::new_in_memory("root.usda");
         edit_layer(&mut root, |e| {
-            sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
-            e.data_mut().set_field(
-                &path("/Ref").unwrap(),
-                FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    asset_path: "model.usda".into(),
-                    prim_path: path("/Model").unwrap(),
-                    ..Default::default()
-                }])),
-            );
+            reference_model(e);
             e.set_relocates(vec![
                 (path("/Ref/A").unwrap(), path("/Ref/Geom").unwrap()),
                 (path("/Ref/B").unwrap(), path("/Ref/Geom").unwrap()),
@@ -6064,16 +5757,7 @@ def "Out" (
     fn delete_over_dropped_chain() {
         let mut root = sdf::Layer::new_in_memory("root.usda");
         edit_layer(&mut root, |e| {
-            sdf::PrimSpec::new(e.data_mut(), "/Ref", Specifier::Def, "").unwrap();
-            e.data_mut().set_field(
-                &path("/Ref").unwrap(),
-                FieldKey::References.as_str(),
-                vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([sdf::Reference {
-                    asset_path: "model.usda".into(),
-                    prim_path: path("/Model").unwrap(),
-                    ..Default::default()
-                }])),
-            );
+            reference_model(e);
             e.set_relocates(vec![
                 (path("/Ref/X").unwrap(), path("/Ref/Geom").unwrap()),
                 (path("/Ref/Geom").unwrap(), path("/Ref/Y").unwrap()),

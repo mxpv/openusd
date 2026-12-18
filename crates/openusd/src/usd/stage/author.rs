@@ -291,8 +291,7 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn remove_connection_deletes_inherited() -> Result<()> {
+    fn inherited_connection() -> Result<(usd::Attribute, sdf::Path)> {
         let target = sdf::Path::new("/Mat.outputs:out")?;
         let input = sdf::Path::new("/Mat.inputs:in")?;
 
@@ -326,15 +325,21 @@ mod tests {
         });
 
         let stage = Stage::builder().make_stage(vec![strong, weak], 0, pcp::Diagnostics::default());
-        let attr = crate::usd::Attribute::new(&stage, input.clone());
+        Ok((stage.attribute(input)?, target))
+    }
+
+    #[test]
+    fn remove_connection_deletes_inherited() -> Result<()> {
+        let (attr, target) = inherited_connection()?;
 
         assert_eq!(attr.connections()?, vec![target.clone()]);
         assert!(attr.remove_connection(&target)?);
         assert!(attr.connections()?.is_empty());
 
-        let op = stage
+        let op = attr
+            .stage()
             .root_layer()
-            .attribute(input.clone())?
+            .attribute(attr.path())?
             .expect("delete authored on the root layer")
             .connection_path_list()?
             .unwrap();
@@ -346,46 +351,14 @@ mod tests {
     /// well; composition lists it once.
     #[test]
     fn add_connection_inherited() -> Result<()> {
-        let target = sdf::Path::new("/Mat.outputs:out")?;
-        let input = sdf::Path::new("/Mat.inputs:in")?;
-
-        let mut strong = sdf::Layer::new_in_memory("root.usda");
-        edit_layer(&mut strong, |e| {
-            e.pseudo_root_mut().unwrap().set_sublayers(["weak.usda"]);
-        });
-
-        let mut weak = sdf::Layer::new_in_memory("weak.usda");
-        edit_layer(&mut weak, |e| {
-            sdf::PrimSpec::new(e.data_mut(), "/Mat", sdf::Specifier::Def, "Shader").unwrap();
-            sdf::AttributeSpec::new(
-                e.data_mut(),
-                "/Mat.outputs:out",
-                "color3f",
-                sdf::Variability::Varying,
-                true,
-            )
-            .unwrap();
-            sdf::AttributeSpec::new(
-                e.data_mut(),
-                "/Mat.inputs:in",
-                "color3f",
-                sdf::Variability::Varying,
-                true,
-            )
-            .unwrap()
-            .edit_connections()
-            .set([target.clone()])
-            .unwrap();
-        });
-
-        let stage = Stage::builder().make_stage(vec![strong, weak], 0, pcp::Diagnostics::default());
-        let attr = crate::usd::Attribute::new(&stage, input.clone());
+        let (attr, target) = inherited_connection()?;
         attr.add_connection(target.clone())?;
 
         assert_eq!(attr.connections()?, vec![target.clone()]);
-        let op = stage
+        let op = attr
+            .stage()
             .root_layer()
-            .attribute(input)?
+            .attribute(attr.path())?
             .expect("authored on the root layer")
             .connection_path_list()?
             .expect("connections");
@@ -397,49 +370,17 @@ mod tests {
     /// delete left as it is (C++ `Usd_InsertListItem`).
     #[test]
     fn add_connection_after_delete() -> Result<()> {
-        let target = sdf::Path::new("/Mat.outputs:out")?;
-        let input = sdf::Path::new("/Mat.inputs:in")?;
-
-        let mut strong = sdf::Layer::new_in_memory("root.usda");
-        edit_layer(&mut strong, |e| {
-            e.pseudo_root_mut().unwrap().set_sublayers(["weak.usda"]);
-        });
-
-        let mut weak = sdf::Layer::new_in_memory("weak.usda");
-        edit_layer(&mut weak, |e| {
-            sdf::PrimSpec::new(e.data_mut(), "/Mat", sdf::Specifier::Def, "Shader").unwrap();
-            sdf::AttributeSpec::new(
-                e.data_mut(),
-                "/Mat.outputs:out",
-                "color3f",
-                sdf::Variability::Varying,
-                true,
-            )
-            .unwrap();
-            sdf::AttributeSpec::new(
-                e.data_mut(),
-                "/Mat.inputs:in",
-                "color3f",
-                sdf::Variability::Varying,
-                true,
-            )
-            .unwrap()
-            .edit_connections()
-            .set([target.clone()])
-            .unwrap();
-        });
-
-        let stage = Stage::builder().make_stage(vec![strong, weak], 0, pcp::Diagnostics::default());
-        let attr = crate::usd::Attribute::new(&stage, input.clone());
+        let (attr, target) = inherited_connection()?;
 
         assert!(attr.remove_connection(&target)?);
         assert!(attr.connections()?.is_empty());
         attr.add_connection(target.clone())?;
 
         assert_eq!(attr.connections()?, vec![target.clone()]);
-        let op = stage
+        let op = attr
+            .stage()
             .root_layer()
-            .attribute(input.clone())?
+            .attribute(attr.path())?
             .expect("authored on the root layer")
             .connection_path_list()?
             .unwrap();
