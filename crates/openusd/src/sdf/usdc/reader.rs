@@ -744,7 +744,7 @@ impl<'a> Stream<'a> {
     where
         i64: AsPrimitive<T>,
     {
-        let estimated_size = coding::encoded_buffer_size::<u32>(count);
+        let estimated_size = coding::encoded_buffer_size::<T>(count);
 
         let buffer = self.read_compressed::<u8>(estimated_size)?;
 
