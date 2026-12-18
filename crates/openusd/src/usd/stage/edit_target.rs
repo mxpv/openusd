@@ -254,7 +254,7 @@ impl EditTarget {
         let offset = self.spec_time_offset();
         let map = |expr: sdf::PathExpression| {
             expr.make_absolute(anchor.get_or_init(|| object_path.prim_path()))
-                .map_paths(|path| self.mapping.map_target_to_source(path))
+                .map_across(|path| self.mapping.map_target_to_source(path))
         };
         value.try_transform(&mut |value| match value {
             vt::Value::TimeCode(_) | vt::Value::TimeCodeVec(_) | vt::Value::Spline(_) => offset.apply_to_value(value),

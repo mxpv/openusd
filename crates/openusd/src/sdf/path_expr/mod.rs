@@ -349,9 +349,72 @@ impl PathExpression {
     /// Rewrites every pattern prefix and reference path with `f`, replacing
     /// an atom whose path `f` refuses with [`nothing`](Self::nothing) — the
     /// shape namespace mapping across composition arcs needs, where an
-    /// unmappable path has no meaning in the target namespace.
+    /// unmappable path has no meaning in the target namespace. The empty
+    /// path of a reference by name stays empty. An expression whose every
+    /// path `f` maps to itself comes back as it is; any other rebuilds
+    /// through the constructor algebra.
     pub fn map_paths(self, mut f: impl FnMut(&Path) -> Option<Path>) -> Self {
+        let Some((_, patterns, references)) = self.parts() else {
+            return self;
+        };
+        let pattern_paths: Vec<Option<Path>> = patterns.iter().map(|pattern| f(pattern.prefix())).collect();
+        let reference_paths: Vec<Option<Path>> = references
+            .iter()
+            .map(|reference| {
+                if reference.path.is_empty() {
+                    Some(Path::default())
+                } else {
+                    f(&reference.path)
+                }
+            })
+            .collect();
+        let unchanged = pattern_paths
+            .iter()
+            .zip(patterns)
+            .all(|(path, pattern)| path.as_ref() == Some(pattern.prefix()))
+            && reference_paths
+                .iter()
+                .zip(references)
+                .all(|(path, reference)| path.as_ref() == Some(&reference.path));
+        if unchanged {
+            return self;
+        }
+        let mut pattern_paths = pattern_paths.into_iter();
+        let mut reference_paths = reference_paths.into_iter();
         self.map_atoms(&mut |atom| match atom {
+            Atom::Pattern(mut pattern) => match pattern_paths.next().expect("a path per pattern") {
+                Some(path) => {
+                    pattern.set_prefix(path);
+                    Self::make_atom_pattern(pattern)
+                }
+                None => Self::nothing(),
+            },
+            Atom::Reference(mut reference) => match reference_paths.next().expect("a path per reference") {
+                Some(path) => {
+                    reference.path = path;
+                    Self::make_atom_reference(reference)
+                }
+                None => Self::nothing(),
+            },
+        })
+    }
+
+    /// Maps the expression across a composition arc's namespace mapping `f`
+    /// as [`map_paths`](Self::map_paths) does, except that a pattern opening
+    /// with `//` stays as written: it searches every namespace (C++
+    /// `PcpMapFunction::MapSourceToTarget` for a path expression).
+    pub fn map_across(self, mut f: impl FnMut(&Path) -> Option<Path>) -> Self {
+        self.map_atoms(&mut |atom| match atom {
+            Atom::Pattern(pattern) if pattern.has_leading_stretch() => Self::make_atom_pattern(pattern),
+            atom => Self::map_atom_path(atom, &mut f),
+        })
+    }
+
+    /// The expression of `atom` with its path rewritten by `f`, or
+    /// [`nothing`](Self::nothing) where `f` refuses it. The empty path of a
+    /// reference by name stays empty.
+    fn map_atom_path(atom: Atom, f: &mut impl FnMut(&Path) -> Option<Path>) -> Self {
+        match atom {
             Atom::Pattern(mut pattern) => match f(pattern.prefix()) {
                 Some(mapped) => {
                     pattern.set_prefix(mapped);
@@ -371,7 +434,7 @@ impl PathExpression {
                     None => Self::nothing(),
                 }
             }
-        })
+        }
     }
 
     /// Replaces the `old` path prefix with `new` in every atom it prefixes;
