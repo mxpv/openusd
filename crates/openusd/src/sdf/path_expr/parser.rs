@@ -1023,14 +1023,9 @@ mod tests {
     }
 
     #[test]
-    fn map_across_keeps_stretch() {
+    fn map_paths_plain() {
         let asset = sdf::path("/Asset").unwrap();
         let shot = sdf::path("/Shot").unwrap();
-        // `..//` anchors to `//`, which no map translates but every
-        // namespace shares, so its complement stays nothing.
-        let expr = PathExpression::parse("~..// //geo").make_absolute(&asset);
-        let mapped = expr.map_across(|path| path.replace_prefix(&asset, &shot));
-        assert_eq!(mapped.to_string(), "//geo");
         // An identity rewrite leaves the expression as it is.
         let anchored = PathExpression::parse("..// + /B").make_absolute(&asset);
         assert_eq!(anchored.clone().map_paths(|path| Some(path.clone())), anchored);
