@@ -144,9 +144,10 @@ impl Composing {
     pub(crate) fn fold(&mut self, value: Value, query_path: &Path, map_to_root: &MapFunction) -> Folded {
         // The anchor is built inside the rooting, so only a source that turns
         // out to hold an expression pays for it. It is the query's prim with
-        // its variant selections stripped, as map functions carry none.
+        // its variant selections stripped: a variant selection is no pattern
+        // prefix.
         self.compose(value, &|expr| {
-            PrimIndex::map_expression_to_root(expr, &query_path.prim_path().strip_variant_selections(), map_to_root)
+            map_to_root.expression_to_target(expr.make_absolute(&query_path.prim_path().strip_variant_selections()))
         })
     }
 
@@ -1039,24 +1040,6 @@ impl PrimIndex {
         })
     }
 
-    /// Maps a path expression authored at a node into the stage's root
-    /// namespace (C++ `_PathExprToStage`): relative patterns and reference
-    /// paths anchor to the authoring prim first, then every path maps through
-    /// the node's map function, except a pattern opening with `//`. An atom
-    /// whose path does not translate has no meaning at the root and becomes
-    /// the empty expression.
-    fn map_expression_to_root(expr: sdf::PathExpression, anchor: &Path, map: &MapFunction) -> sdf::PathExpression {
-        expr.make_absolute(anchor).map_across(|path| {
-            // An authored path can carry a variant selection, which map
-            // functions never do.
-            let mut absolute = path.clone();
-            if absolute.has_variant_selection() {
-                absolute = absolute.strip_variant_selections();
-            }
-            map.map_source_to_target(&absolute)
-        })
-    }
-
     /// Builds the query path for a node, applying `prop_suffix` if given.
     /// Borrows the node's path when no suffix is needed (zero-copy).
     ///
@@ -1836,6 +1819,27 @@ mod tests {
         // Each substitution nests where the `%_` stood, which is not how the
         // same union parses.
         assert_eq!(composing.close(), Some(expr("/a// (/b// /c//)")));
+    }
+
+    /// An expression anchored inside a variant reaches the root without the
+    /// variant's selection.
+    #[test]
+    fn expression_drops_selection() {
+        let mut composing = Composing::new();
+        let query = sdf::path("/A{v=s}B").unwrap();
+        let value = Value::PathExpression(sdf::PathExpression::parse(".// + C"));
+        let anchored = value.map_path_expressions(|e| e.make_absolute(&query)).unwrap();
+        composing.fold(anchored, &query, &MapFunction::identity());
+        assert_eq!(composing.close(), Some(expr("/A/B// + /A/B/C")));
+        // A relative expression on a variant's own attribute anchors at the
+        // prim the variant sits on.
+        let mut composing = Composing::new();
+        composing.fold(
+            expr(".//"),
+            &sdf::path("/A{v=s}.attr").unwrap(),
+            &MapFunction::identity(),
+        );
+        assert_eq!(composing.close(), Some(expr("/A//")));
     }
 
     /// A weaker reference nothing answered resolves to the empty expression, so

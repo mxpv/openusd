@@ -381,60 +381,22 @@ impl PathExpression {
         }
         let mut pattern_paths = pattern_paths.into_iter();
         let mut reference_paths = reference_paths.into_iter();
-        self.map_atoms(&mut |atom| match atom {
-            Atom::Pattern(mut pattern) => match pattern_paths.next().expect("a path per pattern") {
+        self.map_atoms(
+            |mut pattern| match pattern_paths.next().expect("a path per pattern") {
                 Some(path) => {
                     pattern.set_prefix(path);
                     Self::make_atom_pattern(pattern)
                 }
                 None => Self::nothing(),
             },
-            Atom::Reference(mut reference) => match reference_paths.next().expect("a path per reference") {
+            |mut reference| match reference_paths.next().expect("a path per reference") {
                 Some(path) => {
                     reference.path = path;
                     Self::make_atom_reference(reference)
                 }
                 None => Self::nothing(),
             },
-        })
-    }
-
-    /// Maps the expression across a composition arc's namespace mapping `f`
-    /// as [`map_paths`](Self::map_paths) does, except that a pattern opening
-    /// with `//` stays as written: it searches every namespace (C++
-    /// `PcpMapFunction::MapSourceToTarget` for a path expression).
-    pub fn map_across(self, mut f: impl FnMut(&Path) -> Option<Path>) -> Self {
-        self.map_atoms(&mut |atom| match atom {
-            Atom::Pattern(pattern) if pattern.has_leading_stretch() => Self::make_atom_pattern(pattern),
-            atom => Self::map_atom_path(atom, &mut f),
-        })
-    }
-
-    /// The expression of `atom` with its path rewritten by `f`, or
-    /// [`nothing`](Self::nothing) where `f` refuses it. The empty path of a
-    /// reference by name stays empty.
-    fn map_atom_path(atom: Atom, f: &mut impl FnMut(&Path) -> Option<Path>) -> Self {
-        match atom {
-            Atom::Pattern(mut pattern) => match f(pattern.prefix()) {
-                Some(mapped) => {
-                    pattern.set_prefix(mapped);
-                    Self::make_atom_pattern(pattern)
-                }
-                None => Self::nothing(),
-            },
-            Atom::Reference(mut reference) => {
-                if reference.path.is_empty() {
-                    return Self::make_atom_reference(reference);
-                }
-                match f(&reference.path) {
-                    Some(mapped) => {
-                        reference.path = mapped;
-                        Self::make_atom_reference(reference)
-                    }
-                    None => Self::nothing(),
-                }
-            }
-        }
+        )
     }
 
     /// Replaces the `old` path prefix with `new` in every atom it prefixes;
@@ -462,10 +424,7 @@ impl PathExpression {
     /// through the constructor algebra so a substituted
     /// [`nothing`](Self::nothing) collapses its surroundings.
     pub fn resolve_references(self, resolve: &mut impl FnMut(&ExpressionReference) -> PathExpression) -> Self {
-        self.map_atoms(&mut |atom| match atom {
-            Atom::Pattern(pattern) => Self::make_atom_pattern(pattern),
-            Atom::Reference(reference) => resolve(&reference),
-        })
+        self.map_atoms(Self::make_atom_pattern, |reference| resolve(&reference))
     }
 
     /// Composes this expression over the next-weaker one: every `%_` becomes
@@ -499,16 +458,23 @@ impl PathExpression {
             .is_some_and(|(_, patterns, references)| patterns.iter().any(pattern) || references.iter().any(reference))
     }
 
-    /// Rebuilds the expression with each atom mapped to a replacement one.
-    /// Rebuilding runs through the constructor algebra, so a substituted
-    /// constant collapses its surroundings.
-    fn map_atoms(self, f: &mut impl FnMut(Atom) -> PathExpression) -> Self {
+    /// Rebuilds the expression with each pattern replaced by `pattern`'s
+    /// expression and each reference by `reference`'s, in the order they
+    /// appear (C++ `SdfPathExpression::Walk` rebuilding through `MakeOp` and
+    /// `MakeComplement`). Rebuilding runs through the constructor algebra, so
+    /// a substituted constant collapses its surroundings.
+    pub fn map_atoms(
+        self,
+        mut pattern: impl FnMut(PathPattern) -> PathExpression,
+        mut reference: impl FnMut(ExpressionReference) -> PathExpression,
+    ) -> Self {
         let Postfix {
             nodes,
             patterns,
             references,
         } = match self.0 {
-            Repr::Atom(atom) => return f(atom),
+            Repr::Atom(Atom::Pattern(atom)) => return pattern(atom),
+            Repr::Atom(Atom::Reference(atom)) => return reference(atom),
             Repr::Expr(postfix) => postfix,
             Repr::Nothing | Repr::Invalid { .. } => return self,
         };
@@ -518,10 +484,8 @@ impl PathExpression {
         let mut operands = Vec::new();
         for node in nodes {
             let rebuilt = match node {
-                ExprNode::Pattern => f(Atom::Pattern(patterns.next().expect("a pattern per pattern node"))),
-                ExprNode::Reference => f(Atom::Reference(
-                    references.next().expect("a reference per reference node"),
-                )),
+                ExprNode::Pattern => pattern(patterns.next().expect("a pattern per pattern node")),
+                ExprNode::Reference => reference(references.next().expect("a reference per reference node")),
                 ExprNode::Complement => Self::make_complement(operands.pop().expect("an operand")),
                 ExprNode::Op(op) => {
                     let right = operands.pop().expect("a right operand");

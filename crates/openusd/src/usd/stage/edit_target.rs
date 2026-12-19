@@ -253,8 +253,8 @@ impl EditTarget {
     fn to_spec(&self, anchor: &OnceCell<sdf::Path>, object_path: &sdf::Path, value: &vt::Value) -> Option<vt::Value> {
         let offset = self.spec_time_offset();
         let map = |expr: sdf::PathExpression| {
-            expr.make_absolute(anchor.get_or_init(|| object_path.prim_path()))
-                .map_across(|path| self.mapping.map_target_to_source(path))
+            self.mapping
+                .expression_to_source(expr.make_absolute(anchor.get_or_init(|| object_path.prim_path())))
         };
         value.try_transform(&mut |value| match value {
             vt::Value::TimeCode(_) | vt::Value::TimeCodeVec(_) | vt::Value::Spline(_) => offset.apply_to_value(value),
