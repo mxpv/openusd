@@ -799,10 +799,9 @@ impl Changes {
         let removed = entry.flags.intersects(sdf::ChangeFlags::REMOVE);
         let added = entry.flags.intersects(sdf::ChangeFlags::ADD);
         let recomposes = || match changes.replaced(path) {
-            Some(replaced) => {
-                Self::rebuild(replaced.removed.flags, &replaced.removed.fields) == Rebuild::Recompose
-                    && Self::rebuild(replaced.added.flags, &replaced.added.fields) == Rebuild::Recompose
-            }
+            Some(lifetimes) => lifetimes
+                .iter()
+                .all(|lifetime| Self::rebuild(lifetime.flags, &lifetime.fields) == Rebuild::Recompose),
             None => rebuild == Rebuild::Recompose,
         };
         effects.variant_children = path.is_variant_selection()

@@ -17,7 +17,7 @@ use crate::vt::{Dictionary, Value};
 
 mod anchor;
 mod asset_path;
-mod change;
+pub(crate) mod change;
 mod children;
 mod commit;
 mod copy;
@@ -63,7 +63,7 @@ pub use copy::{
 };
 pub(crate) use copy::{author_spec, authors_over, move_spec};
 pub(crate) use data::mask_of;
-pub use data::{AbstractData, CowData, Data, DataError, Patch};
+pub use data::{AbstractData, CowData, Data, DataError, EditLog, Patch};
 pub(crate) use data::{field_kinds, field_sample, field_times};
 pub use expr::{Evaluation, EvaluationValue, Expr, ExprError, StringEvaluation, StringSegment};
 pub use file_format::{FileFormat, FileFormatArgs, FileFormatCaps, FormatError, Read, WriteSeek, Written};

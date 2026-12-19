@@ -196,10 +196,7 @@ pub(crate) fn move_spec(
     }
     let slot = sdf::spec::listed_slot(data, dst, spec_type)?;
     let place = rename_slot(data, src, spec_type, &slot)?;
-    data.moving(Some((src, dst)));
-    let moved = relocate(data, src, dst, records, &slot);
-    data.moving(None);
-    moved?;
+    relocate(data, src, dst, records, &slot)?;
     if let Some(index) = place {
         data.install(Some(dst));
         let placed = sdf::place_at(data, dst, spec_type, index);
@@ -242,7 +239,6 @@ fn relocate(
     let removed = sdf::spec::remove_spec(data, src);
     data.uproot(None);
     removed?;
-    data.record_move(src, dst);
     data.note_moved(src, dst);
     Ok(())
 }
@@ -1092,10 +1088,6 @@ impl sdf::AbstractData for Deferred<'_, '_> {
         self.stage.erase_field(path, field);
     }
 
-    fn note_writes(&mut self, path: &sdf::Path, flags: sdf::ChangeFlags, changed: HashSet<String>) {
-        self.stage.note_writes(path, flags, changed);
-    }
-
     fn install(&mut self, root: Option<&sdf::Path>) {
         self.stage.install(root);
     }
@@ -1104,16 +1096,16 @@ impl sdf::AbstractData for Deferred<'_, '_> {
         self.stage.uproot(root);
     }
 
-    fn moving(&mut self, ends: Option<(&sdf::Path, &sdf::Path)>) {
-        self.stage.moving(ends);
-    }
-
     fn note_moved(&mut self, from: &sdf::Path, to: &sdf::Path) {
         self.stage.note_moved(from, to);
     }
 
-    fn record_move(&mut self, from: &sdf::Path, to: &sdf::Path) {
-        self.stage.record_move(from, to);
+    fn keeps_history(&self) -> bool {
+        self.stage.keeps_history()
+    }
+
+    fn absorb(&mut self, log: Option<sdf::EditLog>) {
+        self.stage.absorb(log);
     }
 }
 

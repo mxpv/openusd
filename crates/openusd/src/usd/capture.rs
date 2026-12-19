@@ -1782,6 +1782,48 @@ mod tests {
         Ok(())
     }
 
+    /// A prim and property defined and renamed in one layer edit, which
+    /// leaves an empty entry at each name they were defined at, replay onto
+    /// a mirror at their new names and undo to nothing.
+    #[test]
+    fn define_then_rename() -> Result<()> {
+        let edit = |stage: &Stage| -> Result<()> {
+            stage.define_prim("/A")?;
+            let root = stage.root_layer().identifier().to_string();
+            stage.edit_layer(&root, |e| {
+                sdf::PrimSpec::new(e.data_mut(), "/V", sdf::Specifier::Def, "")?;
+                sdf::AttributeSpec::new(e.data_mut(), "/A.x", "double", sdf::Variability::Varying, true)?;
+                sdf::move_spec(e.data_mut(), &sdf::path("/V")?, &sdf::path("/W")?)?;
+                sdf::move_spec(e.data_mut(), &sdf::path("/A.x")?, &sdf::path("/A.y")?)?;
+                Ok(())
+            })?;
+            Ok(())
+        };
+        let source = ReplayStage::from(in_memory_stage()?);
+        edit(&source)?;
+        let mirror = in_memory_stage()?;
+        for diff in source.diff() {
+            mirror.apply_diff(&diff, ApplyMode::CurrentEditTarget)?;
+        }
+        assert_eq!(mirror.prim("/")?.child_names()?, ["A", "W"]);
+        let layer = mirror.root_layer();
+        let layer = layer.borrow();
+        assert!(layer.data().has_spec(&sdf::path("/A.y")?));
+        assert!(!layer.data().has_spec(&sdf::path("/A.x")?));
+        drop(layer);
+
+        let undo = UndoStage::from(in_memory_stage()?);
+        edit(&undo)?;
+        assert!(undo.undo()?);
+        assert_eq!(undo.prim("/")?.child_names()?, ["A"]);
+        let layer = undo.root_layer();
+        let layer = layer.borrow();
+        for path in ["/V", "/W", "/A.x", "/A.y"] {
+            assert!(!layer.data().has_spec(&sdf::path(path)?), "{path}");
+        }
+        Ok(())
+    }
+
     /// A field an edit changes and puts back records no undo step and no
     /// replay edit; beside a field the edit changes, only that one is undone
     /// and replayed.

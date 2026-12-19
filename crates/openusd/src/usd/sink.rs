@@ -2035,6 +2035,348 @@ mod tests {
         heard.sort();
         assert_eq!(heard.join(" "), "R/B[] R/C[] R/T[]");
     }
+
+    /// A prim renamed in one edit reports as C++ 26.08 reports one renamed in
+    /// an `SdfChangeBlock`: a prim the edit created leaves an empty info row
+    /// at the name it was created at, and a spec the edit created beneath it
+    /// keeps its row at the path it was created at. Each row reads as C++
+    /// prints it, `R` for a resync and `I` for info, with its changed fields.
+    #[test]
+    fn prim_renames() {
+        use crate::{usd, vt};
+
+        #[derive(Debug)]
+        enum Op {
+            Move(&'static str, &'static str),
+            Remove(&'static str),
+            Define(&'static str),
+            Typed(&'static str),
+            Kind(&'static str),
+            Attr(&'static str),
+            Default(&'static str),
+            Variant(&'static str, &'static str),
+            Over(&'static str),
+            Spec(&'static str, sdf::Specifier),
+            Type(&'static str, &'static str),
+        }
+        use Op::*;
+
+        let rows = |ops: &[Op]| -> String {
+            let stage = Stage::builder().in_memory("root.usda").unwrap();
+            stage
+                .root_layer()
+                .edit(|e| {
+                    sdf::PrimSpec::new(e.data_mut(), "/N", sdf::Specifier::Def, "Xform")?;
+                    e.data_mut()
+                        .set_field(&p("/N"), "kind", vt::Value::Token("component".into()));
+                    sdf::AttributeSpec::new(e.data_mut(), "/N.x", "double", sdf::Variability::Varying, true)?;
+                    e.data_mut().set_field(&p("/N.x"), "default", vt::Value::Double(1.0));
+                    sdf::PrimSpec::new(e.data_mut(), "/N/C", sdf::Specifier::Def, "Scope")?;
+                    for prim in ["/X", "/Y"] {
+                        sdf::PrimSpec::new(e.data_mut(), prim, sdf::Specifier::Def, "")?;
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            stage.traverse(usd::PrimPredicate::DEFAULT, |_| {}).unwrap();
+            let heard = Rc::new(RefCell::new(Vec::new()));
+            let sink = Rc::clone(&heard);
+            let _subscription = stage.add_sink(ObjectsSink(move |_: &Stage, change: &ObjectsChanged<'_>| {
+                for object in change.objects.iter() {
+                    let mark = match object.coverage() {
+                        Some(coverage) if coverage.is_resync() => "R",
+                        Some(_) => "I",
+                        None => continue,
+                    };
+                    let fields: Vec<&str> = object.changed_fields().map(tf::Token::as_str).collect();
+                    sink.borrow_mut()
+                        .push(format!("{mark}{}[{}]", object.path(), fields.join(",")));
+                }
+            }));
+            stage
+                .root_layer()
+                .edit(|e| {
+                    for op in ops {
+                        match *op {
+                            Move(src, dst) => {
+                                sdf::move_spec(e.data_mut(), &p(src), &p(dst))?;
+                            }
+                            Remove(path) => {
+                                e.remove_spec(&p(path))?;
+                            }
+                            Define(path) => {
+                                sdf::PrimSpec::new(e.data_mut(), path, sdf::Specifier::Def, "")?;
+                            }
+                            Typed(path) => {
+                                sdf::PrimSpec::new(e.data_mut(), path, sdf::Specifier::Def, "Xform")?;
+                                e.data_mut()
+                                    .set_field(&p(path), "kind", vt::Value::Token("group".into()));
+                                for attr in ["x", "y"] {
+                                    let attr = format!("{path}.{attr}");
+                                    sdf::AttributeSpec::new(
+                                        e.data_mut(),
+                                        attr.as_str(),
+                                        "double",
+                                        sdf::Variability::Varying,
+                                        false,
+                                    )?;
+                                    e.data_mut().set_field(&p(&attr), "default", vt::Value::Double(1.0));
+                                }
+                                let child = format!("{path}/C");
+                                sdf::PrimSpec::new(e.data_mut(), child.as_str(), sdf::Specifier::Def, "Scope")?;
+                            }
+                            Kind(path) => e
+                                .data_mut()
+                                .set_field(&p(path), "kind", vt::Value::Token("group".into())),
+                            Attr(path) => {
+                                sdf::AttributeSpec::new(
+                                    e.data_mut(),
+                                    path,
+                                    "double",
+                                    sdf::Variability::Varying,
+                                    false,
+                                )?;
+                            }
+                            Default(path) => e.data_mut().set_field(&p(path), "default", vt::Value::Double(8.0)),
+                            Variant(prim, name) => {
+                                e.prim_mut(prim)?
+                                    .expect("the prim is authored")
+                                    .add_variant("v", name)?;
+                            }
+                            Over(path) => {
+                                sdf::PrimSpec::new(e.data_mut(), path, sdf::Specifier::Over, "")?;
+                            }
+                            Spec(path, specifier) => e
+                                .prim_mut(path)?
+                                .expect("the prim is authored")
+                                .set_specifier(specifier),
+                            Type(path, name) => e.prim_mut(path)?.expect("the prim is authored").set_type_name(name),
+                        }
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            let mut heard = heard.take();
+            heard.sort_by(|a, b| (a.starts_with('I'), a).cmp(&(b.starts_with('I'), b)));
+            heard.join(" ")
+        };
+        let cases: &[(&[Op], &str)] = &[
+            (&[Define("/V"), Move("/V", "/W")], "R/W[specifier] I/V[]"),
+            (
+                &[Define("/V"), Move("/V", "/W"), Move("/W", "/U")],
+                "R/U[specifier] I/V[]",
+            ),
+            (&[Define("/V"), Move("/V", "/W"), Remove("/W")], "R/W[specifier] I/V[]"),
+            (
+                &[Kind("/N"), Define("/V"), Move("/V", "/W")],
+                "R/N[kind] R/W[specifier] I/V[]",
+            ),
+            (&[Move("/N", "/T"), Move("/T", "/N")], "R/N[]"),
+            (&[Move("/N.x", "/N.z"), Move("/N.z", "/N.x")], "I/N.x[]"),
+            (
+                &[Typed("/V"), Move("/V", "/W")],
+                "R/V.x[default,typeName] R/V.y[default,typeName] R/V/C[specifier,typeName] \
+                 R/W[kind,specifier,typeName] I/V[]",
+            ),
+            (
+                &[Define("/V"), Define("/V/C"), Move("/V", "/W")],
+                "R/V/C[specifier] R/W[specifier] I/V[]",
+            ),
+            (&[Define("/N/D"), Move("/N", "/T")], "R/N[] R/T[]"),
+            (&[Define("/V"), Move("/V", "/W"), Move("/W", "/V")], "R/V[specifier]"),
+            (&[Remove("/X"), Define("/X"), Move("/X", "/T")], "R/T[specifier] R/X[]"),
+            (&[Define("/V"), Move("/V", "/X/V")], "R/V[specifier] R/X/V[]"),
+            (
+                &[Define("/V"), Define("/V/C"), Move("/V", "/W"), Remove("/W")],
+                "R/V/C[specifier] R/W[specifier] I/V[]",
+            ),
+            (&[Kind("/N/C"), Move("/N", "/T")], "R/N[] R/T[]"),
+            (
+                &[Define("/V"), Define("/V/C"), Move("/V/C", "/V/D"), Move("/V", "/W")],
+                "R/V/D[specifier] R/W[specifier] I/V/C[] I/V[]",
+            ),
+            (
+                &[Define("/V"), Attr("/V.x"), Move("/V.x", "/V.y"), Move("/V", "/W")],
+                "R/V.y[typeName] R/W[specifier] I/V.x[] I/V[]",
+            ),
+            (
+                &[Move("/N", "/T"), Kind("/T/C"), Move("/T", "/U")],
+                "R/N[] R/T/C[kind] R/U[]",
+            ),
+            (
+                &[Move("/N", "/T"), Default("/T.x"), Move("/T", "/U")],
+                "R/N[] R/U[] I/T.x[default]",
+            ),
+            (
+                &[Move("/N", "/T"), Remove("/T/C"), Move("/T", "/U")],
+                "R/N[] R/T/C[] R/U[]",
+            ),
+            (
+                &[Move("/N", "/T"), Remove("/T.x"), Move("/T", "/U")],
+                "R/N[] R/T.x[] R/U[]",
+            ),
+            (
+                &[Move("/N", "/T"), Move("/T.x", "/T.z"), Move("/T", "/U")],
+                "R/N[] R/U[] I/T.z[]",
+            ),
+            (
+                &[Define("/V"), Move("/N/C", "/V/C"), Move("/V", "/W")],
+                "R/N/C[] R/V/C[] R/W[specifier] I/V[]",
+            ),
+            (
+                &[Define("/V"), Move("/N.x", "/V.x"), Move("/V", "/W")],
+                "R/N.x[] R/V.x[] R/W[specifier] I/V[]",
+            ),
+            (
+                &[
+                    Define("/V"),
+                    Define("/V/C"),
+                    Move("/V", "/W"),
+                    Move("/W", "/V"),
+                    Move("/V", "/T"),
+                ],
+                "R/T[specifier] R/V/C[specifier]",
+            ),
+            (
+                &[
+                    Define("/V"),
+                    Variant("/V", "a"),
+                    Move("/V", "/W"),
+                    Move("/W", "/V"),
+                    Move("/V", "/T"),
+                ],
+                "R/T[specifier,variantSetChildren] I/V[variantChildren]",
+            ),
+            (
+                &[
+                    Define("/V"),
+                    Define("/V/C"),
+                    Remove("/V/C"),
+                    Define("/V/D"),
+                    Move("/V/D", "/V/C"),
+                    Move("/V", "/W"),
+                ],
+                "R/V/C[specifier] R/W[specifier] I/V/D[] I/V[]",
+            ),
+            (
+                &[
+                    Define("/V"),
+                    Define("/V/C"),
+                    Remove("/V/C"),
+                    Define("/V/C"),
+                    Move("/V", "/W"),
+                ],
+                "R/V/C[specifier] R/W[specifier] I/V[]",
+            ),
+            (
+                &[Define("/V"), Move("/V", "/W"), Move("/N", "/V"), Move("/V", "/T")],
+                "R/N[] R/T[] R/W[specifier]",
+            ),
+            (
+                &[Define("/V"), Define("/V/C"), Move("/V", "/X/V")],
+                "R/V[specifier] R/X/V[]",
+            ),
+            (
+                &[Define("/A"), Move("/A", "/B"), Define("/C"), Move("/C", "/D")],
+                "R/B[specifier] R/D[specifier] I/A[] I/C[]",
+            ),
+            (
+                &[Move("/N", "/T"), Define("/N"), Move("/N", "/U")],
+                "R/N[] R/T[] R/U[specifier]",
+            ),
+            (
+                &[Move("/N", "/T"), Define("/V"), Move("/V", "/N")],
+                "R/N[specifier] R/T[] I/V[]",
+            ),
+            (
+                &[Move("/N", "/X/N"), Kind("/X/N/C"), Move("/X/N", "/Y/N")],
+                "R/N[] R/X/N[] R/Y/N[]",
+            ),
+            (
+                &[Move("/N", "/T"), Move("/T/C", "/T/D"), Move("/T", "/U")],
+                "R/N[] R/U[] I/T/D[]",
+            ),
+            (
+                &[Move("/N", "/T"), Kind("/T/C"), Move("/T/C", "/T/D"), Move("/T", "/U")],
+                "R/N[] R/T/D[kind] R/U[]",
+            ),
+            (
+                &[Move("/N", "/T"), Move("/T/C", "/T/D"), Kind("/T/D"), Move("/T", "/U")],
+                "R/N[] R/T/D[kind] R/U[]",
+            ),
+            (
+                &[Over("/V"), Spec("/V", sdf::Specifier::Def), Move("/V", "/W")],
+                "R/W[specifier] I/V[]",
+            ),
+            (
+                &[Define("/V"), Spec("/V", sdf::Specifier::Over), Move("/V", "/W")],
+                "R/W[specifier] I/V[]",
+            ),
+            (
+                &[Over("/V"), Type("/V", "Xform"), Move("/V", "/W")],
+                "R/W[typeName] I/V[]",
+            ),
+            (
+                &[Over("/V"), Type("/V", "Xform"), Type("/V", ""), Move("/V", "/W")],
+                "R/W[typeName] I/V[]",
+            ),
+            (&[Over("/V"), Move("/V", "/W")], "R/W[] I/V[]"),
+            (&[Over("/V"), Move("/V", "/W"), Remove("/W")], "R/W[] I/V[]"),
+            (
+                &[Over("/V"), Move("/V", "/X/V"), Move("/X/V", "/X/W"), Remove("/X/W")],
+                "R/V[] R/X/W[]",
+            ),
+            (
+                &[Move("/N", "/X/T"), Move("/X/T", "/X/U"), Move("/X/U", "/X/V")],
+                "R/N[] R/X/V[]",
+            ),
+            (
+                &[Move("/N.x", "/X.q"), Move("/X.q", "/X.z"), Move("/X.z", "/X.w")],
+                "R/N.x[] R/X.w[] I/X.q[]",
+            ),
+            (
+                &[
+                    Kind("/X"),
+                    Remove("/X"),
+                    Move("/N", "/X"),
+                    Move("/X", "/T"),
+                    Move("/Y", "/X"),
+                    Move("/X", "/U"),
+                ],
+                "R/N[] R/T[] R/U[] R/X[kind] R/Y[]",
+            ),
+            (
+                &[
+                    Default("/N.x"),
+                    Remove("/N"),
+                    Define("/N"),
+                    Attr("/N.x"),
+                    Move("/N.x", "/N.z"),
+                ],
+                "R/N[specifier]",
+            ),
+            (
+                &[
+                    Default("/N.x"),
+                    Remove("/N.x"),
+                    Remove("/N"),
+                    Define("/N"),
+                    Attr("/N.x"),
+                    Move("/N.x", "/N.z"),
+                ],
+                "R/N[specifier]",
+            ),
+        ];
+        let failed: Vec<String> = cases
+            .iter()
+            .filter_map(|(ops, expected)| {
+                let heard = rows(ops);
+                (heard != *expected).then(|| format!("{ops:?}\n    heard    {heard}\n    expected {expected}"))
+            })
+            .collect();
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
+    }
+
     /// A property renamed in place reports as C++ 26.08 reports one renamed
     /// in an `SdfChangeBlock`: info at its last name alone, with the writes
     /// its lifetime made, beside the resync of each property the edit added
@@ -2288,6 +2630,34 @@ mod tests {
             })
             .collect();
         assert!(failed.is_empty(), "{}", failed.join("\n"));
+        // Each edit records the same change list whichever run of it a nested
+        // overlay makes.
+        let base = || {
+            use sdf::AbstractData as _;
+            let mut base = sdf::Data::rooted();
+            for prim in ["/N", "/X"] {
+                sdf::PrimSpec::new(&mut base, prim, sdf::Specifier::Def, "").unwrap();
+            }
+            for attr in ["/N.x", "/N.y", "/X.a", "/X.x"] {
+                sdf::AttributeSpec::new(&mut base, attr, "double", sdf::Variability::Varying, true).unwrap();
+                base.set_field(&p(attr), "default", vt::Value::Double(1.0));
+            }
+            sdf::RelationshipSpec::new(&mut base, "/N.r", sdf::Variability::Uniform, true).unwrap();
+            base
+        };
+        for (ops, _) in cases {
+            use sdf::change::tests::Step;
+            let steps: Vec<Step> = ops
+                .iter()
+                .map(|op| match *op {
+                    Move(src, dst) => Step::Move(src, dst),
+                    Remove(path) => Step::Remove(path),
+                    Create(path) => Step::Attr(path),
+                    Set(path) => Step::Default(path),
+                })
+                .collect();
+            sdf::change::tests::assert_splits(base, &steps);
+        }
         // Both names of a rename in place are flagged, the old one with no
         // coverage of its own, and a reparent flags neither.
         assert_eq!(rows(&[Move("/N.x", "/N.z")]).1, ["/N.x", "/N.z"]);
