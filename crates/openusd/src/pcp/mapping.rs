@@ -151,6 +151,9 @@ impl MapFunction {
     /// canonicalization to test whether a pair is already implied.
     fn map_via(pairs: &[(Path, Path)], has_root_identity: bool, path: &Path) -> Option<Path> {
         match Self::best_prefix(path, pairs, false, 0) {
+            // A block (empty target) maps its subtree to the empty path, so a
+            // block under it is implied (C++ `_IsRedundant`).
+            Some(i) if pairs[i].1.is_empty() => Some(Path::default()),
             Some(i) => path.replace_prefix(&pairs[i].0, &pairs[i].1),
             None if has_root_identity => Some(path.clone()),
             None => None,
@@ -319,8 +322,9 @@ impl MapFunction {
         for (i, (source, target)) in pairs.iter().enumerate() {
             let key = if invert { target } else { source };
             // Gate on the cheap prefix test before the O(path-length)
-            // `element_count` walk. A block (empty target) is never a match.
-            if key.is_empty() || !path.has_prefix(key) {
+            // `element_count` walk. A block (empty target) is never a match,
+            // as the empty path is no prefix.
+            if !path.has_prefix(key) {
                 continue;
             }
             let elems = key.element_count();
@@ -397,9 +401,11 @@ impl MapFunction {
             pairs.push((inner_src.clone(), composed_tgt));
         }
 
-        // Half 2: self's input domain pulled back through inner.
+        // Half 2: self's input domain pulled back through inner, with the
+        // invertibility check of C++ `MapTargetToSource`: a source an inner
+        // block keeps from mapping forward is not pulled back.
         for (outer_src, outer_tgt) in self.path_map.as_slice() {
-            if let Some(source) = inner.map_target_to_source(outer_src)
+            if let Some(source) = inner.map_impl(outer_src, true, true)
                 && !pairs.iter().any(|(s, _)| *s == source)
             {
                 pairs.push((source, outer_tgt.clone()));
@@ -673,6 +679,26 @@ mod tests {
         assert!(!m.is_identity());
         assert!(!m.is_noop());
         assert!(!m.is_null());
+    }
+
+    #[test]
+    fn canonicalize_drops_redundant_block() {
+        let m = MapFunction::new(vec![
+            (p("/R"), p("/X")),
+            (p("/R/B"), Path::default()),
+            (p("/R/B"), Path::default()),
+            (p("/R/B/C"), Path::default()),
+        ]);
+        assert_eq!(m.path_pairs(), [(p("/R"), p("/X")), (p("/R/B"), Path::default())]);
+    }
+
+    #[test]
+    fn compose_keeps_block() {
+        let inner = MapFunction::new(vec![(p("/R"), p("/X")), (p("/R/B"), Path::default())]);
+        let outer = MapFunction::new(vec![(p("/X"), p("/Z")), (p("/X/B/C"), p("/Y"))]);
+        let composed = outer.compose(&inner);
+        assert_eq!(composed.map_source_to_target(&p("/R/B/C")), None);
+        assert_eq!(composed.map_source_to_target(&p("/R/D")), Some(p("/Z/D")));
     }
 
     #[test]

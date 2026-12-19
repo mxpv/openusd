@@ -1550,7 +1550,7 @@ impl RelocateStackPlan {
                 if a && &e.target == path {
                     continues = true;
                 }
-                if a && !e.target.is_empty() && e.target.has_prefix(path) {
+                if a && e.target.has_prefix(path) {
                     e.target = sdf::Path::default();
                 }
                 Some(e)

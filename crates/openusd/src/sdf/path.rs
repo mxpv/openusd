@@ -1145,7 +1145,8 @@ impl Path {
     /// following `prefix` begins with a path separator (`/`), property
     /// separator (`.`), variant segment opener (`{`) or target opener (`[`),
     /// as C++ `SdfPath::HasPrefix` places a target path beneath its property.
-    /// This avoids false positives like `/Foobar` starting with `/Foo`.
+    /// This avoids false positives like `/Foobar` starting with `/Foo`. The
+    /// empty path neither has a prefix nor is one.
     ///
     /// ```text
     /// "/A/B".has_prefix("/A")       -> true
@@ -1158,6 +1159,9 @@ impl Path {
     /// ```
     pub fn has_prefix(&self, prefix: &Path) -> bool {
         let old = prefix.as_str();
+        if old.is_empty() {
+            return false;
+        }
         let me = self.as_str();
         if me == old {
             return true;
@@ -1186,7 +1190,9 @@ impl Path {
     /// Replaces a prefix path with a new prefix, used for namespace remapping
     /// during composition (e.g. references and inherits).
     ///
-    /// Returns `None` if `self` does not start with `old_prefix`.
+    /// Returns `None` if `self` does not start with `old_prefix`, or if any of
+    /// the three paths is empty (C++ `SdfPath::ReplacePrefix` returns the
+    /// empty path).
     ///
     /// ```text
     /// "/Ref/Child".replace_prefix("/Ref", "/MyPrim") -> Some("/MyPrim/Child")
@@ -1203,13 +1209,13 @@ impl Path {
         let me = self.as_str();
 
         if me == old {
-            return Some(new_prefix.clone());
+            return (!me.is_empty() && !new_prefix.is_empty()).then(|| new_prefix.clone());
         }
-        // A prefix ends where `has_prefix` places a boundary. Property targets
-        // in connection/relationship list ops rely on prim-prefix mappings
-        // crossing the property separator, e.g.
+        // A prefix ends where `has_prefix` places a boundary, and the empty
+        // path is none. Property targets in connection/relationship list ops
+        // rely on prim-prefix mappings crossing the property separator, e.g.
         // `/Asset.outputs:out` -> `/Instance.outputs:out`.
-        if !self.has_prefix(old_prefix) {
+        if !self.has_prefix(old_prefix) || new_prefix.is_empty() {
             return None;
         }
         if old_prefix == new_prefix {
@@ -2940,6 +2946,12 @@ pub(crate) mod tests {
             let pre = Path::new(prefix).unwrap();
             assert_eq!(p.has_prefix(&pre), *expected, "{path}.has_prefix({prefix})");
         }
+        // The empty path neither has a prefix nor is one.
+        let empty = Path::default();
+        assert!(!Path::abs_root().has_prefix(&empty));
+        assert!(!Path::new("../A").unwrap().has_prefix(&empty));
+        assert!(!empty.has_prefix(&empty));
+        assert!(!empty.has_prefix(&Path::abs_root()));
     }
 
     #[test]
@@ -3038,6 +3050,13 @@ pub(crate) mod tests {
     #[test]
     fn test_replace_prefix() {
         let p = |s| Path::new(s).unwrap();
+
+        // An empty path replaces nothing and is no replacement.
+        let empty = Path::default();
+        assert_eq!(p("/A/B").replace_prefix(&p("/A"), &empty), None);
+        assert_eq!(p("/A").replace_prefix(&p("/A"), &empty), None);
+        assert_eq!(p("/A").replace_prefix(&empty, &p("/B")), None);
+        assert_eq!(empty.replace_prefix(&empty, &p("/B")), None);
 
         // A root child attaches directly to a variant-selection prefix.
         assert_eq!(

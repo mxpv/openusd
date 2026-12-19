@@ -411,7 +411,7 @@ fn relocate_pair_conflicts(sa: &Path, ta: &Path, sb: &Path, tb: &Path) -> Vec<Re
     if !tb.is_empty() && sa == tb {
         reasons.push(RelocateConflictReason::SourceIsTarget);
     }
-    if !ta.is_empty() && ta != sb && ta.has_prefix(sb) {
+    if ta != sb && ta.has_prefix(sb) {
         reasons.push(RelocateConflictReason::TargetDescendant);
     }
     if sa != sb && sa.has_prefix(sb) {
