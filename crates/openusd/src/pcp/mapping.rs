@@ -257,6 +257,68 @@ impl MapFunction {
         self.map_impl(path, true, false)
     }
 
+    /// Maps every pattern prefix and reference path of `expr` from the source
+    /// namespace to the target (C++ `PcpMapFunction::MapSourceToTarget` for an
+    /// `SdfPathExpression`). An atom whose path is outside the domain becomes
+    /// [`nothing`](sdf::PathExpression::nothing). A pattern opening with `//`
+    /// searches every namespace and stays as written, and the empty path of a
+    /// reference by name stays empty.
+    ///
+    /// A path anchored inside a variant maps as its stripped form, as
+    /// [`translate_to_target`](Self::translate_to_target) maps one (C++
+    /// `PcpTranslatePathFromNodeToRoot`). C++ `MapSourceToTarget` keeps the
+    /// selection, which leaves the result outside the stage's namespace.
+    pub fn expression_to_target(&self, expr: sdf::PathExpression) -> sdf::PathExpression {
+        self.map_expression(expr, false)
+    }
+
+    /// Maps `expr` from the target namespace back to the source, as
+    /// [`expression_to_target`](Self::expression_to_target) maps it forward
+    /// (C++ `PcpMapFunction::MapTargetToSource` for an `SdfPathExpression`).
+    pub fn expression_to_source(&self, expr: sdf::PathExpression) -> sdf::PathExpression {
+        self.map_expression(expr, true)
+    }
+
+    /// The walk behind [`expression_to_target`](Self::expression_to_target)
+    /// and [`expression_to_source`](Self::expression_to_source) (C++
+    /// `PcpMapFunction::_MapPathExpressionImpl`).
+    fn map_expression(&self, expr: sdf::PathExpression, invert: bool) -> sdf::PathExpression {
+        // Map functions carry no variant selections.
+        let map = |path: &Path| {
+            if path.has_variant_selection() {
+                self.map_impl(&path.strip_variant_selections(), invert, false)
+            } else {
+                self.map_impl(path, invert, false)
+            }
+        };
+        expr.map_atoms(
+            |mut pattern| {
+                if pattern.has_leading_stretch() {
+                    return sdf::PathExpression::make_atom_pattern(pattern);
+                }
+                match map(pattern.prefix()) {
+                    Some(mapped) => {
+                        pattern.set_prefix(mapped);
+                        sdf::PathExpression::make_atom_pattern(pattern)
+                    }
+                    None => sdf::PathExpression::nothing(),
+                }
+            },
+            |mut reference| {
+                if reference.path.is_empty() {
+                    return sdf::PathExpression::make_atom_reference(reference);
+                }
+                match map(&reference.path) {
+                    Some(mapped) => {
+                        reference.path = mapped;
+                        sdf::PathExpression::make_atom_reference(reference)
+                    }
+                    None => sdf::PathExpression::nothing(),
+                }
+            },
+        )
+    }
+
     /// Translates a relationship/connection target to the root namespace
     /// through this node's map (C++ `PcpTranslatePathFromNodeToRoot` →
     /// `MapSourceToTarget` with the full `_Map` invertibility check). Unlike
@@ -818,5 +880,17 @@ mod tests {
         let m = MapFunction::identity().with_time_offset(sdf::LayerOffset::new(10.0, 1.0));
         assert!(!m.is_identity());
         assert!(!m.is_noop());
+    }
+
+    #[test]
+    fn expression_keeps_stretch() {
+        let map = MapFunction::from_pair(p("/Asset"), p("/Shot"));
+        // `..//` anchors to `//`, which every namespace shares, so its
+        // complement stays nothing; `/Other` is outside the domain.
+        let expr = sdf::PathExpression::parse("~..// //geo /Asset/a %/Asset:set + /Other").make_absolute(&p("/Asset"));
+        let mapped = map.expression_to_target(expr);
+        assert_eq!(mapped.to_string(), "//geo /Shot/a %/Shot:set");
+        let back = map.expression_to_source(sdf::PathExpression::parse("/Shot/a + %:local"));
+        assert_eq!(back.to_string(), "/Asset/a + %:local");
     }
 }

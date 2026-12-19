@@ -44,15 +44,16 @@ pub(super) fn parse_predicate_expression(input: &str) -> PredicateExpression {
         if cursor.at_end() {
             return Ok(None);
         }
-        let node = parse_pred_expr(&mut cursor, 0, 0)?;
+        let mut out = PredOut::default();
+        parse_pred_expr(&mut cursor, 0, 0, &mut out)?;
         cursor.skip_blanks();
         if !cursor.at_end() {
             return Err(cursor.fail("expected end of predicate expression"));
         }
-        Ok(Some(node))
+        Ok(Some(out.into_expression()))
     })();
     match parsed {
-        Ok(Some(root)) => PredicateExpression(PredRepr::Expr(root)),
+        Ok(Some(expr)) => expr,
         Ok(None) => PredicateExpression::default(),
         Err(fail) => PredicateExpression(PredRepr::Invalid {
             text: input.to_string(),
@@ -486,12 +487,13 @@ fn parse_element(
 
     let predicate = if cursor.eat('{') {
         cursor.skip_blanks();
-        let node = parse_pred_expr(cursor, 0, 0)?;
+        let mut out = PredOut::default();
+        parse_pred_expr(cursor, 0, 0, &mut out)?;
         cursor.skip_blanks();
         if !cursor.eat('}') {
             return Err(cursor.fail("expected '}' to close predicate expression"));
         }
-        Some(PredicateExpression(PredRepr::Expr(node)))
+        Some(out.into_expression())
     } else {
         None
     };
@@ -523,11 +525,53 @@ fn pred_binding_power(op: PredOp) -> u8 {
     }
 }
 
+/// The predicate expression being parsed: its first call alone, until a
+/// second node moves it into the postfix nodes and calls.
+#[derive(Default)]
+struct PredOut {
+    lone: Option<FnCall>,
+    nodes: Vec<PredNode>,
+    calls: Vec<FnCall>,
+}
+
+impl PredOut {
+    /// Appends a call.
+    fn push_call(&mut self, call: FnCall) {
+        if self.lone.is_none() && self.nodes.is_empty() {
+            self.lone = Some(call);
+        } else {
+            self.push(PredNode::Call);
+            self.calls.push(call);
+        }
+    }
+
+    /// Appends a node, moving a lone call into the lists first.
+    fn push(&mut self, node: PredNode) {
+        if let Some(call) = self.lone.take() {
+            self.nodes.push(PredNode::Call);
+            self.calls.push(call);
+        }
+        self.nodes.push(node);
+    }
+
+    /// The expression of the parsed calls and nodes.
+    fn into_expression(self) -> PredicateExpression {
+        PredicateExpression(match self.lone {
+            Some(call) => PredRepr::Call(call),
+            None => PredRepr::Expr {
+                nodes: self.nodes,
+                calls: self.calls,
+            },
+        })
+    }
+}
+
 /// Parses a chain of unary operands joined by `and`, `or`, or the
-/// whitespace that spells an implied and, loosest operator first. Left
-/// associativity comes from re-entering with `bp + 1`.
-fn parse_pred_expr(cursor: &mut Cursor, min_bp: u8, depth: usize) -> Result<PredNode, ParseFail> {
-    let mut lhs = parse_pred_unary(cursor, depth)?;
+/// whitespace that spells an implied and, loosest operator first, into
+/// `out` in postfix order. Left associativity comes from re-entering with
+/// `bp + 1`.
+fn parse_pred_expr(cursor: &mut Cursor, min_bp: u8, depth: usize, out: &mut PredOut) -> Result<(), ParseFail> {
+    parse_pred_unary(cursor, depth, out)?;
     loop {
         let save = cursor.pos;
         let blanks = cursor.skip_blanks();
@@ -540,16 +584,16 @@ fn parse_pred_expr(cursor: &mut Cursor, min_bp: u8, depth: usize) -> Result<Pred
             .or_else(|| (blanks > 0 && at_pred_unary_start(cursor)).then_some((PredOp::ImpliedAnd, 0)));
         let Some((op, keyword)) = op else {
             cursor.pos = save;
-            return Ok(lhs);
+            return Ok(());
         };
         if pred_binding_power(op) < min_bp {
             cursor.pos = save;
-            return Ok(lhs);
+            return Ok(());
         }
         cursor.pos += keyword;
         cursor.skip_blanks();
-        let rhs = parse_pred_expr(cursor, pred_binding_power(op) + 1, depth)?;
-        lhs = PredNode::Op(op, Box::new(lhs), Box::new(rhs));
+        parse_pred_expr(cursor, pred_binding_power(op) + 1, depth, out)?;
+        out.push(PredNode::Op(op));
     }
 }
 
@@ -557,27 +601,29 @@ fn at_pred_unary_start(cursor: &Cursor) -> bool {
     cursor.peek() == Some('(') || cursor.peek().is_some_and(is_identifier_start)
 }
 
-fn parse_pred_unary(cursor: &mut Cursor, depth: usize) -> Result<PredNode, ParseFail> {
+fn parse_pred_unary(cursor: &mut Cursor, depth: usize, out: &mut PredOut) -> Result<(), ParseFail> {
     if depth >= MAX_NESTING {
         return Err(cursor.fail("expression nesting too deep"));
     }
     if at_keyword(cursor, "not") {
         cursor.pos += 3;
         cursor.skip_blanks();
-        let operand = parse_pred_unary(cursor, depth + 1)?;
-        return Ok(PredNode::Not(Box::new(operand)));
+        parse_pred_unary(cursor, depth + 1, out)?;
+        out.push(PredNode::Not);
+        return Ok(());
     }
     if cursor.eat('(') {
         cursor.skip_blanks();
         // A group resets precedence, as its parentheses spell out.
-        let inner = parse_pred_expr(cursor, 0, depth + 1)?;
+        parse_pred_expr(cursor, 0, depth + 1, out)?;
         cursor.skip_blanks();
         if !cursor.eat(')') {
             return Err(cursor.fail("expected ')' to close predicate group"));
         }
-        return Ok(inner);
+        return Ok(());
     }
-    Ok(PredNode::Call(parse_pred_call(cursor)?))
+    out.push_call(parse_pred_call(cursor)?);
+    Ok(())
 }
 
 fn parse_pred_call(cursor: &mut Cursor) -> Result<FnCall, ParseFail> {
@@ -708,6 +754,7 @@ fn parse_pred_value(cursor: &mut Cursor) -> Result<PredicateArg, ParseFail> {
 #[cfg(test)]
 mod tests {
     use super::super::{ExpressionReference, PathExpression, PredicateExpression};
+    use crate::sdf;
 
     /// Parses and asserts the canonical text form.
     fn round_trip(input: &str, expected: &str) {
@@ -801,7 +848,7 @@ mod tests {
         use super::super::{FnCallKind, PredicateArg};
         let expr = PredicateExpression::parse("f(1, 2.5, true, name, kw=\"quo ted\")");
         assert!(expr.parse_error().is_none(), "{:?}", expr.parse_error());
-        let super::PredRepr::Expr(super::PredNode::Call(call)) = &expr.0 else {
+        let super::PredRepr::Call(call) = &expr.0 else {
             panic!("expected a single call");
         };
         assert_eq!(call.kind, FnCallKind::Paren);
@@ -973,5 +1020,48 @@ mod tests {
         });
         // The unmappable atom collapses to nothing under the union.
         assert_eq!(mapped.to_string(), "/Root/geo// %/Root/Sets:b");
+    }
+
+    #[test]
+    fn map_paths_plain() {
+        let asset = sdf::path("/Asset").unwrap();
+        let shot = sdf::path("/Shot").unwrap();
+        // An identity rewrite leaves the expression as it is.
+        let anchored = PathExpression::parse("..// + /B").make_absolute(&asset);
+        assert_eq!(anchored.clone().map_paths(|path| Some(path.clone())), anchored);
+        // A plain rewrite maps a `//` pattern's prefix like any other.
+        let rerooted =
+            PathExpression::parse("//geo").map_paths(|path| Some(path.reroot(&sdf::Path::abs_root(), &shot)));
+        assert_eq!(rerooted.to_string(), "/Shot//geo");
+    }
+
+    #[test]
+    fn complement_cancels() {
+        assert_eq!(PathExpression::parse("~(~/a)"), PathExpression::parse("/a"));
+        assert_eq!(PathExpression::parse("~(~%:b)"), PathExpression::parse("%:b"));
+        assert_eq!(PathExpression::parse("~(~(/a /b))"), PathExpression::parse("/a /b"));
+    }
+
+    #[test]
+    fn make_absolute_keeps_ops() {
+        // Anchoring rewrites the atoms alone: an anchored `//` does not
+        // absorb its union.
+        let anchored = PathExpression::parse(".// + /a").make_absolute(&sdf::Path::abs_root());
+        assert_eq!(anchored.to_string(), "// + /a");
+    }
+
+    #[test]
+    fn replace_prefix_rebuilds() {
+        let a = sdf::path("/A").unwrap();
+        // A replaced atom that becomes `//` absorbs its union.
+        let expr = PathExpression::parse("/A// + /B").replace_prefix(&a, &sdf::Path::abs_root());
+        assert_eq!(expr, PathExpression::everything());
+        // An atom left with no path drops out.
+        let expr =
+            PathExpression::parse("%/A:foo + /A/X// + %/A/Y:bar + /B/C").replace_prefix(&a, &sdf::Path::default());
+        assert_eq!(expr.to_string(), "/B/C");
+        // An empty `old` prefixes nothing.
+        let expr = PathExpression::parse("/A %_").replace_prefix(&sdf::Path::default(), &sdf::Path::default());
+        assert_eq!(expr.to_string(), "/A %_");
     }
 }
