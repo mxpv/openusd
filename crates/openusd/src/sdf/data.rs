@@ -239,6 +239,25 @@ pub trait AbstractData: Send + Sync {
         Ok(())
     }
 
+    /// Replaces the entry at index `at` of the token or path list `field` on
+    /// the spec at `path` with `entry`, as a [`set_field`](Self::set_field)
+    /// of the list with that entry changed would (C++
+    /// `Sdf_ChildrenUtils::MoveChildForBatchNamespaceEdit` renames a child in
+    /// its place). No-op when the field holds no list of `entry`'s kind that
+    /// long, or the entry there already is `entry`.
+    ///
+    /// The default reads the list, replaces the entry and writes it back. A
+    /// backend that holds the list replaces it in place.
+    fn replace_child(&mut self, path: &Path, field: &str, at: usize, entry: sdf::ChildEntry) -> Result<(), DataError> {
+        let Some(mut list) = self.try_field(path, field)?.map(Cow::into_owned) else {
+            return Ok(());
+        };
+        if replace_entry(&mut list, at, entry) {
+            self.set_field(path, field, list);
+        }
+        Ok(())
+    }
+
     /// Removes `field` from the spec at `path`. Mirrors C++
     /// `SdfAbstractData::EraseField`. No-op if the spec or field is absent.
     fn erase_field(&mut self, path: &Path, field: &str);
@@ -505,6 +524,13 @@ impl AbstractData for Data {
         Ok(())
     }
 
+    fn replace_child(&mut self, path: &Path, field: &str, at: usize, entry: sdf::ChildEntry) -> Result<(), DataError> {
+        if let Some(list) = self.specs.get_mut(path).and_then(|spec| spec.get_mut(field)) {
+            replace_entry(list, at, entry);
+        }
+        Ok(())
+    }
+
     fn erase_field(&mut self, path: &Path, field: &str) {
         if let Some(spec) = self.specs.get_mut(path) {
             spec.remove(field);
@@ -591,6 +617,10 @@ impl<T: AbstractData + ?Sized> AbstractData for Box<T> {
 
     fn remove_child(&mut self, path: &Path, field: &str, at: usize) -> Result<(), DataError> {
         (**self).remove_child(path, field, at)
+    }
+
+    fn replace_child(&mut self, path: &Path, field: &str, at: usize, entry: sdf::ChildEntry) -> Result<(), DataError> {
+        (**self).replace_child(path, field, at, entry)
     }
 
     fn erase_field(&mut self, path: &Path, field: &str) {
@@ -699,6 +729,10 @@ impl<T: AbstractData + ?Sized> AbstractData for &mut T {
 
     fn remove_child(&mut self, path: &Path, field: &str, at: usize) -> Result<(), DataError> {
         (**self).remove_child(path, field, at)
+    }
+
+    fn replace_child(&mut self, path: &Path, field: &str, at: usize, entry: sdf::ChildEntry) -> Result<(), DataError> {
+        (**self).replace_child(path, field, at, entry)
     }
 
     fn erase_field(&mut self, path: &Path, field: &str) {
@@ -820,6 +854,13 @@ impl<T: AbstractData + Clone> AbstractData for Arc<T> {
     fn remove_child(&mut self, path: &Path, field: &str, at: usize) -> Result<(), DataError> {
         if self.has_field(path, field) {
             Arc::make_mut(self).remove_child(path, field, at)?;
+        }
+        Ok(())
+    }
+
+    fn replace_child(&mut self, path: &Path, field: &str, at: usize, entry: sdf::ChildEntry) -> Result<(), DataError> {
+        if self.has_field(path, field) {
+            Arc::make_mut(self).replace_child(path, field, at, entry)?;
         }
         Ok(())
     }
@@ -2004,6 +2045,41 @@ impl<T: AbstractData> AbstractData for CowData<T> {
         Ok(())
     }
 
+    /// Replaces in place in a list the overlay stages; a list the base holds
+    /// is copied into the overlay once, by the write of the list with the
+    /// entry replaced. The replacement changes the list and never permutes
+    /// it, as C++ `Sdf_ChildrenUtils::MoveChildForBatchNamespaceEdit` writes
+    /// the list a rename leaves.
+    fn replace_child(&mut self, path: &Path, field: &str, at: usize, entry: sdf::ChildEntry) -> Result<(), DataError> {
+        let quiet = self.installs(path);
+        let staged = match self.overlay.get_mut(path) {
+            Some(Patch::Created {
+                spec, changed, raised, ..
+            }) => spec.get_mut(field).map(|list| (list, changed, raised)),
+            Some(Patch::Edited {
+                set, changed, raised, ..
+            }) => set
+                .iter_mut()
+                .find(|(f, _)| f == field)
+                .map(|(_, list)| (list, changed, raised)),
+            Some(Patch::Tombstone { .. }) => return Ok(()),
+            None => None,
+        };
+        let Some((list, changed, raised)) = staged else {
+            if let Some(mut list) = self.try_field(path, field)?.map(Cow::into_owned)
+                && replace_entry(&mut list, at, entry)
+            {
+                self.set_field(path, field, list);
+            }
+            return Ok(());
+        };
+        if replace_entry(list, at, entry) && !quiet {
+            changed.insert(field.to_owned());
+            *raised |= variant_set_flags(is_variant_sets(field));
+        }
+        Ok(())
+    }
+
     fn erase_field(&mut self, path: &Path, field: &str) {
         let sealing = self.absorbing && !self.adding(path);
         if sealing {
@@ -2266,6 +2342,25 @@ fn remove_entry(list: &mut Value, at: usize) -> Option<usize> {
             Some(targets.len())
         }
         _ => None,
+    }
+}
+
+/// Replaces the entry at `at` of the token or path list `list` with `entry`,
+/// and answers whether that changed the list: `false` when the entry there
+/// already is `entry`, or `list` is no list of `entry`'s kind that long.
+fn replace_entry(list: &mut Value, at: usize, entry: sdf::ChildEntry) -> bool {
+    match (list, entry) {
+        (Value::TokenVec(names), sdf::ChildEntry::Name(name)) if names.get(at).is_some_and(|held| *held != name) => {
+            names.make_mut()[at] = name;
+            true
+        }
+        (Value::PathVec(targets), sdf::ChildEntry::Path(target))
+            if targets.get(at).is_some_and(|held| *held != target) =>
+        {
+            targets[at] = target;
+            true
+        }
+        _ => false,
     }
 }
 

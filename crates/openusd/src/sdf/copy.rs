@@ -154,10 +154,6 @@ pub fn copy_spec_within(
 /// that would land a record on one the layer holds or leave one with no path
 /// to take: a mapper whose relative target resolves to nothing from the
 /// moved prim, or to the same key as another.
-// TODO(perf): a rename writes the owner's child list three times: the
-// transfer appends the new name, the removal drops the old one, and the slot
-// restore moves the new name back. A move-with-index (C++
-// `Sdf_ChildrenUtils::MoveChildForBatchNamespaceEdit`) would write it once.
 pub(crate) fn move_spec(
     data: &mut dyn sdf::AbstractData,
     src: &sdf::Path,
@@ -195,14 +191,7 @@ pub(crate) fn move_spec(
         create_owner(data, &owner)?;
     }
     let slot = sdf::spec::listed_slot(data, dst, spec_type)?;
-    let place = rename_slot(data, src, spec_type, &slot)?;
-    relocate(data, src, dst, records, &slot)?;
-    if let Some(index) = place {
-        data.install(Some(dst));
-        let placed = sdf::place_at(data, dst, spec_type, index);
-        data.install(None);
-        placed?;
-    }
+    relocate(data, src, dst, spec_type, records, &slot)?;
     if let Some(parent) = src.parent()
         && Some(&parent) != dst.parent().as_ref()
     {
@@ -214,17 +203,29 @@ pub(crate) fn move_spec(
 /// The writes of [`move_spec`] while its move is under way
 /// ([`moving`](sdf::AbstractData::moving)): the transfer of `records`, those
 /// at and beneath `src`, to `dst`, which installs the specs it creates, the
-/// entry naming `dst` appended to its owner's children field (`slot`), as
-/// C++ `Sdf_ChildrenUtils::MoveChildForBatchNamespaceEdit` inserts it
-/// without a search, then the removal of `src`, which uproots them, and the
-/// record of the move.
+/// entry naming `dst` in its owner's children field (`slot`), then the
+/// removal of `src`, which uproots them, and the record of the move.
+///
+/// A rename, which lists `dst` in the field listing `src`, writes `dst`'s
+/// entry over the first one naming `src`, as C++
+/// `Sdf_ChildrenUtils::MoveChildForBatchNamespaceEdit` puts the new name in
+/// the old one's place for `SdfNamespaceEdit::Same`. Any other move appends
+/// it, as C++ inserts it there without a search, and removes `src`'s.
 fn relocate(
     data: &mut dyn sdf::AbstractData,
     src: &sdf::Path,
     dst: &sdf::Path,
+    spec_type: sdf::SpecType,
     records: Vec<Record>,
     slot: &sdf::Slot<'_>,
 ) -> Result<(), sdf::AuthoringError> {
+    // The entry naming `src`, found before the first write.
+    let from = sdf::Slot::of(src, spec_type).expect("a moved spec has a slot");
+    let at = from.index(data, src)?;
+    let (replaced, unlisted) = match at {
+        Some(at) if from.owner == slot.owner => (Some(at), None),
+        at => (None, at),
+    };
     data.install(Some(dst));
     for record in records {
         data.create_spec(record.path.clone(), record.spec_type);
@@ -232,11 +233,15 @@ fn relocate(
             data.set_field(&record.path, &field, value);
         }
     }
-    let linked = data.push_child(&slot.owner, slot.key.as_str(), slot.entry.owned());
+    let entry = slot.entry.owned();
+    let linked = match replaced {
+        Some(at) => data.replace_child(&slot.owner, slot.key.as_str(), at, entry),
+        None => data.push_child(&slot.owner, slot.key.as_str(), entry),
+    };
     data.install(None);
     linked?;
     data.uproot(Some(src));
-    let removed = sdf::spec::remove_spec(data, src);
+    let removed = sdf::spec::remove_subtree(data, src, spec_type, unlisted);
     data.uproot(None);
     removed?;
     data.note_moved(src, dst);
@@ -342,21 +347,6 @@ fn create_owner(data: &mut dyn sdf::AbstractData, owner: &sdf::Path) -> Result<(
         }
     };
     create_dst_spec(data, owner, spec_type)
-}
-
-/// The index of the spec of `spec_type` at `src` in its owner's children
-/// field, which a move keeps when it is a rename: one whose destination
-/// `slot` has the same owner.
-fn rename_slot(
-    data: &dyn sdf::AbstractData,
-    src: &sdf::Path,
-    spec_type: sdf::SpecType,
-    slot: &sdf::Slot<'_>,
-) -> Result<Option<usize>, sdf::AuthoringError> {
-    match sdf::Slot::of(src, spec_type) {
-        Some(from) if from.owner == slot.owner => Ok(from.index(data, src)?),
-        _ => Ok(None),
-    }
 }
 
 /// Copy the record of the spec at `path` in `data` into `scratch`, its type
@@ -1082,6 +1072,16 @@ impl sdf::AbstractData for Deferred<'_, '_> {
 
     fn remove_child(&mut self, path: &sdf::Path, field: &str, at: usize) -> Result<(), sdf::DataError> {
         self.stage.remove_child(path, field, at)
+    }
+
+    fn replace_child(
+        &mut self,
+        path: &sdf::Path,
+        field: &str,
+        at: usize,
+        entry: sdf::ChildEntry,
+    ) -> Result<(), sdf::DataError> {
+        self.stage.replace_child(path, field, at, entry)
     }
 
     fn erase_field(&mut self, path: &sdf::Path, field: &str) {
@@ -2477,25 +2477,31 @@ mod tests {
         assert_eq!(moved.unwrap().as_ref(), &listed);
     }
 
-    /// A rename puts the entry it appends in its source's place, an entry the
-    /// owner already held for the new name kept where it was, as C++
-    /// `Sdf_ChildrenUtils::MoveChildForBatchNamespaceEdit` inserts the new
-    /// name without a search.
+    /// A rename writes the new name over the first entry naming its source,
+    /// as C++ `Sdf_ChildrenUtils::MoveChildForBatchNamespaceEdit` does for
+    /// `SdfNamespaceEdit::Same`: an entry the owner already
+    /// held for the new name, or a second one for the source, stays where it
+    /// was. A source its owner does not list has the new name appended, as
+    /// any other move does.
     #[test]
     fn move_rename_place() {
-        let mut data = Data::rooted();
-        for name in ["X", "S", "Y"] {
-            data.create_spec(path(format!("/{name}")).unwrap(), SpecType::Prim);
-        }
         let names = |names: &[&str]| Value::TokenVec(names.iter().map(|name| tf::Token::from(*name)).collect());
         let root = sdf::Path::abs_root();
         let children = sdf::ChildrenKey::PrimChildren.as_str();
-        data.set_field(&root, children, names(&["D", "X", "S", "Y"]));
-        assert!(move_spec(&mut data, &path("/S").unwrap(), &path("/D").unwrap()).unwrap());
-        assert_eq!(
-            data.field(&root, children).unwrap().as_ref(),
-            &names(&["D", "X", "D", "Y"])
-        );
+        let cases: &[(&[&str], &[&str])] = &[
+            (&["D", "X", "S", "Y"], &["D", "X", "D", "Y"]),
+            (&["S", "X", "S", "Y"], &["D", "X", "S", "Y"]),
+            (&["X", "Y"], &["X", "Y", "D"]),
+        ];
+        for (held, ends) in cases {
+            let mut data = Data::rooted();
+            for name in ["X", "S", "Y"] {
+                data.create_spec(path(format!("/{name}")).unwrap(), SpecType::Prim);
+            }
+            data.set_field(&root, children, names(held));
+            assert!(move_spec(&mut data, &path("/S").unwrap(), &path("/D").unwrap()).unwrap());
+            assert_eq!(data.field(&root, children).unwrap().as_ref(), &names(ends), "{held:?}");
+        }
     }
 
     /// A child its owner lists twice is gathered once, however deep the

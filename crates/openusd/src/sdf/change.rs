@@ -797,9 +797,11 @@ impl ChangeList {
                     ..
                 } => {
                     // A replaced spec's child-name list reorders as it ends
-                    // against the base. An edited one reorders for the writes
-                    // that permuted it (`reordered`), as C++ judges each write.
-                    entry.flags |= *raised;
+                    // against the base. An edited one reorders for each write
+                    // that permuted it (`reordered`), whatever later writes did
+                    // to it, as C++ `SdfChangeList` `DidReorderPrims` and
+                    // `DidReorderProperties` set their flag for each such write.
+                    entry.flags |= *raised | *reordered;
                     // A field the spec requires reads alike stored as its
                     // fallback and unstored: a write or erase moving it
                     // between the two changes its storage alone.
@@ -828,23 +830,6 @@ impl ChangeList {
                         }
                     }
                     note_restored(&mut entry, changed);
-                    // A child-name list a write permuted raises its reorder
-                    // when it ends as it began, or with the names it shares
-                    // with the base moved. One whose shared names keep their
-                    // order, as a rename's reposition of the renamed child
-                    // leaves it, reports the net change alone.
-                    let reorders = [ChildrenKey::PrimChildren, ChildrenKey::PropertyChildren]
-                        .into_iter()
-                        .map(|key| (key.as_str(), children_flag(key.as_str())))
-                        .filter(|(field, flag)| {
-                            reordered.contains(*flag)
-                                && entry
-                                    .fields()
-                                    .find(|(held, _)| held == field)
-                                    .is_none_or(|(_, change)| change == FieldChange::Order)
-                        })
-                        .fold(ChangeFlags::empty(), |flags, (_, flag)| flags | flag);
-                    entry.flags |= reorders;
                 }
             }
             let mut raised = patch.raised();
@@ -2369,6 +2354,93 @@ pub(crate) mod tests {
         assert!(cl.entries()[0].1.is_child_bookkeeping());
     }
 
+    /// A copy replacing a spec with one of another type puts the new spec in
+    /// the replaced one's place and reports no reorder, as C++ 26.08's copy
+    /// over a spec of another type reorders nothing.
+    #[test]
+    fn replace_keeps_order() {
+        let mut base = Data::rooted();
+        PrimSpec::new(&mut base, "/P", Specifier::Def, "").unwrap();
+        AttributeSpec::new(&mut base, "/P.a", "double", Variability::Varying, false).unwrap();
+        AttributeSpec::new(&mut base, "/P.b", "double", Variability::Varying, false).unwrap();
+        PrimSpec::new(&mut base, "/R", Specifier::Def, "").unwrap();
+        RelationshipSpec::new(&mut base, "/R.a", Variability::Uniform, true).unwrap();
+        let mut cow = CowData::new(base);
+        assert!(copy_spec_within(&mut cow, &p("/R.a"), &p("/P.a")).unwrap());
+        let props = cow.field(&p("/P"), ChildrenKey::PropertyChildren.as_str()).unwrap();
+        let listed = Value::TokenVec(vec![tf::Token::from("a"), tf::Token::from("b")].into());
+        assert_eq!(props.as_ref(), &listed);
+        let cl = ChangeList::from_overlay(&cow);
+        assert!(
+            !cl.iter()
+                .any(|(_, entry)| entry.flags.contains(ChangeFlags::REORDER_PROPERTIES))
+        );
+    }
+
+    /// Replacing an entry of a child list records what writing the list with
+    /// that entry changed does, over a base list, one the overlay already
+    /// holds, a permuted one and a created spec's. Replacing an entry with
+    /// itself records nothing, a variant-set list's included.
+    #[test]
+    fn replace_child_as_set() {
+        let names = |names: &[&str]| Value::TokenVec(names.iter().map(|n| tf::Token::from(*n)).collect());
+        let children = ChildrenKey::PrimChildren.as_str();
+        let sets = ChildrenKey::VariantSetChildren.as_str();
+        let mut base = Data::rooted();
+        for path in ["/P", "/S", "/E"] {
+            base.create_spec(p(path), SpecType::Prim);
+        }
+        base.set_field(&p("/P"), children, names(&["a", "b"]));
+        base.set_field(&p("/S"), children, names(&["x", "y"]));
+        base.set_field(&p("/E"), sets, names(&["v"]));
+        // Each write replaces the entry at the index with the name.
+        type Write = (&'static str, &'static str, &'static [&'static str], usize, &'static str);
+        let writes: [Write; 6] = [
+            ("/P", children, &["c", "b"], 0, "c"),
+            ("/P", children, &["c", "d"], 1, "d"),
+            ("/S", children, &["y", "z"], 1, "z"),
+            ("/N", children, &["n", "o"], 1, "o"),
+            ("/E", sets, &["v"], 0, "v"),
+            ("/P", children, &["c", "d"], 1, "d"),
+        ];
+        let record = |replace: bool| {
+            let mut cow = CowData::new(base.clone());
+            cow.set_field(&p("/S"), children, names(&["y", "x"]));
+            cow.create_spec(p("/N"), SpecType::Prim);
+            cow.set_field(&p("/N"), children, names(&["n", "m"]));
+            for (path, field, list, at, name) in writes {
+                if replace {
+                    cow.replace_child(&p(path), field, at, ChildEntry::from(name))
+                        .expect("replaces");
+                } else {
+                    cow.set_field(&p(path), field, names(list));
+                }
+            }
+            let mut entries: Vec<String> = ChangeList::from_overlay(&cow)
+                .entries()
+                .iter()
+                .map(|entry| format!("{entry:?}"))
+                .collect();
+            entries.sort();
+            cow.commit();
+            let lists: Vec<_> = writes
+                .iter()
+                .map(|(path, field, ..)| {
+                    cow.base()
+                        .try_field(&p(path), field)
+                        .expect("decodes")
+                        .map(|v| v.into_owned())
+                })
+                .collect();
+            (entries, lists)
+        };
+        assert_eq!(record(true), record(false));
+        let mut cow = CowData::new(base.clone());
+        cow.replace_child(&p("/E"), sets, 0, ChildEntry::from("v"))
+            .expect("replaces");
+        assert!(ChangeList::from_overlay(&cow).is_empty());
+    }
+
     /// Appending to a child list records what writing the longer list does,
     /// over a base list, an absent one, an erased one, a list the overlay
     /// already holds, a permuted one and a created spec's.
@@ -3214,6 +3286,80 @@ pub(crate) mod tests {
             entry_at(&cl, "/J").flags & structural,
             ChangeFlags::ADD_INERT_PRIM | ChangeFlags::REMOVE_NON_INERT_PRIM
         );
+    }
+
+    /// A rename writes the new name over its source's entry in its owner's
+    /// list, wherever the entry sits, as C++
+    /// `Sdf_ChildrenUtils::MoveChildForBatchNamespaceEdit` does for
+    /// `SdfNamespaceEdit::Same`, and reorders nothing. A permutation a write
+    /// of the edit made reports whatever the renames did to the list after
+    /// it, as C++ 26.08 keeps `didReorderChildren`. A nested overlay making
+    /// any run of the edit records what the flat edit does.
+    #[test]
+    fn rename_in_slot() {
+        use Step::*;
+        // The steps, the owner, its children field, the list it ends with,
+        // and whether the owner's entry reports a reorder.
+        type Case = (
+            &'static [Step],
+            &'static str,
+            ChildrenKey,
+            &'static [&'static str],
+            bool,
+        );
+        let prims = ChildrenKey::PrimChildren;
+        let props = ChildrenKey::PropertyChildren;
+        let cases: &[Case] = &[
+            (&[Move("/N", "/T")], "/", prims, &["T", "X", "Y"], false),
+            (&[Move("/X", "/T")], "/", prims, &["N", "T", "Y"], false),
+            (&[Move("/Y", "/T")], "/", prims, &["N", "X", "T"], false),
+            (&[Move("/N/C", "/N/D")], "/N", prims, &["D"], false),
+            (
+                &[Children("/", &["Y", "X", "N"]), Move("/X", "/T")],
+                "/",
+                prims,
+                &["Y", "T", "N"],
+                true,
+            ),
+            (
+                &[Children("/", &["X", "N", "Y"]), Move("/N", "/T"), Move("/Y", "/U")],
+                "/",
+                prims,
+                &["X", "T", "U"],
+                true,
+            ),
+            (
+                &[Move("/X", "/T"), Children("/", &["Y", "T", "N"])],
+                "/",
+                prims,
+                &["Y", "T", "N"],
+                true,
+            ),
+            (&[Move("/N.x", "/N.z")], "/N", props, &["z"], false),
+            (&[Attr("/N.y"), Move("/N.x", "/N.z")], "/N", props, &["z", "y"], false),
+            (
+                &[Define("/V"), Define("/W"), Move("/V", "/U")],
+                "/",
+                prims,
+                &["N", "X", "Y", "U", "W"],
+                false,
+            ),
+        ];
+        for (steps, owner, key, names, reorders) in cases {
+            let mut cow = CowData::new(move_base());
+            run_steps(&mut cow, steps);
+            let listed = Value::TokenVec(names.iter().map(|name| tf::Token::from(*name)).collect());
+            assert_eq!(
+                cow.field(&p(owner), key.as_str()).unwrap().as_ref(),
+                &listed,
+                "{steps:?}"
+            );
+            let cl = ChangeList::from_overlay(&cow);
+            let reordered =
+                (cl.iter()).any(|(path, entry)| *path == p(owner) && entry.flags.contains(children_flag(key.as_str())));
+            assert_eq!(reordered, *reorders, "{steps:?}");
+            assert_splits(move_base, steps);
+        }
     }
 
     #[test]

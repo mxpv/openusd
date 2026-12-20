@@ -1577,7 +1577,9 @@ pub(crate) fn listed_slot<'a>(
 /// Move the last entry naming the spec of `spec_type` at `path`, the one a
 /// create appended, to index `at` of its owner's children field, or to its
 /// end when the field holds fewer entries, every element kept as written.
-/// No-op when no entry names it.
+/// No-op when no entry names it. The spec takes back the place of the one it
+/// replaced, so the write places it and reorders nothing
+/// ([`install`](sdf::AbstractData::install)).
 pub(crate) fn place_at(
     data: &mut dyn sdf::AbstractData,
     path: &sdf::Path,
@@ -1601,7 +1603,9 @@ pub(crate) fn place_at(
     let Some(order) = slot.key.reordered(&slot.owner, &list, &entries) else {
         return Ok(());
     };
+    data.install(Some(path));
     data.set_field(&slot.owner, slot.key.as_str(), order);
+    data.install(None);
     Ok(())
 }
 
@@ -1978,6 +1982,19 @@ pub(crate) fn remove_spec(data: &mut dyn sdf::AbstractData, path: &sdf::Path) ->
         return Ok(false);
     };
     let at = slot.index(data, path)?;
+    remove_subtree(data, path, spec_type, at)?;
+    Ok(true)
+}
+
+/// Removes the spec of `spec_type` at `path` with the specs beneath it, and
+/// the entry at index `at` of its owner's children field, the one naming it,
+/// when `at` gives one.
+pub(crate) fn remove_subtree(
+    data: &mut dyn sdf::AbstractData,
+    path: &sdf::Path,
+    spec_type: sdf::SpecType,
+    at: Option<usize>,
+) -> Result<(), sdf::AuthoringError> {
     // A spec holding no children field, a property as a rule, is all there is.
     let walked = match sdf::children_fields(data, path) {
         0 => None,
@@ -1985,11 +2002,13 @@ pub(crate) fn remove_spec(data: &mut dyn sdf::AbstractData, path: &sdf::Path) ->
     };
     let subtree = walked.as_deref().unwrap_or(slice::from_ref(path));
     let weights = weigh(data, path, spec_type, subtree)?;
-    if let Some(at) = at {
+    if let Some(at) = at
+        && let Some(slot) = sdf::Slot::of(path, spec_type)
+    {
         data.remove_child(&slot.owner, slot.key.as_str(), at)?;
     }
     erase_weighed(data, subtree, weights);
-    Ok(true)
+    Ok(())
 }
 
 /// The weights of removing the spec at `root`, of type `ty`, with `subtree`,
