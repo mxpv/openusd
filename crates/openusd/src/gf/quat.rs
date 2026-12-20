@@ -191,8 +191,7 @@ impl Quatd {
     /// Spherical linear interpolation toward `other` at parameter `t`, as
     /// C++ `GfSlerp(double, GfQuatd, GfQuatd)` computes it.
     pub fn slerp(self, other: Self, t: f64) -> Self {
-        let dot = self.x * other.x + self.y * other.y + self.z * other.z;
-        let (s0, s1) = slerp_weights(dot + self.w * other.w, t, |cos| {
+        let (s0, s1) = slerp_weights(self.dot(other), t, |cos| {
             let theta = cos.acos();
             (theta, theta.sin())
         });
