@@ -17552,8 +17552,9 @@ fn listed_properties() -> Result<(Stage, Notified, usd::Subscription)> {
 
 /// Setting a relationship's targets, or an attribute's connections, to the
 /// list it holds sends one info-only notice for the property, as C++
-/// `SetTargets` and `SetConnections` clear the list before writing it; it
-/// records no undo step and no replay edit.
+/// `SetTargets` and `SetConnections` clear the list before writing it. It
+/// records no undo step, and a replay of what it records sends a mirror the
+/// same notices and leaves its lists as they are.
 #[test]
 fn same_list_notified() -> Result<()> {
     let (stage, heard, _sink) = listed_properties()?;
@@ -17564,18 +17565,33 @@ fn same_list_notified() -> Result<()> {
     stage.attribute("/world.c")?.set_connections(["/asset.out"])?;
     stage.relationship_builder("/world.r").set_targets(["/asset"]).build()?;
 
-    assert_eq!(
-        *heard.borrow(),
-        [
-            (Vec::new(), paths(&["/world.r"])),
-            (Vec::new(), paths(&["/world.c"])),
-            (Vec::new(), paths(&["/world.r"])),
-        ]
-    );
+    let rows = [
+        (Vec::new(), paths(&["/world.r"])),
+        (Vec::new(), paths(&["/world.c"])),
+        (Vec::new(), paths(&["/world.r"])),
+    ];
+    assert_eq!(*heard.borrow(), rows);
     assert_eq!(stage.relationship("/world.r")?.targets()?, paths(&["/asset"]));
     assert_eq!(stage.attribute("/world.c")?.connections()?, paths(&["/asset.out"]));
     assert_eq!(undo.undo_depth(), 0);
-    assert!(replay.diff().is_empty());
+
+    let diffs = replay.diff();
+    assert_eq!(diffs.len(), 3);
+    for exact in [true, false] {
+        let (mirror, mirror_heard, _mirror_sink) = listed_properties()?;
+        mirror_heard.borrow_mut().clear();
+        let root = mirror.root_layer().identifier().to_string();
+        let mode = match exact {
+            true => usd::ApplyMode::ExactLayer(&root),
+            false => usd::ApplyMode::CurrentEditTarget,
+        };
+        for diff in &diffs {
+            mirror.apply_diff(diff, mode)?;
+        }
+        assert_eq!(*mirror_heard.borrow(), rows, "exact: {exact}");
+        assert_eq!(mirror.relationship("/world.r")?.targets()?, paths(&["/asset"]));
+        assert_eq!(mirror.attribute("/world.c")?.connections()?, paths(&["/asset.out"]));
+    }
     Ok(())
 }
 

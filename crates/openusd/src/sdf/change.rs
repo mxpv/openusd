@@ -108,6 +108,8 @@ pub struct ChangeEntry {
     /// What a rename in place made of the entry, which C++
     /// `SdfChangeList::_MoveEntry` carries from the old name to the new one.
     pub(crate) rename: Option<Rename>,
+    /// Read through [`reorders`](Self::reorders).
+    pub(crate) reorders: ChangeFlags,
 }
 
 /// What a rename in place made of a [`ChangeEntry`]: a property's, or for
@@ -225,6 +227,10 @@ enum Noted {
     Order,
     /// A write changed the field and the edit put it back.
     Restored,
+    /// The edit changed a field this one falls back on, and C++ reports
+    /// this one changed too: a root's `timeCodesPerSecond` beside its
+    /// `framesPerSecond`.
+    Derived,
     /// The field came or went with its spec, no write changing it.
     UnwrittenPresence,
     /// A [`Value`](Self::Value) change no write reported.
@@ -380,13 +386,16 @@ impl Noted {
             Self::Presence | Self::UnwrittenPresence => FieldChange::Presence,
             Self::Value | Self::UnwrittenValue => FieldChange::Value,
             Self::Order | Self::UnwrittenOrder => FieldChange::Order,
-            Self::Restored | Self::UnwrittenRestored => FieldChange::Restored,
+            Self::Restored | Self::Derived | Self::UnwrittenRestored => FieldChange::Restored,
         }
     }
 
     /// Whether a write changed the field.
     fn written(self) -> bool {
-        matches!(self, Self::Presence | Self::Value | Self::Order | Self::Restored)
+        matches!(
+            self,
+            Self::Presence | Self::Value | Self::Order | Self::Restored | Self::Derived
+        )
     }
 }
 
@@ -432,6 +441,36 @@ impl ChangeEntry {
             .map(|(field, _)| field)
     }
 
+    /// The reorders writes raised that no value the edit left records: a
+    /// children list a write permuted, and a `propertyOrder` a write changed
+    /// and the edit put back.
+    pub fn reorders(&self) -> ChangeFlags {
+        self.reorders
+    }
+
+    /// The children lists whose [`reorders`](Self::reorders) the entry
+    /// holds: `primChildren` for its children, `propertyChildren` for its
+    /// properties.
+    pub fn reorder_lists(&self) -> impl Iterator<Item = ChildrenKey> + '_ {
+        [
+            (ChangeFlags::REORDER_CHILDREN, ChildrenKey::PrimChildren),
+            (ChangeFlags::REORDER_PROPERTIES, ChildrenKey::PropertyChildren),
+        ]
+        .into_iter()
+        .filter(|(flag, _)| self.reorders.contains(*flag))
+        .map(|(_, key)| key)
+    }
+
+    /// The fields a write changed that the edit put back
+    /// ([`FieldChange::Restored`]), less one C++ reports for a field it
+    /// falls back on.
+    pub fn restored_writes(&self) -> impl Iterator<Item = &tf::Token> {
+        self.fields
+            .iter()
+            .filter(|(_, noted)| **noted == Noted::Restored)
+            .map(|(field, _)| field)
+    }
+
     /// Whether this edit changed `field` at the path, putting it back
     /// ([`FieldChange::Restored`]) among the changes.
     pub fn changed(&self, field: &str) -> bool {
@@ -455,6 +494,12 @@ impl ChangeEntry {
     /// leaves the value as it was.
     pub fn note(&mut self, field: &str, change: FieldChange) {
         self.record(field, change, true);
+    }
+
+    /// Records that `field` changed with a field it falls back on
+    /// ([`Noted::Derived`]).
+    fn note_derived(&mut self, field: &str) {
+        self.fields.insert(field_token(field), Noted::Derived);
     }
 
     /// Records that `field` went with the spec the edit removed, or replaced
@@ -802,6 +847,7 @@ impl ChangeList {
                     // to it, as C++ `SdfChangeList` `DidReorderPrims` and
                     // `DidReorderProperties` set their flag for each such write.
                     entry.flags |= *raised | *reordered;
+                    entry.reorders |= *reordered;
                     // A field the spec requires reads alike stored as its
                     // fallback and unstored: a write or erase moving it
                     // between the two changes its storage alone.
@@ -855,7 +901,7 @@ impl ChangeList {
                 let tcps = FieldKey::TimeCodesPerSecond.as_str();
                 let tcps_changed = entry.changed(tcps);
                 if fps && !tcps_changed && !cow.has_field(path, tcps) {
-                    entry.note(tcps, FieldChange::Restored);
+                    entry.note_derived(tcps);
                 }
                 // Compare the effective rate before and after the edit, read
                 // as composition reads it to retime arcs.
@@ -986,6 +1032,8 @@ fn note_history(entry: &mut ChangeEntry, path: &Path, history: &History) -> Chan
     let mut added = false;
     for closed in history.entries() {
         raised |= closed.flags;
+        // A closed entry's reorders are those its writes' permutations raised.
+        entry.reorders |= closed.flags & REORDERS;
         // A spec added in one entry and removed in a later one came and went.
         added |= closed.flags.intersects(ChangeFlags::ADD);
         entry.transient |= added && closed.flags.intersects(ChangeFlags::REMOVE);
@@ -1123,6 +1171,9 @@ fn field_token(field: &str) -> tf::Token {
     }
 }
 
+/// The flags that reorder a prim's children or its properties.
+pub(crate) const REORDERS: ChangeFlags = ChangeFlags::REORDER_CHILDREN.union(ChangeFlags::REORDER_PROPERTIES);
+
 /// The reorder flag any change to `primOrder` or `propertyOrder` raises, its
 /// removal included (C++ `Sdf_ChangeManager::DidChangeField`).
 fn order_flag(field: &str) -> ChangeFlags {
@@ -1150,8 +1201,12 @@ fn note_restored<'a>(entry: &mut ChangeEntry, changed: impl IntoIterator<Item = 
             continue;
         }
         let written = entry.fields.get(field.as_str()).is_some_and(|noted| noted.written());
-        if !written && field != FieldKey::PropertyOrder.as_str() {
-            entry.note(field, FieldChange::Restored);
+        if !written {
+            if field == FieldKey::PropertyOrder.as_str() {
+                entry.reorders |= ChangeFlags::REORDER_PROPERTIES;
+            } else {
+                entry.note(field, FieldChange::Restored);
+            }
         }
         entry.flags |= order_flag(field);
     }
@@ -2850,7 +2905,7 @@ pub(crate) mod tests {
             ),
         ];
         for (i, (author, expected)) in cases.into_iter().enumerate() {
-            let reorders = entry(author).flags & (ChangeFlags::REORDER_CHILDREN | ChangeFlags::REORDER_PROPERTIES);
+            let reorders = entry(author).flags & REORDERS;
             assert_eq!(reorders, expected, "case {i}");
         }
 
@@ -4046,7 +4101,7 @@ pub(crate) mod tests {
             assert!(move_spec(c, &p("/P/A"), &p("/P/C")).unwrap());
             assert!(move_spec(c, &p("/P"), &p("/T")).unwrap());
         });
-        let reorder = ChangeFlags::REORDER_CHILDREN | ChangeFlags::REORDER_PROPERTIES;
+        let reorder = REORDERS;
         assert!(cl.iter().all(|(_, entry)| !entry.flags.intersects(reorder)));
         let cl = derive(base, |c| assert!(move_spec(c, &rel, &p("/P.out")).unwrap()));
         let moved = p("/P.out").append_target(&p("/X")).unwrap();

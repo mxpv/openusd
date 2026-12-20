@@ -187,6 +187,21 @@ pub enum Edit {
         /// What the edit removed from the list and added to it.
         change: ListChange,
     },
+    /// A write changed one field of a spec the edit kept, and the edit put
+    /// it back: C++ `SdfChangeList` reports such a field changed, its old and
+    /// new values equal. A `primChildren` or `propertyChildren` field stands
+    /// for a write that permuted the list, which reorders the spec's
+    /// children or properties. A replay records the write on the spec it
+    /// lands on ([`sdf::AbstractData::restore_field`]) and leaves the
+    /// field's value as it is.
+    RestoreField {
+        /// The owning spec's path.
+        path: sdf::Path,
+        /// The kind of the spec.
+        spec_type: sdf::SpecType,
+        /// The field's name.
+        field: tf::Token,
+    },
 }
 
 impl Edit {
@@ -205,7 +220,8 @@ impl Edit {
             | Edit::SetField { path, .. }
             | Edit::EraseField { path, .. }
             | Edit::RemoveSpec { path, .. }
-            | Edit::Relist { path, .. } => path,
+            | Edit::Relist { path, .. }
+            | Edit::RestoreField { path, .. } => path,
         }
     }
 
@@ -213,9 +229,10 @@ impl Edit {
     /// records one.
     pub fn spec_type(&self) -> Option<sdf::SpecType> {
         match self {
-            Edit::Create { spec_type, .. } | Edit::SetField { spec_type, .. } | Edit::RemoveSpec { spec_type, .. } => {
-                Some(*spec_type)
-            }
+            Edit::Create { spec_type, .. }
+            | Edit::SetField { spec_type, .. }
+            | Edit::RemoveSpec { spec_type, .. }
+            | Edit::RestoreField { spec_type, .. } => Some(*spec_type),
             Edit::EraseField { .. } | Edit::Relist { .. } => None,
         }
     }
@@ -592,9 +609,15 @@ type FieldRead<'r, 'a> = dyn Fn(&sdf::Path, &str) -> Result<Option<Cow<'a, vt::V
 /// else a [`SetField`](Edit::SetField) where `new` holds the field and an
 /// [`EraseField`](Edit::EraseField) where it does not. A field whose storage
 /// alone the edit changed ([`stored`](sdf::ChangeList::stored)) is one it
-/// changed. `kind` gives the spec's type in `new`. Shared by
+/// changed. A field a write changed and the edit put back
+/// ([`restored_writes`](sdf::ChangeEntry::restored_writes)) is a
+/// [`RestoreField`](Edit::RestoreField). So is each reorder a write raised
+/// that no value the edit left records
+/// ([`reorders`](sdf::ChangeEntry::reorders)), as the children list it
+/// reorders.
+/// `kind` gives the spec's type in `new`. Shared by
 /// [`forward_edits`] and [`inverse_diff`], which read the two states the
-/// other way round.
+/// other way round: a restoration is its own inverse.
 fn field_edits(
     change: &PendingChange<'_>,
     kind: &dyn Fn(&sdf::Path) -> Option<sdf::SpecType>,
@@ -608,18 +631,17 @@ fn field_edits(
         .iter()
         .map(|(path, _)| path.clone())
         .collect();
-    let mut push = |path: &sdf::Path, spec_type: sdf::SpecType, field: tf::Token| -> Result<()> {
+    let edit_of = |path: &sdf::Path, spec_type: sdf::SpecType, field: tf::Token| -> Result<Edit> {
         let value = new(path, field.as_str())?;
         if sdf::is_children_field(field.as_str()) {
             let from = old(path, field.as_str())?;
-            edits.push(Edit::Relist {
+            return Ok(Edit::Relist {
                 path: path.clone(),
                 field,
                 change: ListChange::between(from.as_deref(), value.as_deref()),
             });
-            return Ok(());
         }
-        edits.push(match value {
+        Ok(match value {
             Some(value) => Edit::SetField {
                 path: path.clone(),
                 spec_type,
@@ -630,8 +652,7 @@ fn field_edits(
                 path: path.clone(),
                 field,
             },
-        });
-        Ok(())
+        })
     };
     for (path, entry) in change.change_list.entries() {
         if whole.contains(path) {
@@ -642,13 +663,22 @@ fn field_edits(
         };
         for (field, field_change) in entry.fields() {
             if field_change != sdf::FieldChange::Restored {
-                push(path, spec_type, field.clone())?;
+                edits.push(edit_of(path, spec_type, field.clone())?);
             }
         }
+        let restore = |field: tf::Token| Edit::RestoreField {
+            path: path.clone(),
+            spec_type,
+            field,
+        };
+        edits.extend(entry.restored_writes().cloned().map(restore));
+        // The reorders writes raised that no value the edit left records
+        // travel as permutations of the children lists they reorder.
+        edits.extend(entry.reorder_lists().map(|key| restore(tf::Token::from(key.as_str()))));
     }
     for (path, field) in change.change_list.stored() {
         if let Some(spec_type) = kind(path) {
-            push(path, spec_type, tf::Token::from(field.as_str()))?;
+            edits.push(edit_of(path, spec_type, tf::Token::from(field.as_str()))?);
         }
     }
     Ok(())
@@ -993,6 +1023,14 @@ pub(super) fn apply_exact(
                 }
                 relist(data, path, field.as_str(), change)?;
             }
+            Edit::RestoreField {
+                path, spec_type, field, ..
+            } => {
+                if data.spec_type(path) != Some(*spec_type) {
+                    return Err(missing(path));
+                }
+                data.restore_field(path, field.as_str());
+            }
         }
     }
     Ok(())
@@ -1160,6 +1198,7 @@ fn left_to_destination(edit: &Edit) -> bool {
         Edit::SetField { field, .. } | Edit::EraseField { field, .. } => sdf::is_bookkeeping_field(field.as_str()),
         Edit::Relist { field, change, .. } => sdf::is_bookkeeping_field(field.as_str()) && change.order.is_none(),
         Edit::Create { spec_type, .. } | Edit::RemoveSpec { spec_type, .. } => *spec_type == sdf::SpecType::VariantSet,
+        Edit::RestoreField { .. } => false,
     }
 }
 
@@ -1194,7 +1233,14 @@ fn translate_diff<'a>(diff: &'a Diff, target: &EditTarget) -> Result<TranslatedD
         if left_to_destination(edit) {
             continue;
         }
-        let dst = translate(edit.path())?;
+        // A restoration carries no opinion, so one at a path the target
+        // cannot express is left, as one at a spec the destination does not
+        // hold is.
+        let dst = match (edit, translate(edit.path())) {
+            (_, Ok(dst)) => dst,
+            (Edit::RestoreField { .. }, Err(_)) => continue,
+            (_, Err(err)) => return Err(err),
+        };
         match edit {
             Edit::RemoveSpec { .. } => {
                 removed.push((edit, dst));
@@ -1231,7 +1277,7 @@ fn translate_diff<'a>(diff: &'a Diff, target: &EditTarget) -> Result<TranslatedD
             Edit::Relist { change, .. } => {
                 validate_value(diff, target, &vt::Value::PathVec(change.paths().cloned().collect()))?;
             }
-            Edit::EraseField { .. } => {}
+            Edit::EraseField { .. } | Edit::RestoreField { .. } => {}
         }
         edits.push((dst, edit, None));
     }
@@ -1291,6 +1337,17 @@ fn apply_translated_diff(
                 spec_type, replaces, ..
             } => (spec_type, *replaces),
             Edit::SetField { spec_type, .. } => (spec_type, None),
+            Edit::RestoreField { spec_type, .. } => {
+                if let Some(held) = layer.data().spec_type(dst)
+                    && !restores_onto(held, *spec_type)
+                {
+                    return Err(sdf::AuthoringError::InvalidPath {
+                        path: dst.clone(),
+                        reason: "the destination holds a spec of another kind",
+                    });
+                }
+                continue;
+            }
             _ => continue,
         };
         if !spec_type.is_prim_or_variant()
@@ -1407,9 +1464,18 @@ fn author_translated(
             sdf::author_spec(layer.data_mut(), dst, *spec_type, [(field.as_str(), translate(value))])?;
         }
         Edit::EraseField { field, .. } => sdf::author_field(layer.data_mut(), dst, field.as_str(), None),
+        Edit::RestoreField { field, .. } => layer.data_mut().restore_field(dst, field.as_str()),
         Edit::RemoveSpec { .. } | Edit::Relist { .. } => {}
     }
     Ok(())
+}
+
+/// Whether a restoration recorded on a spec of kind `recorded` lands on the
+/// destination's spec of kind `held`: one of the same kind, or a prim or
+/// variant for a prim's or variant's, as a prim's opinions can land on a
+/// variant.
+fn restores_onto(held: sdf::SpecType, recorded: sdf::SpecType) -> bool {
+    held == recorded || (held.is_prim_or_variant() && recorded.is_prim_or_variant())
 }
 
 /// Replace the destination's spec of kind `held` at `dst` with one of
@@ -1582,6 +1648,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::usd::{EditTargetArc, ObjectsChanged, ObjectsSink, Subscription, TimeCode};
+    use sdf::AbstractData as _;
 
     fn in_memory_stage() -> Result<Stage> {
         Stage::builder().in_memory("anon.usda")
@@ -1879,6 +1946,308 @@ pub(crate) mod tests {
             .flat_map(|d| &d.edits)
             .any(|e| matches!(e, Edit::EraseField { path, field } if *path == size && field == "connectionPaths"));
         assert!(erased);
+        Ok(())
+    }
+
+    /// One change entry as a test compares it: the path, its flags and the
+    /// fields C++ reports changed.
+    type Row = (sdf::Path, sdf::ChangeFlags, Vec<String>);
+
+    /// Install a sink on `stage` that records every change entry each
+    /// committed layer edit reports, while the returned subscription lives.
+    fn capture_rows(stage: &Stage) -> (Rc<RefCell<Vec<Row>>>, Subscription) {
+        struct Rows(Rc<RefCell<Vec<Row>>>);
+        impl crate::usd::StageSink for Rows {
+            fn before_commit(&self, _: &Stage, change: &PendingChange<'_>) {
+                let rows = change.change_list.entries().iter().map(|(path, entry)| {
+                    let fields = entry.reported_fields().map(|field| field.as_str().to_owned()).collect();
+                    (path.clone(), entry.flags, fields)
+                });
+                self.0.borrow_mut().extend(rows);
+            }
+        }
+        let rows = Rc::new(RefCell::new(Vec::new()));
+        let sink = stage.add_sink(Rows(rows.clone())).expect("a sink");
+        (rows, sink)
+    }
+
+    /// A stage holding `/World` with children `A` and `B` and properties
+    /// `p` and `q`, with `documentation` authored as `doc` where given.
+    fn restorable(doc: Option<&str>) -> Result<Stage> {
+        let stage = in_memory_stage()?;
+        let world = stage.define_prim("/World")?;
+        stage.define_prim("/World/A")?;
+        stage.define_prim("/World/B")?;
+        stage.create_attribute("/World.p", "float")?;
+        stage.create_attribute("/World.q", "float")?;
+        if let Some(doc) = doc {
+            world.set_metadata(sdf::FieldKey::Documentation.as_str(), vt::Value::String(doc.into()))?;
+        }
+        Ok(stage)
+    }
+
+    /// A field a write changes and the edit puts back is a
+    /// [`RestoreField`](Edit::RestoreField) of its spec, as is a children
+    /// list a write permutes and puts back, and a replay of it reports the
+    /// change entries the edit reported and leaves what the mirror holds:
+    /// `documentation`, `primOrder`, a permuted `primChildren`, a
+    /// `propertyOrder` (whose reorder C++ reports alone, and which travels
+    /// as the `propertyChildren` it reorders), a permuted
+    /// `propertyChildren`, and a root's `framesPerSecond`, whose
+    /// `timeCodesPerSecond` C++ reports beside it.
+    #[test]
+    fn restorations_replay() -> Result<()> {
+        let world = sdf::path("/World")?;
+        let root = sdf::Path::abs_root();
+        let names = |names: &[&str]| vt::Value::token_vec(names.iter().copied());
+        type Draft = Box<dyn Fn(&mut dyn sdf::AbstractData, &sdf::Path)>;
+        let cases: Vec<(Draft, (&sdf::Path, &str))> = vec![
+            (
+                Box::new(|data, path| {
+                    data.set_field(path, "documentation", vt::Value::String("draft".into()));
+                    data.erase_field(path, "documentation");
+                }),
+                (&world, "documentation"),
+            ),
+            (
+                Box::new(move |data, path| {
+                    data.set_field(path, "primOrder", names(&["B", "A"]));
+                    data.erase_field(path, "primOrder");
+                }),
+                (&world, "primOrder"),
+            ),
+            (
+                Box::new(move |data, path| {
+                    data.set_field(path, "primChildren", names(&["B", "A"]));
+                    data.set_field(path, "primChildren", names(&["A", "B"]));
+                }),
+                (&world, "primChildren"),
+            ),
+            (
+                Box::new(move |data, path| {
+                    data.set_field(path, "propertyOrder", names(&["q", "p"]));
+                    data.erase_field(path, "propertyOrder");
+                }),
+                (&world, "propertyChildren"),
+            ),
+            (
+                Box::new(move |data, path| {
+                    data.set_field(path, "propertyChildren", names(&["q", "p"]));
+                    data.set_field(path, "propertyChildren", names(&["p", "q"]));
+                }),
+                (&world, "propertyChildren"),
+            ),
+            (
+                Box::new(|data, path| {
+                    data.set_field(path, "framesPerSecond", vt::Value::Double(12.0));
+                    data.erase_field(path, "framesPerSecond");
+                }),
+                (&root, "framesPerSecond"),
+            ),
+        ];
+        for (draft, (path, field)) in &cases {
+            let stage = restorable(None)?;
+            let identifier = stage.root_layer().identifier().to_string();
+            let (diffs, _diff_sink) = capture_diffs(&stage);
+            let (heard, _row_sink) = capture_rows(&stage);
+            stage.edit_layer(&identifier, |layer| {
+                draft(layer.data_mut(), path);
+                Ok(())
+            })?;
+            let diffs = diffs.take();
+            let edits: Vec<&Edit> = diffs.iter().flat_map(|diff| &diff.edits).collect();
+            let restore = Edit::RestoreField {
+                path: (*path).clone(),
+                spec_type: stage.root_layer().borrow().data().spec_type(path).expect("a spec"),
+                field: tf::Token::from(*field),
+            };
+            assert_eq!(edits, [&restore], "{field}");
+            let heard = heard.take();
+            assert!(!heard.is_empty(), "{field}");
+            for exact in [true, false] {
+                let mirror = restorable(Some("held"))?;
+                let identifier = mirror.root_layer().identifier().to_string();
+                let (mirrored, _sink) = capture_rows(&mirror);
+                let mode = match exact {
+                    true => ApplyMode::ExactLayer(&identifier),
+                    false => ApplyMode::CurrentEditTarget,
+                };
+                for diff in &diffs {
+                    mirror.apply_diff(diff, mode)?;
+                }
+                assert_eq!(mirrored.take(), heard, "{field}, exact: {exact}");
+                let layer = mirror.root_layer();
+                let guard = layer.borrow();
+                let read = |field: &str| guard.data().try_field(&world, field).map(|v| v.map(Cow::into_owned));
+                let doc = sdf::FieldKey::Documentation.as_str();
+                assert_eq!(
+                    read(doc)?,
+                    Some(vt::Value::String("held".into())),
+                    "{field}, exact: {exact}"
+                );
+                assert_eq!(read("primChildren")?, Some(names(&["A", "B"])));
+            }
+        }
+        Ok(())
+    }
+
+    /// A children list a write permuted and the edit put back reorders a
+    /// mirror that already holds the `primOrder` the edit also wrote, which
+    /// reorders nothing there.
+    #[test]
+    fn restored_permutation_kept() -> Result<()> {
+        let world = sdf::path("/World")?;
+        let names = |names: &[&str]| vt::Value::token_vec(names.iter().copied());
+        let stage = restorable(None)?;
+        let identifier = stage.root_layer().identifier().to_string();
+        let (diffs, _diff_sink) = capture_diffs(&stage);
+        stage.edit_layer(&identifier, |layer| {
+            let data = layer.data_mut();
+            data.set_field(&world, "primChildren", names(&["B", "A"]));
+            data.set_field(&world, "primChildren", names(&["A", "B"]));
+            data.set_field(&world, "primOrder", names(&["B", "A"]));
+            Ok(())
+        })?;
+        let mirror = restorable(None)?;
+        mirror.prim("/World")?.set_metadata("primOrder", names(&["B", "A"]))?;
+        let (rows, _sink) = capture_rows(&mirror);
+        for diff in diffs.borrow().iter() {
+            mirror.apply_diff(diff, ApplyMode::CurrentEditTarget)?;
+        }
+        let rows = rows.take();
+        let reordered = rows
+            .iter()
+            .any(|(path, flags, _)| *path == world && flags.contains(sdf::ChangeFlags::REORDER_CHILDREN));
+        assert!(reordered, "{rows:?}");
+        Ok(())
+    }
+
+    /// A required field a write changes and puts back as its fallback,
+    /// which the base did not store, changes its storage and is a
+    /// restoration too: a replay reports the change the edit reported.
+    #[test]
+    fn restoration_beside_storage() -> Result<()> {
+        let path = sdf::path("/World/A")?;
+        let specifier = sdf::FieldKey::Specifier.as_str();
+        let unstored = || -> Result<Stage> {
+            let stage = restorable(None)?;
+            let identifier = stage.root_layer().identifier().to_string();
+            stage.edit_layer(&identifier, |layer| {
+                layer.data_mut().erase_field(&path, specifier);
+                Ok(())
+            })?;
+            Ok(stage)
+        };
+        let stage = unstored()?;
+        let identifier = stage.root_layer().identifier().to_string();
+        let (diffs, _diff_sink) = capture_diffs(&stage);
+        let (heard, _row_sink) = capture_rows(&stage);
+        stage.edit_layer(&identifier, |layer| {
+            let data = layer.data_mut();
+            data.set_field(&path, specifier, vt::Value::Specifier(sdf::Specifier::Def));
+            data.set_field(&path, specifier, vt::Value::Specifier(sdf::Specifier::Over));
+            Ok(())
+        })?;
+        let heard = heard.take();
+        assert!(
+            heard
+                .iter()
+                .any(|(at, _, fields)| *at == path && fields.iter().any(|f| f == specifier)),
+            "{heard:?}"
+        );
+        let mirror = unstored()?;
+        let mirror_identifier = mirror.root_layer().identifier().to_string();
+        let (mirrored, _sink) = capture_rows(&mirror);
+        for diff in diffs.borrow().iter() {
+            mirror.apply_diff(diff, ApplyMode::ExactLayer(&mirror_identifier))?;
+        }
+        assert_eq!(mirrored.take(), heard);
+        Ok(())
+    }
+
+    /// A children list a write permuted and put back keeps its restoration
+    /// when a nested overlay later commits a write to the same spec, which
+    /// closes the spec's change entry.
+    #[test]
+    fn restored_permutation_nested() -> Result<()> {
+        let world = sdf::path("/World")?;
+        let names = |names: &[&str]| vt::Value::token_vec(names.iter().copied());
+        let stage = restorable(None)?;
+        let identifier = stage.root_layer().identifier().to_string();
+        let (diffs, _diff_sink) = capture_diffs(&stage);
+        stage.edit_layer(&identifier, |layer| {
+            let data = layer.data_mut();
+            data.set_field(&world, "primChildren", names(&["B", "A"]));
+            data.set_field(&world, "primChildren", names(&["A", "B"]));
+            let mut nested = sdf::CowData::new(&mut *data);
+            nested.set_field(&world, "comment", vt::Value::String("c".into()));
+            nested.commit();
+            Ok(())
+        })?;
+        let edits: Vec<Edit> = diffs.take().into_iter().flat_map(|diff| diff.edits).collect();
+        let restore = Edit::RestoreField {
+            path: world.clone(),
+            spec_type: sdf::SpecType::Prim,
+            field: tf::Token::from("primChildren"),
+        };
+        assert!(edits.contains(&restore), "{edits:?}");
+        Ok(())
+    }
+
+    /// A retargeting replay leaves a restoration at a path its edit target
+    /// cannot express, as it carries no opinion, and applies the rest of the
+    /// diff.
+    #[test]
+    fn restoration_outside_target() -> Result<()> {
+        let a = Stage::open(fixture_path("ref_external.usda"))?;
+        let (diffs, _sink) = capture_diffs(&a);
+        let identifier = a.root_layer().identifier().to_string();
+        let root = sdf::Path::abs_root();
+        a.edit_layer(&identifier, |layer| {
+            let data = layer.data_mut();
+            data.set_field(&root, "framesPerSecond", vt::Value::Double(12.0));
+            data.erase_field(&root, "framesPerSecond");
+            Ok(())
+        })?;
+        a.define_prim("/World/MyPrim/added")?;
+
+        let b = Stage::open(fixture_path("ref_external.usda"))?;
+        let target = b.edit_target_for_node(&sdf::path("/World/MyPrim")?, EditTargetArc::Reference)?;
+        let _ctx = b.edit_context(target)?;
+        for diff in diffs.borrow().iter() {
+            b.apply_diff(diff, ApplyMode::CurrentEditTarget)?;
+        }
+        assert!(b.prim("/World/MyPrim/added")?.is_valid()?);
+        Ok(())
+    }
+
+    /// A restoration lands only on a spec of its kind, a prim's on a prim
+    /// or variant: an exact replay refuses a spec the layer does not hold,
+    /// where a retargeting replay leaves it, and both refuse a spec of
+    /// another kind.
+    #[test]
+    fn restoration_kinds() -> Result<()> {
+        let diff = |path: &str, spec_type| -> Result<Diff> {
+            Ok(Diff {
+                layer: sdf::LayerKey::default(),
+                edits: vec![Edit::RestoreField {
+                    path: sdf::path(path)?,
+                    spec_type,
+                    field: tf::Token::from("documentation"),
+                }],
+                mapping: None,
+            })
+        };
+        let stage = restorable(None)?;
+        let identifier = stage.root_layer().identifier().to_string();
+        let exact = ApplyMode::ExactLayer(&identifier);
+        let missing = diff("/Missing", sdf::SpecType::Prim)?;
+        assert!(stage.apply_diff(&missing, exact).is_err());
+        stage.apply_diff(&missing, ApplyMode::CurrentEditTarget)?;
+        assert!(!stage.root_layer().borrow().data().has_spec(&sdf::path("/Missing")?));
+        let other = diff("/World.p", sdf::SpecType::Relationship)?;
+        assert!(stage.apply_diff(&other, exact).is_err());
+        assert!(stage.apply_diff(&other, ApplyMode::CurrentEditTarget).is_err());
         Ok(())
     }
 

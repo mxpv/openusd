@@ -262,6 +262,17 @@ pub trait AbstractData: Send + Sync {
     /// `SdfAbstractData::EraseField`. No-op if the spec or field is absent.
     fn erase_field(&mut self, path: &Path, field: &str);
 
+    /// Records that a write changed `field` of the spec at `path` and the
+    /// edit put it back, leaving what the spec holds as it is: C++
+    /// `SdfChangeList` keeps such a field among an entry's changed info, its
+    /// old and new values equal. A `primChildren` or `propertyChildren` list
+    /// records the reorder of a write that permuted it, and a
+    /// `variantSetChildren` list the variant-set change of one that changed
+    /// it. The default, for a backend that records no changes, ignores it.
+    fn restore_field(&mut self, path: &Path, field: &str) {
+        let _ = (path, field);
+    }
+
     /// Marks each spec created at or beneath `root` as installed by a
     /// namespace move, until a call with `None`: the fields it is created
     /// with, and the writes made to it meanwhile, came with the spec moved
@@ -627,6 +638,10 @@ impl<T: AbstractData + ?Sized> AbstractData for Box<T> {
         (**self).erase_field(path, field);
     }
 
+    fn restore_field(&mut self, path: &Path, field: &str) {
+        (**self).restore_field(path, field);
+    }
+
     fn install(&mut self, root: Option<&Path>) {
         (**self).install(root);
     }
@@ -737,6 +752,10 @@ impl<T: AbstractData + ?Sized> AbstractData for &mut T {
 
     fn erase_field(&mut self, path: &Path, field: &str) {
         (**self).erase_field(path, field);
+    }
+
+    fn restore_field(&mut self, path: &Path, field: &str) {
+        (**self).restore_field(path, field);
     }
 
     fn install(&mut self, root: Option<&Path>) {
@@ -2099,6 +2118,57 @@ impl<T: AbstractData> AbstractData for CowData<T> {
                 *raised |= sdf::ChangeFlags::CHANGE_VARIANT_SETS;
             }
             _ => {}
+        }
+    }
+
+    /// Records the restored write in the patch at `path`, an empty
+    /// [`Edited`](Patch::Edited) one over a base spec the overlay has not
+    /// touched: the field among those a write changed, or the reorder or
+    /// variant-set change a children list's write raises. A spec the
+    /// overlay erased, or one no layer holds, records nothing, as does a
+    /// spec a namespace move is installing.
+    fn restore_field(&mut self, path: &Path, field: &str) {
+        if !self.overlay.contains_key(path) {
+            if !self.base.has_spec(path) {
+                return;
+            }
+            self.overlay
+                .insert(path.clone(), Patch::edited(HashSet::new(), HashSet::new()));
+        }
+        if self.quiet(path) {
+            return;
+        }
+        let sealing = self.absorbing && !self.adding(path);
+        if sealing {
+            self.seal(path, None);
+        }
+        let reorder = super::change::children_flag(field);
+        let flags = variant_set_flags(is_variant_sets(field));
+        let Some(patch) = self.overlay.get_mut(path) else {
+            return;
+        };
+        let changed = match patch {
+            Patch::Created { changed, raised, .. } => {
+                *raised |= flags | reorder;
+                changed
+            }
+            Patch::Edited {
+                changed,
+                reordered,
+                raised,
+                ..
+            } => {
+                *raised |= flags;
+                *reordered |= reorder;
+                changed
+            }
+            Patch::Tombstone { .. } => return,
+        };
+        if reorder.is_empty() {
+            changed.insert(field.to_owned());
+        }
+        if sealing {
+            patch.settle();
         }
     }
 

@@ -961,6 +961,16 @@ impl TxnObserver for UndoRecorder {
             return;
         };
         let mut transaction = bucket.transaction;
+        // A transaction that only put fields back left every layer as it was,
+        // and earns no step.
+        let restores_only = transaction
+            .layers
+            .iter()
+            .flat_map(|inverse| &inverse.edits)
+            .all(|edit| matches!(edit, Edit::RestoreField { .. }));
+        if restores_only {
+            return;
+        }
         for inverse in &mut transaction.layers {
             let footprint = footprint_of(footprints, inverse.layer).expect("an observed commit carries its footprint");
             inverse.footprint = Rc::clone(footprint);
@@ -1824,11 +1834,12 @@ mod tests {
         Ok(())
     }
 
-    /// A field an edit changes and puts back records no undo step and no
-    /// replay edit; beside a field the edit changes, only that one is undone
-    /// and replayed.
+    /// A field an edit changes and puts back is a restoration, which the
+    /// replay records and which earns no undo step alone; beside a field the
+    /// edit changes, the undo step holds both, the restoration its own
+    /// inverse.
     #[test]
-    fn restored_field_unrecorded() -> Result<()> {
+    fn restored_field_recorded() -> Result<()> {
         let stage = in_memory_stage()?;
         stage.define_prim("/World")?;
         let replay = ReplayStage::from(stage.clone());
@@ -1842,13 +1853,19 @@ mod tests {
             data.set_field(&world, doc, vt::Value::String("draft".into()));
             data.erase_field(&world, doc);
         };
+        let restore = Edit::RestoreField {
+            path: world.clone(),
+            spec_type: sdf::SpecType::Prim,
+            field: tf::Token::from(doc),
+        };
 
         undo.edit_layer(&root, |layer| {
             draft(layer);
             Ok(())
         })?;
         assert_eq!(undo.undo_depth(), 0);
-        assert!(replay.diff().is_empty());
+        let edits = |diffs: Vec<Diff>| -> Vec<Vec<Edit>> { diffs.into_iter().map(|diff| diff.edits).collect() };
+        assert_eq!(edits(replay.diff()), [vec![restore.clone()]]);
 
         undo.edit_layer(&root, |layer| {
             draft(layer);
@@ -1857,29 +1874,24 @@ mod tests {
                 .set_field(&world, comment, vt::Value::String("c".into()));
             Ok(())
         })?;
-        let edits: Vec<Edit> = replay.diff().into_iter().flat_map(|diff| diff.edits).collect();
-        assert_eq!(
-            edits,
-            [Edit::SetField {
-                path: world.clone(),
-                spec_type: sdf::SpecType::Prim,
-                field: tf::Token::from(comment),
-                value: vt::Value::String("c".into()),
-            }]
-        );
+        let set = Edit::SetField {
+            path: world.clone(),
+            spec_type: sdf::SpecType::Prim,
+            field: tf::Token::from(comment),
+            value: vt::Value::String("c".into()),
+        };
+        assert_eq!(edits(replay.diff())[1], [set, restore.clone()]);
         assert_eq!(undo.undo_depth(), 1);
         let inverse: Vec<Edit> = undo.capture.log().borrow().stack[0]
             .iter()
             .flat_map(|transaction| &transaction.layers)
             .flat_map(|layer| layer.edits.clone())
             .collect();
-        assert_eq!(
-            inverse,
-            [Edit::EraseField {
-                path: world,
-                field: tf::Token::from(comment),
-            }]
-        );
+        let erase = Edit::EraseField {
+            path: world,
+            field: tf::Token::from(comment),
+        };
+        assert_eq!(inverse, [erase, restore]);
         Ok(())
     }
 

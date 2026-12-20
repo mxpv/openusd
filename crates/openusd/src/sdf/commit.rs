@@ -95,6 +95,10 @@ pub(crate) struct Footprint {
     /// Every `(path, field)` whose value the commit changed on a spec that
     /// already existed ([`Patch::Edited`]).
     pub fields: Vec<(Path, String)>,
+    /// Every spec that already existed on which the commit put a field back
+    /// or permuted a children list it left as it was: its restorations need
+    /// the spec, and no value of it.
+    pub restored: Vec<Path>,
 }
 
 impl Footprint {
@@ -114,9 +118,14 @@ impl Footprint {
                     .any(|(path, field)| !is_bookkeeping_field(field) && beneath(path, spec))
             })
         };
+        let needs = |restored: &[Path], specs: &[Path]| {
+            restored.iter().any(|path| specs.iter().any(|spec| beneath(path, spec)))
+        };
         self.fields
             .iter()
             .any(|field| !is_bookkeeping_field(&field.1) && other.fields.binary_search(field).is_ok())
+            || needs(&self.restored, &other.specs)
+            || needs(&other.restored, &self.specs)
             || self.specs.iter().any(|spec| {
                 other
                     .specs
@@ -131,7 +140,9 @@ impl Footprint {
     /// the fields `changes`, the change list derived from it, records a net
     /// change of: a field the edit puts back
     /// ([`FieldChange::Restored`]) is left out, and one whose storage alone
-    /// it changed ([`ChangeList::stored`]) is in.
+    /// it changed ([`ChangeList::stored`]) is in. A spec on which it put a
+    /// field back, or permuted a children list, is among those it
+    /// [`restored`](Self::restored).
     pub(crate) fn of(overlay: &PathMap<Patch>, changes: &ChangeList) -> Self {
         let mut footprint = Self::default();
         for (path, patch) in overlay {
@@ -140,17 +151,26 @@ impl Footprint {
             }
         }
         for (path, entry) in changes.entries() {
-            if matches!(overlay.get(path), Some(Patch::Edited { .. })) {
-                let fields = entry.fields().filter(|(_, change)| *change != FieldChange::Restored);
-                footprint
-                    .fields
-                    .extend(fields.map(|(field, _)| (path.clone(), field.as_str().to_owned())));
+            match overlay.get(path) {
+                Some(Patch::Edited { .. }) => {
+                    let fields = entry.fields().filter(|(_, change)| *change != FieldChange::Restored);
+                    footprint
+                        .fields
+                        .extend(fields.map(|(field, _)| (path.clone(), field.as_str().to_owned())));
+                }
+                Some(_) => continue,
+                None => {}
+            }
+            // A field a nested overlay put back can leave no patch of its own.
+            if entry.restored_writes().next().is_some() || !entry.reorders().is_empty() {
+                footprint.restored.push(path.clone());
             }
         }
         footprint.fields.extend(changes.stored().iter().cloned());
         // `PathMap` iterates in hash order; sort so the record is stable.
         footprint.specs.sort();
         footprint.fields.sort();
+        footprint.restored.sort();
         footprint
     }
 }
@@ -315,14 +335,54 @@ impl Drop for StopRunning<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sdf;
+    use crate::sdf::AbstractData as _;
+    use crate::{sdf, vt};
 
     /// A footprint touching `field` of the spec at `path`.
     fn touching(path: &str, field: &str) -> Footprint {
         Footprint {
-            specs: Vec::new(),
             fields: vec![(sdf::path(path).expect("a valid path"), field.to_owned())],
+            ..Footprint::default()
         }
+    }
+
+    /// A spec whose field a nested overlay put back, leaving no patch of
+    /// its own in the overlay it committed into, is among those the commit
+    /// restored.
+    #[test]
+    fn nested_restoration_footprint() {
+        let world = sdf::path("/World").expect("a valid path");
+        let mut data = sdf::Data::new();
+        data.create_spec(sdf::Path::abs_root(), sdf::SpecType::PseudoRoot);
+        data.create_spec(world.clone(), sdf::SpecType::Prim);
+        let mut outer = sdf::CowData::new(data);
+        let mut nested = sdf::CowData::new(&mut outer);
+        nested.set_field(&world, "documentation", vt::Value::String("draft".into()));
+        nested.erase_field(&world, "documentation");
+        nested.commit();
+        let changes = ChangeList::from_overlay(&outer);
+        let footprint = Footprint::of(outer.overlay(), &changes);
+        assert_eq!(footprint.restored, [world]);
+    }
+
+    /// A restoration needs its spec and no value of it: an edit creating or
+    /// erasing the spec, or an ancestor, overlaps it, and one setting the
+    /// field it put back does not.
+    #[test]
+    fn restorations_need_spec() {
+        let at = |path: &str| sdf::path(path).expect("a valid path");
+        let restored = Footprint {
+            restored: vec![at("/A")],
+            ..Footprint::default()
+        };
+        let removing = |path: &str| Footprint {
+            specs: vec![at(path)],
+            ..Footprint::default()
+        };
+        assert!(restored.overlaps(&removing("/A")));
+        assert!(removing("/").overlaps(&restored));
+        assert!(!restored.overlaps(&removing("/A/B")));
+        assert!(!restored.overlaps(&touching("/A", "documentation")));
     }
 
     /// Two edits of one list of targets overlap, where two edits of one
