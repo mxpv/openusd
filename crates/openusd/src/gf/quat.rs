@@ -57,23 +57,25 @@ impl Quatf {
         }
     }
 
-    /// Spherical linear interpolation toward `other` at parameter `t`.
+    /// Spherical linear interpolation toward `other` at parameter `t`, as
+    /// C++ `GfSlerp(double, GfQuatf, GfQuatf)` computes it.
     ///
-    /// Chooses the shorter great-circle arc and falls back to normalised
-    /// lerp when the quaternions are nearly collinear. `t = 0` returns
-    /// `self`; `t = 1` returns `other` (or its negation when the dot
-    /// product is negative).
+    /// Takes the shorter arc. `t = 0` returns `self`; `t = 1` returns `other`
+    /// (or its negation when the dot product is negative). Like C++, the
+    /// angle is held in single precision and each weight is narrowed to
+    /// `f32` before it scales a quaternion.
     pub fn slerp(self, other: Self, t: f64) -> Self {
-        let out = slerp(
-            [self.w as f64, self.x as f64, self.y as f64, self.z as f64],
-            [other.w as f64, other.x as f64, other.y as f64, other.z as f64],
-            t,
-        );
+        let dot = self.x * other.x + self.y * other.y + self.z * other.z;
+        let (s0, s1) = slerp_weights(f64::from(dot + self.w * other.w), t, |cos| {
+            let theta = cos.acos() as f32;
+            (f64::from(theta), f64::from(theta.sin()))
+        });
+        let (s0, s1) = (s0 as f32, s1 as f32);
         Self {
-            w: out[0] as f32,
-            x: out[1] as f32,
-            y: out[2] as f32,
-            z: out[3] as f32,
+            w: s0 * self.w + s1 * other.w,
+            x: s0 * self.x + s1 * other.x,
+            y: s0 * self.y + s1 * other.y,
+            z: s0 * self.z + s1 * other.z,
         }
     }
 }
@@ -186,18 +188,19 @@ impl Quatd {
         }
     }
 
-    /// Spherical linear interpolation toward `other` at parameter `t`.
+    /// Spherical linear interpolation toward `other` at parameter `t`, as
+    /// C++ `GfSlerp(double, GfQuatd, GfQuatd)` computes it.
     pub fn slerp(self, other: Self, t: f64) -> Self {
-        let out = slerp(
-            [self.w, self.x, self.y, self.z],
-            [other.w, other.x, other.y, other.z],
-            t,
-        );
+        let dot = self.x * other.x + self.y * other.y + self.z * other.z;
+        let (s0, s1) = slerp_weights(dot + self.w * other.w, t, |cos| {
+            let theta = cos.acos();
+            (theta, theta.sin())
+        });
         Self {
-            w: out[0],
-            x: out[1],
-            y: out[2],
-            z: out[3],
+            w: s0 * self.w + s1 * other.w,
+            x: s0 * self.x + s1 * other.x,
+            y: s0 * self.y + s1 * other.y,
+            z: s0 * self.z + s1 * other.z,
         }
     }
 
@@ -291,28 +294,25 @@ impl Quath {
         }
     }
 
-    /// Spherical linear interpolation toward `other` at parameter `t`.
+    /// Spherical linear interpolation toward `other` at parameter `t`, as
+    /// C++ `GfSlerp(double, GfQuath, GfQuath)` computes it: the imaginary
+    /// dot product and the angle are rounded to half precision, and each
+    /// product and sum is rounded to half as `GfHalf` arithmetic does.
     pub fn slerp(self, other: Self, t: f64) -> Self {
-        let out = slerp(
-            [
-                self.w.to_f32() as f64,
-                self.x.to_f32() as f64,
-                self.y.to_f32() as f64,
-                self.z.to_f32() as f64,
-            ],
-            [
-                other.w.to_f32() as f64,
-                other.x.to_f32() as f64,
-                other.y.to_f32() as f64,
-                other.z.to_f32() as f64,
-            ],
-            t,
-        );
+        let f = f16::to_f32;
+        let dot = f16::from_f32(f(self.x) * f(other.x) + f(self.y) * f(other.y) + f(self.z) * f(other.z));
+        let cos = f64::from(f(dot) + f(self.w) * f(other.w));
+        let (s0, s1) = slerp_weights(cos, t, |cos| {
+            let theta = f16::from_f32(cos.acos() as f32);
+            (f64::from(f(theta)), f64::from(f(f16::from_f32(f(theta).sin()))))
+        });
+        let (s0, s1) = (f(f16::from_f32(s0 as f32)), f(f16::from_f32(s1 as f32)));
+        let mix = |a: f16, b: f16| f16::from_f32(f(f16::from_f32(f(a) * s0)) + f(f16::from_f32(f(b) * s1)));
         Self {
-            w: f16::from_f32(out[0] as f32),
-            x: f16::from_f32(out[1] as f32),
-            y: f16::from_f32(out[2] as f32),
-            z: f16::from_f32(out[3] as f32),
+            w: mix(self.w, other.w),
+            x: mix(self.x, other.x),
+            y: mix(self.y, other.y),
+            z: mix(self.z, other.z),
         }
     }
 }
@@ -341,32 +341,21 @@ fn normalize(q: [f64; 4]) -> [f64; 4] {
     [q[0] / mag, q[1] / mag, q[2] / mag, q[3] / mag]
 }
 
-/// Quaternion slerp in `(w, x, y, z)` order. Chooses the shorter
-/// great-circle arc, and falls back to nlerp when the two quaternions
-/// are within numerical noise of each other to avoid the sin(0)/0
-/// singularity.
-fn slerp(a: [f64; 4], b: [f64; 4], t: f64) -> [f64; 4] {
-    let mut dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
-    let sign = if dot < 0.0 { -1.0 } else { 1.0 };
-    dot = dot.abs();
-    if dot > 0.9995 {
-        return normalize([
-            a[0] + (sign * b[0] - a[0]) * t,
-            a[1] + (sign * b[1] - a[1]) * t,
-            a[2] + (sign * b[2] - a[2]) * t,
-            a[3] + (sign * b[3] - a[3]) * t,
-        ]);
-    }
-    let theta = dot.acos();
-    let sin_theta = theta.sin();
-    let s_a = ((1.0 - t) * theta).sin() / sin_theta;
-    let s_b = (t * theta).sin() / sin_theta * sign;
-    [
-        a[0] * s_a + b[0] * s_b,
-        a[1] * s_a + b[1] * s_b,
-        a[2] * s_a + b[2] * s_b,
-        a[3] * s_a + b[3] * s_b,
-    ]
+/// The two weights of C++ `GfSlerp`, from the dot product `cos` of the
+/// quaternions. `angle` returns the angle and its sine at the precision of
+/// the quaternion type. Below `1 - cos = 1e-5` the weights are linear and,
+/// as in C++, the result is not renormalised. A negative dot product flips
+/// the second weight, so the shorter arc is taken.
+fn slerp_weights(cos: f64, t: f64, angle: impl Fn(f64) -> (f64, f64)) -> (f64, f64) {
+    let flip = cos < 0.0;
+    let cos = cos.abs();
+    let (s0, s1) = if 1.0 - cos > 0.00001 {
+        let (theta, sin_theta) = angle(cos);
+        (((1.0 - t) * theta).sin() / sin_theta, (t * theta).sin() / sin_theta)
+    } else {
+        (1.0 - t, t)
+    };
+    (s0, if flip { -s1 } else { s1 })
 }
 
 #[cfg(test)]
@@ -401,6 +390,76 @@ mod tests {
         assert!((out.x - expected_x).abs() < 1e-5, "x: {out:?}");
         assert!(out.y.abs() < 1e-5);
         assert!(out.z.abs() < 1e-5);
+    }
+
+    /// `GfSlerp` results computed by OpenUSD 26.11 (`usd-core`): `q0` is a
+    /// 17° turn, `q1` adds 3° (slerp) or 0.3° (linear weights, not
+    /// renormalised) about another axis. Bits must match exactly.
+    #[test]
+    fn slerp_matches_gf_slerp() {
+        let f = |b: [u32; 4]| Quatf::from(b.map(f32::from_bits));
+        let q0 = f([0x3f7d3025, 0x3cdd1221, 0x3e0a2b54, 0xbd5d1221]);
+        let out = q0.slerp(f([0x3f7c4488, 0x3d04423c, 0x3e239b04, 0xbd47aec5]), 0.3);
+        assert_eq!(out, f([0x3f7cee1e, 0x3cea1f40, 0x3e11cf95, 0xbd56ab6c]));
+        let out = q0.slerp(f([0x3f7d1a94, 0x3ce16c3c, 0x3e0cb7aa, 0xbd5af046]), 0.7);
+        assert_eq!(out, f([0x3f7d210c, 0x3ce01e00, 0x3e0bf3f6, 0xbd5b9408]));
+
+        let d = |b: [u64; 4]| Quatd::from(b.map(f64::from_bits));
+        let q0 = d([
+            0x3fefa604988bab1c,
+            0x3f9ba24413eca845,
+            0x3fc1456a8c73e92b,
+            0xbfaba24413eca845,
+        ]);
+        let out = q0.slerp(
+            d([
+                0x3fef889100cd695e,
+                0x3fa0884786d21d1b,
+                0x3fc473607dc5e554,
+                0xbfa8f5d8a1226bea,
+            ]),
+            0.3,
+        );
+        assert_eq!(
+            out,
+            d([
+                0x3fef9dc3c24285d8,
+                0x3f9d43e802bac48a,
+                0x3fc239f2b152511d,
+                0xbfaad56d84d983dc
+            ])
+        );
+        let out = q0.slerp(
+            d([
+                0x3fefa35286bac793,
+                0x3f9c2d8775d9b559,
+                0x3fc196f5363c5704,
+                0xbfab5e08cf9f2742,
+            ]),
+            0.7,
+        );
+        assert_eq!(
+            out,
+            d([
+                0x3fefa4218c130bd6,
+                0x3f9c03c00bac316d,
+                0x3fc17e7ed019cfa9,
+                0xbfab7280fdb66790
+            ])
+        );
+
+        let h = |b: [u16; 4]| Quath::from(b.map(f16::from_bits));
+        let q0 = h([0x3bea, 0x26e9, 0x3051, 0xaae9]);
+        let out = q0.slerp(h([0x3be2, 0x2822, 0x311d, 0xaa3d]), 0.3);
+        assert_eq!(
+            <[f16; 4]>::from(out),
+            [0x3be8, 0x2752, 0x308e, 0xaab6].map(f16::from_bits)
+        );
+        let out = q0.slerp(h([0x3be9, 0x270b, 0x3066, 0xaad8]), 0.7);
+        assert_eq!(
+            <[f16; 4]>::from(out),
+            [0x3bea, 0x2701, 0x3060, 0xaade].map(f16::from_bits)
+        );
     }
 
     #[test]
