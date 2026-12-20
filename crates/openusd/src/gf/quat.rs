@@ -60,10 +60,10 @@ impl Quatf {
     /// Spherical linear interpolation toward `other` at parameter `t`, as
     /// C++ `GfSlerp(double, GfQuatf, GfQuatf)` computes it.
     ///
-    /// Takes the shorter arc. `t = 0` returns `self`; `t = 1` returns `other`
-    /// (or its negation when the dot product is negative). Like C++, the
-    /// angle is held in single precision and each weight is narrowed to
-    /// `f32` before it scales a quaternion.
+    /// Takes the shorter arc, toward `-other` when the dot product is
+    /// negative. Like C++, the angle is held in single precision and each
+    /// weight is narrowed to `f32` before it scales a quaternion. At `t = 0`
+    /// and `t = 1` the result can differ from the endpoint by that rounding.
     pub fn slerp(self, other: Self, t: f64) -> Self {
         let dot = self.x * other.x + self.y * other.y + self.z * other.z;
         let (s0, s1) = slerp_weights(f64::from(dot + self.w * other.w), t, |cos| {
@@ -343,9 +343,9 @@ fn normalize(q: [f64; 4]) -> [f64; 4] {
 
 /// The two weights of C++ `GfSlerp`, from the dot product `cos` of the
 /// quaternions. `angle` returns the angle and its sine at the precision of
-/// the quaternion type. Below `1 - cos = 1e-5` the weights are linear and,
-/// as in C++, the result is not renormalised. A negative dot product flips
-/// the second weight, so the shorter arc is taken.
+/// the quaternion type. At or below `1 - cos = 1e-5` the weights are the
+/// linear `1 - t` and `t`. A negative dot product negates the second weight
+/// to take the shorter arc.
 fn slerp_weights(cos: f64, t: f64, angle: impl Fn(f64) -> (f64, f64)) -> (f64, f64) {
     let flip = cos < 0.0;
     let cos = cos.abs();
@@ -403,6 +403,9 @@ mod tests {
         assert_eq!(out, f([0x3f7cee1e, 0x3cea1f40, 0x3e11cf95, 0xbd56ab6c]));
         let out = q0.slerp(f([0x3f7d1a94, 0x3ce16c3c, 0x3e0cb7aa, 0xbd5af046]), 0.7);
         assert_eq!(out, f([0x3f7d210c, 0x3ce01e00, 0x3e0bf3f6, 0xbd5b9408]));
+        // The weights' mixed precision leaves even `t = 0` an ulp off `self`.
+        let out = Quatf::IDENTITY.slerp(Quatf::from([0.5, 0.866_025_4, 0.0, 0.0]), 0.0);
+        assert_eq!(out, f([0x3f7fffff, 0, 0, 0]));
 
         let d = |b: [u64; 4]| Quatd::from(b.map(f64::from_bits));
         let q0 = d([
@@ -451,15 +454,12 @@ mod tests {
         let h = |b: [u16; 4]| Quath::from(b.map(f16::from_bits));
         let q0 = h([0x3bea, 0x26e9, 0x3051, 0xaae9]);
         let out = q0.slerp(h([0x3be2, 0x2822, 0x311d, 0xaa3d]), 0.3);
-        assert_eq!(
-            <[f16; 4]>::from(out),
-            [0x3be8, 0x2752, 0x308e, 0xaab6].map(f16::from_bits)
-        );
+        assert_eq!(out, h([0x3be8, 0x2752, 0x308e, 0xaab6]));
         let out = q0.slerp(h([0x3be9, 0x270b, 0x3066, 0xaad8]), 0.7);
-        assert_eq!(
-            <[f16; 4]>::from(out),
-            [0x3bea, 0x2701, 0x3060, 0xaade].map(f16::from_bits)
-        );
+        assert_eq!(out, h([0x3bea, 0x2701, 0x3060, 0xaade]));
+        // Rounding each product to half before the sum ties `w` down to even.
+        let q = h([0x3bff, 0x2800, 0, 0]);
+        assert_eq!(q.slerp(q, 0.625), h([0x3bfe, 0x2800, 0, 0]));
     }
 
     #[test]
