@@ -12,7 +12,7 @@
 //! committed edit — its new authored values — for replay or cross-stage
 //! mirroring, and [`UndoStage`](super::UndoStage) records the inverse — the
 //! old values, for undo. The derivation of a forward or inverse diff from a
-//! committed edit lives here ([`forward_diff`], [`inverse_diff`]).
+//! committed edit lives here ([`forward_edits`], [`inverse_diff`]).
 //!
 //! [`Stage::apply_diff`] is the consume half. [`ApplyMode`] names the two
 //! replication flavors:
@@ -547,8 +547,9 @@ pub enum ApplyMode<'a> {
 /// put back ([`field_edits`]). A created or replacing spec also carries a
 /// restoration of each field a write changed that its record holds as
 /// unstored, and of each children list a write reordered
-/// ([`push_restorations`]); a spec the edit erased and created again
-/// carries those of the erased spec before its creation.
+/// ([`push_restorations`]); a variant the edit erased and created again
+/// carries those of the erased one before its creation, and any other spec
+/// those of both with its own.
 /// The edits are ordered so an owner comes before what it lists
 /// ([`owners_first`]).
 pub(super) fn forward_edits(change: &PendingChange<'_>) -> Result<Vec<Edit>> {
@@ -577,9 +578,9 @@ pub(super) fn forward_edits(change: &PendingChange<'_>) -> Result<Vec<Edit>> {
                     sdf::SpecChange::Replaced => base.spec_type(path),
                     _ => None,
                 };
-                // A spec the edit erased and created again in two lifetimes
-                // restores the erased spec, at the kind it held, with the
-                // writes made to it before the creation. The new spec restores
+                // A variant the edit erased and created again in two lifetimes
+                // restores the erased one, at the kind it held, with the
+                // writes made to it before the creation. The new one restores
                 // the writes of its own lifetime, the last of a longer history.
                 // TODO: carry the lifetimes between, and those of a spec the
                 // layer did not hold before the edit, as ordered lifetime

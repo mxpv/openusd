@@ -2114,18 +2114,18 @@ mod tests {
                                 e.data_mut()
                                     .set_field(&p(path), "kind", vt::Value::Token("group".into()));
                                 for attr in ["x", "y"] {
-                                    let attr = format!("{path}.{attr}");
+                                    let attr = p(path).append_property(attr).unwrap();
                                     sdf::AttributeSpec::new(
                                         e.data_mut(),
-                                        attr.as_str(),
+                                        attr.clone(),
                                         "double",
                                         sdf::Variability::Varying,
                                         false,
                                     )?;
-                                    e.data_mut().set_field(&p(&attr), "default", vt::Value::Double(1.0));
+                                    e.data_mut().set_field(&attr, "default", vt::Value::Double(1.0));
                                 }
-                                let child = format!("{path}/C");
-                                sdf::PrimSpec::new(e.data_mut(), child.as_str(), sdf::Specifier::Def, "Scope")?;
+                                let child = p(path).append_child("C").unwrap();
+                                sdf::PrimSpec::new(e.data_mut(), child, sdf::Specifier::Def, "Scope")?;
                             }
                             Kind(path) => e
                                 .data_mut()

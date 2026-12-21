@@ -6,6 +6,7 @@
 use std::{
     borrow::Cow,
     collections::{HashSet, hash_map},
+    mem,
     sync::Arc,
 };
 
@@ -928,12 +929,11 @@ pub struct CowData<T: AbstractData> {
     /// base records changes of its own ([`AbstractData::keeps_history`]),
     /// which the commit hands on ([`AbstractData::absorb`]).
     log: Option<Vec<Effect>>,
-    /// Whether the writes under way are those of a nested overlay's commit,
-    /// whose entries its log brought ([`AbstractData::absorb`]).
-    absorbing: bool,
-    /// The specs a nested overlay's commit creates that it authored, whose
-    /// add and fields stay the latest entry's ([`Effect::Authored`]).
-    authored: PathSet,
+    /// While the writes under way are those of a nested overlay's commit,
+    /// whose entries its log brought ([`AbstractData::absorb`]), the specs
+    /// it creates that the nested overlay authored, whose add and fields
+    /// stay the latest entry's ([`Effect::Authored`]).
+    absorbing: Option<PathSet>,
 }
 
 /// One change entry at a path, as C++ `SdfChangeList::Entry` keeps it: the
@@ -1021,10 +1021,12 @@ pub struct EditLog(Vec<Effect>);
 /// One step of an [`EditLog`].
 #[derive(Debug)]
 enum Effect {
-    /// Writes joined the latest entry at the path. A change closed the entry
-    /// after them where the flags are given, which weigh the add of the spec
-    /// there as the nested overlay saw it.
-    Fold(Path, Entry, Option<sdf::ChangeFlags>),
+    /// Writes joined the latest entry at the path.
+    Fold(Path, Entry),
+    /// A change at the path closed the writes staged there before it, with
+    /// the add flag of the spec there as the nested overlay saw it, which
+    /// weighs the add of a spec the overlay it commits into authored.
+    Close(Path, sdf::ChangeFlags),
     /// The spec at the path is one the nested overlay authored, whose add and
     /// fields its commit leaves to the latest entry.
     Authored(Path),
@@ -1056,8 +1058,10 @@ pub enum Patch {
         /// create replaces, where it took the place of a tombstone.
         removal: Option<sdf::Removal>,
         /// The shape flags writes to the spec raised as they were staged
-        /// ([`sdf::ChangeFlags::CHANGE_VARIANT_SETS`] and the reorders),
-        /// which the values they leave cannot tell.
+        /// ([`sdf::ChangeFlags::CHANGE_VARIANT_SETS`], and the reorder of a
+        /// `primChildren` or `propertyChildren` list a write permuted),
+        /// which the values they leave cannot tell: C++ raises each for
+        /// every such write, whatever the field ends holding.
         raised: sdf::ChangeFlags,
         /// Whether a namespace move installed the spec
         /// ([`AbstractData::install`]): its fields came with it.
@@ -1094,11 +1098,6 @@ pub enum Patch {
         /// entry it joins closes, or at commit
         /// ([`ChangeList::from_overlay`](super::ChangeList::from_overlay)).
         changed: HashSet<String>,
-        /// The `primChildren` and `propertyChildren` lists a write this
-        /// transaction permuted, the same names in another order, as their
-        /// reorder flags: C++ raises a reorder for each such write, whatever
-        /// the list ends holding.
-        reordered: sdf::ChangeFlags,
         /// The shape flags writes to the spec raised as they were staged, as
         /// [`Created`](Patch::Created) records them.
         raised: sdf::ChangeFlags,
@@ -1108,7 +1107,44 @@ pub enum Patch {
     },
 }
 
+/// A list a [`Patch`] stages in place, with what a write of it records.
+struct StagedList<'a> {
+    /// The list.
+    list: &'a mut Value,
+    /// The fields a write of the patch changed.
+    changed: &'a mut HashSet<String>,
+    /// The shape flags writes to the patch raised.
+    raised: &'a mut sdf::ChangeFlags,
+}
+
+impl StagedList<'_> {
+    /// Records a write that changed the list `field`.
+    fn note(&mut self, field: &str) {
+        if !self.changed.contains(field) {
+            self.changed.insert(field.to_owned());
+        }
+        *self.raised |= variant_set_flags(is_variant_sets(field));
+    }
+}
+
 impl Patch {
+    /// The list `field` this patch stages, or `None` where the patch leaves
+    /// the field to the base or reads it as absent.
+    fn list_mut(&mut self, field: &str) -> Option<StagedList<'_>> {
+        match self {
+            Patch::Created {
+                spec, changed, raised, ..
+            } => spec.get_mut(field).map(|list| StagedList { list, changed, raised }),
+            Patch::Edited {
+                set, changed, raised, ..
+            } => set
+                .iter_mut()
+                .find(|(f, _)| f == field)
+                .map(|(_, list)| StagedList { list, changed, raised }),
+            Patch::Tombstone { .. } => None,
+        }
+    }
+
     /// The weight of the base spec's removal this patch carries: a
     /// tombstone's, or that of a create replacing one. An edit carries none.
     pub(crate) fn removal(&self) -> Option<sdf::Removal> {
@@ -1149,7 +1185,6 @@ impl Patch {
             set: Vec::new(),
             changed,
             erased,
-            reordered: sdf::ChangeFlags::empty(),
             raised: sdf::ChangeFlags::empty(),
             sealed: 0,
         }
@@ -1181,35 +1216,62 @@ impl Patch {
     ) -> Entry {
         let mut entry = Entry::default();
         match self {
-            Patch::Created {
-                spec,
-                changed,
-                raised,
-                implicit,
-                ..
-            } => {
+            Patch::Created { changed, raised, .. } | Patch::Edited { changed, raised, .. } => {
                 entry.flags = *raised;
                 entry.writes.clone_from(changed);
-                if *implicit {
-                    entry.flags |= weight.unwrap_or_else(|| super::change::add_flag(spec));
-                    let ty = spec.ty;
-                    let written = spec
-                        .fields
-                        .iter()
-                        .filter(|(field, value)| sdf::required_fallback(field, || Some(ty)).as_ref() != Some(value));
-                    entry.writes.extend(written.map(|(field, _)| field.clone()));
-                }
             }
-            Patch::Edited {
-                set,
-                changed,
-                reordered,
-                raised,
-                sealed,
-                ..
+            Patch::Tombstone { .. } => {}
+        }
+        self.note_staged(&mut entry, base, path, weight);
+        entry
+    }
+
+    /// Takes the latest change entry's part this patch stages at `path`
+    /// over `base`, as [`pending`](Self::pending) reads it, which an entry
+    /// then holds.
+    fn take_pending<D: AbstractData + ?Sized>(
+        &mut self,
+        base: &D,
+        path: &Path,
+        weight: Option<sdf::ChangeFlags>,
+    ) -> Entry {
+        let mut entry = Entry::default();
+        match self {
+            Patch::Created { changed, raised, .. } | Patch::Edited { changed, raised, .. } => {
+                entry.flags = mem::take(raised);
+                entry.writes = mem::take(changed);
+            }
+            Patch::Tombstone { .. } => {}
+        }
+        self.note_staged(&mut entry, base, path, weight);
+        self.settle();
+        entry
+    }
+
+    /// Adds to `entry` the latest change entry's part this patch stages
+    /// beyond the fields a write changed: the add of a spec the edit
+    /// authored, and the first writes over a base spec, as
+    /// [`pending`](Self::pending) counts them.
+    fn note_staged<D: AbstractData + ?Sized>(
+        &self,
+        entry: &mut Entry,
+        base: &D,
+        path: &Path,
+        weight: Option<sdf::ChangeFlags>,
+    ) {
+        match self {
+            Patch::Created {
+                spec, implicit: true, ..
             } => {
-                entry.flags = *raised | *reordered;
-                entry.writes.clone_from(changed);
+                entry.flags |= weight.unwrap_or_else(|| super::change::add_flag(spec));
+                let ty = spec.ty;
+                let written = spec
+                    .fields
+                    .iter()
+                    .filter(|(field, value)| sdf::required_fallback(field, || Some(ty)).as_ref() != Some(value));
+                entry.writes.extend(written.map(|(field, _)| field.clone()));
+            }
+            Patch::Edited { set, sealed, .. } => {
                 let first = set[*sealed as usize..]
                     .iter()
                     .filter(|(field, value)| match base.try_field(path, field) {
@@ -1221,9 +1283,8 @@ impl Patch {
                     });
                 entry.writes.extend(first.map(|(field, _)| field.clone()));
             }
-            Patch::Tombstone { .. } => {}
+            Patch::Created { .. } | Patch::Tombstone { .. } => {}
         }
-        entry
     }
 
     /// Drops the latest change entry's part this patch stages, which an
@@ -1243,13 +1304,11 @@ impl Patch {
             Patch::Edited {
                 set,
                 changed,
-                reordered,
                 raised,
                 sealed,
                 ..
             } => {
                 changed.clear();
-                *reordered = sdf::ChangeFlags::empty();
                 *raised = sdf::ChangeFlags::empty();
                 *sealed = u32::try_from(set.len()).expect("a spec holds fewer than 2^32 fields");
             }
@@ -1270,8 +1329,7 @@ impl<T: AbstractData> CowData<T> {
             uprooting: None,
             moves: Vec::new(),
             log,
-            absorbing: false,
-            authored: PathSet::default(),
+            absorbing: None,
         }
     }
 
@@ -1295,25 +1353,15 @@ impl<T: AbstractData> CowData<T> {
                 // The writes the patches stage end the log, each the latest
                 // entry at its path. A spec the overlay authored stays the
                 // base's to weigh, its add and fields with it.
-                for (path, patch) in &self.overlay {
-                    let entry = match patch {
-                        Patch::Created {
-                            changed,
-                            raised,
-                            implicit: true,
-                            ..
-                        } => {
-                            log.push(Effect::Authored(path.clone()));
-                            Entry {
-                                flags: *raised,
-                                writes: changed.clone(),
-                                ..Entry::default()
-                            }
-                        }
-                        _ => patch.pending(&self.base, path, None),
-                    };
+                for (path, patch) in &mut self.overlay {
+                    if let Patch::Created { implicit, .. } = patch
+                        && mem::take(implicit)
+                    {
+                        log.push(Effect::Authored(path.clone()));
+                    }
+                    let entry = patch.take_pending(&self.base, path, None);
                     if !entry.is_empty() {
-                        log.push(Effect::Fold(path.clone(), entry, None));
+                        log.push(Effect::Fold(path.clone(), entry));
                     }
                 }
                 self.base.absorb(Some(EditLog(log)));
@@ -1397,7 +1445,7 @@ impl<T: AbstractData> CowData<T> {
         }
         self.installing = None;
         self.uprooting = None;
-        self.absorbing = false;
+        self.absorbing = None;
     }
 
     /// Consume the staging layer and return the base backend. Pending staged
@@ -1440,22 +1488,32 @@ impl<T: AbstractData> CowData<T> {
     }
 
     /// Closes the latest change entry's part the patch at `path` stages into
-    /// the path's history, the add of a spec the edit authored weighed as
-    /// `weight` says or as the spec stands. A log records what it closed.
+    /// the path's history ahead of a change there, the add of a spec the
+    /// edit authored weighed as `weight` says or as the spec stands. A log
+    /// records the close, with that weight, whatever the patch stages.
     fn seal(&mut self, path: &Path, weight: Option<sdf::ChangeFlags>) {
+        if self.log.is_some() {
+            let weight = weight.unwrap_or_else(|| super::change::add_flag_at(self, path));
+            if let Some(log) = &mut self.log {
+                log.push(Effect::Close(path.clone(), weight));
+            }
+        }
+        self.join(path, weight);
+    }
+
+    /// Moves the latest change entry's part the patch at `path` stages into
+    /// the path's history, the add of a spec the edit authored weighed as
+    /// `weight` says or as the spec stands. A log records what it moved.
+    fn join(&mut self, path: &Path, weight: Option<sdf::ChangeFlags>) {
         let Some(patch) = self.overlay.get_mut(path) else {
             return;
         };
-        let entry = patch.pending(&self.base, path, weight);
-        patch.settle();
+        let entry = patch.take_pending(&self.base, path, weight);
         if entry.is_empty() {
             return;
         }
-        if self.log.is_some() {
-            let weight = super::change::add_flag_at(self, path);
-            if let Some(log) = &mut self.log {
-                log.push(Effect::Fold(path.clone(), entry.clone(), Some(weight)));
-            }
+        if let Some(log) = &mut self.log {
+            log.push(Effect::Fold(path.clone(), entry.clone()));
         }
         self.fold(path, entry);
     }
@@ -1504,22 +1562,22 @@ impl<T: AbstractData> CowData<T> {
         });
     }
 
-    /// Applies `log`, a nested overlay's, to this overlay's change entries.
-    fn replay(&mut self, log: Vec<Effect>) {
+    /// Applies `log`, a nested overlay's, to this overlay's change entries,
+    /// and returns the specs it authored ([`Effect::Authored`]).
+    fn replay(&mut self, log: Vec<Effect>) -> PathSet {
+        let mut authored = PathSet::default();
         for effect in log {
             match effect {
-                Effect::Fold(path, entry, weight) => {
-                    if let Some(weight) = weight {
-                        self.seal(&path, (!weight.is_empty()).then_some(weight));
-                    }
+                Effect::Fold(path, entry) => {
                     // A spec the nested overlay's move installed over a removal
                     // this overlay records by its tombstone wrote after it.
                     self.note_tombstone(&path);
                     if let Some(log) = &mut self.log {
-                        log.push(Effect::Fold(path.clone(), entry.clone(), weight));
+                        log.push(Effect::Fold(path.clone(), entry.clone()));
                     }
                     self.fold(&path, entry);
                 }
+                Effect::Close(path, weight) => self.seal(&path, (!weight.is_empty()).then_some(weight)),
                 Effect::Add(path) => {
                     self.seal(&path, None);
                     self.note_tombstone(&path);
@@ -1531,10 +1589,11 @@ impl<T: AbstractData> CowData<T> {
                 }
                 Effect::Move(from, to) => self.note_moved(&from, &to),
                 Effect::Authored(path) => {
-                    self.authored.insert(path);
+                    authored.insert(path);
                 }
             }
         }
+        authored
     }
 
     /// Where a read of `field` at `path` finds its answer.
@@ -1565,7 +1624,7 @@ impl<T: AbstractData> CowData<T> {
     /// Whether the writes to `path` record no change of their own: those of
     /// a move installing the spec, or of a nested overlay's commit.
     fn quiet(&self, path: &Path) -> bool {
-        self.absorbing || self.installs(path)
+        self.absorbing.is_some() || self.installs(path)
     }
 
     /// Whether a namespace move is erasing the spec at path, taking it to
@@ -1765,8 +1824,8 @@ impl<T: AbstractData> AbstractData for CowData<T> {
         let moved = self.installs(&path);
         // A nested overlay's commit brings the add in its log, and leaves the
         // spec it authored to weigh as one this overlay authored.
-        let added = !moved && !self.absorbing;
-        let implicit = added || (!moved && !self.authored.is_empty() && self.authored.remove(&path));
+        let added = !moved && self.absorbing.is_none();
+        let implicit = !moved && self.absorbing.as_mut().is_none_or(|authored| authored.remove(&path));
         // A path the overlay stages nothing at has no writes to seal and no
         // tombstone to record, and its add opens an entry only where the
         // overlay keeps a history or a log.
@@ -1805,10 +1864,16 @@ impl<T: AbstractData> AbstractData for CowData<T> {
         // nested overlay's commit brings its removal in its log. A base spec
         // removed with no change entry at its path before is recorded by its
         // tombstone alone, until a later change there needs the removal in
-        // order (`note_tombstone`). An overlay a log records hands every
-        // removal on in order.
-        let lazy = self.log.is_none() && in_base && (self.history.is_empty() || !self.history.contains_key(path));
-        if !lazy && !self.absorbing && !self.uproots(path) {
+        // order (`note_tombstone`). One removed where a move brought a spec
+        // over it is noted, since its tombstone stands for the move. An
+        // overlay a log records hands every removal on in order.
+        let lazy = || {
+            self.log.is_none()
+                && in_base
+                && (self.history.is_empty() || !self.history.contains_key(path))
+                && !matches!(self.overlay.get(path), Some(Patch::Created { taken: true, .. }))
+        };
+        if self.absorbing.is_none() && !self.uproots(path) && !lazy() {
             let flag = super::change::remove_flag(self, path, ty, removal);
             if !flag.is_empty() {
                 self.note_remove(path, flag);
@@ -1855,31 +1920,28 @@ impl<T: AbstractData> AbstractData for CowData<T> {
                 return;
             }
         }
-        let sealing = self.absorbing && !self.adding(path);
+        let sealing = self.absorbing.is_some() && !self.adding(path);
         if sealing {
-            self.seal(path, None);
+            self.join(path, None);
         }
         // A child-name list a write permutes raises a reorder whatever the list
         // ends holding, so its write reads the list it replaces, from the base
         // on a first write. Every other field is compared with the base only
         // at commit.
-        //
-        // TODO(perf): each write of a child-name list that does not only
-        // append hashes both lists until one write permutes it; a batch
-        // adding many children one at a time pays it per child.
         let reorder = super::change::children_flag(field);
-        // A move placing the spec it installs among its siblings permutes
-        // its owner's list as C++ renames a child in place, with no reorder.
+        // A copy placing the spec it installs back among its siblings
+        // permutes its owner's list with no reorder, as C++ copies over a
+        // spec of another type without one.
         let placing = |installing: &Option<Path>| {
             installing
                 .as_ref()
                 .is_some_and(|root| root.parent().as_ref() == Some(path))
         };
         let permutes = sdf::is_ordered_children(field)
-            && !self.absorbing
-            && matches!(self.overlay.get(path), Some(Patch::Edited { reordered, .. }) if !reordered.contains(reorder))
+            && self.absorbing.is_none()
+            && matches!(self.overlay.get(path), Some(Patch::Edited { raised, .. }) if !raised.contains(reorder))
             && !placing(&self.installing)
-            && matches!(self.try_field(path, field), Ok(Some(held)) if super::change::permutes(field, &held, &value));
+            && matches!(self.try_field(path, field), Ok(Some(held)) if super::change::permutes(&held, &value));
         // C++ reports each write that changes a prim's variant-set list.
         let flags = variant_set_flags(
             is_variant_sets(field) && !matches!(self.try_field(path, field), Ok(Some(held)) if *held == value),
@@ -1906,7 +1968,7 @@ impl<T: AbstractData> AbstractData for CowData<T> {
                         && !placing(&self.installing)
                         && spec
                             .get(field)
-                            .is_some_and(|held| super::change::permutes(field, held, &value))
+                            .is_some_and(|held| super::change::permutes(held, &value))
                     {
                         *raised |= reorder;
                     }
@@ -1928,13 +1990,12 @@ impl<T: AbstractData> AbstractData for CowData<T> {
                 set,
                 erased,
                 changed,
-                reordered,
                 raised,
                 ..
             } => {
                 *raised |= flags;
                 if permutes {
-                    *reordered |= reorder;
+                    *raised |= reorder;
                 }
                 erased.remove(field);
                 match set.iter_mut().find(|(f, _)| f == field) {
@@ -1974,14 +2035,13 @@ impl<T: AbstractData> AbstractData for CowData<T> {
                 set: vec![(field.to_owned(), list)],
                 erased: HashSet::new(),
                 changed: HashSet::new(),
-                reordered: sdf::ChangeFlags::empty(),
                 raised: flags,
                 sealed: 0,
             };
             self.overlay.insert(path.clone(), patch);
             return Ok(());
         }
-        let quiet = self.installs(path);
+        let installing = self.installs(path);
         match self.overlay.get_mut(path).expect("entry ensured above") {
             Patch::Created {
                 spec,
@@ -1990,7 +2050,7 @@ impl<T: AbstractData> AbstractData for CowData<T> {
                 implicit,
                 ..
             } => {
-                if !quiet {
+                if !installing {
                     *raised |= flags;
                     if !changed.contains(field) && (!*implicit || spec.contains(field)) {
                         changed.insert(field.to_owned());
@@ -2028,21 +2088,8 @@ impl<T: AbstractData> AbstractData for CowData<T> {
     /// Removes in place from a list the overlay stages; a list the base holds
     /// is copied into the overlay once, by the write of the shorter list.
     fn remove_child(&mut self, path: &Path, field: &str, at: usize) -> Result<(), DataError> {
-        let quiet = self.installs(path);
-        let staged = match self.overlay.get_mut(path) {
-            Some(Patch::Created {
-                spec, changed, raised, ..
-            }) => spec.get_mut(field).map(|list| (list, changed, raised)),
-            Some(Patch::Edited {
-                set, changed, raised, ..
-            }) => set
-                .iter_mut()
-                .find(|(f, _)| f == field)
-                .map(|(_, list)| (list, changed, raised)),
-            Some(Patch::Tombstone { .. }) => return Ok(()),
-            None => None,
-        };
-        let Some((list, changed, raised)) = staged else {
+        let installing = self.installs(path);
+        let Some(mut staged) = self.overlay.get_mut(path).and_then(|patch| patch.list_mut(field)) else {
             let Some(mut list) = self.try_field(path, field)?.map(Cow::into_owned) else {
                 return Ok(());
             };
@@ -2053,10 +2100,9 @@ impl<T: AbstractData> AbstractData for CowData<T> {
             }
             return Ok(());
         };
-        let left = remove_entry(list, at);
-        if left.is_some() && !quiet {
-            changed.insert(field.to_owned());
-            *raised |= variant_set_flags(is_variant_sets(field));
+        let left = remove_entry(staged.list, at);
+        if left.is_some() && !installing {
+            staged.note(field);
         }
         if left == Some(0) {
             self.erase_field(path, field);
@@ -2066,25 +2112,17 @@ impl<T: AbstractData> AbstractData for CowData<T> {
 
     /// Replaces in place in a list the overlay stages; a list the base holds
     /// is copied into the overlay once, by the write of the list with the
-    /// entry replaced. The replacement changes the list and never permutes
-    /// it, as C++ `Sdf_ChildrenUtils::MoveChildForBatchNamespaceEdit` writes
-    /// the list a rename leaves.
+    /// entry replaced, as C++
+    /// `Sdf_ChildrenUtils::MoveChildForBatchNamespaceEdit` writes the list a
+    /// rename leaves.
+    //
+    // TODO: a staged list naming a child twice can be left with the same
+    // names in another order, which C++ `_IsOrderChangeOnly` reports as a
+    // reorder and this does not. An index of the names a staged list holds
+    // would tell without a scan for each rename.
     fn replace_child(&mut self, path: &Path, field: &str, at: usize, entry: sdf::ChildEntry) -> Result<(), DataError> {
-        let quiet = self.installs(path);
-        let staged = match self.overlay.get_mut(path) {
-            Some(Patch::Created {
-                spec, changed, raised, ..
-            }) => spec.get_mut(field).map(|list| (list, changed, raised)),
-            Some(Patch::Edited {
-                set, changed, raised, ..
-            }) => set
-                .iter_mut()
-                .find(|(f, _)| f == field)
-                .map(|(_, list)| (list, changed, raised)),
-            Some(Patch::Tombstone { .. }) => return Ok(()),
-            None => None,
-        };
-        let Some((list, changed, raised)) = staged else {
+        let quiet = self.quiet(path);
+        let Some(mut staged) = self.overlay.get_mut(path).and_then(|patch| patch.list_mut(field)) else {
             if let Some(mut list) = self.try_field(path, field)?.map(Cow::into_owned)
                 && replace_entry(&mut list, at, entry)
             {
@@ -2092,17 +2130,16 @@ impl<T: AbstractData> AbstractData for CowData<T> {
             }
             return Ok(());
         };
-        if replace_entry(list, at, entry) && !quiet {
-            changed.insert(field.to_owned());
-            *raised |= variant_set_flags(is_variant_sets(field));
+        if replace_entry(staged.list, at, entry) && !quiet {
+            staged.note(field);
         }
         Ok(())
     }
 
     fn erase_field(&mut self, path: &Path, field: &str) {
-        let sealing = self.absorbing && !self.adding(path);
+        let sealing = self.absorbing.is_some() && !self.adding(path);
         if sealing {
-            self.seal(path, None);
+            self.join(path, None);
         }
         // Whether the base holds the field decides if the erase must outlive as a
         // tombstone; read it before borrowing the overlay mutably.
@@ -2126,7 +2163,8 @@ impl<T: AbstractData> AbstractData for CowData<T> {
     /// touched: the field among those a write changed, or the reorder or
     /// variant-set change a children list's write raises. A spec the
     /// overlay erased, or one no layer holds, records nothing, as does a
-    /// spec a namespace move is installing.
+    /// spec a namespace move is installing or a nested overlay's commit
+    /// writes, whose log carries the restoration.
     fn restore_field(&mut self, path: &Path, field: &str) {
         if !self.overlay.contains_key(path) {
             if !self.base.has_spec(path) {
@@ -2138,10 +2176,6 @@ impl<T: AbstractData> AbstractData for CowData<T> {
         if self.quiet(path) {
             return;
         }
-        let sealing = self.absorbing && !self.adding(path);
-        if sealing {
-            self.seal(path, None);
-        }
         let reorder = super::change::children_flag(field);
         let flags = variant_set_flags(is_variant_sets(field));
         let Some(patch) = self.overlay.get_mut(path) else {
@@ -2152,23 +2186,15 @@ impl<T: AbstractData> AbstractData for CowData<T> {
                 *raised |= flags | reorder;
                 changed
             }
-            Patch::Edited {
-                changed,
-                reordered,
-                raised,
-                ..
-            } => {
+            Patch::Edited { changed, raised, .. } => {
                 *raised |= flags;
-                *reordered |= reorder;
+                *raised |= reorder;
                 changed
             }
             Patch::Tombstone { .. } => return,
         };
         if reorder.is_empty() {
             changed.insert(field.to_owned());
-        }
-        if sealing {
-            patch.settle();
         }
     }
 
@@ -2253,13 +2279,7 @@ impl<T: AbstractData> AbstractData for CowData<T> {
     }
 
     fn absorb(&mut self, log: Option<EditLog>) {
-        if let Some(EditLog(log)) = log {
-            self.replay(log);
-            self.absorbing = true;
-        } else {
-            self.absorbing = false;
-            self.authored.clear();
-        }
+        self.absorbing = log.map(|EditLog(log)| self.replay(log));
     }
 }
 

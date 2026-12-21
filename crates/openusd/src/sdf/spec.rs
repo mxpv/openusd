@@ -2018,8 +2018,10 @@ pub(crate) fn remove_subtree(
 /// removal that is not inert reports at its root alone
 /// ([`NonInert`](sdf::Removal::NonInert) over
 /// [`Covered`](sdf::Removal::Covered)), and an inert one at each spec
-/// ([`Inert`](sdf::Removal::Inert)). A spec of another kind and those beneath
-/// it are weighed one at a time ([`Alone`](sdf::Removal::Alone)).
+/// ([`Inert`](sdf::Removal::Inert)). A property listing a path beneath it is
+/// not inert, as the children field listing it is none its kind requires. A
+/// property listing none, and a spec of another kind with those beneath it,
+/// are weighed one at a time ([`Alone`](sdf::Removal::Alone)).
 pub(crate) fn weigh(
     data: &dyn sdf::AbstractData,
     root: &sdf::Path,
@@ -2032,6 +2034,9 @@ pub(crate) fn weigh(
                 true => (sdf::Removal::Inert, sdf::Removal::Inert),
                 false => (sdf::Removal::NonInert, sdf::Removal::Covered),
             }
+        }
+        sdf::SpecType::Attribute | sdf::SpecType::Relationship if subtree.len() > 1 => {
+            (sdf::Removal::NonInert, sdf::Removal::Covered)
         }
         _ => (sdf::Removal::Alone, sdf::Removal::Alone),
     })
@@ -2056,19 +2061,16 @@ pub(crate) fn erase_weighed(
 /// with its weight in the group. Every read is of `data` as it stands,
 /// before any of the specs is erased.
 ///
-/// The specs group under each prim, variant or variant set among them whose
-/// owner is not doomed, or does not list it. A group is weighed when every
-/// spec the walk from its root reaches in `data` is doomed. A group holding
-/// a spec that is not, or whose walk fails to read, is left out, as is a
-/// root holding no children: each of their specs stays
-/// [`Alone`](sdf::Removal::Alone), which the commit settles as the spec
-/// itself is inert or not. A spec of a group that fails to decode makes it
-/// not inert, as it does a removal ([`weigh`]).
+/// The specs group under each prim, variant, variant set or property among
+/// them that holds children and whose owner is not doomed, or does not list
+/// it. A group is weighed when every spec the walk from its root reaches in
+/// `data` is doomed. A group holding a spec that is not, or whose walk fails
+/// to read, is left out, as is a root holding no children: each of their
+/// specs stays [`Alone`](sdf::Removal::Alone), which the commit settles as
+/// the spec itself is inert or not. A spec of a group that fails to decode
+/// makes it not inert, as it does a removal ([`weigh`]).
 pub(crate) fn weigh_removals(data: &dyn sdf::AbstractData, doomed: &mut sdf::PathMap<sdf::Removal>) {
     let group = |root: &sdf::Path, ty: sdf::SpecType, doomed: &mut sdf::PathMap<sdf::Removal>| {
-        if sdf::children_fields(data, root) == 0 {
-            return;
-        }
         let within = |path: &sdf::Path| doomed.contains_key(path) || !data.has_spec(path);
         let Ok(Some(group)) = sdf::traverse_within(data, root, within) else {
             return;
@@ -2082,17 +2084,22 @@ pub(crate) fn weigh_removals(data: &dyn sdf::AbstractData, doomed: &mut sdf::Pat
             }
         }
     };
-    // Each prim, variant or variant set, with where its owner lists it when
-    // that owner is doomed too: a group under a spec of another kind, a
-    // property's, stays alone throughout.
+    // Each prim, variant, variant set or property holding children, with where
+    // its owner lists it when that owner is doomed too.
     let (nested, roots): (Vec<_>, Vec<_>) = doomed
         .keys()
         .filter_map(|path| {
-            let ty @ (sdf::SpecType::Prim | sdf::SpecType::Variant | sdf::SpecType::VariantSet) =
-                data.spec_type(path)?
+            let ty @ (sdf::SpecType::Prim
+            | sdf::SpecType::Variant
+            | sdf::SpecType::VariantSet
+            | sdf::SpecType::Attribute
+            | sdf::SpecType::Relationship) = data.spec_type(path)?
             else {
                 return None;
             };
+            if sdf::children_fields(data, path) == 0 {
+                return None;
+            }
             let slot = sdf::Slot::of(path, ty).filter(|slot| doomed.contains_key(&slot.owner));
             Some((path.clone(), ty, slot.map(|slot| (slot.owner, slot.key))))
         })

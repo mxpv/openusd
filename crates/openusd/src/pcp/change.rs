@@ -275,7 +275,7 @@ pub(crate) enum Report {
     Property,
     /// A consumer must rebuild the prim and its subtree, though the prim's
     /// index stays valid (C++ `recomposeChanges`, which `UsdStage` fills for
-    /// a children reorder and the fields [`Changes::rebuilds`] names).
+    /// a children reorder and the fields [`Changes::rebuild`] names).
     Subtree,
     /// A property renamed in place left the path, which C++ names in no
     /// notice, as `SdfChangeList::DidChangePropertyName` carries the old
