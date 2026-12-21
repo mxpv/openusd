@@ -150,10 +150,9 @@ pub fn copy_spec_within(
 /// The move addresses a prim, or an attribute or relationship of a prim,
 /// inside a variant selection or not. It refuses any other source, a
 /// destination that lies under the source or above it, that names no spec of
-/// the source's type, or whose owner holds no list of its kind, and a move
-/// that would land a record on one the layer holds or leave one with no path
-/// to take: a mapper whose relative target resolves to nothing from the
-/// moved prim, or to the same key as another.
+/// the source's type, or whose owner holds no list of its kind, a move that
+/// would land a record on one the layer holds, and the reparent of a source
+/// its owner does not list, as C++ `Sdf_ChildrenUtils` refuses it.
 pub(crate) fn move_spec(
     data: &mut dyn sdf::AbstractData,
     src: &sdf::Path,
@@ -187,11 +186,16 @@ pub(crate) fn move_spec(
         .owner;
     // The records and a held owner are checked before the first write.
     let records = records_under(data, src, dst)?;
+    let from = sdf::Slot::of(src, spec_type).expect("a moved spec has a slot");
+    let at = from.index(data, src)?;
+    if from.owner != owner && at.is_none() {
+        return Err(invalid(src, "the source's owner does not list it"));
+    }
     if !data.has_spec(&owner) {
         create_owner(data, &owner)?;
     }
     let slot = sdf::spec::listed_slot(data, dst, spec_type)?;
-    relocate(data, src, dst, spec_type, records, &slot)?;
+    relocate(data, src, dst, spec_type, records, &slot, at)?;
     if let Some(parent) = src.parent()
         && Some(&parent) != dst.parent().as_ref()
     {
@@ -200,17 +204,20 @@ pub(crate) fn move_spec(
     Ok(true)
 }
 
-/// The writes of [`move_spec`] while its move is under way
-/// ([`moving`](sdf::AbstractData::moving)): the transfer of `records`, those
-/// at and beneath `src`, to `dst`, which installs the specs it creates, the
-/// entry naming `dst` in its owner's children field (`slot`), then the
-/// removal of `src`, which uproots them, and the record of the move.
+/// The writes of [`move_spec`] once it has checked the move: the transfer of
+/// `records`, those at and beneath `src`, to `dst`, which installs the specs
+/// it creates ([`install`](sdf::AbstractData::install)), the entry naming
+/// `dst` in its owner's children field (`slot`), then the removal of `src`,
+/// which uproots them ([`uproot`](sdf::AbstractData::uproot)), and the
+/// record of the move. `at` is the index of the entry naming `src` in its
+/// own owner's children field.
 ///
 /// A rename, which lists `dst` in the field listing `src`, writes `dst`'s
 /// entry over the first one naming `src`, as C++
 /// `Sdf_ChildrenUtils::MoveChildForBatchNamespaceEdit` puts the new name in
 /// the old one's place for `SdfNamespaceEdit::Same`. Any other move appends
-/// it, as C++ inserts it there without a search, and removes `src`'s.
+/// it, as C++ inserts it there without a search, and removes `src`'s. The
+/// entry is written after the install, as any write of the list is.
 fn relocate(
     data: &mut dyn sdf::AbstractData,
     src: &sdf::Path,
@@ -218,10 +225,9 @@ fn relocate(
     spec_type: sdf::SpecType,
     records: Vec<Record>,
     slot: &sdf::Slot<'_>,
+    at: Option<usize>,
 ) -> Result<(), sdf::AuthoringError> {
-    // The entry naming `src`, found before the first write.
     let from = sdf::Slot::of(src, spec_type).expect("a moved spec has a slot");
-    let at = from.index(data, src)?;
     let (replaced, unlisted) = match at {
         Some(at) if from.owner == slot.owner => (Some(at), None),
         at => (None, at),
@@ -233,13 +239,12 @@ fn relocate(
             data.set_field(&record.path, &field, value);
         }
     }
-    let entry = slot.entry.owned();
-    let linked = match replaced {
-        Some(at) => data.replace_child(&slot.owner, slot.key.as_str(), at, entry),
-        None => data.push_child(&slot.owner, slot.key.as_str(), entry),
-    };
     data.install(None);
-    linked?;
+    let entry = slot.entry.owned();
+    match replaced {
+        Some(at) => data.replace_child(&slot.owner, slot.key.as_str(), at, entry)?,
+        None => data.push_child(&slot.owner, slot.key.as_str(), entry)?,
+    }
     data.uproot(Some(src));
     let removed = sdf::spec::remove_subtree(data, src, spec_type, unlisted);
     data.uproot(None);
@@ -257,70 +262,45 @@ struct Record {
 }
 
 /// The [`Record`] of each spec the children fields reach from `src`, `src`
-/// among them, at the path it takes beneath `dst`. A child's path is the one
-/// its owner's children entry names beneath the moved owner, so a mapper
-/// listed by a relative target is keyed by where that target resolves from
-/// `dst`'s prim. Errors when a path is held, or when a held child has no path
-/// to take or shares one with another.
+/// among them, at the path it takes beneath `dst`: its own with the prefix
+/// `src` replaced, its brackets as they are (C++ `_MoveSpecInternal` moves
+/// each spec with `SdfPath::ReplacePrefix` and `fixTargets` off). A mapper
+/// listed by a relative target keeps its key and its entry. The entry can
+/// resolve to another key from the prim the mapper moves to, as in C++.
+/// Errors when a path is held.
 fn records_under(
     data: &dyn sdf::AbstractData,
     src: &sdf::Path,
     dst: &sdf::Path,
 ) -> Result<Vec<Record>, sdf::AuthoringError> {
-    let invalid = |path: &sdf::Path, reason| sdf::AuthoringError::InvalidPath {
-        path: path.clone(),
-        reason,
-    };
     let mut records = Vec::new();
-    let mut stack = vec![(src.clone(), dst.clone())];
-    // The children of one spec, and the paths they take, kept across specs
-    // for their room.
+    let mut stack = vec![src.clone()];
+    // The children of one spec, kept across specs for their room.
     let mut children = Vec::new();
-    let mut seen = sdf::PathSet::default();
-    while let Some((from, to)) = stack.pop() {
+    while let Some(from) = stack.pop() {
         let Some(spec_type) = data.spec_type(&from) else {
             continue;
         };
+        let to = from
+            .replace_prefix(src, dst)
+            .expect("a record lies under the moved spec");
         if data.has_spec(&to) {
-            return Err(invalid(&to, "the move lands on a spec the layer holds"));
+            return Err(sdf::AuthoringError::InvalidPath {
+                path: to,
+                reason: "the move lands on a spec the layer holds",
+            });
         }
         let fields = held_fields(data, &from, |_| true)?;
-        // Whether a list names more than one child, and how many target
-        // lists name one, which are the lists two entries of can share one.
-        let (mut several, mut target_lists) = (false, 0);
-        let mut keys = sdf::children_fields(data, &from);
-        while let Some(key) = sdf::ChildrenKey::first(keys) {
-            keys &= keys - 1;
-            let Some(list) = data.try_field(&from, key.as_str())? else {
-                continue;
-            };
-            let listed = children.len();
-            for pair in key.child_paths(&from, &list).zip(key.child_paths(&to, &list)) {
-                match pair {
-                    (Some(child_from), child_to) if data.has_spec(&child_from) => match child_to {
-                        Some(child_to) => children.push((child_from, child_to)),
-                        None => return Err(invalid(&child_from, "the moved spec has no path to take")),
-                    },
-                    _ => {}
-                }
+        for (field, list) in &fields {
+            if let Some(key) = sdf::ChildrenKey::from_name(field) {
+                children.extend(key.child_paths(&from, list).flatten());
             }
-            several |= children.len() - listed > 1;
-            target_lists += usize::from(key.lists_paths() && children.len() > listed);
         }
         // A child listed twice, in one list or in a relationship's and a
-        // connection's, moves once. Two target entries, one relative, can
-        // also name one child and send it to two paths, or two children to
-        // one, which would part an entry from its record.
-        if several || target_lists > 1 {
+        // connection's, moves once.
+        if children.len() > 1 {
             children.sort_unstable();
             children.dedup();
-            if let Some(pair) = children.windows(2).find(|pair| pair[0].0 == pair[1].0) {
-                return Err(invalid(&pair[0].0, "the moved spec's entries name two paths"));
-            }
-            seen.clear();
-            if let Some((_, to)) = children.iter().find(|(_, to)| !seen.insert(to.clone())) {
-                return Err(invalid(to, "two moved specs take one path"));
-            }
         }
         stack.append(&mut children);
         records.push(Record {
@@ -386,7 +366,8 @@ fn held_fields(
 }
 
 /// [`copy_spec`] with caller-supplied policies that can prune fields, prune or
-/// rename children, or substitute transformed values. Mirrors the C++ `SdfCopySpec` overload taking `SdfShouldCopyValue` /
+/// rename children, or substitute transformed values. Mirrors the C++
+/// `SdfCopySpec` overload taking `SdfShouldCopyValue` /
 /// `SdfShouldCopyChildren` callbacks.
 ///
 /// `should_copy_value` is consulted once per non-children field and returns a
@@ -2364,8 +2345,9 @@ mod tests {
         assert_eq!(data.spec_type(&path("/B/Child").unwrap()), Some(SpecType::Prim));
     }
 
-    /// A mapper listed by a relative target moves to the key that target
-    /// resolves to from the moved prim, its arguments with it.
+    /// A mapper listed by a relative target keeps its key, its prefix alone
+    /// replaced, and its arguments move with it, as C++ moves it with
+    /// `fixTargets` off; the entry stays as written.
     #[test]
     fn move_relative_mapper() {
         let mut data = Data::rooted();
@@ -2392,11 +2374,17 @@ mod tests {
         let moved = path("/B.a").unwrap();
         let listed = data.field(&moved, sdf::ChildrenKey::MapperChildren.as_str()).unwrap();
         assert_eq!(listed.as_ref(), &Value::PathVec(vec![relative]));
-        let key = moved.append_mapper(&path("/B/C.k").unwrap()).unwrap();
+        let key = moved.append_mapper(&path("/A/C.k").unwrap()).unwrap();
         assert_eq!(data.spec_type(&key), Some(SpecType::Mapper));
         let arg = key.append_mapper_arg("scale").unwrap();
         assert!(data.has_field(&arg, FieldKey::Documentation.as_str()));
         assert!(!data.has_spec(&mapper));
+
+        // The entry names another key from `/B`, so a second move does not
+        // reach the mapper, as C++ `SdfLayer::Traverse` does not.
+        assert!(move_spec(&mut data, &path("/B").unwrap(), &path("/D").unwrap()).unwrap());
+        assert!(data.has_spec(&path("/D.a").unwrap()));
+        assert!(data.has_spec(&key));
     }
 
     /// A move refuses a destination that is held, holds a spec beneath it,
@@ -2452,6 +2440,11 @@ mod tests {
             );
             assert!(data.has_spec(&path(src).unwrap()), "{src} -> {dst}");
         }
+        // A source its owner does not list moves to no other owner.
+        data.create_spec(path("/Held/Loose").unwrap(), SpecType::Prim);
+        assert!(move_spec(&mut data, &path("/Held/Loose").unwrap(), &path("/New/Loose").unwrap()).is_err());
+        assert!(data.has_spec(&path("/Held/Loose").unwrap()));
+        assert!(!data.has_spec(&path("/New").unwrap()));
         assert!(!data.has_spec(&path("/B").unwrap()));
         assert!(data.has_spec(&path("/B/Child").unwrap()));
         let listed = data.field(&path("/O").unwrap(), sdf::ChildrenKey::PropertyChildren.as_str());
@@ -2460,47 +2453,38 @@ mod tests {
         assert!(!move_spec(&mut data, &path("/Missing").unwrap(), &path("/M").unwrap()).unwrap());
     }
 
-    /// A move refuses to part a held mapper from its entry: one whose relative
-    /// target resolves to nothing from the moved prim or to the key of
-    /// another, and one two entries send to two keys. Entries with no record
-    /// move whatever they resolve to.
+    /// A move keys each mapper its entries reach by the old key with the
+    /// moved prefix replaced, whatever a relative entry resolves to from
+    /// the moved prim, as C++ moves them: one listed by a target above the
+    /// moved prim, and one listed twice, by a relative entry and by an
+    /// absolute one, moves once. The entries stay as written.
     #[test]
-    fn move_mapper_refused() {
+    fn move_mapper_keys() {
         // `/P/A.a` lists a mapper by `../.k`, a property of the prim above,
-        // and by `C.k` beside `/Q/C.k`.
+        // and one by `C.k` and by `/P/A/C.k`.
         let mut data = Data::rooted();
         for prim in ["/P", "/P/A"] {
             sdf::PrimSpecMut::new(&mut data, path(prim).unwrap(), sdf::Specifier::Def, "").unwrap();
         }
         let attr = path("/P/A.a").unwrap();
         sdf::AttributeSpecMut::new(&mut data, attr.clone(), "double", sdf::Variability::Varying, false).unwrap();
-        let mappers = |data: &mut Data, entries: &[(&str, &str)]| {
-            let mut listed = Vec::new();
-            for (entry, key) in entries {
-                data.create_spec(attr.append_mapper(&path(key).unwrap()).unwrap(), SpecType::Mapper);
-                listed.push(path(entry).unwrap());
-            }
-            data.set_field(&attr, sdf::ChildrenKey::MapperChildren.as_str(), Value::PathVec(listed));
-        };
-        let a = path("/P/A").unwrap();
-        mappers(&mut data, &[("../.k", "/P.k")]);
-        assert!(move_spec(&mut data, &a, &path("/R").unwrap()).is_err());
-        assert!(data.has_spec(&attr.append_mapper(&path("/P.k").unwrap()).unwrap()));
-        mappers(&mut data, &[("C.k", "/P/A/C.k"), ("/Q/C.k", "/Q/C.k")]);
-        assert!(move_spec(&mut data, &a, &path("/Q").unwrap()).is_err());
-        let aliased = [("/P/A/C.k", "/P/A/C.k"), ("C.k", "/P/A/C.k")];
-        mappers(&mut data, &aliased);
-        assert!(move_spec(&mut data, &a, &path("/Q").unwrap()).is_err());
-        assert_eq!(data.spec_type(&a), Some(SpecType::Prim));
-        let listed = Value::PathVec(vec![path("C.k").unwrap(), path("/Q/C.k").unwrap()]);
-        data.erase_field(&attr, sdf::ChildrenKey::MapperChildren.as_str());
-        for key in ["/P.k", "/P/A/C.k", "/Q/C.k"] {
-            data.erase_spec(&attr.append_mapper(&path(key).unwrap()).unwrap());
+        for key in ["/P.k", "/P/A/C.k"] {
+            data.create_spec(attr.append_mapper(&path(key).unwrap()).unwrap(), SpecType::Mapper);
         }
+        let listed = Value::PathVec(["../.k", "C.k", "/P/A/C.k"].map(|entry| path(entry).unwrap()).to_vec());
         data.set_field(&attr, sdf::ChildrenKey::MapperChildren.as_str(), listed.clone());
-        assert!(move_spec(&mut data, &a, &path("/Q").unwrap()).unwrap());
-        let moved = data.field(&path("/Q.a").unwrap(), sdf::ChildrenKey::MapperChildren.as_str());
-        assert_eq!(moved.unwrap().as_ref(), &listed);
+        assert!(move_spec(&mut data, &path("/P/A").unwrap(), &path("/R").unwrap()).unwrap());
+        let moved = path("/R.a").unwrap();
+        for key in ["/P.k", "/P/A/C.k"] {
+            let key = path(key).unwrap();
+            assert_eq!(
+                data.spec_type(&moved.append_mapper(&key).unwrap()),
+                Some(SpecType::Mapper)
+            );
+            assert!(!data.has_spec(&attr.append_mapper(&key).unwrap()));
+        }
+        let entries = data.field(&moved, sdf::ChildrenKey::MapperChildren.as_str());
+        assert_eq!(entries.unwrap().as_ref(), &listed);
     }
 
     /// A rename writes the new name over the first entry naming its source,
@@ -2522,7 +2506,7 @@ mod tests {
         for (held, ends) in cases {
             let mut data = Data::rooted();
             for name in ["X", "S", "Y"] {
-                data.create_spec(path(format!("/{name}")).unwrap(), SpecType::Prim);
+                data.create_spec(root.append_child(name).unwrap(), SpecType::Prim);
             }
             data.set_field(&root, children, names(held));
             assert!(move_spec(&mut data, &path("/S").unwrap(), &path("/D").unwrap()).unwrap());
