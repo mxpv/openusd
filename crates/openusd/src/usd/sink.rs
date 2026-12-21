@@ -788,6 +788,8 @@ pub struct PendingChange<'a> {
     /// ([`TxnObserver::open_group`]): never one a sink's edit, made as a
     /// notice of the group's is delivered, commits for.
     pub(crate) group: Option<u64>,
+    /// The specs and fields the edit touches on the layer.
+    pub(crate) footprint: &'a Rc<sdf::Footprint>,
 }
 
 impl PendingChange<'_> {

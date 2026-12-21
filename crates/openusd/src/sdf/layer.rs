@@ -521,21 +521,29 @@ impl Layer {
         Ok(())
     }
 
-    /// Offer the accepted edit to each of the layer's `subscribers`, collecting
-    /// what they capture, and read its [`Footprint`] for them while the
-    /// overlay is intact. Empty for a layer with no subscriber.
+    /// Read the accepted edit's [`Footprint`] while the overlay is intact, and
+    /// offer the edit to each of the layer's `subscribers` with it, collecting
+    /// what they capture. Empty for a layer with no subscriber.
     fn prepare(
         &self,
         subscribers: &sink::Set<dyn Subscriber>,
         txn: &TxnContext,
-    ) -> (Footprint, Vec<Box<dyn Prepared>>) {
+    ) -> (Rc<Footprint>, Vec<Box<dyn Prepared>>) {
         if subscribers.is_empty() {
             return Default::default();
         }
+        // TODO(perf): every subscribed commit builds and sorts its
+        // footprint, which only a stage with a transaction observer reads;
+        // a subscriber that says it wants one would skip the rest.
+        let footprint = Rc::new(Footprint::of(self.content.data.overlay(), &self.changes));
         let change = self.pending_change(txn);
-        let commit = PendingCommit { change: &change, txn };
+        let commit = PendingCommit {
+            change: &change,
+            txn,
+            footprint: &footprint,
+        };
         let prepared = subscribers.iter().filter_map(|s| s.prepare(&commit)).collect();
-        (Footprint::of(self.content.data.overlay(), &self.changes), prepared)
+        (footprint, prepared)
     }
 
     /// Whether a commit to this layer has anyone to hand a record to: one of
@@ -1874,10 +1882,7 @@ pub(crate) fn edit_layers<E: From<sink::Error>>(
             identifier: layer.content.identifier.clone(),
             txn: txn.id,
             changes: mem::take(&mut layer.changes),
-            // TODO(perf): every subscribed commit builds and sorts its
-            // footprint, which only a stage with a transaction observer reads;
-            // a subscriber that says it wants one would skip the rest.
-            footprint: Rc::new(footprint),
+            footprint,
             origin: txn.origin,
         });
         notifications.extend(layer.sinks.snapshot().into_iter().map(|sink| Notification {

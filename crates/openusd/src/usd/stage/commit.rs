@@ -421,8 +421,8 @@ impl Stage {
     /// Fan out the staged pre-commit edit to the layer `layer` to the stage's
     /// transaction observers' [`capture`](TxnObserver::capture) and then the
     /// installed [`StageSink`](crate::usd::StageSink)s'
-    /// [`before_commit`](crate::usd::StageSink::before_commit), bridging one
-    /// [`sdf::PendingLayerChange`] to the stage-tier [`PendingChange`]. Called
+    /// [`before_commit`](crate::usd::StageSink::before_commit), bridging the
+    /// layer's [`sdf::PendingCommit`] to the stage-tier [`PendingChange`]. Called
     /// by the layer's [`StageRecorder`] from inside the commit seam, while the
     /// layers are borrowed for the edit — so it reads only the observers and
     /// [`sinks`](super::StageInner::sinks), never the graph or cache. A no-op
@@ -430,7 +430,7 @@ impl Stage {
     /// edit through a remapping target.
     fn forward_before_commit(
         &self,
-        change: &sdf::PendingLayerChange<'_>,
+        commit: &sdf::PendingCommit<'_>,
         layer: pcp::LayerId,
         own: bool,
         replay: Option<ReplayId>,
@@ -441,6 +441,7 @@ impl Stage {
         if self.listeners.get().sinks == 0 && observers.is_empty() {
             return;
         }
+        let change = commit.change;
         let pending = PendingChange {
             layer_identifier: change.layer_identifier,
             base: change.base,
@@ -452,6 +453,7 @@ impl Stage {
             own,
             replay,
             group,
+            footprint: commit.footprint,
         };
         // Observers capture first, so no sink's order or panic reaches them.
         for observer in observers {
@@ -603,7 +605,7 @@ impl sdf::Subscriber for StageRecorder {
             landed: false,
         });
         let mapping = recording.provenance.as_deref().and_then(Provenance::mapping);
-        stage.forward_before_commit(change, self.layer_id, own, replay, group, mapping);
+        stage.forward_before_commit(commit, self.layer_id, own, replay, group, mapping);
         Some(recording)
     }
 }

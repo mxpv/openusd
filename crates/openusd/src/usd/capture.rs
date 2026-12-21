@@ -309,7 +309,7 @@ struct Inverse {
     /// takes.
     layer: pcp::LayerId,
     edits: Vec<Edit>,
-    /// Empty until the transaction reconciles.
+    /// What the transaction touched on the layer.
     footprint: Rc<sdf::Footprint>,
 }
 
@@ -904,7 +904,7 @@ impl TxnObserver for UndoRecorder {
         let inverse = Inverse {
             layer,
             edits,
-            footprint: Rc::default(),
+            footprint: Rc::clone(change.footprint),
         };
         match journal.in_flight.last_mut() {
             Some(bucket) if bucket.generation == change.generation => bucket.transaction.layers.push(inverse),
@@ -957,10 +957,9 @@ impl TxnObserver for UndoRecorder {
         journal.protect(footprints);
         // Seal this transaction's bucket if it captured anything. A
         // transaction that did not land drops its bucket through `aborted`.
-        let Some(bucket) = bucket else {
+        let Some(InFlight { group, transaction, .. }) = bucket else {
             return;
         };
-        let mut transaction = bucket.transaction;
         // A transaction that only put fields back left every layer as it was,
         // and earns no step.
         let restores_only = transaction
@@ -971,14 +970,10 @@ impl TxnObserver for UndoRecorder {
         if restores_only {
             return;
         }
-        for inverse in &mut transaction.layers {
-            let footprint = footprint_of(footprints, inverse.layer).expect("an observed commit carries its footprint");
-            inverse.footprint = Rc::clone(footprint);
-        }
         // An edit a sink makes while a stage edit's group is open joins the
         // group when it overlaps what the group holds, so undo reverts the
         // two in the reverse of the order they landed.
-        let group = bucket.group.or_else(|| {
+        let group = group.or_else(|| {
             journal
                 .edit_groups
                 .iter()
@@ -1187,14 +1182,6 @@ impl<L> Drop for CaptureStage<L> {
             self.stage.remove_observer(observer);
         }
     }
-}
-
-/// The footprint `footprints` holds for the layer `layer`.
-fn footprint_of(footprints: &[(pcp::LayerId, Rc<sdf::Footprint>)], layer: pcp::LayerId) -> Option<&Rc<sdf::Footprint>> {
-    footprints
-        .iter()
-        .find(|(touched, _)| *touched == layer)
-        .map(|(_, footprint)| footprint)
 }
 
 #[cfg(test)]
@@ -3308,6 +3295,33 @@ mod tests {
         }
     }
 
+    /// A field put back on a spec an edit replaced with one of another
+    /// kind is the new spec's: the inverse, which restores the old spec,
+    /// carries no restoration.
+    #[test]
+    fn inverse_skips_replaced() -> Result<()> {
+        let stage = in_memory_stage()?;
+        stage.define_prim("/P")?;
+        stage.create_relationship("/P.r")?;
+        let root = stage.root_layer().identifier().to_string();
+        let inverses = Rc::new(RefCell::new(Vec::new()));
+        let sink = stage.add_sink(Inverses(Rc::clone(&inverses)))?;
+        let r = sdf::path("/P.r")?;
+        let doc = sdf::FieldKey::Documentation.as_str();
+        stage.edit_layer(&root, |layer| {
+            let data = layer.data_mut();
+            data.create_spec(r.clone(), sdf::SpecType::Attribute);
+            data.set_field(&r, doc, vt::Value::String("draft".into()));
+            data.erase_field(&r, doc);
+            Ok::<_, sdf::AuthoringError>(())
+        })?;
+        drop(sink);
+        let inverse = inverses.take().pop().expect("the replacement's inverse");
+        let restored = inverse.iter().any(|edit| matches!(edit, Edit::RestoreField { .. }));
+        assert!(!restored, "{inverse:?}");
+        Ok(())
+    }
+
     /// An undo weighs its removals against the layer it lands on: the
     /// inverse of creating `over A { over C }`, applied once `/A/C` is a
     /// `def`, reports `/A` alone not inert.
@@ -3616,6 +3630,28 @@ mod tests {
         Ok(())
     }
 
+    /// A field a step put back changes no value, so another stage erasing
+    /// its spec keeps the step, and the step still undoes.
+    #[test]
+    fn foreign_erase_keeps_restoration() -> Result<()> {
+        let (_dir, a, b) = shared_pair()?;
+        let root = a.root_layer().identifier().to_string();
+        let (p, q) = (sdf::path("/P")?, sdf::path("/Q")?);
+        let doc = sdf::FieldKey::Documentation.as_str();
+        a.edit_layer(&root, |layer| {
+            let data = layer.data_mut();
+            data.set_field(&q, doc, vt::Value::String("draft".into()));
+            data.erase_field(&q, doc);
+            data.set_field(&p.append_property("x")?, "default", vt::Value::Double(1.0));
+            Ok(())
+        })?;
+        assert!(b.remove_prim("/Q")?);
+        assert_eq!(a.undo_depth(), 1);
+        assert!(a.undo()?);
+        assert_eq!(x(&a)?, Some(0.0));
+        Ok(())
+    }
+
     /// A foreign edit overlapping a grouped step drops it and every older
     /// step, and leaves newer ones.
     #[test]
@@ -3792,6 +3828,26 @@ mod tests {
         b.define_prim("/W/c")?;
         assert!(a.undo()?);
         assert_eq!(a.prim("/W")?.child_names()?, ["a", "b", "c"]);
+        Ok(())
+    }
+
+    /// Another stage removing a prim whose children a step reordered drops
+    /// the step, whose undo would reorder the removed prim's children.
+    #[test]
+    fn foreign_erase_drops_reorder() -> Result<()> {
+        let (_dir, a, b) = shared_children(&["a", "b"])?;
+        let root = a.root_layer().identifier().to_string();
+        a.edit_layer(&root, |layer| {
+            layer.data_mut().set_field(
+                &sdf::path("/W")?,
+                sdf::ChildrenKey::PrimChildren.as_str(),
+                vt::Value::token_vec(["b", "a"]),
+            );
+            Ok(())
+        })?;
+        assert!(a.can_undo());
+        assert!(b.remove_prim("/W")?);
+        assert!(!a.can_undo());
         Ok(())
     }
 
