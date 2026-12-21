@@ -914,10 +914,11 @@ enum BatchPlan<'a> {
 }
 
 /// One batch edit translated into a mapped target layer's namespace. A move
-/// moves the source spec subtree to the destination; a delete (`dst` is `None`) removes the source spec. When `relocated`, the
-/// source's content arrives across an arc nested below the edit target, so a
-/// synthesized relocate (authored separately into the target's layer stack)
-/// realizes the edit and the structural op authors nothing for it.
+/// moves the source spec subtree to the destination; a delete (`dst` is
+/// `None`) removes the source spec. When `relocated`, the source's content
+/// arrives across an arc nested below the edit target, so a synthesized
+/// relocate (authored separately into the target's layer stack) realizes
+/// the edit and the structural op authors nothing for it.
 struct MappedEdit {
     /// The edit's source path in composed stage namespace, for error reporting.
     stage_src: sdf::Path,
@@ -1864,10 +1865,9 @@ fn apply_mapped_edit(layers: &mut [sdf::LayerEdit<'_>], edit: &MappedEdit) -> Re
 }
 
 /// Rewrite every embedded namespace path in `layer` for an identity local-stack
-/// edit: a path under a move source re-roots onto the destination, one under a
-/// deletion source drops out of its list op. The target in each of a path's
-/// brackets follows the batch too, and a path whose target a deletion removed
-/// drops out with it.
+/// edit ([`project_value_path`]): a path under a move source re-roots onto the
+/// destination, the target in each of its brackets with it, and one under a
+/// deletion source drops out of its list op.
 fn fixup_embedded_paths(layer: &mut sdf::LayerEdit<'_>, edits: &[NamespaceEdit]) -> Result<(), NamespaceEditError> {
     rewrite_embedded_paths(layer, |p| Ok(project_value_path(p, edits)))
 }
@@ -1915,6 +1915,10 @@ fn embedded_path_rewrites(
     // `filter_map_paths` takes a `Fn` that cannot itself fail, so a rejected
     // path is parked here and surfaced after the rewrite.
     let failed: Cell<Option<NamespaceEditError>> = Cell::new(None);
+    // Whether `rewrite` changed or dropped a path of the value. The values
+    // are compared as well, since a relocate keeps a target `rewrite` drops,
+    // and a value holding a NaN is unequal to its own copy.
+    let changed = Cell::new(false);
     for path in data.spec_paths() {
         let fields = data.list_fields(&path).unwrap_or_default();
         for field in &fields {
@@ -1930,9 +1934,14 @@ fn embedded_path_rewrites(
             if !value.has_embedded_paths() {
                 continue;
             }
-            let value = value.into_owned();
+            changed.set(false);
             let rewritten = value.filter_map_paths(|p| match rewrite(p) {
-                Ok(mapped) => mapped,
+                Ok(mapped) => {
+                    if mapped.as_ref() != Some(p) {
+                        changed.set(true);
+                    }
+                    mapped
+                }
                 Err(error) => {
                     failed.set(Some(error));
                     Some(p.clone())
@@ -1941,7 +1950,7 @@ fn embedded_path_rewrites(
             if let Some(error) = failed.take() {
                 return Err(error);
             }
-            if rewritten != value && found(&path, field, rewritten).is_break() {
+            if changed.get() && rewritten != *value && found(&path, field, rewritten).is_break() {
                 return Ok(ControlFlow::Break(()));
             }
         }
@@ -1984,45 +1993,62 @@ fn layer_fixup_touches(
     )
 }
 
-/// Rewrite one embedded namespace path for a mapped edit: lift it to composed
-/// stage namespace through the target's mapping, follow the batch's moves with
-/// [`project_path`], then map it back into the target layer's namespace, and
-/// the target in each of its brackets the same way. `Ok(None)` drops a path
-/// whose target, or one of whose bracketed targets, a deletion removed; an
-/// `Err` rejects a projected target the arc cannot express
-/// ([`StageAuthoringError::OutsideEditTarget`]). A path, or a bracketed
-/// target, the mapping cannot lift names nothing in the arc's stage
-/// projection, so no stage-namespace move can affect it and it is left as
-/// authored.
+/// Rewrite one embedded namespace path for a mapped edit, as
+/// [`project_value_path`] rewrites it in stage namespace: lift the path to
+/// composed stage namespace through the target's mapping, outside its
+/// brackets, and find the edits that apply to it there ([`applying`]). A
+/// move re-roots it and the target in each of its brackets, each lifted the
+/// same way and mapped back into the target layer's namespace; `Ok(None)`
+/// drops a path a deletion removed. An `Err` rejects a re-rooted path the
+/// arc cannot express ([`StageAuthoringError::OutsideEditTarget`]). A path,
+/// or a bracketed target, the mapping cannot lift names nothing in the arc's
+/// stage projection, so no stage-namespace move can affect it and it is left
+/// as authored.
 fn remap_embedded_path(
     path: &sdf::Path,
     target: &EditTarget,
     edits: &[NamespaceEdit],
 ) -> Result<Option<sdf::Path>, NamespaceEditError> {
-    let outer = match target.map_function().map_source_to_target(path) {
-        None => path.clone(),
-        Some(scene) => match project_path(&scene, edits) {
-            None => return Ok(None),
-            Some(projected) => target
-                .map_function()
-                .map_target_to_source(&projected)
-                .map(|mapped| mapped.strip_variant_selections())
-                .ok_or_else(|| StageAuthoringError::OutsideEditTarget { path: projected })?,
-        },
+    let Some(scene) = target.map_function().map_source_to_target(path) else {
+        return Ok(Some(path.clone()));
     };
-    // The walk stops at the first target that fails, which is the error kept.
-    let failed = Cell::new(None);
-    let mapped = outer.map_targets(&|target_path| match remap_embedded_path(target_path, target, edits) {
-        Ok(mapped) => mapped,
-        Err(error) => {
-            failed.set(Some(error));
-            None
-        }
-    });
-    match failed.into_inner() {
-        Some(error) => Err(error),
-        None => Ok(mapped),
+    let Some(moves) = applying(&scene, edits) else {
+        return Ok(None);
+    };
+    if moves.is_empty() {
+        return Ok(Some(path.clone()));
     }
+    remap_moved(path, target, &moves).map(Some)
+}
+
+/// `path`, a path held in a mapped target layer, and the target in each of
+/// its brackets, each re-rooted through `moves` in stage namespace and
+/// mapped back, as [`remap_embedded_path`] rewrites a path the moves apply
+/// to. A path the mapping cannot lift, or that no move re-roots, keeps its
+/// own text.
+fn remap_moved(
+    path: &sdf::Path,
+    target: &EditTarget,
+    moves: &[(&sdf::Path, &sdf::Path)],
+) -> Result<sdf::Path, NamespaceEditError> {
+    let outer = match target.map_function().map_source_to_target(path) {
+        Some(scene) => {
+            let moved = moves
+                .iter()
+                .fold(scene.clone(), |path, (src, dst)| rebased(&path, src, dst));
+            match moved == scene {
+                true => path.clone(),
+                false => target
+                    .map_function()
+                    .map_target_to_source(&moved)
+                    .map(|mapped| mapped.strip_variant_selections())
+                    .ok_or(StageAuthoringError::OutsideEditTarget { path: moved })?,
+            }
+        }
+        None => path.clone(),
+    };
+    let mapped = outer.map_targets(&|bracketed| remap_moved(bracketed, target, moves))?;
+    Ok(mapped.unwrap_or(outer))
 }
 
 /// `path` with prefix `from` rewritten to `to`, or `path` unchanged when it does
@@ -2075,12 +2101,38 @@ fn renamed_in_place(edits: &[NamespaceEdit]) -> Vec<(sdf::Path, tf::Token)> {
         .collect()
 }
 
-/// [`project_path`] for a path a field holds: the path and the target in each
-/// of its brackets, a nested one included, follow the batch, each kept as
-/// authored where no edit touches it. `None` when a deletion removed the
-/// path or one of its targets.
+/// A path a field holds through the batch, as C++ `UsdNamespaceEditor` fixes
+/// a relationship target or connection: each move that applies to it
+/// ([`applying`]) re-roots it and the target in each of its brackets
+/// (C++ `SdfPath::ReplacePrefix`). `None` when a deletion removed it.
 fn project_value_path(path: &sdf::Path, edits: &[NamespaceEdit]) -> Option<sdf::Path> {
-    project_path(path, edits)?.map_targets(&|target| project_value_path(target, edits))
+    let moves = applying(path, edits)?;
+    Some(
+        moves
+            .iter()
+            .fold(path.clone(), |path, (src, dst)| path.reroot(src, dst)),
+    )
+}
+
+/// The moves of the batch that apply to a path a field holds, in order, or
+/// `None` when a deletion removes it. An edit applies where its source is a
+/// prefix of the path outside its brackets, as the earlier moves left it,
+/// as C++ `UsdNamespaceEditor` checks a target with `SdfPath::HasPrefix`: a
+/// path naming an edited object only inside its brackets stays as authored.
+fn applying<'a>(path: &sdf::Path, edits: &'a [NamespaceEdit]) -> Option<Vec<(&'a sdf::Path, &'a sdf::Path)>> {
+    let mut current = path.clone();
+    let mut moves = Vec::new();
+    for edit in edits {
+        match edit {
+            NamespaceEdit::Delete { path: removed, .. } if current.has_prefix(removed) => return None,
+            NamespaceEdit::Move { src, dst, .. } if current.has_prefix(src) => {
+                current = rebased(&current, src, dst);
+                moves.push((src, dst));
+            }
+            _ => {}
+        }
+    }
+    Some(moves)
 }
 
 /// Apply the batch in order to one path, returning its post-batch path or
@@ -2259,6 +2311,79 @@ mod tests {
         assert!(!valid(&stage, "/A"));
         assert_eq!(rel_targets(&stage, "/Other.rel"), vec!["/B", "/Keep"]);
         assert_eq!(connections(&stage, "/Other.con"), vec!["/B.out"]);
+    }
+
+    /// Of two targets a rename makes equal the first keeps its place, as C++
+    /// `SdfListOp::ModifyOperations` keeps it. A list the rename changes no
+    /// target of is left as authored, repeated items included.
+    #[test]
+    fn rename_merges_targets() {
+        let stage = sample();
+        let op = |ty, items: &[&str]| {
+            let items: Vec<_> = items.iter().map(|item| path(item).unwrap()).collect();
+            vt::Value::PathListOp(sdf::ListOp::default().with(ty, items))
+        };
+        let identifier = stage.root_layer().identifier().to_string();
+        let field = FieldKey::TargetPaths.as_str();
+        let (rel, other) = (path("/Other.rel").unwrap(), path("/Other.rel2").unwrap());
+        let repeated = op(sdf::ListOpType::Added, &["/Keep", "/Keep"]);
+        stage
+            .edit_layer(&identifier, |layer| {
+                let data = layer.data_mut();
+                sdf::RelationshipSpec::new(&mut *data, other.clone(), sdf::Variability::Uniform, true)?;
+                data.set_field(&rel, field, op(sdf::ListOpType::Appended, &["/A", "/Keep", "/B"]));
+                data.set_field(&other, field, repeated.clone());
+                Ok::<_, sdf::AuthoringError>(())
+            })
+            .unwrap();
+        NamespaceEditor::new(&stage)
+            .rename_prim(&stage.prim(path("/A").unwrap()).unwrap(), "B")
+            .unwrap()
+            .apply()
+            .unwrap();
+        let held = |at: &sdf::Path| {
+            stage
+                .root_layer()
+                .borrow()
+                .data()
+                .try_field(at, field)
+                .unwrap()
+                .unwrap()
+                .into_owned()
+        };
+        assert_eq!(held(&rel), op(sdf::ListOpType::Appended, &["/B", "/Keep"]));
+        assert_eq!(held(&other), repeated);
+    }
+
+    /// The fixup of a deleted prim touches no layer whose fields it leaves as
+    /// they are: a relocate keeps a target that is deleted, and a reference
+    /// to another layer keeps its item, its custom data holding a NaN or not.
+    #[test]
+    fn fixup_leaves_unchanged() {
+        use sdf::AbstractData as _;
+        let touches = |field: FieldKey, value: vt::Value| {
+            let mut data = sdf::Data::new();
+            data.create_spec(sdf::Path::abs_root(), sdf::SpecType::PseudoRoot);
+            sdf::PrimSpec::new(&mut data, "/X", sdf::Specifier::Over, "").unwrap();
+            data.set_field(&path("/X").unwrap(), field.as_str(), value);
+            layer_fixup_touches(&data, |target| {
+                Ok((!target.has_prefix(&path("/N").unwrap())).then(|| target.clone()))
+            })
+        };
+        let relocates = |from, to| vt::Value::Relocates(vec![(path(from).unwrap(), path(to).unwrap())]);
+        assert!(!touches(FieldKey::Relocates, relocates("/X/A", "/N/C")));
+        assert!(touches(FieldKey::Relocates, relocates("/N/C", "/X/A")));
+        let reference = |asset: &str| {
+            let reference = sdf::Reference {
+                asset_path: asset.into(),
+                prim_path: path("/N").unwrap(),
+                custom_data: [("nan".to_string(), vt::Value::Double(f64::NAN))].into_iter().collect(),
+                ..Default::default()
+            };
+            vt::Value::ReferenceListOp(sdf::ListOp::default().with(sdf::ListOpType::Prepended, [reference]))
+        };
+        assert!(!touches(FieldKey::References, reference("other.usda")));
+        assert!(touches(FieldKey::References, reference("")));
     }
 
     /// A new name must be one prim identifier, so a rename or a reparent
@@ -2722,7 +2847,7 @@ mod tests {
         assert_eq!(rel_targets(&stage, "/Other.rel"), vec!["/B"]);
     }
 
-    /// A path naming a moved prim only inside its brackets follows the move in
+    /// A path naming a moved prim follows the move, its brackets with it, in
     /// a layer that holds nothing else the edit touches.
     #[test]
     fn fixup_bracket_sublayer() {
@@ -2740,7 +2865,7 @@ mod tests {
             .edit(|e| {
                 sdf::PrimSpec::new(e.data_mut(), "/G", Specifier::Over, "")?;
                 sdf::RelationshipSpec::new(e.data_mut(), "/G.t", Variability::Varying, false)?;
-                let targets = sdf::PathListOp::explicit([path("/G.out[/A]").unwrap()]);
+                let targets = sdf::PathListOp::explicit([path("/A.out[/A].w").unwrap()]);
                 e.data_mut().set_field(
                     &path("/G.t").unwrap(),
                     FieldKey::TargetPaths.as_str(),
@@ -2756,12 +2881,52 @@ mod tests {
             .apply()
             .unwrap();
 
-        assert_eq!(rel_targets(&stage, "/G.t"), vec!["/G.out[/B]"]);
+        assert_eq!(rel_targets(&stage, "/G.t"), vec!["/B.out[/B].w"]);
     }
 
-    /// A path a field holds keeps the variant selections of a bracketed
-    /// target no edit touches, and a bracketed target an edit moves follows
-    /// it.
+    /// A target follows an edit only where the edit's source is a prefix of
+    /// the target outside its brackets, which then follow with it, as C++
+    /// `UsdNamespaceEditor` fixes a target with `HasPrefix` and
+    /// `ReplacePrefix`: a target naming the moved prim only in its brackets
+    /// stays as authored through a move and a delete.
+    #[test]
+    fn fixup_outer_prefix() {
+        for delete in [false, true] {
+            let stage = Stage::builder().in_memory("root.usda").unwrap();
+            for prim in ["/N", "/N/C", "/G"] {
+                stage.define_prim(prim).unwrap();
+            }
+            stage.create_relationship("/G.r").unwrap();
+            let held = ["/G.out[/N].w", "/N/C.out[/N].w", "/N/C.out[/Z].w", "/N/C"];
+            stage
+                .root_layer()
+                .edit(|e| {
+                    let targets = sdf::PathListOp::explicit(held.map(|target| path(target).unwrap()));
+                    e.data_mut().set_field(
+                        &path("/G.r").unwrap(),
+                        FieldKey::TargetPaths.as_str(),
+                        vt::Value::PathListOp(targets),
+                    );
+                    Ok(())
+                })
+                .unwrap();
+            let mut editor = NamespaceEditor::new(&stage);
+            match delete {
+                true => editor.delete_prim(path("/N").unwrap()).unwrap(),
+                false => editor.move_prim(path("/N").unwrap(), path("/T").unwrap()).unwrap(),
+            };
+            editor.apply().unwrap();
+            let expected: &[&str] = match delete {
+                true => &["/G.out[/N].w"],
+                false => &["/G.out[/N].w", "/T/C.out[/T].w", "/T/C.out[/Z].w", "/T/C"],
+            };
+            assert_eq!(rel_targets(&stage, "/G.r"), expected, "delete {delete}");
+        }
+    }
+
+    /// A path a field holds that a move applies to keeps the variant
+    /// selections of a bracketed target the move leaves, and one naming the
+    /// moved prim only inside its brackets stays as authored.
     #[test]
     fn project_keeps_variants() {
         let edits = [NamespaceEdit::Move {
@@ -2769,10 +2934,26 @@ mod tests {
             dst: path("/T").unwrap(),
             kind: ObjectKind::Prim,
         }];
-        let held = path("/G.r[/Other{v=a}Child]").unwrap();
+        let held = path("/N.r[/Other{v=a}Child]").unwrap();
+        let moved = path("/T.r[/Other{v=a}Child]").unwrap();
+        assert_eq!(project_value_path(&held, &edits), Some(moved));
+        let held = path("/G.r[/N/C].w").unwrap();
         assert_eq!(project_value_path(&held, &edits), Some(held.clone()));
-        let moved = path("/G.r[/N/C]").unwrap();
-        assert_eq!(project_value_path(&moved, &edits), Some(path("/G.r[/T/C]").unwrap()));
+    }
+
+    /// Each move of a batch applies to a held path where its source is a
+    /// prefix of the path as the earlier moves left it, outside its
+    /// brackets, as C++ fixes a target one edit at a time: the last move
+    /// leaves the bracket the first one re-rooted.
+    #[test]
+    fn project_move_chain() {
+        let edits = [("/N", "/T"), ("/T/C", "/G/C"), ("/T", "/U")].map(|(src, dst)| NamespaceEdit::Move {
+            src: path(src).unwrap(),
+            dst: path(dst).unwrap(),
+            kind: ObjectKind::Prim,
+        });
+        let held = path("/N/C.out[/N].w").unwrap();
+        assert_eq!(project_value_path(&held, &edits), Some(path("/G/C.out[/T].w").unwrap()));
     }
 
     /// A root referencing `model.usda` so `/Ref/Geom` composes across the arc
@@ -3104,9 +3285,11 @@ mod tests {
         stage
     }
 
-    /// A path in the arc's layer naming the moved prim, inside its brackets or
-    /// outside them beside a target the arc does not reach, follows a move
-    /// through the reference edit target, in the layer's namespace.
+    /// A path in the arc's layer naming the moved prim outside its brackets
+    /// follows a move through the reference edit target, in the layer's
+    /// namespace, with a bracketed target the move re-roots and beside one
+    /// the arc does not reach. One naming it only inside its brackets stays
+    /// as authored.
     #[test]
     fn arc_move_bracket_target() {
         let stage = arc_target_stage();
@@ -3117,8 +3300,9 @@ mod tests {
                 sdf::RelationshipSpec::new(e.data_mut(), "/Model/B.out", Variability::Varying, false)?;
                 sdf::RelationshipSpec::new(e.data_mut(), "/Model/B.t", Variability::Varying, false)?;
                 let targets = sdf::PathListOp::explicit([
-                    path("/Model/B.out[/Model/A]").unwrap(),
-                    path("/Model/A.r[/Outside]").unwrap(),
+                    path("/Model/B.out[/Model/A].w").unwrap(),
+                    path("/Model/A.r[/Outside].w").unwrap(),
+                    path("/Model/A.r[/Model/A/X].w").unwrap(),
                 ]);
                 e.data_mut()
                     .set_field(&t, FieldKey::TargetPaths.as_str(), vt::Value::PathListOp(targets));
@@ -3140,8 +3324,9 @@ mod tests {
             .unwrap()
             .into_owned();
         let expected = sdf::PathListOp::explicit([
-            path("/Model/B.out[/Model/C]").unwrap(),
-            path("/Model/C.r[/Outside]").unwrap(),
+            path("/Model/B.out[/Model/A].w").unwrap(),
+            path("/Model/C.r[/Outside].w").unwrap(),
+            path("/Model/C.r[/Model/C/X].w").unwrap(),
         ]);
         assert_eq!(targets, vt::Value::PathListOp(expected));
     }

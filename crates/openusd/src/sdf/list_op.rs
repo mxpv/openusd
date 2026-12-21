@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::mem;
 
@@ -277,6 +278,43 @@ impl<T: Clone + PartialEq + Hash> ListOp<T> {
             items.push(item);
         }
         absent
+    }
+
+    /// Replaces every item `f` gives an owned value for, keeps those it gives
+    /// back borrowed, and drops those it returns `None` for. A list `f`
+    /// changes keeps the first of the items it then holds twice, as C++
+    /// `SdfListOp::ModifyOperations` does. One it leaves alone stays as
+    /// authored, where C++ drops its repeated items.
+    pub fn modify(&self, mut f: impl for<'t> FnMut(&'t T) -> Option<Cow<'t, T>>) -> Self {
+        let mut modify = |items: &[T]| -> Vec<T> {
+            let mut changed = false;
+            let mut modified = Vec::with_capacity(items.len());
+            for item in items {
+                let replaced = match f(item) {
+                    Some(Cow::Borrowed(_)) => {
+                        modified.push(item.clone());
+                        continue;
+                    }
+                    Some(Cow::Owned(replaced)) => Some(replaced),
+                    None => None,
+                };
+                changed = true;
+                modified.extend(replaced);
+            }
+            if changed {
+                make_unique(&mut modified, Some(Keep::First));
+            }
+            modified
+        };
+        ListOp {
+            explicit: self.explicit,
+            explicit_items: modify(&self.explicit_items),
+            added_items: modify(&self.added_items),
+            prepended_items: modify(&self.prepended_items),
+            appended_items: modify(&self.appended_items),
+            deleted_items: modify(&self.deleted_items),
+            ordered_items: modify(&self.ordered_items),
+        }
     }
 
     /// Converts every item with `f`, which is told the list each item is
@@ -806,6 +844,25 @@ mod tests {
         assert!(halved.is_explicit());
         assert_eq!(halved.explicit_items(), [0, 1]);
         assert!(halved.deleted_items().is_empty());
+    }
+
+    /// Items a modification makes equal keep the first one's place in every
+    /// list, an appended one included. A list it leaves alone keeps its
+    /// repeated items.
+    #[test]
+    fn modify_keeps_first() {
+        let lists = [ListOpType::Appended, ListOpType::Added, ListOpType::Ordered];
+        for ty in lists {
+            let op = ListOp::default().with(ty, [1, 5, 9, 2]);
+            let modified = op.modify(|item| match item {
+                1 => Some(Cow::Owned(2)),
+                9 => None,
+                _ => Some(Cow::Borrowed(item)),
+            });
+            assert_eq!(modified.items(ty), [2, 5], "{ty:?}");
+        }
+        let repeated = ListOp::default().with(ListOpType::Added, [3, 3]);
+        assert_eq!(repeated.modify(|item| Some(Cow::Borrowed(item))), repeated);
     }
 
     /// A repeated added item lands once, where adding the items one by one

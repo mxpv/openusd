@@ -1134,7 +1134,8 @@ impl vt::Value {
     /// Returns a copy of this value with every embedded namespace path rewritten
     /// through `remap`. Paths live in `PathVec`, `PathListOp` (relationship
     /// targets, attribute connections, `inheritPaths`, `specializes`),
-    /// `Relocates` (source/target pairs), and the prim paths of internal
+    /// `Relocates` (source/target pairs), `PathExpression` and
+    /// `PathExpressionVec` atoms, and the prim paths of internal
     /// (same-layer) `ReferenceListOp` / `PayloadListOp` entries. An external
     /// reference or payload carries its prim path in the referenced layer's
     /// namespace, and an empty prim path is the defaultPrim selector — both
@@ -1154,9 +1155,11 @@ impl vt::Value {
     /// the targets/connections/internal references that point at a removed object
     /// to `None` so the entries vanish, while moves map to `Some(new_path)`.
     ///
-    /// A `PathVec` element or list-op item that maps to `None` is removed. An
-    /// external reference or payload (whose prim path lives in the referenced
-    /// layer's namespace) is never offered to `remap` and is always kept; a
+    /// A `PathVec` element or list-op item that maps to `None` is removed, and
+    /// a list of a list op that changes keeps the first of equal items
+    /// ([`ListOp::modify`](sdf::ListOp::modify)). An external reference or
+    /// payload (whose prim path lives in the referenced layer's namespace) is
+    /// never offered to `remap`; a
     /// relocate pair is dropped when its source maps to `None`; a
     /// `PathExpression` atom whose path maps to `None` collapses to the empty
     /// expression.
@@ -1164,7 +1167,14 @@ impl vt::Value {
         let remap = &remap;
         match self {
             vt::Value::PathVec(paths) => vt::Value::PathVec(paths.iter().filter_map(remap).collect()),
-            vt::Value::PathListOp(op) => vt::Value::PathListOp(op.clone().convert(|_, p| remap(&p))),
+            vt::Value::PathListOp(op) => vt::Value::PathListOp(op.modify(|path| {
+                let mapped = remap(path)?;
+                Some(if mapped == *path {
+                    Cow::Borrowed(path)
+                } else {
+                    Cow::Owned(mapped)
+                })
+            })),
             vt::Value::Relocates(relocates) => vt::Value::Relocates(
                 relocates
                     .iter()
@@ -1173,17 +1183,33 @@ impl vt::Value {
                     .filter_map(|(s, t)| remap(s).map(|s| (s, remap(t).unwrap_or_else(|| t.clone()))))
                     .collect(),
             ),
-            vt::Value::ReferenceListOp(op) => vt::Value::ReferenceListOp(op.clone().convert(|_, mut reference| {
-                if reference.asset_path.is_empty() && !reference.prim_path.is_empty() {
-                    reference.prim_path = remap(&reference.prim_path)?;
+            vt::Value::ReferenceListOp(op) => vt::Value::ReferenceListOp(op.modify(|reference| {
+                if !reference.asset_path.is_empty() || reference.prim_path.is_empty() {
+                    return Some(Cow::Borrowed(reference));
                 }
-                Some(reference)
+                let prim_path = remap(&reference.prim_path)?;
+                Some(if prim_path == reference.prim_path {
+                    Cow::Borrowed(reference)
+                } else {
+                    Cow::Owned(sdf::Reference {
+                        prim_path,
+                        ..reference.clone()
+                    })
+                })
             })),
-            vt::Value::PayloadListOp(op) => vt::Value::PayloadListOp(op.clone().convert(|_, mut payload| {
-                if payload.asset_path.is_empty() && !payload.prim_path.is_empty() {
-                    payload.prim_path = remap(&payload.prim_path)?;
+            vt::Value::PayloadListOp(op) => vt::Value::PayloadListOp(op.modify(|payload| {
+                if !payload.asset_path.is_empty() || payload.prim_path.is_empty() {
+                    return Some(Cow::Borrowed(payload));
                 }
-                Some(payload)
+                let prim_path = remap(&payload.prim_path)?;
+                Some(if prim_path == payload.prim_path {
+                    Cow::Borrowed(payload)
+                } else {
+                    Cow::Owned(sdf::Payload {
+                        prim_path,
+                        ..payload.clone()
+                    })
+                })
             })),
             vt::Value::PathExpression(expr) => vt::Value::PathExpression(expr.clone().map_paths(remap)),
             vt::Value::PathExpressionVec(exprs) => {

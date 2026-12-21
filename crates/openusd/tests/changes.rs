@@ -2938,21 +2938,25 @@ fn move_targets() -> Result<()> {
     Ok(())
 }
 
-/// A path a field holds follows the batch in each of its brackets too: a
-/// relationship targeting another relationship's target takes the moved
-/// prim's new path inside the brackets, and drops out when the prim is
-/// deleted.
+/// A path a field holds follows the batch, brackets included, when its outer
+/// path lies under the edited prim, and drops out when the prim is deleted.
+/// One whose brackets alone name the prim stays as authored, as C++
+/// `UsdNamespaceEditor` checks the outer path's prefix.
 #[test]
 fn move_bracket_targets() -> Result<()> {
     const LAYER: &str = r#"#usda 1.0
 def "N" {
+    rel out = </N>
 }
 def "G" {
     rel out = </N>
-    rel t = </G.out[/N]>
+    rel t = [</G.out[/N]>, </N.out[/N]>]
 }
 "#;
-    for (moved, expected) in [(Some("/T"), &["/G.out[/T]"][..]), (None, &[][..])] {
+    for (moved, expected) in [
+        (Some("/T"), &["/G.out[/N]", "/T.out[/T]"][..]),
+        (None, &["/G.out[/N]"][..]),
+    ] {
         let dir = tempfile::tempdir()?;
         let stage = open_text(&dir, LAYER)?;
         let mut editor = usd::NamespaceEditor::new(&stage);

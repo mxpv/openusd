@@ -585,24 +585,27 @@ impl Path {
     }
 
     /// This path with the target in each of its brackets replaced by what
-    /// `map` gives for it, or `None` when `map` gives none for one. A nested
-    /// target is the bracketed target's own, which `map` handles.
-    pub(crate) fn map_targets(&self, map: &dyn Fn(&Path) -> Option<Path>) -> Option<Path> {
+    /// `map` gives for it, or the first error `map` gives. `Ok(None)` when
+    /// the result is no path. A nested target is the bracketed target's own,
+    /// which `map` handles.
+    pub(crate) fn map_targets<E>(&self, map: &dyn Fn(&Path) -> Result<Path, E>) -> Result<Option<Path>, E> {
         let text = self.as_str();
         if !text.contains('[') {
-            return Some(self.clone());
+            return Ok(Some(self.clone()));
         }
         let mut out = String::with_capacity(text.len());
         let (mut copied, mut at) = (0, 0);
         while let Some(open) = text[at..].find('[').map(|open| at + open) {
-            let close = closing_bracket(text, open)?;
+            let Some(close) = closing_bracket(text, open) else {
+                return Ok(None);
+            };
             let target = map(&Path::from_str_unchecked(&text[open + 1..close]))?;
             out.push_str(&text[copied..=open]);
             out.push_str(target.as_str());
             (copied, at) = (close, close + 1);
         }
         out.push_str(&text[copied..]);
-        Path::try_from(out).ok()
+        Ok(Path::try_from(out).ok())
     }
 
     /// This path mapped by `map`, the target in each of its brackets mapped
@@ -610,11 +613,12 @@ impl Path {
     /// selections, which a target path never carries; `None` when `map`
     /// gives none for one of them.
     pub(crate) fn map_with_targets(&self, map: &dyn Fn(&Path) -> Option<Path>) -> Option<Path> {
-        map(self)?.map_targets(&|target| {
-            target
-                .map_with_targets(map)
-                .map(|target| target.strip_variant_selections())
-        })
+        map(self)?
+            .map_targets(&|target| {
+                let mapped = target.map_with_targets(map).ok_or(())?;
+                Ok::<_, ()>(mapped.strip_variant_selections())
+            })
+            .ok()?
     }
 
     /// This path with `old_prefix` replaced by `new_prefix`, in it and in
@@ -624,9 +628,10 @@ impl Path {
         let outer = self
             .replace_prefix(old_prefix, new_prefix)
             .unwrap_or_else(|| self.clone());
-        outer
-            .map_targets(&|target| Some(target.reroot(old_prefix, new_prefix)))
-            .unwrap_or(outer)
+        match outer.map_targets(&|target| Ok::<_, Infallible>(target.reroot(old_prefix, new_prefix))) {
+            Ok(Some(rerooted)) => rerooted,
+            _ => outer,
+        }
     }
 
     /// Appends the pieces of `suffix` to this path, which must be a prim
@@ -1201,9 +1206,9 @@ impl Path {
     /// ```
     // TODO: a target path embedded in brackets (`/Ref.rel[/Ref/T].attr`) keeps
     // the old prefix. C++ `SdfPath::ReplacePrefix` rewrites those too by
-    // default (`fixTargetPaths`), as `reroot` does; every caller here,
-    // composition's mappings and flattening's prototype remap among them,
-    // would take the target-aware replacement.
+    // default (`fixTargetPaths`), as `reroot` does, and flattening's prototype
+    // remap would take that form. `sdf::move_spec` and composition's mappings
+    // need this one, as C++ turns `fixTargetPaths` off in both.
     pub fn replace_prefix(&self, old_prefix: &Path, new_prefix: &Path) -> Option<Path> {
         let old = old_prefix.as_str();
         let me = self.as_str();
