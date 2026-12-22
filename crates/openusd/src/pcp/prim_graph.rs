@@ -10,7 +10,7 @@
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::{fmt, iter, mem};
+use std::{fmt, iter};
 
 use bitflags::bitflags;
 
@@ -216,8 +216,7 @@ impl<'a> Node<'a> {
         self.data().parent.valid()
     }
 
-    /// Structural children, in strength order among siblings once the index is
-    /// built.
+    /// Structural children, in strength order among siblings.
     pub fn children(self) -> impl Iterator<Item = NodeId> + 'a {
         self.graph.children(self.id)
     }
@@ -436,10 +435,9 @@ struct NodeData {
     /// The first of this node's children, or [`NodeId::INVALID`] for none. With
     /// [`last_child`](Self::last_child) and each child's
     /// [`next_sibling`](Self::next_sibling) it forms the child list (C++
-    /// `_Node::_Indexes`): in insertion order while a graph is built, in
-    /// strength order once it is finalized.
+    /// `_Node::_Indexes`), in strength order.
     first_child: NodeId,
-    /// The last of this node's children, where an insert links.
+    /// The last of this node's children.
     last_child: NodeId,
     /// The next child of this node's parent.
     next_sibling: NodeId,
@@ -450,9 +448,9 @@ struct NodeData {
     /// [`PrimIndexGraph::depth_below_introduction`].
     namespace_depth: u16,
     /// This node's index among the same-arc-type siblings at its origin (C++
-    /// `GetSiblingNumAtOrigin`): the arc number a class-based arc was authored
-    /// with. Carried onto implied copies so their relative strength is
-    /// preserved; reference/payload arcs leave it 0.
+    /// `GetSiblingNumAtOrigin`): the place of the arc in its composed list, or
+    /// of the variant set. Carried onto implied copies so their relative
+    /// strength is preserved.
     sibling_num_at_origin: u16,
     /// The bits of [`NodeFlags`] outside [`PER_PRIM`].
     flags: NodeFlags,
@@ -589,26 +587,9 @@ pub(crate) struct PrimIndexGraph {
     /// through [`non_site_deps_mut`](Self::non_site_deps_mut) means only a
     /// descendant that records a dependency of its own pays for a copy.
     non_site_deps: Option<Arc<NonSiteDeps>>,
-    /// Whether every node's children are sorted by
-    /// [`compare_sibling_node_strength`](Self::compare_sibling_node_strength),
-    /// the strength order is the pre-order walk of that tree, and both stay so
-    /// when every site deepens by one name
-    /// ([`append_child_name_to_all_sites`](Self::append_child_name_to_all_sites)).
-    ///
-    /// The comparator reads site paths only to ask whether two nodes' paths
-    /// are equal and whether two nodes sit equally far below their
-    /// introduction. A uniform append changes neither answer unless the graph
-    /// holds a [`shallow_parent`](Self::shallow_parent);
-    /// [`finalize_strength_order`](Self::finalize_strength_order) leaves the
-    /// flag clear for such a graph. Inserting a node, or making room for one
-    /// ([`reserve`](Self::reserve)), clears it. Writes to a node's per-prim
-    /// half or its maps keep it, since the comparator reads none of them.
+    /// Whether the strength order is the pre-order walk of the tree. Inserting
+    /// a node, or making room for one ([`reserve`](Self::reserve)), clears it.
     finalized: bool,
-    /// Whether some node was inserted with a namespace depth greater than its
-    /// parent site's, so that its
-    /// [`depth_below_introduction`](Self::depth_below_introduction) clamps at
-    /// 0 and does not grow in step with the other nodes' as the graph deepens.
-    shallow_parent: bool,
 }
 
 /// Dependencies of a prim index that no `(layer, site)` registration can
@@ -708,6 +689,16 @@ impl PrimIndexGraph {
         &self.shared.strength_order
     }
 
+    /// Each node's place in the strength order, by arena index; `usize::MAX`
+    /// for a node the order omits.
+    pub(crate) fn strength_ranks(&self) -> Vec<usize> {
+        let mut ranks = vec![usize::MAX; self.len()];
+        for (rank, id) in self.strength_order().iter().enumerate() {
+            ranks[id.idx()] = rank;
+        }
+        ranks
+    }
+
     /// The node behind `id`.
     pub(crate) fn node(&self, id: NodeId) -> Node<'_> {
         debug_assert!(id.idx() < self.len(), "node handle out of range");
@@ -763,7 +754,7 @@ impl PrimIndexGraph {
     /// Makes room for `additional` more nodes, copying the shared half once if
     /// another graph holds it. A graft calls this with its node count. It
     /// counts as the insert it prepares: the strength order is left to be
-    /// sorted afresh.
+    /// rebuilt.
     pub(crate) fn reserve(&mut self, additional: usize) {
         self.data_for_insert(additional).nodes.reserve(additional);
         self.sites.reserve(additional);
@@ -848,37 +839,24 @@ impl PrimIndexGraph {
     /// [`TRANSITIVE_DIRECT`](NodeFlags::TRANSITIVE_DIRECT): the child reads
     /// each through its parent (C++ `_ConvertNodeForChild`).
     pub(crate) fn seed_child(&self, child_path: &Path) -> Self {
-        let mut uniform = true;
-        let sites = match (child_path.parent(), child_path.name()) {
-            (Some(parent_path), Some(child_name)) => self
-                .sites
-                .iter()
-                .map(|site| {
-                    let (path, deepened) = deepen(&site.path, &parent_path, child_path, child_name);
-                    uniform &= deepened;
-                    NodeSite {
-                        path,
-                        flags: site.flags - NodeFlags::TRANSITIVE_DIRECT,
-                        ..*site
-                    }
-                })
-                .collect(),
-            _ => self
-                .sites
-                .iter()
-                .map(|site| NodeSite {
-                    path: site.path.clone(),
-                    flags: site.flags - NodeFlags::TRANSITIVE_DIRECT,
-                    ..*site
-                })
-                .collect(),
-        };
+        let deepen_to = child_path.parent().zip(child_path.name());
+        let sites = self
+            .sites
+            .iter()
+            .map(|site| NodeSite {
+                path: match &deepen_to {
+                    Some((parent_path, child_name)) => deepen(&site.path, parent_path, child_path, child_name),
+                    None => site.path.clone(),
+                },
+                flags: site.flags - NodeFlags::TRANSITIVE_DIRECT,
+                ..*site
+            })
+            .collect();
         Self {
             shared: Arc::clone(&self.shared),
             sites,
             non_site_deps: self.non_site_deps.clone(),
-            finalized: self.finalized && uniform,
-            shallow_parent: self.shallow_parent,
+            finalized: self.finalized,
         }
     }
 
@@ -968,12 +946,24 @@ impl PrimIndexGraph {
     /// [`INVALID`](NodeId::INVALID) `parent` attaches the node under the
     /// synthetic [`root`](Self::root) when one exists, keeping the graph a
     /// single tree; `map_to_root` then composes through that identity-mapped
-    /// root, leaving it equal to `map_to_parent`. The new node is linked last
-    /// among its parent's children and appended to the arena; the strength
-    /// projection is built once at the end of the build by
+    /// root, leaving it equal to `map_to_parent`. The new node is appended to
+    /// the arena and linked among its parent's children in strength order; the
+    /// strength projection is built once at the end of the build by
     /// [`finalize_strength_order`](Self::finalize_strength_order). The returned
     /// handle stays valid for the life of the index.
     pub(crate) fn add_child(&mut self, parent: NodeId, desc: NodeDesc) -> NodeId {
+        let id = self.add_unlinked(parent, desc);
+        if let Some(parent) = self.node(id).parent() {
+            self.link_child(parent, id);
+        }
+        id
+    }
+
+    /// Appends the node `desc` describes under `parent` as
+    /// [`add_child`](Self::add_child) does, and leaves it out of its parent's
+    /// child list. The caller links it, by [`link_child`](Self::link_child) or
+    /// [`link_grafted`](Self::link_grafted).
+    pub(crate) fn add_unlinked(&mut self, parent: NodeId, desc: NodeDesc) -> NodeId {
         // A caller-supplied `INVALID` parent means "a root site": the arc is
         // introduced at this prim. Such nodes re-parent under the synthetic
         // root for structure, but their namespace depth still derives from
@@ -998,16 +988,8 @@ impl PrimIndexGraph {
             Some(depth) if !root_site => depth,
             _ => desc.path.prim_element_count() as u16,
         });
-        self.shallow_parent |= parent_depth.is_some_and(|depth| depth < namespace_depth);
         let id = NodeId(self.len() as u32);
         let data = self.data_for_insert(0);
-        if struct_parent.is_valid() {
-            let last = mem::replace(&mut data.nodes[struct_parent.idx()].last_child, id);
-            match last.valid() {
-                Some(last) => data.nodes[last.idx()].next_sibling = id,
-                None => data.nodes[struct_parent.idx()].first_child = id,
-            }
-        }
         data.nodes.push(NodeData {
             layer_stack: desc.layer_stack,
             representative: desc.representative,
@@ -1033,6 +1015,58 @@ impl PrimIndexGraph {
             flags: desc.flags & PER_PRIM,
         });
         id
+    }
+
+    /// Links `child` among the children of `parent` in strength order (C++
+    /// `PcpPrimIndex_Graph::_InsertChildInStrengthOrder`). The place it takes
+    /// is final: a walk made while the index is built and the finished strength
+    /// order both read it.
+    pub(crate) fn link_child(&mut self, parent: NodeId, child: NodeId) {
+        let stronger = |other: NodeId| self.compare_sibling_node_strength(child, other) == Ordering::Less;
+        let (first, last) = {
+            let parent = &self.shared.nodes[parent.idx()];
+            (parent.first_child, parent.last_child)
+        };
+        // Specializes do not compare transitively, so the order of these tests
+        // decides the place: the first sibling, the last, then those between.
+        let (prev, next) = if !first.is_valid() || stronger(first) {
+            (NodeId::INVALID, first)
+        } else if !stronger(last) {
+            (last, NodeId::INVALID)
+        } else {
+            let mut prev = first;
+            loop {
+                let next = self.shared.nodes[prev.idx()].next_sibling;
+                if next == last || stronger(next) {
+                    break (prev, next);
+                }
+                prev = next;
+            }
+        };
+        let nodes = &mut self.data_mut().nodes;
+        nodes[child.idx()].next_sibling = next;
+        if prev.is_valid() {
+            nodes[prev.idx()].next_sibling = child;
+        } else {
+            nodes[parent.idx()].first_child = child;
+        }
+        if !next.is_valid() {
+            nodes[parent.idx()].last_child = child;
+        }
+    }
+
+    /// Links the nodes a graft copied from `source` in the order their
+    /// siblings hold there, as C++ `_CreateNodesForSubgraph` copies a
+    /// subgraph's links. `copies` gives the copy of each node of `source`. The
+    /// children of a node with no copy are left to the caller.
+    pub(crate) fn link_grafted(&mut self, source: &PrimIndexGraph, copies: &[Option<NodeId>]) {
+        let nodes = &mut self.data_mut().nodes;
+        for node in source.nodes() {
+            let Some(parent) = copies[node.id().idx()] else {
+                continue;
+            };
+            link_all(nodes, parent, node.children().filter_map(|child| copies[child.idx()]));
+        }
     }
 
     /// Finds a non-inert, non-culled node already on this graph whose site
@@ -1068,18 +1102,13 @@ impl PrimIndexGraph {
     /// [`seed_child`](Self::seed_child) does.
     ///
     /// The strength order stays current (C++ notes the same of
-    /// `AppendChildNameToAllSites`), unless a node could not take the name or
-    /// the graph does not deepen uniformly; either leaves the next
-    /// [`finalize_strength_order`](Self::finalize_strength_order) to sort
-    /// afresh.
+    /// `AppendChildNameToAllSites`).
     pub(crate) fn append_child_name_to_all_sites(&mut self, child_path: &Path) {
         let deepen_to = child_path.parent().zip(child_path.name());
         for site in &mut self.sites {
             site.flags -= NodeFlags::TRANSITIVE_DIRECT;
             if let Some((parent_path, child_name)) = &deepen_to {
-                let (path, deepened) = deepen(&site.path, parent_path, child_path, child_name);
-                site.path = path;
-                self.finalized &= deepened;
+                site.path = deepen(&site.path, parent_path, child_path, child_name);
             }
         }
     }
@@ -1100,16 +1129,83 @@ impl PrimIndexGraph {
         false
     }
 
-    /// Collects the chain of nodes from `id` up to its tree root, node first
-    /// and root last.
-    fn chain_to_root(&self, id: NodeId) -> Vec<NodeId> {
-        let mut chain = vec![id];
-        let mut cur = id;
-        while let Some(parent) = self.shared.nodes[cur.idx()].parent.valid() {
-            chain.push(parent);
-            cur = parent;
+    /// The two siblings `a` and `b` descend from, or are, where their paths to
+    /// the root part. Where one node is an ancestor of the other, how the two
+    /// rank instead: the ancestor is stronger.
+    fn diverging(&self, a: NodeId, b: NodeId) -> Result<(NodeId, NodeId), Ordering> {
+        let depth = |id| iter::successors(Some(id), |&id| self.parent_of(id).valid()).count();
+        let (a_depth, b_depth) = (depth(a), depth(b));
+        let above = |mut id, levels| {
+            for _ in 0..levels {
+                id = self.parent_of(id);
+            }
+            id
+        };
+        let mut a = above(a, a_depth.saturating_sub(b_depth));
+        let mut b = above(b, b_depth.saturating_sub(a_depth));
+        if a == b {
+            return Err(a_depth.cmp(&b_depth));
         }
-        chain
+        while self.parent_of(a) != self.parent_of(b) {
+            (a, b) = (self.parent_of(a), self.parent_of(b));
+        }
+        Ok((a, b))
+    }
+
+    /// Whether `id` has its place among its siblings: each has a next one but
+    /// the last. A root needs none.
+    fn is_linked(&self, id: NodeId) -> bool {
+        let node = &self.shared.nodes[id.idx()];
+        let parent = node.parent.valid();
+        node.next_sibling.is_valid() || parent.is_none_or(|parent| self.shared.nodes[parent.idx()].last_child == id)
+    }
+
+    /// Which of two nodes a pre-order walk of the linked tree meets first (C++
+    /// `_OriginIsStronger`): [`Ordering::Less`] for `a`. The walk meets no
+    /// node that is still being linked, so the other one comes first. It reads
+    /// the places the siblings were given, which
+    /// [`compare_node_strength`](Self::compare_node_strength) may rank the
+    /// other way once the graph has deepened.
+    fn linked_order(&self, a: NodeId, b: NodeId) -> Ordering {
+        let (a_linked, b_linked) = (self.is_linked(a), self.is_linked(b));
+        if !a_linked || !b_linked {
+            return b_linked.cmp(&a_linked);
+        }
+        let (a, b) = match self.diverging(a, b) {
+            Ok(siblings) => siblings,
+            Err(order) => return order,
+        };
+        let Some(parent) = self.parent_of(a).valid() else {
+            return Ordering::Equal;
+        };
+        // Where the arcs do not tell the order the two were linked in, the
+        // links do.
+        let order = self.arc_order(a, b);
+        if order.is_ne() {
+            return order;
+        }
+        match self.children(parent).find(|&child| child == a || child == b) {
+            Some(child) if child == a => Ordering::Less,
+            Some(_) => Ordering::Greater,
+            None => Ordering::Equal,
+        }
+    }
+
+    /// The order two siblings have by their arcs alone: by arc type (lower
+    /// discriminant stronger), then by namespace depth (deeper stronger), then,
+    /// where one node introduced both, by arc number (C++
+    /// `GetSiblingNumAtOrigin`, lower stronger). Two specializes tie, since the
+    /// copy-to-root structure ranks them.
+    fn arc_order(&self, a: NodeId, b: NodeId) -> Ordering {
+        let (na, nb) = (&self.shared.nodes[a.idx()], &self.shared.nodes[b.idx()]);
+        let mut order = na.arc.cmp(&nb.arc);
+        if na.arc != ArcType::Specialize {
+            order = order.then(nb.namespace_depth.cmp(&na.namespace_depth));
+            if na.origin == nb.origin {
+                order = order.then(na.sibling_num_at_origin.cmp(&nb.sibling_num_at_origin));
+            }
+        }
+        order
     }
 
     /// Compares two sibling nodes (nodes sharing a parent) by strength,
@@ -1125,51 +1221,40 @@ impl PrimIndexGraph {
     /// which reads the copy-to-root structure
     /// [`propagate_node_to_root`](crate::pcp::prim_indexer) produces.
     pub(crate) fn compare_sibling_node_strength(&self, a: NodeId, b: NodeId) -> Ordering {
+        // 1. Arc type, namespace depth, and the arc number of two arcs one node
+        // introduced.
+        let order = self.arc_order(a, b);
+        if order.is_ne() {
+            return order;
+        }
+
         let na = &self.shared.nodes[a.idx()];
         let nb = &self.shared.nodes[b.idx()];
-
-        // 1. Arc type: lower discriminant (e.g. Inherit) is stronger.
-        if na.arc != nb.arc {
-            return na.arc.cmp(&nb.arc);
-        }
 
         // Two specializes are copied under the local root (C++
         // `_PropagateNodeToRoot`), so they sort by the specializes branch of
         // C++ `PcpCompareSiblingNodeStrength`, which reads that copy-to-root
         // structure.
-        if na.flags.contains(NodeFlags::HAS_SPECIALIZES) && nb.flags.contains(NodeFlags::HAS_SPECIALIZES) {
+        if na.arc == ArcType::Specialize {
             return self.compare_specialize_siblings(a, b);
         }
 
-        // 2. Namespace depth: a deeper arc-introduction site is stronger (C++
-        // uses higher namespace depth).
-        if na.namespace_depth != nb.namespace_depth {
-            return nb.namespace_depth.cmp(&na.namespace_depth);
-        }
-
-        // 3. Origin strength, only when the two origins differ. `origin` is
+        // 2. Origin strength, only when the two origins differ. `origin` is
         // total (C++ `GetOriginNode`): the node an implied arc was propagated
         // from, or the parent for a directly-authored arc, so two direct
         // siblings share an origin and fall through to the tiebreak below. The
         // synthetic root is the sole node without an origin; it stands in for
-        // itself. C++ `_OriginIsStronger` walks the tree in strength order to
-        // find which origin comes first; [`compare_node_strength`] is the
-        // order-independent equivalent, well-defined here because it never
-        // reads the strength projection being computed. It recurses only over
-        // strictly-older nodes (an origin is always created before the node
-        // carrying it), except when both nodes default to themselves (no origin
-        // authored): recursing on the same `(a, b)` would not progress, so skip
-        // straight to the sibling-number tiebreak.
+        // itself.
         let oa = na.origin.valid().unwrap_or(a);
         let ob = nb.origin.valid().unwrap_or(b);
         if oa != ob && (oa != a || ob != b) {
-            let ord = self.compare_node_strength(oa, ob);
+            let ord = self.linked_order(oa, ob);
             if ord != Ordering::Equal {
                 return ord;
             }
         }
 
-        // 4. Origin sibling arc number, then arena index (C++
+        // 3. Origin sibling arc number, then arena index (C++
         // `GetSiblingNumAtOrigin`, with the arena index as the deterministic
         // tiebreak where C++ returns equal).
         self.sibling_then_index(a, b)
@@ -1178,12 +1263,12 @@ impl PrimIndexGraph {
     /// Compares two specializes siblings under the copy-to-root model, porting
     /// the specializes branch of C++ `PcpCompareSiblingNodeStrength`. Returns
     /// [`Ordering::Less`] when `a` is stronger.
-    // TODO(perf): invoked O(n log n) times from `finalize_strength_order`'s
-    // sort, and `origin_root_node` / `origins_are_nested` /
+    // TODO(perf): invoked for each sibling a new node passes in `link_child`,
+    // and `origin_root_node` / `origins_are_nested` /
     // `namespace_depth_for_class_hierarchy` re-walk origin/parent chains while
     // `is_propagated_specializes` re-scans the root's children (`local_root`)
     // on each call. The per-node chain results could be precomputed into a side
-    // table once before the sort.
+    // table.
     fn compare_specialize_siblings(&self, a: NodeId, b: NodeId) -> Ordering {
         let (a_root, a_hops) = self.origin_root_node(a);
         let (b_root, b_hops) = self.origin_root_node(b);
@@ -1215,11 +1300,8 @@ impl PrimIndexGraph {
             }
         } else if a_root != b_root {
             // Different authored specialize arcs: order by the strength of the
-            // origin roots. C++ `_OriginIsStronger` walks the tree in strength
-            // order; [`compare_node_strength`] is the order-independent
-            // equivalent, safe to call mid-sort (it never reads the
-            // projection).
-            return self.compare_node_strength(a_root, b_root).then(a.0.cmp(&b.0));
+            // origin roots.
+            return self.linked_order(a_root, b_root).then(a.0.cmp(&b.0));
         } else {
             // Same origin root, different origins: both children of the root.
             // First the namespace depth of the node that inherits/specializes
@@ -1254,7 +1336,7 @@ impl PrimIndexGraph {
                 return ord;
             }
             // Finally, order by the strength of the two origins themselves.
-            return self.compare_node_strength(oa, ob).then(a.0.cmp(&b.0));
+            return self.linked_order(oa, ob).then(a.0.cmp(&b.0));
         }
 
         self.sibling_then_index(a, b)
@@ -1479,84 +1561,35 @@ impl PrimIndexGraph {
     /// `PcpCompareNodeStrength`. Returns [`Ordering::Less`] when `a` is
     /// stronger.
     ///
-    /// Walks each node's chain to the shared root to find their lowest common
-    /// ancestor. When one node is an ancestor of the other, the ancestor is
-    /// stronger; otherwise the two diverging children are siblings, compared by
-    /// [`compare_sibling_node_strength`](Self::compare_sibling_node_strength).
+    /// An ancestor is stronger than its descendants. Any other two nodes rank
+    /// as the siblings they descend from do
+    /// ([`compare_sibling_node_strength`](Self::compare_sibling_node_strength)).
     pub(crate) fn compare_node_strength(&self, a: NodeId, b: NodeId) -> Ordering {
-        if a == b {
-            return Ordering::Equal;
-        }
-        let chain_a = self.chain_to_root(a);
-        let chain_b = self.chain_to_root(b);
-
-        // Walk both chains from the root downward (chains are leaf-first) until
-        // they diverge. The last shared node is the lowest common ancestor.
-        let mut ia = chain_a.len();
-        let mut ib = chain_b.len();
-        while ia > 0 && ib > 0 {
-            let ca = chain_a[ia - 1];
-            let cb = chain_b[ib - 1];
-            if ca != cb {
-                // First divergence: `ca` and `cb` are siblings under the LCA.
-                return self.compare_sibling_node_strength(ca, cb);
-            }
-            ia -= 1;
-            ib -= 1;
-        }
-
-        // One chain is a prefix of the other: the shorter (the ancestor) wins.
-        match (ia, ib) {
-            (0, 0) => Ordering::Equal,
-            (0, _) => Ordering::Less,
-            (_, 0) => Ordering::Greater,
-            _ => Ordering::Equal,
+        match self.diverging(a, b) {
+            Ok((a, b)) => self.compare_sibling_node_strength(a, b),
+            Err(order) => order,
         }
     }
 
-    /// Rebuilds the strength-order projection as a pre-order DFS of the tree.
-    /// The result runs strongest to weakest; reversing it gives weak-to-strong.
+    /// Rebuilds the strength-order projection as a pre-order DFS of the tree,
+    /// whose siblings are linked in strength order. The result runs strongest
+    /// to weakest; reversing it gives weak-to-strong.
     ///
-    /// Each node's children are first sorted by
-    /// [`compare_sibling_node_strength`](Self::compare_sibling_node_strength),
-    /// so the DFS yields strength order among siblings. Specializes are copied
-    /// under the local root (C++ `_PropagateNodeToRoot` /
-    /// `_EvalImpliedSpecializes`) and specialize is the weakest arc, so the DFS
-    /// already trails the globally-weak band (spec 10.4.1) at the end.
+    /// Specializes are copied under the local root (C++ `_PropagateNodeToRoot`
+    /// / `_EvalImpliedSpecializes`) and specialize is the weakest arc, so the
+    /// DFS already trails the globally-weak band (spec 10.4.1) at the end.
     ///
-    /// The comparator reads only arc type, namespace depth, origin chains, and
-    /// arena order — never the projection being computed — so it is
-    /// well-defined here.
-    ///
-    /// Returns at once on a graph whose order is current (see the `finalized`
-    /// field): one seeded from a finalized graph that gained no node. A graph
-    /// that does sort writes the shared half only where the order moved, so
-    /// one that sorts to the order it was seeded with goes on sharing.
+    /// Returns at once on a graph seeded from a finalized one that gained no
+    /// node. The shared half is written only where the order moved.
     pub(crate) fn finalize_strength_order(&mut self) {
-        let root = self.shared.root;
-        if !root.is_valid() {
+        if !self.shared.root.is_valid() || self.finalized {
             return;
-        }
-        if self.finalized {
-            debug_assert!(self.order_is_current(), "a finalized graph's strength order went stale");
-            return;
-        }
-        let moved = self.unsorted();
-        if !moved.is_empty() {
-            let nodes = &mut self.data_mut().nodes;
-            for (parent, children) in moved {
-                nodes[parent.idx()].first_child = children.first().copied().unwrap_or_default();
-                nodes[parent.idx()].last_child = children.last().copied().unwrap_or_default();
-                for (at, &child) in children.iter().enumerate() {
-                    nodes[child.idx()].next_sibling = children.get(at + 1).copied().unwrap_or_default();
-                }
-            }
         }
         let order = self.walk();
         if order != self.shared.strength_order {
             self.data_mut().strength_order = order;
         }
-        self.finalized = !self.shallow_parent;
+        self.finalized = true;
     }
 
     /// Marks culled every subtree that contributes no opinion to the prim (C++
@@ -1564,7 +1597,7 @@ impl PrimIndexGraph {
     /// node whose subtree is all culled culls in turn. See
     /// [`can_cull`](Self::can_cull) for the nodes that stay.
     ///
-    /// Runs on a finalized graph: the walk reads the sorted child links.
+    /// Runs on a finalized graph, whose strength order it reads.
     pub(crate) fn cull_subtrees_without_opinions(&mut self) {
         let root = self.shared.root;
         let local = self.local_root();
@@ -1572,7 +1605,9 @@ impl PrimIndexGraph {
             return;
         }
         let root_stack = self.shared.nodes[local.idx()].layer_stack;
-        for id in self.walk().into_iter().rev() {
+        debug_assert!(self.finalized, "culling reads the strength order");
+        for at in (0..self.shared.strength_order.len()).rev() {
+            let id = self.shared.strength_order[at];
             if id != root && self.can_cull(id, root_stack) {
                 self.sites[id.idx()].flags |= NodeFlags::CULLED;
             }
@@ -1758,18 +1793,8 @@ impl PrimIndexGraph {
             if drop {
                 continue;
             }
-            let parent = remap[old];
-            let mut prev = NodeId::INVALID;
-            for child in self.children(NodeId(old as u32)).filter(|child| !erase[child.idx()]) {
-                let child = remap[child.idx()];
-                if prev.is_valid() {
-                    nodes[prev.idx()].next_sibling = child;
-                } else {
-                    nodes[parent.idx()].first_child = child;
-                }
-                nodes[parent.idx()].last_child = child;
-                prev = child;
-            }
+            let kept = self.children(NodeId(old as u32)).filter(|child| !erase[child.idx()]);
+            link_all(&mut nodes, remap[old], kept.map(|child| remap[child.idx()]));
         }
         let strength_order = shared
             .strength_order
@@ -1803,30 +1828,8 @@ impl PrimIndexGraph {
         }
     }
 
-    /// Each parent whose children are out of sibling-strength order, paired
-    /// with them in order.
-    fn unsorted(&self) -> Vec<(NodeId, Vec<NodeId>)> {
-        let by_strength = |a: &NodeId, b: &NodeId| self.compare_sibling_node_strength(*a, *b);
-        let mut moved = Vec::new();
-        let mut children: Vec<NodeId> = Vec::new();
-        let mut sorted: Vec<NodeId> = Vec::new();
-        for node in self.nodes() {
-            children.clear();
-            children.extend(node.children());
-            if children.len() < 2 {
-                continue;
-            }
-            sorted.clone_from(&children);
-            sorted.sort_by(by_strength);
-            if sorted != children {
-                moved.push((node.id(), sorted.clone()));
-            }
-        }
-        moved
-    }
-
     /// The pre-order walk of the tree from the root, each node's children in
-    /// link order: the strength order once the links are sorted.
+    /// link order: the strength order.
     fn walk(&self) -> Vec<NodeId> {
         // Specializes were copied under the local root (C++
         // `_PropagateNodeToRoot`); specialize is the weakest arc, so those
@@ -1840,26 +1843,30 @@ impl PrimIndexGraph {
         }
         order
     }
-
-    /// Whether a sort would leave the child links and the strength order as
-    /// they are. The check behind the skip in
-    /// [`finalize_strength_order`](Self::finalize_strength_order).
-    fn order_is_current(&self) -> bool {
-        self.unsorted().is_empty() && self.walk() == self.shared.strength_order
-    }
 }
 
 /// The path `site` takes when its graph deepens from `parent_path` to
-/// `child_path`, whose last element is `child_name`, and whether it took the
-/// name. A site at the parent path moves to the child path; any other has the
-/// name appended, and keeps its path where it cannot take one.
-fn deepen(site: &Path, parent_path: &Path, child_path: &Path, child_name: &str) -> (Path, bool) {
+/// `child_path`, whose last element is `child_name`. A site at the parent path
+/// moves to the child path; any other has the name appended, and keeps its path
+/// where it cannot take one.
+fn deepen(site: &Path, parent_path: &Path, child_path: &Path, child_name: &str) -> Path {
     if site == parent_path {
-        return (child_path.clone(), true);
+        return child_path.clone();
     }
-    match site.append_child(child_name) {
-        Ok(deeper) => (deeper, true),
-        Err(_) => (site.clone(), false),
+    site.append_child(child_name).unwrap_or_else(|_| site.clone())
+}
+
+/// Links `children`, in order, as the whole child list of `parent`.
+fn link_all(nodes: &mut [NodeData], parent: NodeId, children: impl Iterator<Item = NodeId>) {
+    let mut prev = NodeId::INVALID;
+    for child in children {
+        if prev.is_valid() {
+            nodes[prev.idx()].next_sibling = child;
+        } else {
+            nodes[parent.idx()].first_child = child;
+        }
+        nodes[parent.idx()].last_child = child;
+        prev = child;
     }
 }
 
@@ -1968,42 +1975,46 @@ mod tests {
         (children, g.strength_order().to_vec())
     }
 
-    /// Deepening every site by one name leaves the strength order current, so
-    /// the next finalize has nothing to sort.
+    /// Each node is linked among its siblings by strength as it is inserted.
     #[test]
-    fn append_keeps_order() {
-        let (mut g, _) = model_graph();
-        g.append_child_name_to_all_sites(&Path::new("/Model/Rig").unwrap());
-        assert!(g.finalized, "a uniform append keeps the order");
-        assert!(g.order_is_current(), "and a fresh sort agrees with it");
-    }
-
-    /// A node that cannot take the child name breaks the uniform append, and
-    /// the graph sorts afresh.
-    #[test]
-    fn failed_append_reorders() {
+    fn insert_links_by_strength() {
         let (mut g, local) = model_graph();
-        let property = desc("/Ref.attr", ArcType::Reference);
-        g.add_child(local, property);
-        g.finalize_strength_order();
-        g.append_child_name_to_all_sites(&Path::new("/Model/Rig").unwrap());
-        assert!(!g.finalized);
+        let class = g.add_child(local, desc("/Local", ArcType::Inherit));
+        let mut second = desc("/Second", ArcType::Reference);
+        second.sibling_num_at_origin = 1;
+        let second = g.add_child(local, second);
+        let children: Vec<NodeId> = g.node(local).children().collect();
+        assert_eq!(children.len(), 5);
+        assert_eq!((children[0], children[3]), (class, second));
     }
 
-    /// A node introduced deeper than its parent sits does not deepen in step
-    /// with the rest, so an append leaves the order to be sorted afresh.
+    /// The arcs of two nodes tell their places in a walk as the links do.
     #[test]
-    fn shallow_parent_reorders() {
+    fn linked_order_matches_walk() {
         let (mut g, local) = model_graph();
-        let mut deep = desc("/Deep", ArcType::Reference);
-        deep.namespace_depth = Some(5);
-        g.add_child(local, deep);
-        g.finalize_strength_order();
-        assert!(!g.finalized, "the order would not survive a deepening");
-        assert!(g.order_is_current());
+        for at in 0..3 {
+            let mut reference = desc(&format!("/Ref{at}"), ArcType::Reference);
+            reference.sibling_num_at_origin = 3 - at;
+            let reference = g.add_child(local, reference);
+            for depth in [1, 2] {
+                let mut class = desc("/Inner", ArcType::Inherit);
+                class.namespace_depth = Some(depth);
+                let class = g.add_child(reference, class);
+                let mut implied = desc("/Inner", ArcType::Inherit);
+                implied.origin = Some(class);
+                g.add_child(local, implied);
+            }
+        }
+        g.add_child(local, desc("/Special2", ArcType::Specialize));
+        let walk = g.walk();
+        for (i, &a) in walk.iter().enumerate() {
+            for (j, &b) in walk.iter().enumerate() {
+                assert_eq!(g.linked_order(a, b), i.cmp(&j), "{a:?} {b:?}");
+            }
+        }
     }
 
-    /// Inserting a node leaves the order to be sorted afresh.
+    /// Inserting a node leaves the strength order to be rebuilt.
     #[test]
     fn insert_clears_order() {
         let (mut g, local) = model_graph();
@@ -2039,7 +2050,7 @@ mod tests {
 
     /// Inserting a node gives the child its own data. The parent keeps its
     /// nodes, its sibling order and its strength order, also once the child
-    /// has sorted a stronger arc in front of the ones it took over.
+    /// has linked a stronger arc in front of the ones it took over.
     #[test]
     fn insert_detaches() {
         let (parent, local) = model_graph();
@@ -2054,10 +2065,11 @@ mod tests {
         assert!(child.strength_order().contains(&added));
     }
 
-    /// A child whose deepening changes the order, with no node added, sorts
-    /// its own copy. The parent keeps its sibling order and strength order.
+    /// A child prim keeps its parent's order, as C++
+    /// `AppendChildNameToAllSites` does, also where the comparison ranks two
+    /// siblings the other way at the deeper paths.
     #[test]
-    fn reorder_detaches() {
+    fn deepening_keeps_order() {
         let mut parent = PrimIndexGraph::default();
         parent.init_root(
             LayerStackId::from_raw(1),
@@ -2089,16 +2101,10 @@ mod tests {
         assert!(rank(&parent, far) < rank(&parent, near));
 
         let mut child = parent.seed_child(&Path::new("/Model/Rig").unwrap());
-        assert!(child.shares_data_with(&parent) && !child.finalized);
         child.finalize_strength_order();
-
-        assert!(
-            rank(&child, near) < rank(&child, far),
-            "the deeper graph ranks them the other way"
-        );
-        assert!(!child.shares_data_with(&parent));
-        assert_eq!(structure(&parent), before);
-        assert_eq!(parent.len(), child.len());
+        assert_eq!(child.compare_sibling_node_strength(near, far), Ordering::Less);
+        assert!(child.shares_data_with(&parent));
+        assert_eq!(structure(&child), before);
     }
 
     /// Rewriting maps gives a graph its own data and leaves the maps of the
@@ -2132,10 +2138,9 @@ mod tests {
         assert!(!prototype.shares_data_with(&canonical));
         assert_eq!(structure(&prototype), before);
         assert_eq!(structure(&canonical), before);
-        assert!(prototype.order_is_current());
         assert_eq!(canonical.node(reference).map_to_root(), &map);
         assert_ne!(prototype.node(reference).map_to_root(), &map);
-        assert!(prototype.finalized, "the maps do not enter the strength order");
+        assert!(prototype.finalized, "the links are the canonical instance's");
     }
 
     #[test]

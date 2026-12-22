@@ -61,15 +61,11 @@
 //! `PcpCompareSiblingNodeStrength` comparison, placing the globally-weak band
 //! after every other opinion (spec 10.4.1). Propagation is add-if-absent on
 //! site, so the first placeholder to reach a root site claims the copy and
-//! fixes its origin; the copy carries the strongest origin because the seed
-//! scan ([`scan_and_enqueue`](Indexer::scan_and_enqueue)) enqueues only
-//! expressed-arc tasks for the seeded ancestor graph (C++
-//! `AddTasksForRootNode`), so the seed's propagated specializes come with the
-//! seed rather than re-implied in a different order.
+//! fixes its origin. A specializes implied to the root from a stronger origin
+//! replaces the copy it finds there (C++ `_AddClassBasedArc`).
 //!
 //! Implied-class tasks drain descendant-before-ancestor and otherwise
-//! strongest-first (C++ `Task::PriorityOrder`'s `EvalImpliedClasses` case), so
-//! the strongest implied arc reaches a shared site first.
+//! strongest-first (C++ `Task::PriorityOrder`'s `EvalImpliedClasses` case).
 //!
 //! The indexer is the sole composition path ([`Indexer::build`] returns `None`
 //! only for a genuine cycle or an unestablished seed, which compose to an empty
@@ -462,16 +458,6 @@ struct Site {
     path: Path,
 }
 
-/// A node that authors a selection for the variant set a build is resolving.
-struct VariantOpinions {
-    node: NodeId,
-    /// Where the node stores the selection, in its own namespace.
-    site: Path,
-    /// The layers that author one and what they author, strongest first. A
-    /// failed read ends the list.
-    authored: Vec<BuildResult<(LayerId, String)>>,
-}
-
 /// Composes a single prim by draining a task queue over a composition graph
 /// grown node-by-node (C++ `Pcp_PrimIndexer`).
 ///
@@ -540,6 +526,10 @@ pub(crate) struct Indexer<'a, 'f> {
     /// The cached parent graph this build was seeded from, when it was: the
     /// one whose node data the output shares until it adds a node.
     seed: Option<&'a PrimIndexGraph>,
+    /// The place each node of [`seed`](Self::seed) has in its strength order,
+    /// by arena index. Empty where the two orders agree, or no two tasks need
+    /// it.
+    seed_ranks: Vec<usize>,
     /// Invalid-opinion-at-relocation-source errors deferred until the build
     /// finishes, paired with the relocate node they were detected on. A
     /// relocate composed under a culled branch (an empty ancestral reference at
@@ -583,6 +573,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
             pending_loads: Vec::new(),
             expr_var_deps: ExprVarDeps::default(),
             seed: None,
+            seed_ranks: Vec::new(),
             pending_relocation_diagnostics: Vec::new(),
         }
     }
@@ -680,6 +671,12 @@ impl<'a, 'f> Indexer<'a, 'f> {
         // spec-bearing nodes' expressed-arc tasks (the root node and every
         // seeded ancestral one).
         self.scan_and_enqueue();
+        if let Some(seed) = self.seed
+            && self.tasks.len() > 1
+            && !seed.strength_order().is_sorted()
+        {
+            self.seed_ranks = seed.strength_ranks();
+        }
 
         // Drain the queue. Each handler may append nodes and enqueue further
         // work; a not-yet-ported case leaves its arc uncomposed (see the
@@ -1129,11 +1126,16 @@ impl<'a, 'f> Indexer<'a, 'f> {
             desc.sibling_num_at_origin = node_sibling;
             desc.namespace_depth = Some(node_depth);
             desc.origin = node_origin;
-            let new_id = self.output.add_child(struct_parent, desc);
+            let new_id = self.output.add_unlinked(struct_parent, desc);
             remap[sid] = Some(new_id);
             if sid == local_root.idx() {
                 grafted_root = new_id;
             }
+        }
+        self.output.link_grafted(source, &remap);
+        // The arc node, and any inert root of the source beside it.
+        for id in source.children(synthetic).filter_map(|child| remap[child.idx()]) {
+            self.output.link_child(parent, id);
         }
         Some(grafted_root)
     }
@@ -1354,8 +1356,10 @@ impl<'a, 'f> Indexer<'a, 'f> {
     /// `Task::PriorityOrder`, inverted because that comparator sorts
     /// weak-first). Stronger task kind wins. Within a kind, the
     /// authored/fallback variant tasks break ties by live node strength (a
-    /// stronger node's selection wins), then a lower `vset_num` for the same
-    /// node; every other kind tiebreaks on node index.
+    /// stronger node's selection wins), then, for the same node, by the path of
+    /// the set and a lower `vset_num`. Implied-class tasks drain a descendant
+    /// before its ancestor, and otherwise the stronger node first. The
+    /// remaining kinds drain the lower [`rank`](Self::rank) first.
     fn task_priority_cmp(&self, a: &Task, b: &Task) -> Ordering {
         if a.kind != b.kind {
             return a.kind.cmp(&b.kind);
@@ -1371,13 +1375,12 @@ impl<'a, 'f> Indexer<'a, 'f> {
                     // for the stronger node).
                     return self.output.compare_node_strength(b.node, a.node);
                 }
-                // Same node: a lower `vset_num` is stronger, so it must be the
-                // greater task — order by the descending key.
+                // Same node: the lower key is the greater task.
                 Self::variant_key(b).cmp(&Self::variant_key(a))
             }
             TaskKind::EvalNodeVariantNoneFound | TaskKind::EvalNodeAncestralVariantNoneFound => {
-                // A placeholder; only a consistent, distinct order is needed.
-                (b.node, Self::variant_key(b)).cmp(&(a.node, Self::variant_key(a)))
+                // A placeholder, which composes nothing.
+                (self.rank(b.node), Self::variant_key(b)).cmp(&(self.rank(a.node), Self::variant_key(a)))
             }
             TaskKind::EvalImpliedClasses => {
                 // Ancestors drain after their descendants (C++
@@ -1396,8 +1399,16 @@ impl<'a, 'f> Indexer<'a, 'f> {
                 // stronger node the greater task.
                 self.output.compare_node_strength(b.node, a.node)
             }
-            _ => a.node.cmp(&b.node),
+            _ => self.rank(b.node).cmp(&self.rank(a.node)),
         }
+    }
+
+    /// The index C++ gives `node`. C++ `PcpPrimIndex_Graph::Finalize` renumbers
+    /// the nodes of a cached index in strength order, so a node seeded from one
+    /// ranks by its strength there. Every other node ranks by its place in the
+    /// arena, as the graph of a recursive build is not finalized in C++.
+    fn rank(&self, node: NodeId) -> usize {
+        self.seed_ranks.get(node.idx()).copied().unwrap_or(node.idx())
     }
 
     /// The `(vset_path, vset_num)` strength key of a variant task. Called only
@@ -1502,8 +1513,10 @@ impl<'a, 'f> Indexer<'a, 'f> {
         };
         self.errors.extend(arc_errors);
         self.expr_var_deps.record(node_stack, used_vars);
-        for (asset_path, prim_path, offset) in &arcs {
-            self.add_ref_or_payload_arc(node, asset_path, prim_path, arc, *offset)?;
+        for (arc_num, (asset_path, prim_path, offset)) in arcs.iter().enumerate() {
+            // Arcs past the last number a node holds keep the order they are added.
+            let arc_num = u16::try_from(arc_num).unwrap_or(u16::MAX);
+            self.add_ref_or_payload_arc(node, asset_path, prim_path, arc, *offset, arc_num)?;
         }
         Ok(())
     }

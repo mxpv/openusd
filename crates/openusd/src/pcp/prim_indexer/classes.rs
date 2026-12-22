@@ -134,7 +134,19 @@ impl<'a, 'f> Indexer<'a, 'f> {
 
         // Dedup: a matching child already inherits this site.
         if let Some(existing) = self.find_matching_child(parent, rep, &inherit_path, arc, &inherit_map, origin) {
-            return Ok(Some(existing));
+            // A specializes implied to the root keeps the arc of the stronger
+            // origin. An inert subtree is no duplicate of the one added below.
+            let weaker = implied
+                && arc == ArcType::Specialize
+                && parent == self.output.local_root()
+                && self
+                    .node(existing)
+                    .origin()
+                    .is_some_and(|other| self.output.compare_node_strength(origin, other).is_lt());
+            if !weaker {
+                return Ok(Some(existing));
+            }
+            self.inert_subtree(existing);
         }
 
         // Specializes need the inert-placeholder / copy-to-root structure (C++
@@ -450,6 +462,19 @@ impl<'a, 'f> Indexer<'a, 'f> {
                 cn.layer_id() == rep_layer && cn.path() == path
             }
         })
+    }
+
+    /// Marks `root` and every node beneath it inert, each restricted at its own
+    /// depth unless it already is (C++ `_InertSubtree`).
+    fn inert_subtree(&mut self, root: NodeId) {
+        for id in self.subtree_nodes(root) {
+            let node = self.node(id);
+            if !node.is_inert() && node.restriction_depth() == 0 {
+                let depth = node.path().element_count() as u16;
+                self.output.set_restriction_depth(id, depth);
+            }
+            self.output.mark(id, NodeFlags::INERT);
+        }
     }
 
     /// Returns the child of `dest` already propagated for the implied class

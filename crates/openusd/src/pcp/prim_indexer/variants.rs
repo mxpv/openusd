@@ -11,11 +11,11 @@ use crate::vt::Value;
 
 use crate::pcp::compose_site::evaluate_expression;
 use crate::pcp::mapping::MapFunction;
-use crate::pcp::prim_graph::{ArcType, FallbackRead, NodeDesc, NodeFlags, NodeId, is_class_based_arc};
+use crate::pcp::prim_graph::{ArcType, FallbackRead, NodeDesc, NodeFlags, NodeId, extend_reversed, is_class_based_arc};
 use crate::pcp::prim_index::first_spec_layer;
 use crate::pcp::{CompositionDiagnostic, ExpressionContext, VariantFallbackMap};
 
-use super::{BuildResult, Indexer, Task, TaskKind, VariantOpinions, VariantTask};
+use super::{BuildResult, Indexer, Task, TaskKind, VariantTask};
 
 impl<'a, 'f> Indexer<'a, 'f> {
     /// Finds the variant sets authored at `node`'s own site and enqueues an
@@ -163,18 +163,18 @@ impl<'a, 'f> Indexer<'a, 'f> {
     }
 
     /// Composes the strongest authored selection for variant set `vset` (C++
-    /// `_ComposeVariantSelection`). A selection authored on a stronger site (a
-    /// referencing layer) overrides a weaker one (spec 12.2), but only among
-    /// the sites that namespace-map to `vset_path` — for an ancestral variant
-    /// set, the search is rooted at the strongest node the set path maps to, so
-    /// an arc boundary that blocks the mapping also blocks stronger frames'
-    /// selections from leaking in. An expression-valued opinion evaluates
-    /// against the reading node's own stack variables; a failed one records
-    /// [`CompositionDiagnostic::InvalidExpression`] and falls through to the
-    /// next-weaker opinion (C++ skip semantics), while one evaluating to the
-    /// expression-language `None` is the accepted empty selection, deferring to
-    /// the fallback like an authored empty selection. Returns the selection, or
-    /// `None` when none is authored.
+    /// `_ComposeVariantSelection`). A selection
+    /// authored on a stronger site (a referencing layer) overrides a weaker one
+    /// (spec 12.2), but only among the sites that namespace-map to `vset_path`.
+    /// For an ancestral variant set, the search is rooted at the strongest node
+    /// the set path maps to, so an arc boundary that blocks the mapping also
+    /// blocks stronger frames' selections from leaking in. An expression-valued
+    /// opinion evaluates against the reading node's own stack variables; a
+    /// failed one records [`CompositionDiagnostic::InvalidExpression`] and
+    /// falls through to the next-weaker opinion (C++ skip semantics), while one
+    /// evaluating to the expression-language `None` is the accepted empty
+    /// selection, deferring to the fallback like an authored empty selection.
+    /// Returns the selection, or `None` when none is authored.
     fn compose_variant_selection(
         &mut self,
         origin: NodeId,
@@ -184,11 +184,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
         // The strongest node the set path maps to, and the path in its
         // namespace (C++ `Pcp_TranslatePathFromNodeToRootOrClosestNode`).
         let (start, path_in_start) = self.translate_path_to_root_or_closest(origin, vset_path);
-        // The nodes with an opinion about the set, each with its opinions
-        // strongest layer first. Few nodes author one, so they are found
-        // before any ordering and only they are ranked.
-        let stack = self.inputs.stack;
-        let mut opinionated: Vec<VariantOpinions> = Vec::new();
+        // The nodes are read as they are linked, a node before its children.
         // Each candidate's site is the set path mapped from `start` down the
         // arc chain to that candidate (C++
         // `_ComposeVariantSelectionAcrossNodes`), one arc's reverse map
@@ -200,113 +196,102 @@ impl<'a, 'f> Indexer<'a, 'f> {
         // children.
         let mut pending = vec![(start, path_in_start)];
         while let Some((n, site)) = pending.pop() {
+            if let Some(selection) = self.node_variant_selection(n, &site, vset)? {
+                return Ok(Some(selection));
+            }
             let node = self.node(n);
-            pending.extend(node.children().filter_map(|child| {
-                let child_node = self.node(child);
-                // A leaf restricted at every prim path (inert with no recorded
-                // depth, or restricted at depth 1) neither holds an opinion nor
-                // passes a path on.
-                let restricted = match child_node.restriction_depth() {
-                    0 => child_node.is_inert(),
-                    depth => depth == 1,
-                };
-                if restricted && child_node.children().next().is_none() {
-                    return None;
-                }
-                let in_child = child_node.map_to_parent().map_target_to_source(&site)?;
-                Some((child, in_child))
-            }));
-            // The mapped path may carry an enclosing variant's `{set=sel}`
-            // qualifier; the namespace path is its variant-free form.
-            let path_in_node = site.strip_variant_selections();
-            if !self.node_can_contribute_ancestral(n, &path_in_node) {
-                continue;
-            }
-            // The storage site (C++ `_ComposeVariantSelectionAcrossNodes`'s
-            // `info.sitePath`): a class or reference node reads its selection
-            // at the namespace path. A variant node inserts the selections of
-            // its path at introduction, so a selection authored inside one
-            // variant (`/Ref{v1=a}` authoring `v2`) is read at the `{set=sel}`
-            // site.
-            let site = if node.arc() == ArcType::Variant {
-                let intro = self.output.path_at_introduction(n);
-                path_in_node
-                    .replace_prefix(&intro.strip_variant_selections(), &intro)
-                    .unwrap_or(path_in_node)
-            } else {
-                path_in_node
-            };
-            // A site that is the node's own and holds no spec holds no field.
-            if site == *node.path() && !node.has_specs() {
-                continue;
-            }
-            let mut authored = Vec::new();
-            // The layers before the node's first spec hold no field at its own
-            // site.
-            let from = match site == *node.path() {
-                true => usize::from(node.spec_from()),
-                false => 0,
-            };
-            for &(layer, _) in stack.layer_stack(node.layer_stack_id()).iter().skip(from) {
-                match stack
-                    .layer(layer)
-                    .data()
-                    .try_field(&site, FieldKey::VariantSelection.as_str())
-                {
-                    Ok(None) => {}
-                    Ok(Some(value)) => {
-                        if let Value::VariantSelectionMap(map) = value.as_ref()
-                            && let Some(sel) = map.get(vset)
-                        {
-                            authored.push(Ok((layer, sel.clone())));
-                        }
+            extend_reversed(
+                &mut pending,
+                node.children().filter_map(|child| {
+                    let child_node = self.node(child);
+                    // A leaf restricted at every prim path (inert with no
+                    // recorded depth, or restricted at depth 1) neither holds
+                    // an opinion nor passes a path on.
+                    let restricted = match child_node.restriction_depth() {
+                        0 => child_node.is_inert(),
+                        depth => depth == 1,
+                    };
+                    if restricted && child_node.children().next().is_none() {
+                        return None;
                     }
-                    // The read fails the build only if the search gets this
-                    // far.
-                    Err(error) => {
-                        authored.push(Err(error.into()));
-                        break;
-                    }
-                }
-            }
-            if !authored.is_empty() {
-                opinionated.push(VariantOpinions {
-                    node: n,
-                    site,
-                    authored,
-                });
-            }
+                    let in_child = child_node.map_to_parent().map_target_to_source(&site)?;
+                    Some((child, in_child))
+                }),
+            );
         }
-        opinionated.sort_by(|a, b| self.output.compare_node_strength(a.node, b.node));
+        Ok(None)
+    }
 
-        for VariantOpinions { node, site, authored } in opinionated {
-            let node_stack = self.node(node).layer_stack_id();
-            for opinion in authored {
-                let (layer, sel) = opinion?;
-                // Evaluate against the reading node's own stack
-                // variables (C++ `PcpComposeSiteVariantSelection`);
-                // indexing time is the sole diagnostic emitter. An
-                // accepted selection — including the empty one an
-                // expression-language `None` yields, which defers to
-                // the fallback — stops the search; only a failed
-                // evaluation falls through to the next-weaker opinion,
-                // its read names recorded all the same (a later edit to
-                // one can flip the result).
-                let mut used_vars = HashSet::new();
-                let selection = evaluate_expression(
-                    &sel,
-                    stack.stack_variables(node_stack),
-                    ExpressionContext::Variant,
-                    stack.identifier(layer),
-                    &site,
-                    Some(&mut self.errors),
-                    Some(&mut used_vars),
-                )
-                .into_selection();
-                self.expr_var_deps.record(node_stack, used_vars);
-                if let Some(selection) = selection {
-                    return Ok(Some(selection));
-                }
+    /// The selection for variant set `vset` that `n` authors for the prim at
+    /// `site`, a path in its namespace, from the strongest layer whose opinion
+    /// evaluates (C++ `_ComposeVariantSelectionForNode`).
+    fn node_variant_selection(&mut self, n: NodeId, site: &Path, vset: &str) -> BuildResult<Option<String>> {
+        let stack = self.inputs.stack;
+        let node = self.node(n);
+        // The mapped path may carry an enclosing variant's `{set=sel}`
+        // qualifier; the namespace path is its variant-free form.
+        let path_in_node = site.strip_variant_selections();
+        if !self.node_can_contribute_ancestral(n, &path_in_node) {
+            return Ok(None);
+        }
+        // The storage site (C++ `_ComposeVariantSelectionAcrossNodes`'s
+        // `info.sitePath`): a class or reference node reads its selection
+        // at the namespace path. A variant node inserts the selections of
+        // its path at introduction, so a selection authored inside one
+        // variant (`/Ref{v1=a}` authoring `v2`) is read at the `{set=sel}`
+        // site.
+        let site = if node.arc() == ArcType::Variant {
+            let intro = self.output.path_at_introduction(n);
+            path_in_node
+                .replace_prefix(&intro.strip_variant_selections(), &intro)
+                .unwrap_or(path_in_node)
+        } else {
+            path_in_node
+        };
+        // The layers before the node's first spec hold no field at its own
+        // site.
+        let from = if site == *node.path() {
+            if !node.has_specs() {
+                return Ok(None);
+            }
+            usize::from(node.spec_from())
+        } else {
+            0
+        };
+        let node_stack = node.layer_stack_id();
+        for &(layer, _) in stack.layer_stack(node_stack).iter().skip(from) {
+            let value = stack
+                .layer(layer)
+                .data()
+                .try_field(&site, FieldKey::VariantSelection.as_str())?;
+            let Some(Value::VariantSelectionMap(map)) = value.as_deref() else {
+                continue;
+            };
+            let Some(sel) = map.get(vset) else {
+                continue;
+            };
+            // Evaluate against the reading node's own stack variables (C++
+            // `PcpComposeSiteVariantSelection`); indexing time is the sole
+            // diagnostic emitter. An accepted selection — including the
+            // empty one an expression-language `None` yields, which defers
+            // to the fallback — stops the search; only a failed evaluation
+            // falls through to the next-weaker opinion, its read names
+            // recorded all the same (a later edit to one can flip the
+            // result).
+            let mut used_vars = HashSet::new();
+            let selection = evaluate_expression(
+                sel,
+                stack.stack_variables(node_stack),
+                ExpressionContext::Variant,
+                stack.identifier(layer),
+                &site,
+                Some(&mut self.errors),
+                Some(&mut used_vars),
+            )
+            .into_selection();
+            self.expr_var_deps.record(node_stack, used_vars);
+            if let Some(selection) = selection {
+                return Ok(Some(selection));
             }
         }
         Ok(None)

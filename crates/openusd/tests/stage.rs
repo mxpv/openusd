@@ -19102,6 +19102,319 @@ fn reorder_properties_info() -> Result<()> {
     Ok(())
 }
 
+/// A specializes copied to the root is placed ahead of its first sibling where
+/// it beats that one, although it loses to a later one it originates beneath
+/// (C++ `PcpPrimIndex_Graph::_InsertChildInStrengthOrder`).
+#[test]
+fn specializes_beats_first() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = open_text(
+        &dir,
+        r#"#usda 1.0
+def "Main" (
+    specializes = [</A>, </B>]
+)
+{
+}
+def "A"
+{
+    def "C"
+    {
+        int val = 1
+    }
+}
+def "B"
+{
+    def "C" (
+        specializes = </Y>
+    )
+    {
+    }
+}
+def "Y"
+{
+    int val = 2
+}
+"#,
+    )?;
+    assert_eq!(stage.attribute("/Main/C.val")?.get::<i32>()?, Some(2));
+    Ok(())
+}
+
+/// Two specializes of different arcs rank as their origins are linked, also
+/// where the comparison ranks those origins the other way at the deeper path
+/// (C++ `_OriginIsStronger`).
+#[test]
+fn specializes_origin_links() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = open_text(
+        &dir,
+        r#"#usda 1.0
+def "Main" (
+    references = </E>
+    specializes = [</A>, </B>]
+)
+{
+}
+def "E"
+{
+    def "C"
+    {
+    }
+}
+def "A"
+{
+    def "C" (
+        variants = {
+            string v = "x"
+        }
+        variantSets = "v"
+    )
+    {
+        variantSet "v" = {
+            "x" (
+                specializes = </X>
+            ) {
+            }
+        }
+    }
+}
+def "B"
+{
+    def "C" (
+        specializes = </Y>
+    )
+    {
+    }
+}
+def "X"
+{
+    int val = 1
+}
+def "Y" (
+    specializes = </Z>
+)
+{
+}
+def "Z"
+{
+    int val = 2
+}
+"#,
+    )?;
+    assert_eq!(stage.attribute("/Main/C.val")?.get::<i32>()?, Some(1));
+    Ok(())
+}
+
+/// A variant selection comes from the first node, in the order the nodes are
+/// linked, that authors one, also where the comparison ranks a later specializes
+/// ahead of it (C++ `_ComposeVariantSelectionAcrossNodes`).
+#[test]
+fn specializes_selects_linked() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = open_text(
+        &dir,
+        r#"#usda 1.0
+def "Main" (
+    specializes = [</A>, </B>]
+)
+{
+    def "C" (
+        prepend variantSets = "v"
+    )
+    {
+        variantSet "v" = {
+            "y" {
+                int val = 1
+            }
+            "b" {
+                int val = 2
+            }
+        }
+    }
+}
+def "A" {
+    def "C" {}
+}
+def "B" {
+    def "C" (
+        specializes = </Y>
+        variants = {
+            string v = "b"
+        }
+    ) {}
+}
+def "Y" (
+    variants = {
+        string v = "y"
+    }
+) {}
+"#,
+    )?;
+    assert_eq!(stage.attribute("/Main/C.val")?.get::<i32>()?, Some(1));
+    Ok(())
+}
+
+/// A specializes authored on a class ranks after one already implied into it
+/// (C++ `_OriginIsStronger`), so the implied one is the first to bring in the
+/// class both inherit.
+#[test]
+fn implied_specializes_kept_first() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("asset.usda"),
+        r#"#usda 1.0
+def "Asset" (
+    inherits = </Class>
+)
+{
+}
+def "Class" (
+    specializes = </First>
+)
+{
+}
+"#,
+    )?;
+    let stage = open_text(
+        &dir,
+        r#"#usda 1.0
+def "World"
+{
+    def "Main" (
+        references = @./asset.usda@</Asset>
+    )
+    {
+    }
+}
+def "Class" (
+    specializes = </Second>
+)
+{
+}
+def "First" (
+    inherits = </Common>
+)
+{
+    int val = 1
+}
+def "Second" (
+    inherits = </Common>
+)
+{
+}
+def "Common"
+{
+    int val = 2
+}
+def "View" (
+    references = </World/Main>
+)
+{
+}
+"#,
+    )?;
+    assert_eq!(stage.attribute("/World/Main.val")?.get::<i32>()?, Some(1));
+    assert_eq!(stage.attribute("/View.val")?.get::<i32>()?, Some(1));
+    Ok(())
+}
+
+/// A specializes implied to the root from a stronger origin replaces the one a
+/// weaker origin implied there: `/Shared`, from the variant of the first
+/// reference, beats `/Other`, from the second (C++ `_AddClassBasedArc`).
+#[test]
+fn implied_specializes_replaced() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("a.usda"),
+        r#"#usda 1.0
+def "A" (
+    prepend variantSets = "v"
+    variants = {
+        string v = "x"
+    }
+)
+{
+    variantSet "v" = {
+        "x" (
+            specializes = </Shared>
+        ) {}
+    }
+}
+def "Shared" {}
+"#,
+    )?;
+    fs::write(
+        dir.path().join("b.usda"),
+        r#"#usda 1.0
+def "B" (specializes = [</Other>, </Shared>]) {}
+def "Other" {}
+def "Shared" {}
+"#,
+    )?;
+    let stage = open_text(
+        &dir,
+        r#"#usda 1.0
+def "Main" (references = [@./a.usda@</A>, @./b.usda@</B>]) {}
+def "Shared" {
+    int val = 1
+}
+def "Other" {
+    int val = 2
+}
+"#,
+    )?;
+    assert_eq!(stage.attribute("/Main.val")?.get::<i32>()?, Some(1));
+    Ok(())
+}
+
+/// A class reached through two arcs of a prim composes under the arc read first:
+/// the stronger one for `/Main/C`, whose parent index is cached, and the one
+/// added first for `/View`, which builds the parent again (values of C++ 26.08).
+#[test]
+fn shared_class_owner() -> Result<()> {
+    let scene = |base: &str, cls: &str| {
+        format!(
+            r#"#usda 1.0
+def "Main" (
+    references = </Base>
+    inherits = </Cls>
+) {{}}
+def "Base" {{
+    def "C" {base}
+}}
+def "Cls" {{
+    def "C" ({cls}) {{}}
+}}
+def "Lib" {{
+    def "L" (inherits = </Shared>) {{}}
+    def "R" (inherits = </Shared>) {{}}
+}}
+def "Shared" {{
+    int val = 1
+}}
+def "Other" {{
+    int val = 2
+}}
+def "View" (references = </Main/C>) {{}}
+"#
+        )
+    };
+    for (base, cls, view) in [
+        ("(inherits = </Shared>) { int val = 2; }", "inherits = </Shared>", 2),
+        ("(references = </Lib/R>) { int val = 2; }", "references = </Lib/L>", 2),
+        ("(payload = </Lib/R>) { int val = 2; }", "payload = </Lib/L>", 2),
+        ("(specializes = </Shared>) {}", "specializes = [</Shared>, </Other>]", 1),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let stage = open_text(&dir, &scene(base, cls))?;
+        for (path, value) in [("/Main/C.val", 1), ("/View.val", view)] {
+            assert_eq!(stage.attribute(path)?.get::<i32>()?, Some(value), "{cls} {path}");
+        }
+    }
+    Ok(())
+}
+
 /// A child added is reported at the child: the parent's `primChildren`
 /// growing is bookkeeping, not a reorder, and does not resync the parent.
 #[test]

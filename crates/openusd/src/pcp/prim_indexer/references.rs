@@ -19,11 +19,8 @@ impl<'a, 'f> Indexer<'a, 'f> {
     /// Resolves a reference or payload to its target layer stack, adds the
     /// target node under `parent`, and enqueues that node's own
     /// reference/payload tasks (C++ `_AddArc` for an arc without ancestral
-    /// opinions).
-    ///
-    /// Targets outside the ported set — internal references, `defaultPrim`
-    /// resolution, sub-root targets, unresolved layers, empty targets — abandon
-    /// the prim to the recursive indexer.
+    /// opinions). `arc_num` is the arc's place in its composed list (C++
+    /// `PcpArcInfo::arcNum`).
     pub(super) fn add_ref_or_payload_arc(
         &mut self,
         parent: NodeId,
@@ -31,6 +28,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
         prim_path: &Path,
         arc: ArcType,
         arc_offset: LayerOffset,
+        arc_num: u16,
     ) -> BuildResult<()> {
         let is_internal = asset_path.is_empty();
         let parent_path = self.node(parent).path().clone();
@@ -275,6 +273,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
             desc.flags = NodeFlags::INERT | NodeFlags::CULLED | NodeFlags::DEFAULT_PLACEHOLDER;
             desc.has_specs = first_spec.is_some();
             desc.spec_from = first_spec.unwrap_or(0);
+            desc.sibling_num_at_origin = arc_num;
             self.add_arc(parent, desc);
             return Ok(());
         }
@@ -293,7 +292,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
                 arc,
                 map,
                 parent,
-                0,
+                arc_num,
                 None,
                 NodeFlags::empty(),
                 false,
@@ -312,7 +311,9 @@ impl<'a, 'f> Indexer<'a, 'f> {
         // contributes no opinions to value resolution. The unresolved-prim-path
         // task reports it.
         let empty = !self.stack_has_spec(target_stack, &source);
-        let new_node = self.add_arc(parent, NodeDesc::new(target_stack, rep, source, arc, map));
+        let mut desc = NodeDesc::new(target_stack, rep, source, arc, map);
+        desc.sibling_num_at_origin = arc_num;
+        let new_node = self.add_arc(parent, desc);
         self.enqueue_unresolved_checks(new_node);
         if empty {
             self.cull_empty(new_node);

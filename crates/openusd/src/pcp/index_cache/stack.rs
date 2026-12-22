@@ -179,7 +179,7 @@ impl IndexCache {
             .filter(|culled| culled.site == site && graph.stack_contains(culled.layer_stack, layer))
             .map(|culled| culled.rank)
             .min()
-            .map(|rank| (rank, index.strength_ranks()));
+            .map(|rank| (rank, index.graph().strength_ranks()));
         // A site no node of this index sits at may have been erased from an
         // ancestor's, which this index then seeded without.
         let held = culled.is_some()

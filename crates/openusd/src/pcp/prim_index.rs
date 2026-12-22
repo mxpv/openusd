@@ -463,16 +463,6 @@ impl PrimIndex {
         self.graph.erase(&erasable)
     }
 
-    /// Each node's place in the strength order, by [`NodeId`]; `usize::MAX`
-    /// for a node the order omits.
-    pub(crate) fn strength_ranks(&self) -> Vec<usize> {
-        let mut rank = vec![usize::MAX; self.graph.len()];
-        for (at, &id) in self.graph.strength_order().iter().enumerate() {
-            rank[id.idx()] = at;
-        }
-        rank
-    }
-
     /// Whether each node, by [`NodeId`], lies in the subtree of a non-root
     /// node that tracks a dependency and is
     /// [`TRANSITIVE_DIRECT`](NodeFlags::TRANSITIVE_DIRECT). A node that
@@ -1233,7 +1223,7 @@ impl PrimIndex {
     pub fn dump(&self) -> String {
         use std::fmt::Write as _;
 
-        let rank = self.strength_ranks();
+        let rank = self.graph.strength_ranks();
 
         let mut out = String::new();
         let mut stack: Vec<(NodeId, usize)> = self
