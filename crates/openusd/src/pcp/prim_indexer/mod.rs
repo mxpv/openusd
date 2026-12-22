@@ -38,8 +38,9 @@
 //! ties by live node strength, so [`take_best_task`](Indexer::take_best_task)
 //! selects the next task with a graph-aware comparator rather than a fixed
 //! `Ord`. Selecting a variant grafts the `{set=sel}` site and re-enqueues its
-//! own arc and nested-variant tasks, then retries any pending fallback tasks
-//! (C++ `RetryVariantTasks`). A nested sub-build skips variants (C++
+//! own arc and nested-variant tasks, then retries the pending fallback tasks
+//! where the variant may bring in a selection (C++ `RetryVariantTasks`). A
+//! nested sub-build skips variants (C++
 //! `evaluateVariantsAndDynamicPayloads == false`), so when its graph is grafted
 //! the top-level build re-evaluates every grafted node's local variant sets and
 //! the variant sets authored above it through a parallel ancestral band

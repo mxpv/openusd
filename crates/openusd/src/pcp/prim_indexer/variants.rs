@@ -10,6 +10,7 @@ use crate::tf::Token;
 use crate::vt::Value;
 
 use crate::pcp::compose_site::evaluate_expression;
+use crate::pcp::layer_stack::LayerStackId;
 use crate::pcp::mapping::MapFunction;
 use crate::pcp::prim_graph::{ArcType, FallbackRead, NodeDesc, NodeFlags, NodeId, extend_reversed, is_class_based_arc};
 use crate::pcp::prim_index::first_spec_layer;
@@ -162,8 +163,8 @@ impl<'a, 'f> Indexer<'a, 'f> {
         Ok(())
     }
 
-    /// Composes the strongest authored selection for variant set `vset` (C++
-    /// `_ComposeVariantSelection`). A selection
+    /// The selection for variant set `vset` (C++ `_ComposeVariantSelection`):
+    /// the one an earlier task made, else the strongest authored. A selection
     /// authored on a stronger site (a referencing layer) overrides a weaker one
     /// (spec 12.2), but only among the sites that namespace-map to `vset_path`.
     /// For an ancestral variant set, the search is rooted at the strongest node
@@ -174,7 +175,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
     /// falls through to the next-weaker opinion (C++ skip semantics), while one
     /// evaluating to the expression-language `None` is the accepted empty
     /// selection, deferring to the fallback like an authored empty selection.
-    /// Returns the selection, or `None` when none is authored.
+    /// Returns the selection, or `None` when none was made or is authored.
     fn compose_variant_selection(
         &mut self,
         origin: NodeId,
@@ -184,6 +185,9 @@ impl<'a, 'f> Indexer<'a, 'f> {
         // The strongest node the set path maps to, and the path in its
         // namespace (C++ `Pcp_TranslatePathFromNodeToRootOrClosestNode`).
         let (start, path_in_start) = self.translate_path_to_root_or_closest(origin, vset_path);
+        if let Some(selection) = self.prior_variant_selection(start, &path_in_start, vset) {
+            return Ok(Some(selection));
+        }
         // The nodes are read as they are linked, a node before its children.
         // Each candidate's site is the set path mapped from `start` down the
         // arc chain to that candidate (C++
@@ -220,6 +224,47 @@ impl<'a, 'f> Indexer<'a, 'f> {
             );
         }
         Ok(None)
+    }
+
+    /// The selection an earlier task made for variant set `vset` of the prim at
+    /// `path`, a path in the namespace of `start`: that of the first variant
+    /// node beneath `start` that stands for it (C++
+    /// `_FindPriorVariantSelection`). A selection a later variant authors does
+    /// not change it.
+    fn prior_variant_selection(&self, start: NodeId, path: &Path, vset: &str) -> Option<String> {
+        let path = path.strip_variant_selections();
+        let mut pending = vec![start];
+        while let Some(n) = pending.pop() {
+            let node = self.node(n);
+            if node.arc() == ArcType::Variant && node.path().selects(vset) {
+                let intro = self.output.path_at_introduction(n);
+                if let Some((set, selection)) = intro.variant_selection()
+                    && set == vset
+                {
+                    // A path that does not reach this node reaches none beneath
+                    // it.
+                    let Some(path) = self.path_beneath(start, n, &path) else {
+                        continue;
+                    };
+                    if path == intro.nearest_prim_path() {
+                        return Some(selection.to_owned());
+                    }
+                }
+            }
+            extend_reversed(&mut pending, node.children());
+        }
+        None
+    }
+
+    /// Maps `path` from the namespace of `start` to that of `n`, a node beneath
+    /// it, or gives `None` where an arc between them does not map it.
+    fn path_beneath(&self, start: NodeId, n: NodeId, path: &Path) -> Option<Path> {
+        if n == start {
+            return Some(path.clone());
+        }
+        let node = self.node(n);
+        let in_parent = self.path_beneath(start, node.parent()?, path)?;
+        node.map_to_parent().map_target_to_source(&in_parent)
     }
 
     /// The selection for variant set `vset` that `n` authors for the prim at
@@ -349,9 +394,9 @@ impl<'a, 'f> Indexer<'a, 'f> {
 
     /// Adds the selected variant `{vset=vsel}` site as a `Variant` arc node
     /// under `node` and re-enqueues its arc and nested-variant tasks (C++
-    /// `_AddVariantArc` / `_AddAncestralVariantArc`). Selecting a variant can
-    /// surface new authored selections, so pending fallback/none-found variant
-    /// tasks are retried as authored.
+    /// `_AddVariantArc` / `_AddAncestralVariantArc`). A variant that may bring
+    /// in a selection has the pending fallback/none-found variant tasks retried
+    /// as authored ([`retry_variant_tasks`](Self::retry_variant_tasks)).
     ///
     /// A local variant set selects at the node's own path; an ancestral one
     /// (`is_ancestral`) inserts the selection at `vt.vset_path` above the node,
@@ -382,7 +427,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
         // it before mapping and re-derives it from the node path where the
         // storage site is needed.
         let map = MapFunction::identity();
-        let mut desc = NodeDesc::new(stack_id, rep, var_path, ArcType::Variant, map);
+        let mut desc = NodeDesc::new(stack_id, rep, var_path.clone(), ArcType::Variant, map);
         desc.sibling_num_at_origin = vt.vset_num;
         desc.has_specs = has_specs;
         desc.spec_from = first_spec.unwrap_or(0);
@@ -394,7 +439,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
             self.cull_empty(new_node);
         }
         self.add_tasks_for_node(new_node);
-        self.retry_variant_tasks();
+        self.retry_variant_tasks(stack_id, &var_path);
         Ok(())
     }
 
@@ -451,8 +496,10 @@ impl<'a, 'f> Indexer<'a, 'f> {
                 false,
             )?
             .node;
+        // The tasks of sets deeper in namespace have not run yet, so what the
+        // variant holds at the set's own level decides.
         if grafted.is_some() {
-            self.retry_variant_tasks();
+            self.retry_variant_tasks(stack_id, &selected);
         }
         Ok(())
     }
@@ -475,20 +522,42 @@ impl<'a, 'f> Indexer<'a, 'f> {
         }
     }
 
+    /// Whether the variant at `site` may bring a selection to a pending task:
+    /// it authors one, or an arc to a prim that may (C++
+    /// `_SiteMightIntroducePendingVariantSelections`). Without either, a set
+    /// left to its fallback keeps it.
+    fn may_introduce_selections(&self, stack: LayerStackId, site: &Path) -> bool {
+        const FIELDS: [&str; 5] = [
+            FieldKey::VariantSelection.as_str(),
+            FieldKey::References.as_str(),
+            FieldKey::InheritPaths.as_str(),
+            FieldKey::Specializes.as_str(),
+            FieldKey::Payload.as_str(),
+        ];
+        let graph = self.inputs.stack;
+        let mut layers = graph.layer_stack(stack).iter();
+        layers.any(|&(layer, _)| graph.layer(layer).data().field_mask(site, &FIELDS) != 0)
+    }
+
     /// Promotes every pending fallback/none-found variant task back to authored
-    /// (C++ `RetryVariantTasks`): a newly selected variant may have introduced
-    /// authored selections that those sets should now see.
-    fn retry_variant_tasks(&mut self) {
+    /// (C++ `RetryVariantTasks`) where the newly selected variant at `site` may
+    /// have introduced a selection those sets should now see.
+    fn retry_variant_tasks(&mut self, stack: LayerStackId, site: &Path) {
+        let retried = |kind| match kind {
+            TaskKind::EvalNodeVariantFallback | TaskKind::EvalNodeVariantNoneFound => {
+                Some(TaskKind::EvalNodeVariantAuthored)
+            }
+            TaskKind::EvalNodeAncestralVariantFallback | TaskKind::EvalNodeAncestralVariantNoneFound => {
+                Some(TaskKind::EvalNodeAncestralVariantAuthored)
+            }
+            _ => None,
+        };
+        // The layers are read only where a task waits.
+        if !self.tasks.iter().any(|task| retried(task.kind).is_some()) || !self.may_introduce_selections(stack, site) {
+            return;
+        }
         for task in &mut self.tasks {
-            task.kind = match task.kind {
-                TaskKind::EvalNodeVariantFallback | TaskKind::EvalNodeVariantNoneFound => {
-                    TaskKind::EvalNodeVariantAuthored
-                }
-                TaskKind::EvalNodeAncestralVariantFallback | TaskKind::EvalNodeAncestralVariantNoneFound => {
-                    TaskKind::EvalNodeAncestralVariantAuthored
-                }
-                other => other,
-            };
+            task.kind = retried(task.kind).unwrap_or(task.kind);
         }
     }
 
@@ -705,7 +774,7 @@ mod tests {
     #[test]
     fn variant_expr_error_once() {
         let mut s = stack(
-            "#usda 1.0\ndef \"World\" (\n    variantSets = [\"a\", \"v\"]\n    variants = {\n        string a = \"x\"\n        string v = \"`${UNDEF}`\"\n    }\n) {\n  variantSet \"a\" = {\n    \"x\" { custom double y = 1 }\n  }\n  variantSet \"v\" = {\n    \"hi\" { custom double x = 1 }\n    \"lo\" { custom double x = 2 }\n  }\n}\n",
+            "#usda 1.0\ndef \"World\" (\n    variantSets = [\"v\", \"a\"]\n    variants = {\n        string a = \"x\"\n        string v = \"`${UNDEF}`\"\n    }\n) {\n  variantSet \"a\" = {\n    \"x\" (\n      inherits = </Empty>\n    ) { custom double y = 1 }\n  }\n  variantSet \"v\" = {\n    \"hi\" { custom double x = 1 }\n    \"lo\" { custom double x = 2 }\n  }\n}\ndef \"Empty\" {}\n",
         );
         let out = build_full(&mut s, "/World");
         assert_eq!(

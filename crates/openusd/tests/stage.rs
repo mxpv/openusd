@@ -19255,6 +19255,286 @@ def "Y" (
     Ok(())
 }
 
+/// A variant set selected once keeps its selection where another node declares
+/// it, also when the selected variant authors a different one (C++
+/// `_FindPriorVariantSelection`). That opinion is not evaluated, so an
+/// expression there reports no error.
+#[test]
+fn variant_selection_kept() -> Result<()> {
+    let scene = r#"#usda 1.0
+def "Main" (
+    specializes = [</A>, </B>]
+)
+{
+    def "C" (
+        prepend variantSets = "v"
+    )
+    {
+        variantSet "v" = {
+            "y" (
+                variants = {
+                    string v = "INNER"
+                }
+            ) {
+                int val = 1
+            }
+            "b" {
+                int val = 2
+            }
+        }
+    }
+}
+def "A" {
+    def "C" {
+    }
+}
+def "B" {
+    def "C" (
+        specializes = </Y>
+        variants = {
+            string v = "b"
+        }
+        prepend variantSets = "v"
+    )
+    {
+        variantSet "v" = {
+            "y" {
+                int other = 1
+            }
+            "b" {
+                int other = 2
+            }
+        }
+    }
+}
+def "Y" (
+    variants = {
+        string v = "y"
+    }
+)
+{
+}
+"#;
+    for inner in ["b", "`${MISSING}`"] {
+        let dir = tempfile::tempdir()?;
+        let stage = open_text(&dir, &scene.replace("INNER", inner))?;
+        assert_eq!(stage.attribute("/Main/C.val")?.get::<i32>()?, Some(1), "{inner}");
+        assert_eq!(stage.attribute("/Main/C.other")?.get::<i32>()?, Some(1), "{inner}");
+        assert!(stage.composition_errors().is_empty(), "{inner}");
+    }
+    Ok(())
+}
+
+/// A variant set declared inside a variant keeps its selection where another
+/// node declares it too (C++ `_FindPriorVariantSelection`).
+#[test]
+fn nested_selection_kept() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = open_text(
+        &dir,
+        r#"#usda 1.0
+def "Main" (
+    references = [</A>, </B>]
+)
+{
+}
+def "A" (
+    prepend variantSets = "v1"
+    variants = {
+        string v1 = "a"
+    }
+)
+{
+    variantSet "v1" = {
+        "a" (
+            prepend variantSets = "v2"
+        ) {
+            variantSet "v2" = {
+                "x" (
+                    variants = {
+                        string v2 = "y"
+                    }
+                ) {
+                    int inner = 1
+                }
+                "y" {
+                    int inner = 2
+                }
+            }
+        }
+    }
+}
+def "B" (
+    prepend variantSets = "v2"
+    variants = {
+        string v2 = "x"
+    }
+)
+{
+    variantSet "v2" = {
+        "x" {
+            int val = 1
+        }
+        "y" {
+            int val = 2
+        }
+    }
+}
+"#,
+    )?;
+    assert_eq!(stage.attribute("/Main.inner")?.get::<i32>()?, Some(1));
+    assert_eq!(stage.attribute("/Main.val")?.get::<i32>()?, Some(1));
+    Ok(())
+}
+
+/// Two nodes that declare one variant set each take the fallback they hold,
+/// where the variant the first takes brings in no selection. One that has an
+/// arc might, so the second node takes the same variant (C++
+/// `_SiteMightIntroducePendingVariantSelections`).
+#[test]
+fn fallback_retry_needs_selection() -> Result<()> {
+    let open = |scene: &str| {
+        let fallbacks = pcp::VariantFallbackMap::new().add("v", ["a", "b"]);
+        open_fallbacks(&tempfile::tempdir()?, scene, fallbacks)
+    };
+    let plain = r#"#usda 1.0
+def "Main" (
+    references = [</A>, </B>]
+)
+{
+}
+def "A" (
+    prepend variantSets = "v"
+)
+{
+    variantSet "v" = {
+        "b" {
+            int other = 1
+        }
+    }
+}
+def "B" (
+    prepend variantSets = "v"
+)
+{
+    variantSet "v" = {
+        "a" {
+            int val = 1
+        }
+    }
+}
+def "Empty"
+{
+}
+"#;
+    let stage = open(plain)?;
+    assert_eq!(stage.attribute("/Main.other")?.get::<i32>()?, Some(1));
+    assert_eq!(stage.attribute("/Main.val")?.get::<i32>()?, Some(1));
+
+    let stage = open(&plain.replace("\"b\" {", "\"b\" (inherits = </Empty>) {"))?;
+    assert_eq!(stage.attribute("/Main.other")?.get::<i32>()?, Some(1));
+    assert_eq!(stage.attribute("/Main.val")?.get::<i32>()?, None);
+
+    let stage = open(
+        r#"#usda 1.0
+def "Main" (
+    references = [</A/C>, </B/C>]
+)
+{
+}
+def "A" (
+    prepend variantSets = "v"
+)
+{
+    def "C"
+    {
+    }
+    variantSet "v" = {
+        "b" {
+            over "C"
+            {
+                int other = 1
+            }
+        }
+    }
+}
+def "B" (
+    prepend variantSets = "v"
+)
+{
+    def "C"
+    {
+    }
+    variantSet "v" = {
+        "a" {
+            over "C"
+            {
+                int val = 1
+            }
+        }
+    }
+}
+"#,
+    )?;
+    assert_eq!(stage.attribute("/Main.other")?.get::<i32>()?, Some(1));
+    assert_eq!(stage.attribute("/Main.val")?.get::<i32>()?, Some(1));
+    Ok(())
+}
+
+/// A selection a fallback variant of an ancestor brings in reaches the sets
+/// still waiting there, though nothing is authored at the deeper site the prim
+/// composes.
+#[test]
+fn ancestral_fallback_selects() -> Result<()> {
+    let fallbacks = pcp::VariantFallbackMap::new().add("v", ["b"]).add("w", ["a"]);
+    let stage = open_fallbacks(
+        &tempfile::tempdir()?,
+        r#"#usda 1.0
+def "Main" (
+    references = </A/C>
+)
+{
+}
+def "A" (
+    prepend variantSets = ["v", "w"]
+)
+{
+    def "C"
+    {
+    }
+    variantSet "v" = {
+        "b" (
+            variants = {
+                string w = "x"
+            }
+        ) {
+            over "C"
+            {
+            }
+        }
+    }
+    variantSet "w" = {
+        "a" {
+            over "C"
+            {
+                int val = 1
+            }
+        }
+        "x" {
+            over "C"
+            {
+                int val = 2
+            }
+        }
+    }
+}
+"#,
+        fallbacks,
+    )?;
+    assert_eq!(stage.attribute("/Main.val")?.get::<i32>()?, Some(2));
+    Ok(())
+}
+
 /// A specializes authored on a class ranks after one already implied into it
 /// (C++ `_OriginIsStronger`), so the implied one is the first to bring in the
 /// class both inherit.

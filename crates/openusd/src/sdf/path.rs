@@ -434,6 +434,13 @@ impl Path {
         body[body.rfind('{')? + 1..].split_once('=')
     }
 
+    /// Whether this prim or variant-selection path holds a selection for
+    /// variant set `set` at any level.
+    pub(crate) fn selects(&self, set: &str) -> bool {
+        let mut selections = self.path.split('{').skip(1);
+        selections.any(|text| text.split_once('=').is_some_and(|(name, _)| name == set))
+    }
+
     /// Returns `true` if this path names a prim.
     ///
     /// Mirrors C++ `SdfPath::IsPrimPath`: true for an absolute or relative prim
