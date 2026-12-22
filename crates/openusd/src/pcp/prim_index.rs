@@ -22,7 +22,8 @@ use super::index_store::PrimRevision;
 use super::layer_stack::LayerStackId;
 use super::mapping::MapFunction;
 use super::prim_graph::{
-    ArcType, FallbackRead, Node, NodeFlags, NodeId, PrimIndexGraph, RelocateKind, SpecSite, extend_reversed,
+    ArcType, FallbackRead, InstanceSite, Node, NodeFlags, NodeId, PrimIndexGraph, RelocateKind, SpecSite,
+    extend_reversed,
 };
 use super::prim_indexer::{BuildResult, ExprVarDeps};
 use super::{GraphState, LayerGraph, LayerId, LayerRead, QueryError, VariantFallbackMap};
@@ -662,6 +663,24 @@ impl PrimIndex {
     /// [`NonSiteDeps::fallbacks`](super::prim_graph::NonSiteDeps)).
     pub(crate) fn fallback_reads(&self) -> &[FallbackRead] {
         self.graph.non_site_deps().map_or(&[][..], |d| &d.fallbacks)
+    }
+
+    /// The sites this prim's composition silenced as local to an instance (see
+    /// [`NonSiteDeps::instances`](super::prim_graph::NonSiteDeps)).
+    pub(crate) fn instance_sites(&self) -> &[InstanceSite] {
+        self.graph.non_site_deps().map_or(&[][..], |d| &d.instances)
+    }
+
+    /// The [`instance_sites`](Self::instance_sites) of this prim that are not
+    /// among those of its `parent`, whose recomposition drops this prim too.
+    pub(crate) fn own_instance_sites(&self, parent: &PrimIndex) -> Vec<InstanceSite> {
+        let (own, above) = (self.graph.non_site_deps_shared(), parent.graph.non_site_deps_shared());
+        if own.zip(above).is_some_and(|(own, above)| Arc::ptr_eq(own, above)) {
+            return Vec::new();
+        }
+        let above = parent.instance_sites();
+        let own = self.instance_sites().iter();
+        own.filter(|site| !above.contains(site)).cloned().collect()
     }
 
     /// What this prim's composition recorded of the variant fallback's choice
@@ -1751,6 +1770,12 @@ pub(crate) mod tests {
         /// consulted, so a test can set the dependency up without a real build.
         pub(crate) fn record_default_prim(&mut self, layer: LayerId) {
             self.graph.non_site_deps_mut().default_prim.push(layer);
+        }
+
+        /// Records that the build silenced the node at `site` as local to an
+        /// instance.
+        pub(in crate::pcp) fn note_instance_site(&mut self, site: InstanceSite) {
+            self.graph.non_site_deps_mut().instances.push(site);
         }
 
         /// Builds a prim index for a root prim with no cached ancestors (a

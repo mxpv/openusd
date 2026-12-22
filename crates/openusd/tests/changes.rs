@@ -228,6 +228,285 @@ QUERY"#;
     Ok(())
 }
 
+/// A reference to the prim at `path` in the referencing layer stack.
+fn local_reference(path: &str) -> sdf::Reference {
+    sdf::Reference {
+        prim_path: sdf::path(path).expect("valid path"),
+        ..Default::default()
+    }
+}
+
+/// Opens `text` as the root layer in `dir`, where `/Q.v` reads 1, and applies
+/// `edit` to the layer whose file name is `edited`. `/Q.v` then reads the value
+/// `expected` names, on the stage and on one opened on the saved layers, and
+/// `/Q` recomposes and resyncs as `expected` says. Returns the stage.
+fn check_instance_edit(
+    dir: &tempfile::TempDir,
+    text: &str,
+    row: &str,
+    edited: &str,
+    edit: impl FnOnce(&usd::Stage, &sdf::LayerHandle) -> Result<()>,
+    expected: (i32, bool),
+) -> Result<usd::Stage> {
+    let (value, resyncs) = expected;
+    let stage = open_text(dir, text)?;
+    stage.traverse(usd::PrimPredicate::ALL, |_| {})?;
+    let read = |stage: &usd::Stage| stage.attribute("/Q.v")?.get::<i32>();
+    assert_eq!(read(&stage)?, Some(1), "{row}");
+    let (notices, _subscription) = capture_notices(&stage);
+    let built = revision(&stage, "/Q");
+    let layer = stage.layer(&identifier_by_leaf(&stage, edited))?.expect("loaded");
+    edit(&stage, &layer)?;
+    assert_eq!(read(&stage)?, Some(value), "{row}");
+    assert_eq!(revision(&stage, "/Q") != built, resyncs, "{row}");
+    assert_eq!(notices.take().resynced.contains(&sdf::path("/Q")?), resyncs, "{row}");
+    layer.save()?;
+    let root = dir.path().join("root.usda");
+    let fresh = usd::Stage::open(root.to_str().expect("utf-8 temp path"))?;
+    assert_eq!(read(&fresh)?, Some(value), "{row}");
+    Ok(stage)
+}
+
+/// A prim whose only tie to an instance is a class the instance silences
+/// recomposes when an edit can change what the instance composes, and is left
+/// alone by any other edit. The values are those C++ 26.08 reads from a stage
+/// opened on the edited layers.
+#[test]
+fn instance_local_structure() -> Result<()> {
+    const TEXT: &str = r#"#usda 1.0
+def "A" (
+    prepend variantSets = "s"
+    variants = {
+        string s = "x"
+    }
+) {
+    def "C" {}
+    variantSet "s" = {
+        "x" {
+            over "C" {
+                int v = 1
+            }
+        }
+        "z" {
+            over "C" {
+                int v = 42
+            }
+        }
+    }
+}
+def "B" {
+    def "C" {
+        int v = 2
+    }
+}
+def "Extra" {
+    def "C" {
+        int v = 7
+    }
+}
+def "I" (
+    instanceable = true
+    references = </A>
+) {
+    over "C" {
+        int v = 100
+    }
+}
+def "Q" (references = @./asset.usda@) {}
+"#;
+    type Edit = fn(&usd::Prim) -> Result<()>;
+    let rows: [(&str, Edit, i32, bool); 10] = [
+        ("ordinary", |i| Ok(i.set_instanceable(false)?), 100, true),
+        (
+            "replaced",
+            |i| Ok(i.references().set([local_reference("/B")])?),
+            2,
+            true,
+        ),
+        (
+            "stronger",
+            |i| Ok(i.references().set([local_reference("/Extra"), local_reference("/A")])?),
+            7,
+            true,
+        ),
+        (
+            "weaker",
+            |i| Ok(i.references().set([local_reference("/A"), local_reference("/Extra")])?),
+            1,
+            true,
+        ),
+        ("inherits", |i| Ok(i.inherits().add("/Extra")?), 7, true),
+        ("selection", |i| Ok(i.variant_set("s").set_selection("z")?), 42, true),
+        (
+            "unused selection",
+            |i| Ok(i.variant_set("t").set_selection("z")?),
+            1,
+            true,
+        ),
+        ("no arc", |i| Ok(i.references().clear()?), 100, true),
+        ("inactive", |i| Ok(i.set_active(false)?), 1, false),
+        ("kind", |i| Ok(i.set_kind("component")?), 1, false),
+    ];
+    for (name, edit, value, resyncs) in rows {
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join("asset.usda"), CLASS_ASSET)?;
+        let apply = |stage: &usd::Stage, _: &sdf::LayerHandle| edit(&stage.prim("/I")?);
+        let stage = check_instance_edit(&dir, TEXT, name, "root.usda", apply, (value, resyncs))?;
+        if name == "weaker" {
+            let stack = stage.prim("/Q")?.prim_stack()?;
+            let sites: Vec<&str> = stack.iter().map(|site| site.path.as_str()).collect();
+            assert_eq!(sites, ["/Q", "/A/C", "/A{s=x}C", "/Extra/C", "/Lib", "/I/C"]);
+        }
+    }
+    Ok(())
+}
+
+/// The same holds of an instance in a model the stage references, of one
+/// beneath a prim that becomes an instance itself or is removed, and of one a
+/// variant holds or adds an arc to. An empty over at the instance in a weaker
+/// layer, or an arc an unselected variant adds, leaves the prim alone. The
+/// values are those C++ 26.08 reads from a stage opened on the edited layers.
+#[test]
+fn instance_local_structure_layers() -> Result<()> {
+    const SCENE: &str = r#"#usda 1.0
+LAYERS
+def "A" {
+    def "C" {
+        int v = 1
+    }
+}
+def "I" (
+    instanceable = true
+    references = </A>
+) {
+    over "C" {
+        int v = 100
+    }
+}
+def "Q" (references = @./asset.usda@) {}
+"#;
+    const NESTED: &str = r#"#usda 1.0
+def "B" {}
+def "A" {
+    def "C" {
+        int v = 1
+    }
+}
+def "P" (references = </B>) {
+    def "I" (
+        instanceable = true
+        references = </A>
+    ) {}
+}
+def "Q" (references = @./nested.usda@</Lib>) {}
+"#;
+    const VARIANT: &str = r#"#usda 1.0
+def "A" {
+    def "C" {
+        int v = 1
+    }
+}
+def "Extra" {
+    def "C" {
+        int v = 7
+    }
+}
+def "P" (
+    prepend variantSets = "s"
+    variants = {
+        string s = "x"
+    }
+) {
+    LOCAL
+    variantSet "s" = {
+        "x" {
+            HELD
+        }
+    }
+}
+def "Q" (references = @./nested.usda@</Lib>) {}
+"#;
+    const INSTANCE: &str = r#"def "I" (
+        instanceable = true
+        references = </A>
+    ) {}"#;
+    const NESTED_ASSET: &str = r#"#usda 1.0
+class "P" {
+    class "I" {
+        class "C" {
+            int v = 5
+        }
+    }
+}
+def "Lib" (inherits = </P/I/C>) {}
+"#;
+    type Edit = fn(&mut sdf::LayerEdit<'_>) -> std::result::Result<(), sdf::AuthoringError>;
+    let model = SCENE.replace("LAYERS", "");
+    let layered = SCENE.replace("LAYERS", "(\n    subLayers = [@./weak.usda@]\n)");
+    let referrer = "#usda 1.0\ndef \"Q\" (references = @./model.usda@</Q>) {}\n";
+    let ordinary: Edit = |e| {
+        e.prim_mut("/I")?.expect("authored").set_instanceable(false);
+        Ok(())
+    };
+    let instance: Edit = |e| {
+        e.prim_mut("/P")?.expect("authored").set_instanceable(true);
+        Ok(())
+    };
+    let removed: Edit = |e| {
+        e.remove_spec(&sdf::path("/P")?)?;
+        Ok(())
+    };
+    fn refer(e: &mut sdf::LayerEdit<'_>, at: &str) -> std::result::Result<(), sdf::AuthoringError> {
+        let mut prim = sdf::PrimSpec::new(e.data_mut(), at, sdf::Specifier::Over, "")?;
+        prim.set(
+            sdf::FieldKey::References,
+            vt::Value::ReferenceListOp(sdf::ReferenceListOp::prepended([local_reference("/Extra")])),
+        );
+        Ok(())
+    }
+    let extra: Edit = |e| refer(e, "/P{s=x}I");
+    let unselected: Edit = |e| refer(e, "/P{s=y}I");
+    let held: Edit = |e| {
+        e.prim_mut("/P{s=x}I")?.expect("authored").set_instanceable(false);
+        Ok(())
+    };
+    let over: Edit = |e| sdf::PrimSpec::new(e.data_mut(), "/I", sdf::Specifier::Over, "").map(drop);
+    let bare = NESTED.replace(r#"def "P" (references = </B>)"#, r#"def "P""#);
+    let in_variant = VARIANT.replace("LOCAL", "").replace("HELD", INSTANCE);
+    let beside_variant = VARIANT.replace("LOCAL", INSTANCE).replace("HELD", "");
+    // The variant the prim selects comes with the edit.
+    let unheld = beside_variant.replace(r#""x" {"#, r#""y" {"#);
+    let two_variants = beside_variant.replace(r#""x" {"#, "\"y\" {}\n        \"x\" {");
+    let rows: [(&str, &str, &str, Edit, i32, bool); 8] = [
+        ("model", referrer, "model.usda", ordinary, 100, true),
+        ("becomes an instance", NESTED, "root.usda", instance, 5, true),
+        ("removed", &bare, "root.usda", removed, 5, true),
+        ("held by a variant", &in_variant, "root.usda", held, 1, true),
+        ("arc from a variant", &beside_variant, "root.usda", extra, 7, true),
+        ("arc from a new variant", &unheld, "root.usda", extra, 7, true),
+        ("unselected variant", &two_variants, "root.usda", unselected, 1, false),
+        ("empty over", &layered, "weak.usda", over, 1, false),
+    ];
+    for (row, text, edited, edit, value, resyncs) in rows {
+        let dir = tempfile::tempdir()?;
+        let files = [
+            ("asset.usda", CLASS_ASSET),
+            ("nested.usda", NESTED_ASSET),
+            ("model.usda", &model),
+            ("weak.usda", "#usda 1.0\n"),
+        ];
+        for (name, text) in files {
+            fs::write(dir.path().join(name), text)?;
+        }
+        let apply = |_: &usd::Stage, layer: &sdf::LayerHandle| {
+            layer.edit(edit)?;
+            Ok(())
+        };
+        check_instance_edit(&dir, text, row, edited, apply, (value, resyncs))?;
+    }
+    Ok(())
+}
+
 /// A variant set declared on a class overridden beneath an instance, in a layer
 /// stronger than those that hold it, is among the sets of a prim that inherits
 /// the class (C++ 26.08).

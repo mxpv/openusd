@@ -623,8 +623,8 @@ pub(crate) struct PrimIndexGraph {
     shared: Arc<GraphData>,
     /// One entry per node of `shared`, by [`NodeId`].
     sites: Vec<NodeSite>,
-    /// This index's dependencies that no `(layer, site)` registration can
-    /// express, or `None` when it has none — the common case, which the single
+    /// This index's dependencies that the sites of its nodes do not express,
+    /// or `None` when it has none — the common case, which the single
     /// pointer keeps to one machine word.
     ///
     /// Shared, not owned: a child prim seeds from its parent's graph
@@ -638,9 +638,9 @@ pub(crate) struct PrimIndexGraph {
     finalized: bool,
 }
 
-/// Dependencies of a prim index that no `(layer, site)` registration can
-/// express, because the arc that created them grafted no node or because what
-/// was read is layer metadata rather than a site.
+/// Dependencies of a prim index that the site registration of its nodes does
+/// not express: the arc that created them grafted no node, what was read is
+/// layer metadata, or the node may introduce no dependency.
 ///
 /// [`Dependencies`](super::dependencies::Dependencies) registers each so a
 /// later edit can still find the index to recompose; each skipped arc is
@@ -677,7 +677,17 @@ pub(crate) struct NonSiteDeps {
     /// graph is built. A variant added to or removed from such a set can
     /// change the selection without touching any site the graph reads.
     pub(crate) fallbacks: Vec<FallbackRead>,
+    /// The sites of the nodes the build silenced as local to an instance, each
+    /// at the instance the prim reads a child of. Such a node may stand for no
+    /// dependency of the prim ([`Node::introduces_dependency`]), yet an edit
+    /// of its site can change what the instance shares, or make it an ordinary
+    /// prim, and with it what the prim composes.
+    pub(crate) instances: Vec<InstanceSite>,
 }
+
+/// The site of a node local to an instance: a layer stack and the node's path
+/// in it.
+pub(crate) type InstanceSite = (LayerStackId, Path);
 
 /// A variant set whose selection a build left to the cache's variant fallbacks
 /// (C++ `_EvalNodeFallbackVariant`), and the fallback it chose.
@@ -709,6 +719,8 @@ impl NonSiteDeps {
         self.default_prim.dedup();
         self.fallbacks.sort_unstable();
         self.fallbacks.dedup();
+        self.instances.sort_unstable();
+        self.instances.dedup();
     }
 }
 

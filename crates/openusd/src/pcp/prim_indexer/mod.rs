@@ -831,6 +831,9 @@ impl<'a, 'f> Indexer<'a, 'f> {
             // unless it was restricted above.
             if graph.restrict(id) {
                 graph.mark(id, NodeFlags::INERT | NodeFlags::INSTANCE_LOCAL);
+                let node = graph.node(id);
+                let site = (node.layer_stack_id(), node.path().clone());
+                graph.non_site_deps_mut().instances.push(site);
             }
         }
         Ok(())
@@ -978,11 +981,11 @@ impl<'a, 'f> Indexer<'a, 'f> {
         // A dependency the sub-build recorded is still this prim's, so carry it
         // up before the graph is grafted: a muted target it skipped
         // (loaded-but-empty by `LayerId`, never-loaded by canonical identifier)
-        // any layer whose `defaultPrim` it consulted, and any variant set it
-        // left to a fallback. Adopting the
-        // sub-build's handle when this graph has none keeps the two sharing one
-        // allocation — the seed path takes that branch and then adopts the
-        // graph itself.
+        // any layer whose `defaultPrim` it consulted, any variant set it left
+        // to a fallback, and any instance whose opinions it silenced. Adopting
+        // the sub-build's handle when this graph has none keeps the two
+        // sharing one allocation — the seed path takes that branch and then
+        // adopts the graph itself.
         if let Some(sub) = out.graph.as_ref().and_then(PrimIndexGraph::non_site_deps_shared) {
             if self.output.non_site_deps_shared().is_some() {
                 let merged = self.output.non_site_deps_mut();
@@ -990,6 +993,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
                 merged.muted_unloaded.extend(sub.muted_unloaded.iter().cloned());
                 merged.default_prim.extend(sub.default_prim.iter().copied());
                 merged.fallbacks.extend(sub.fallbacks.iter().cloned());
+                merged.instances.extend(sub.instances.iter().cloned());
             } else {
                 self.output.adopt_non_site_deps(sub.clone());
             }

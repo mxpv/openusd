@@ -23,7 +23,7 @@ use crate::sdf::{self, Path};
 use crate::tf::{self, par::*};
 use crate::vt;
 
-use super::dependencies::{Dependencies, Registration, ancestral_sites};
+use super::dependencies::{Dependencies, Registration};
 use super::diagnostics::Diagnostics;
 use super::instancing::{RetiredPrototype, is_prototype_root};
 use super::layer_graph::{GraphState, LayerRead, LayerView};
@@ -531,7 +531,8 @@ impl IndexStore {
     }
 
     /// Registers what the nearest cached descendants of each of `dropped`
-    /// read through their namespace ancestors ([`Dependencies::promote`]),
+    /// read through their namespace ancestors, and the instance sites they
+    /// share with them ([`Dependencies::promote`]),
     /// which the dropped index's registrations reached. Runs with every
     /// registration filed.
     fn promote_descendants(&mut self, dropped: &[Path]) {
@@ -541,8 +542,7 @@ impl IndexStore {
         );
         for path in dropped {
             for (descendant, entry) in self.entries.nearest_descendants(path) {
-                self.deps
-                    .promote(descendant, || ancestral_sites(descendant, &entry.index));
+                self.deps.promote(descendant, &entry.index);
             }
         }
     }
@@ -591,7 +591,7 @@ impl IndexStore {
         if let Some(batch) = &mut self.unfiled {
             batch.push((path.clone(), registration));
         } else {
-            add_ancestry(&self.entries, path, &mut registration);
+            complete(&self.entries, path, &mut registration);
             self.deps.add(path, registration);
             demote_below(&mut self.deps, &self.entries, slice::from_ref(path));
         }
@@ -1652,12 +1652,14 @@ impl IndexStore {
 /// stacks a cached entry owns. The full arena counts, inert and culled nodes
 /// included, since query paths still dereference their stacks, and so do the
 /// stacks a variant fallback chose from, whose variants a change compares
-/// against the choice.
+/// against the choice, and those of the nodes it silenced as local to an
+/// instance, whose sites a change is matched against.
 fn owned_stacks(index: &PrimIndex) -> HashSet<LayerStackId> {
     index
         .arena()
         .map(|node| node.layer_stack_id())
         .chain(index.fallback_reads().iter().map(|read| read.stack))
+        .chain(index.instance_sites().iter().map(|(stack, _)| *stack))
         .filter(|&stack| stack != LayerStackId::ROOT)
         .collect()
 }
@@ -1694,13 +1696,13 @@ fn failed_assets(entry: &PrimEntry) -> impl Iterator<Item = &str> {
     })
 }
 
-/// Files `batch` in `deps`, each prim with what [`add_ancestry`] adds to its
+/// Files `batch` in `deps`, each prim with what [`complete`] adds to its
 /// registration, prepared on the thread pool.
 fn file_all(deps: &mut Dependencies, entries: &sdf::PathTable<PrimEntry>, mut batch: Vec<(Path, Registration)>) {
     (&mut batch)
         .maybe_into_par_iter()
-        .for_each(|(path, registration)| add_ancestry(entries, path, registration));
-    let filed: Vec<Path> = match deps.has_ancestral() {
+        .for_each(|(path, registration)| complete(entries, path, registration));
+    let filed: Vec<Path> = match deps.has_promoted() {
         true => batch.iter().map(|(path, _)| path.clone()).collect(),
         false => Vec::new(),
     };
@@ -1709,31 +1711,47 @@ fn file_all(deps: &mut Dependencies, entries: &sdf::PathTable<PrimEntry>, mut ba
 }
 
 /// Takes back the ancestral registrations of the cached children of each of
-/// `filed` ([`Dependencies::demote_all`]), which the registration just filed
-/// at it reaches. A descendant below an uncached prim keeps them: that prim's
+/// `filed` ([`Dependencies::demote_all`]), and the instance sites they share
+/// with it ([`Dependencies::demote_instances`]), which the registration just
+/// filed at it reaches. A descendant below an uncached prim keeps them: that prim's
 /// own arcs may be what it reads through.
 fn demote_below(deps: &mut Dependencies, entries: &sdf::PathTable<PrimEntry>, filed: &[Path]) {
-    if !deps.has_ancestral() {
+    if !deps.has_promoted() {
         return;
     }
-    let children: Vec<Path> = filed
-        .iter()
-        .flat_map(|path| entries.children(path).map(|(child, _)| child.clone()))
-        .collect();
+    let mut children = Vec::new();
+    for path in filed {
+        let Some(parent) = entries.get(path) else {
+            continue;
+        };
+        for (child, entry) in entries.children(path) {
+            deps.demote_instances(child, &entry.index, &parent.index);
+            children.push(child.clone());
+        }
+    }
     deps.demote_all(&children);
 }
 
 /// Adds to `registration` the sites the index cached at `path` reads only
 /// through its namespace ancestors ([`Registration::add_ancestry`]) when its
 /// parent has no cached entry: no cached ancestor's registration reaches
-/// them then. A root prim reads nothing through the pseudo-root.
-fn add_ancestry(entries: &sdf::PathTable<PrimEntry>, path: &Path, registration: &mut Registration) {
-    let orphan = path
-        .parent()
-        .is_some_and(|parent| !parent.is_abs_root() && !entries.contains_key(&parent));
-    if let Some(entry) = entries.get(path).filter(|_| orphan) {
+/// them then. A root prim reads nothing through the pseudo-root. The sites of
+/// the instances the index silenced join them
+/// ([`Registration::add_instances`]).
+fn complete(entries: &sdf::PathTable<PrimEntry>, path: &Path, registration: &mut Registration) {
+    let above = path.parent().filter(|parent| !parent.is_abs_root());
+    let parent = above.as_ref().and_then(|parent| entries.get(parent));
+    let orphan = above.is_some() && parent.is_none();
+    if !orphan && !registration.silences() {
+        return;
+    }
+    let Some(entry) = entries.get(path) else {
+        return;
+    };
+    if orphan {
         registration.add_ancestry(path, &entry.index);
     }
+    registration.add_instances(&entry.index, parent.map(|parent| &parent.index), orphan);
 }
 
 #[cfg(test)]
@@ -1892,6 +1910,120 @@ pub(crate) mod tests {
         assert_eq!(store.affected_paths(&g, l0, &site), vec![child.clone()]);
         store.remove_all([&p("/Ref"), &child]);
         assert!(store.graph_ancestor_lookup(&g, l0, &site).is_empty());
+    }
+
+    /// A child files the instance sites its cached parent does not have, all of
+    /// them once the parent drops alone, and its own again when the parent is
+    /// back. The parent counts a site of its own as one the child shares only
+    /// while it has it.
+    #[test]
+    fn instance_sites_promoted() {
+        let g = graph(1);
+        let mut store = IndexStore::default();
+        let silencing = |sites: &[&str]| {
+            let mut index = PrimIndex::default();
+            for site in sites {
+                index.note_instance_site((LayerStackId::ROOT, p(site)));
+            }
+            index
+        };
+        let (parent, child) = (p("/Q"), p("/Q/C"));
+        let reached = |store: &IndexStore, site: &str| {
+            let mut prims: Vec<Path> = store
+                .dependencies()
+                .instances()
+                .beneath(LayerStackId::ROOT, &p(site))
+                .cloned()
+                .collect();
+            prims.sort();
+            prims
+        };
+        register(&mut store, &g, &parent, silencing(&["/I"]));
+        register(&mut store, &g, &child, silencing(&["/I", "/J/K"]));
+        assert_eq!(
+            reached(&store, "/I"),
+            slice::from_ref(&parent),
+            "the parent covers the child"
+        );
+        assert_eq!(
+            reached(&store, "/J"),
+            slice::from_ref(&child),
+            "a site beneath the edited one"
+        );
+        assert!(reached(&store, "/J/K/L").is_empty(), "a site above the edited one");
+
+        store.remove_all([&parent]);
+        assert_eq!(
+            reached(&store, "/I"),
+            slice::from_ref(&child),
+            "the child files the shared site"
+        );
+        register(&mut store, &g, &parent, silencing(&["/I"]));
+        assert_eq!(reached(&store, "/I"), slice::from_ref(&parent));
+        assert_eq!(reached(&store, "/J"), slice::from_ref(&child));
+
+        store.remove_all([&parent]);
+        register(&mut store, &g, &parent, PrimIndex::default());
+        assert_eq!(
+            reached(&store, "/I"),
+            slice::from_ref(&child),
+            "the new parent has no such site"
+        );
+        store.remove_all([&child, &parent]);
+        assert!(reached(&store, "/").is_empty() && store.dependencies().instances().is_empty());
+
+        register(&mut store, &g, &child, silencing(&["/I"]));
+        assert_eq!(reached(&store, "/I"), slice::from_ref(&child), "a child cached first");
+        register(&mut store, &g, &parent, silencing(&["/I"]));
+        assert_eq!(
+            reached(&store, "/I"),
+            slice::from_ref(&parent),
+            "is covered once its parent is"
+        );
+        store.remove_all([&child, &parent]);
+
+        store.defer_filing();
+        register(&mut store, &g, &parent, silencing(&["/I"]));
+        register(&mut store, &g, &child, silencing(&["/I"]));
+        store.remove_all([&parent]);
+        register(&mut store, &g, &p("/R"), silencing(&["/I"]));
+        store.resume_filing();
+        assert_eq!(
+            reached(&store, "/I"),
+            [child.clone(), p("/R")],
+            "dropped while filing is deferred"
+        );
+        store.remove_all([&child, &p("/R")]);
+
+        // The child is an orphan before the parent comes and goes.
+        register(&mut store, &g, &child, silencing(&["/I"]));
+        store.defer_filing();
+        register(&mut store, &g, &parent, silencing(&["/I"]));
+        store.remove_all([&parent]);
+        store.resume_filing();
+        assert_eq!(reached(&store, "/I"), [child], "an orphan under a deferred parent");
+    }
+
+    /// An index owns the stack of a node it silenced as local to an instance,
+    /// which may be no node's of its own, and is found among the stack's users.
+    #[test]
+    fn instance_site_owns_stack() {
+        let g = graph(2);
+        let ExternalStack::Ready(stack) = g.external_stack_id(g.all_ids()[1], LayerStackId::ROOT) else {
+            panic!("no minted stack for the second layer");
+        };
+        let mut index = PrimIndex::default();
+        index.note_instance_site((stack, p("/I")));
+        assert!(owned_stacks(&index).contains(&stack));
+        let mut store = IndexStore::default();
+        register(&mut store, &g, &p("/Q"), index);
+        assert_eq!(store.dependencies().prims_for_stack(stack), [p("/Q")]);
+
+        let mut index = PrimIndex::default();
+        index.note_instance_site((LayerStackId::ROOT, p("/I")));
+        register(&mut store, &g, &p("/R"), index);
+        let root_layer = HashSet::from([g.all_ids()[0]]);
+        assert_eq!(store.dependencies().indices_for_layers(&g, &root_layer), [p("/R")]);
     }
 
     /// A promoted grandchild keeps its sites while the parent whose reference

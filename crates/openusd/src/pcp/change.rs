@@ -101,6 +101,7 @@ use crate::tf;
 
 use super::clip;
 use super::compose_site::compose_token_children;
+use super::dependencies::InstanceReads;
 use super::index_cache::Rescanned;
 use super::index_store::{ScopedInvalidation, ValueScope};
 use super::layer_graph::{LayerGraph, LayerView};
@@ -615,6 +616,47 @@ impl Changes {
         if !fallback_sets.is_empty() {
             self.match_fallbacks(cache, graph, &fallback_sets);
         }
+        let instances = cache.store().dependencies().instances();
+        if !instances.is_empty() {
+            self.match_instances(instances, graph, changes);
+        }
+    }
+
+    /// Whether `entry`, of a prim or a variant, can change what an instance at
+    /// or beneath it shares, or whether it is one: it adds or removes a spec
+    /// that is not inert, or edits an arc, a variant selection or set, or
+    /// `instanceable`. An activation or a value leaves both as they were.
+    fn recomposes_instance(entry: &ChangeEntry) -> bool {
+        let flags = sdf::ChangeFlags::NON_INERT_PRIM | sdf::ChangeFlags::CHANGE_VARIANT_SETS;
+        entry.flags.intersects(flags)
+            || entry
+                .fields()
+                .any(|(field, change)| change != sdf::FieldChange::Restored && Self::is_index_field(field.as_str()))
+    }
+
+    /// Resyncs the prims that silenced a node of an instance
+    /// ([`PrimIndex::instance_sites`](super::PrimIndex::instance_sites)) at or
+    /// beneath a prim whose edit
+    /// [`recomposes_instance`](Self::recomposes_instance).
+    ///
+    /// Such a prim is resynced whether or not the edit changes what it
+    /// composes: a variant selection of the instance that no set it composes
+    /// declares changes nothing.
+    ///
+    /// A silenced node may introduce no dependency of the prim. Where it is the
+    /// prim's only tie to the instance, C++ 26.08 keeps the prim's cached index
+    /// and reports nothing of it.
+    fn match_instances(&mut self, instances: &InstanceReads, graph: &LayerGraph, changes: &[LayerChanges<'_>]) {
+        let mut victims: BTreeSet<Path> = BTreeSet::new();
+        for edit in changes {
+            let entries = edit.changes.entries().iter();
+            for (path, _) in entries.filter(|(_, entry)| Self::recomposes_instance(entry)) {
+                for stack in graph.stacks_using(edit.layer) {
+                    victims.extend(instances.beneath(stack, path).cloned());
+                }
+            }
+        }
+        self.restructure(victims);
     }
 
     /// Resyncs the prims whose variant fallback chooses another variant of one
@@ -661,6 +703,11 @@ impl Changes {
                 );
             }
         }
+        self.restructure(victims);
+    }
+
+    /// Recomposes the prims at `victims`, and reports each as a resync.
+    fn restructure(&mut self, victims: BTreeSet<Path>) {
         if self.report {
             self.cache.reported.restructured.extend(victims.iter().cloned());
         }
@@ -1194,14 +1241,10 @@ impl Changes {
         rebuild
     }
 
-    /// Authoring this field on a prim path forces a graph rebuild.
-    ///
-    /// Mirrors C++ `Pcp_EntryRequiresPrimIndexChange` (changes.cpp:264-298)
-    /// for the composition-arc and instancing opinions. `specifier`, whose
-    /// def↔over↔class transitions change whether the prim and its subtree
-    /// compose, and `active`, `apiSchemas` and `relocates` are added
-    /// conservatively (see the module-level edit-type → tier table).
-    fn field_promotes_to_significant(field: &str) -> bool {
+    /// Whether `field` holds a composition arc, a variant selection or set
+    /// name, or `instanceable`: the composition-arc and instancing fields of
+    /// C++ `Pcp_EntryRequiresPrimIndexChange` (changes.cpp:264-298).
+    fn is_index_field(field: &str) -> bool {
         field == FieldKey::References.as_str()
             || field == FieldKey::Payload.as_str()
             || field == FieldKey::InheritPaths.as_str()
@@ -1209,6 +1252,16 @@ impl Changes {
             || field == FieldKey::VariantSetNames.as_str()
             || field == FieldKey::VariantSelection.as_str()
             || field == FieldKey::Instanceable.as_str()
+    }
+
+    /// Authoring this field on a prim path forces a graph rebuild.
+    ///
+    /// The [index fields](Self::is_index_field) do. `specifier`, whose
+    /// def↔over↔class transitions change whether the prim and its subtree
+    /// compose, and `active`, `apiSchemas` and `relocates` are added
+    /// conservatively (see the module-level edit-type → tier table).
+    fn field_promotes_to_significant(field: &str) -> bool {
+        Self::is_index_field(field)
             || field == FieldKey::Specifier.as_str()
             || field == FieldKey::Active.as_str()
             // `apiSchemas` is composed off the cached prim index

@@ -28,6 +28,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::sdf::{self, Path};
 use crate::tf::{self, par::*};
 
+use super::prim_graph::InstanceSite;
 use super::prim_index::{PrimIndex, registers_site};
 use super::prim_indexer::ExprVarDeps;
 use super::{GraphState, LayerId, LayerStackId};
@@ -121,6 +122,8 @@ pub(super) struct Dependencies {
     /// The sets `prim_index_path` registered under in `by_fallback`, for O(1)
     /// retraction on removal.
     by_prim_fallback: sdf::PathMap<Vec<FallbackSet>>,
+    /// The nodes the prims silenced as local to an instance.
+    instances: InstanceReads,
     /// Reverse `layer stack → prim-index-paths` map over the stacks each
     /// index's dependency nodes compose against. An `expressionVariables` edit
     /// whose stack delta demands a full resync — the variable source changed,
@@ -174,6 +177,7 @@ impl Dependencies {
             &mut self.by_default_prim,
             &mut self.by_fallback,
         );
+        self.instances.file_all(&entry);
         file_owned(
             entry,
             &mut self.by_prim,
@@ -230,6 +234,7 @@ impl Dependencies {
             by_prim_default_prim,
             by_fallback,
             by_prim_fallback,
+            instances,
             by_stack,
             by_prim_stacks,
             by_stack_vars,
@@ -257,7 +262,10 @@ impl Dependencies {
             sites
         };
         let stacks = || file_stacks(by_stack, &batch);
-        let keyed = || file_keyed(&batch, root_users, by_muted_canonical, by_default_prim, by_fallback);
+        let keyed = || {
+            file_keyed(&batch, root_users, by_muted_canonical, by_default_prim, by_fallback);
+            instances.file_all(&batch);
+        };
         let (sites, ((), ())) = tf::par::join(group, || tf::par::join(stacks, keyed));
 
         // The passes consuming the batch. The touched stacks' tables leave
@@ -364,6 +372,7 @@ impl Dependencies {
             prim_index_path,
         );
         retract(&mut self.by_fallback, &mut self.by_prim_fallback, prim_index_path);
+        self.instances.retract(prim_index_path);
         // Retract both stack-keyed registrations — the `by_stack` users and the
         // per-stack variable names — through the one per-prim stack set.
         if let Some(stacks) = self.by_prim_stacks.remove(prim_index_path) {
@@ -421,16 +430,17 @@ impl Dependencies {
     /// Registers the sites `prim` reads only through its namespace ancestors
     /// in [`ancestral`](Self::ancestral), for a cached prim the registrations
     /// of its cached ancestors stop reaching: a nearest cached descendant of
-    /// an index dropped on its own. `sites` is asked for only when `prim` is
-    /// registered and has filed no such site yet.
-    pub(super) fn promote(&mut self, prim: &Path, sites: impl FnOnce() -> Vec<Site>) {
+    /// an index dropped on its own. Files all the instance sites of the prim
+    /// too. `index` is the prim's.
+    pub(super) fn promote(&mut self, prim: &Path, index: &PrimIndex) {
+        self.instances.promote(prim, index.instance_sites());
         let Some(filed) = self.by_prim.get_mut(prim) else {
             return;
         };
         if filed.iter().any(|site| !site.direct) {
             return;
         }
-        let sites = sites();
+        let sites = ancestral_sites(prim, index);
         for site in &sites {
             debug_assert!(!site.direct, "a promotion files ancestral sites");
             file_site(&mut self.ancestral, site, prim);
@@ -438,10 +448,24 @@ impl Dependencies {
         filed.extend(sites);
     }
 
-    /// Whether any prim holds an [`ancestral`](Self::ancestral) registration.
-    /// A traversal that caches each prim after its parent files none.
-    pub(super) fn has_ancestral(&self) -> bool {
-        !self.ancestral.is_empty()
+    /// Whether any prim holds a registration only an uncached parent calls for:
+    /// an [`ancestral`](Self::ancestral) one, or that of an
+    /// [orphan](InstanceReads::orphans). A traversal that caches each prim
+    /// after its parent files none.
+    pub(super) fn has_promoted(&self) -> bool {
+        !self.ancestral.is_empty() || !self.instances.orphans.is_empty()
+    }
+
+    /// The nodes the prims silenced as local to an instance.
+    pub(super) fn instances(&self) -> &InstanceReads {
+        &self.instances
+    }
+
+    /// Takes back the instance sites `prim` filed that its `parent`, cached
+    /// again, has too: the reverse of [`promote`](Self::promote) for them.
+    /// `index` is the prim's.
+    pub(super) fn demote_instances(&mut self, prim: &Path, index: &PrimIndex, parent: &PrimIndex) {
+        self.instances.demote(prim, || index.own_instance_sites(parent));
     }
 
     /// Takes back the [`ancestral`](Self::ancestral) sites each of `prims`
@@ -714,9 +738,111 @@ impl Dependencies {
     }
 }
 
-/// What one composed prim index registers in [`Dependencies`]: a value
-/// derived from the index alone, so a build computes it wherever it runs and
-/// [`Dependencies::add`] only files it.
+/// The reverse index from the site of a node local to an instance to the prims
+/// that silenced it ([`PrimIndex::instance_sites`]). It is kept apart from the
+/// sites [`Dependencies`] registers: an edit at one names no change of the
+/// prim's own, and only an edit that can change what the instance composes
+/// recomposes the prim.
+///
+/// A prim files the sites its cached parent does not have, since an edit that
+/// recomposes the parent takes its subtree along. Where the parent is not
+/// cached, or was dropped alone, the prim files every one of its sites until
+/// the parent is cached again.
+#[derive(Debug, Default)]
+pub(super) struct InstanceReads {
+    /// Per layer stack, the prims that silenced a node at each site of it.
+    by_site: HashMap<LayerStackId, sdf::PathTable<sdf::PathSet>>,
+    /// The sites each prim filed, to take them back on removal.
+    by_prim: sdf::PathMap<Vec<InstanceSite>>,
+    /// The prims that filed every site they have because their parent was not
+    /// cached. Caching the parent takes back those it has too
+    /// ([`demote`](Self::demote)).
+    orphans: sdf::PathSet,
+}
+
+impl InstanceReads {
+    /// Whether no prim silenced a node as local to an instance.
+    pub(super) fn is_empty(&self) -> bool {
+        self.by_prim.is_empty()
+    }
+
+    /// The prims that filed a node of `stack` at or beneath `site`, which an
+    /// edit of what `site` composes can reach. Repeats a prim that filed
+    /// several.
+    pub(super) fn beneath(&self, stack: LayerStackId, site: &Path) -> impl Iterator<Item = &Path> {
+        self.by_site
+            .get(&stack)
+            .into_iter()
+            .flat_map(move |table| table.subtree(site))
+            .flat_map(|(_, prims)| prims)
+    }
+
+    /// Files every one of `sites`, those of the cached `prim`, whose parent was
+    /// dropped on its own.
+    fn promote(&mut self, prim: &Path, sites: &[InstanceSite]) {
+        if !sites.is_empty() && !self.orphans.contains(prim) {
+            self.retract(prim);
+            self.file(prim, sites.to_vec(), true);
+        }
+    }
+
+    /// Files only `own` for `prim`, the sites its parent does not have, once
+    /// the parent is cached again. Does nothing unless the prim is filed as an
+    /// [orphan](Self::orphans).
+    fn demote(&mut self, prim: &Path, own: impl FnOnce() -> Vec<InstanceSite>) {
+        if self.orphans.contains(prim) {
+            self.retract(prim);
+            self.file(prim, own(), false);
+        }
+    }
+
+    /// Files the instance sites of each prim of `entries`.
+    fn file_all(&mut self, entries: &[(Path, Registration)]) {
+        for (prim, registration) in entries {
+            self.file(prim, registration.instances.clone(), registration.orphan);
+        }
+    }
+
+    /// Files `prim` at each of `sites`, `orphan` when its parent is not cached.
+    fn file(&mut self, prim: &Path, sites: Vec<InstanceSite>, orphan: bool) {
+        if sites.is_empty() {
+            return;
+        }
+        for (stack, site) in &sites {
+            let table = self.by_site.entry(*stack).or_default();
+            table.get_or_insert_default(site).insert(prim.clone());
+        }
+        self.by_prim.insert(prim.clone(), sites);
+        if orphan {
+            self.orphans.insert(prim.clone());
+        }
+    }
+
+    /// Takes back the sites `prim` filed.
+    fn retract(&mut self, prim: &Path) {
+        self.orphans.remove(prim);
+        for (stack, site) in self.by_prim.remove(prim).into_iter().flatten() {
+            let Some(table) = self.by_site.get_mut(&stack) else {
+                continue;
+            };
+            if let Some(prims) = table.get_mut(&site) {
+                prims.remove(prim);
+                if prims.is_empty() {
+                    table.remove(&site);
+                }
+            }
+            if table.is_empty() {
+                self.by_site.remove(&stack);
+            }
+        }
+    }
+}
+
+/// What one composed prim index registers in [`Dependencies`]. A build derives
+/// it from the index and its own inputs ([`of`](Self::of)), wherever it runs.
+/// The store then completes it with what depends on the cached parent
+/// ([`add_ancestry`](Self::add_ancestry),
+/// [`add_instances`](Self::add_instances)), and [`Dependencies::add`] files it.
 #[derive(Debug, Default)]
 pub(super) struct Registration {
     /// The sites the index's direct dependencies read
@@ -742,6 +868,13 @@ pub(super) struct Registration {
     defaults: HashSet<LayerId>,
     /// The variant sets a variant fallback chose from, each once.
     fallbacks: Vec<FallbackSet>,
+    /// Whether the index silenced a node as local to an instance.
+    silences: bool,
+    /// The instance sites to file, which
+    /// [`add_instances`](Self::add_instances) reads off the index.
+    instances: Vec<InstanceSite>,
+    /// Whether the prim's parent is not cached.
+    orphan: bool,
 }
 
 impl Registration {
@@ -807,6 +940,16 @@ impl Registration {
                 .map(|(stack, _)| *stack)
                 .filter(|&stack| stack != LayerStackId::ROOT),
         );
+        // Nor may the graph still hold a node silenced as local to an
+        // instance, so its stack is recorded here.
+        let instances = index.instance_sites();
+        for (stack, _) in instances {
+            if *stack == LayerStackId::ROOT {
+                root_user = true;
+            } else {
+                stacks.insert(*stack);
+            }
+        }
 
         // A reference/payload target this index depends on the mute state of
         // but has no live site for: one muted before loading (never interned —
@@ -838,7 +981,27 @@ impl Registration {
             muted,
             defaults,
             fallbacks,
+            silences: !instances.is_empty(),
+            instances: Vec::new(),
+            orphan: false,
         }
+    }
+
+    /// Whether the index silenced a node as local to an instance, whose site
+    /// [`add_instances`](Self::add_instances) files.
+    pub(super) fn silences(&self) -> bool {
+        self.silences
+    }
+
+    /// Adds the instance sites `index` files: those its cached `parent` does
+    /// not have, or all of them where it has no parent to be dropped with.
+    /// `orphan` says that the parent is one the store may yet cache.
+    pub(super) fn add_instances(&mut self, index: &PrimIndex, parent: Option<&PrimIndex>, orphan: bool) {
+        self.instances = match parent {
+            Some(parent) => index.own_instance_sites(parent),
+            None => index.instance_sites().to_vec(),
+        };
+        self.orphan = orphan;
     }
 
     /// Adds the sites `index` reads only through the namespace ancestors of
@@ -895,7 +1058,7 @@ fn site_reads<'a>(prim_index_path: &'a Path, index: &'a PrimIndex) -> impl Itera
 
 /// The sites `index` reads only through the namespace ancestors of
 /// `prim_index_path`, each once: no direct dependency of it reads them.
-pub(super) fn ancestral_sites(prim_index_path: &Path, index: &PrimIndex) -> Vec<Site> {
+fn ancestral_sites(prim_index_path: &Path, index: &PrimIndex) -> Vec<Site> {
     let reads: Vec<SiteRead<'_>> = site_reads(prim_index_path, index)
         .filter(|read| read.registers)
         .collect();
@@ -1546,6 +1709,11 @@ pub(super) mod tests {
         sets(&mut out, "by_prim_fallback", &deps.by_prim_fallback);
         sets(&mut out, "by_stack", &deps.by_stack);
         sets(&mut out, "by_prim_stacks", &deps.by_prim_stacks);
+        for (stack, table) in &deps.instances.by_site {
+            sets(&mut out, &format!("instances {stack:?}"), table.iter());
+        }
+        sets(&mut out, "instances by_prim", &deps.instances.by_prim);
+        out.extend(deps.instances.orphans.iter().map(|prim| format!("orphans {prim:?}")));
         for (stack, prims) in &deps.by_stack_vars {
             out.push(format!("by_stack_vars {stack:?}"));
             sets(&mut out, &format!("by_stack_vars {stack:?}"), prims);
@@ -1557,7 +1725,7 @@ pub(super) mod tests {
     /// A batch files exactly what registering its prims one by one files:
     /// prims registered again among new ones, sharing a site of a non-root
     /// stack, a muted target, a `defaultPrim` layer, a variant set a variant
-    /// fallback chose from and variable names.
+    /// fallback chose from, an instance site and variable names.
     #[test]
     fn batch_matches_serial() {
         let g = graph(3);
@@ -1594,6 +1762,9 @@ pub(super) mod tests {
                     true => Vec::new(),
                     false => sites.iter().map(|(stack, site)| (*stack, p(site))).collect(),
                 },
+                silences: true,
+                instances: sites.iter().map(|(stack, site)| (*stack, p(site))).collect(),
+                orphan: muted.is_empty(),
             }
         };
         let first = || {
@@ -1645,6 +1816,8 @@ pub(super) mod tests {
         for deps in [&batched, &serial] {
             assert!(deps.direct.is_empty() && deps.ancestral.is_empty());
             assert!(deps.by_fallback.is_empty() && deps.by_prim_fallback.is_empty());
+            let instances = &deps.instances;
+            assert!(instances.by_site.is_empty() && instances.is_empty() && instances.orphans.is_empty());
         }
     }
 }
