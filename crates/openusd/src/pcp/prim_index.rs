@@ -7,6 +7,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Deref;
+use std::sync::Arc;
 use std::{iter, mem};
 
 use super::compose_site::{compose_arc_list_in, compose_token_children};
@@ -103,10 +104,13 @@ pub(crate) struct CulledDependency {
     /// ([`PrimIndex::direct_subtrees`]), which C++ records a culled
     /// dependency for alone (`Pcp_AddCulledDependencies`).
     pub(crate) direct: bool,
-    /// Whether the node was a
-    /// [`DEFAULT_PLACEHOLDER`](super::prim_graph::NodeFlags::DEFAULT_PLACEHOLDER),
-    /// which composed against no stack.
-    pub(crate) placeholder: bool,
+    /// Whether the node composes nothing whatever specs land at its site: a
+    /// `defaultPrim` placeholder, or an opinion local to an instance.
+    pub(crate) inert: bool,
+    /// Whether an instance composed here shares the node
+    /// ([`PrimIndex::instance_local_nodes`]), so specs at its site enter the
+    /// instance's key.
+    shared: bool,
 }
 
 /// Which of a dependent's nodes a projection translates a change through: a
@@ -365,10 +369,7 @@ impl PrimIndex {
     /// site stack but authoring no spec at its path (an ancestral site cloned
     /// to a child with no local opinion) likewise contributes nothing.
     pub fn is_empty(&self) -> bool {
-        !self
-            .graph
-            .nodes()
-            .any(|node| !node.is_inert() && !node.is_culled() && node.has_specs())
+        !self.graph.nodes().any(|node| node.contributes())
     }
 
     /// Returns `true` if any node that contributes opinions was introduced by a
@@ -380,7 +381,7 @@ impl PrimIndex {
     /// treated as composed for instancing.
     pub(crate) fn has_composition_arc(&self) -> bool {
         self.arena()
-            .any(|node| node.arc() != ArcType::Root && !node.is_inert() && !node.is_culled() && node.has_specs())
+            .any(|node| node.arc() != ArcType::Root && node.contributes())
     }
 
     /// Iterates the nodes in strength order (strongest first).
@@ -457,7 +458,10 @@ impl PrimIndex {
                 map_to_root: anchor.map_to_root().clone(),
                 rank: rank[node.id().idx()],
                 direct: direct[node.id().idx()],
-                placeholder: node.is_default_placeholder(),
+                inert: node.is_default_placeholder() || node.is_instance_local(),
+                shared: iter::successors(Some(node.id()), |&id| self.graph.node(id).parent()).any(|id| {
+                    self.graph.node(id).arc() != ArcType::Root && self.graph.depth_below_introduction(id) == 0
+                }),
             });
         }
         self.graph.erase(&erasable)
@@ -537,19 +541,17 @@ impl PrimIndex {
         &self.culled
     }
 
-    /// The culled nodes erased from this index that composed against their
-    /// stacks, and that a spec at their site can bring back: every
-    /// [culled dependency](Self::culled_dependencies) but a `defaultPrim`
-    /// placeholder, which composes nothing wherever specs land.
+    /// The culled nodes erased from this index that a spec at their site can
+    /// bring back: every [culled dependency](Self::culled_dependencies) but
+    /// the [inert](CulledDependency::inert) ones.
     pub(crate) fn erased_nodes(&self) -> impl Iterator<Item = &CulledDependency> {
-        self.culled.iter().filter(|culled| !culled.placeholder)
+        self.culled.iter().filter(|culled| !culled.inert)
     }
 
     /// Iterates the nodes whose sites must be tracked as dependencies of this
-    /// prim. Like [`all_nodes`](Self::all_nodes) but also surfaces inert
-    /// relocation-source nodes: their source site contributes no opinions yet
-    /// an edit there must recompose the relocated prim, so change tracking
-    /// needs the reverse-map entry.
+    /// prim. Like [`all_nodes`](Self::all_nodes) but also surfaces the inert
+    /// nodes [`tracks_dependency`] names, whose sites contribute no opinions
+    /// yet an edit there must reach the prim.
     pub(crate) fn dependency_nodes(&self) -> impl Iterator<Item = Node<'_>> {
         self.ordered_nodes().filter(|&node| tracks_dependency(node))
     }
@@ -841,6 +843,7 @@ impl PrimIndex {
                 continue;
             };
             let has_specs = !run.is_empty();
+            let live_arc = node.arc() != ArcType::Root && !node.is_inert();
             if node.is_culled() {
                 // An empty arc target the spec just filled in: rebuild so the
                 // arc un-culls and grafts the target's subtree.
@@ -851,10 +854,9 @@ impl PrimIndex {
                 // un-cull rebuild path. The local root and inert placeholders
                 // never cull.
                 let lost_last_spec = node.has_specs() && !has_specs;
-                let cullable = node.arc() != ArcType::Root && !node.is_inert();
-                refresh.recull |= lost_last_spec && cullable;
+                refresh.recull |= lost_last_spec && live_arc;
             }
-            if node.arc() != ArcType::Root && node.has_specs() != has_specs {
+            if live_arc && node.has_specs() != has_specs {
                 let local = local.get_or_insert_with(|| self.instance_local_nodes(depth, depth));
                 refresh.arc_specs_changed |= !local[id.idx()];
             }
@@ -863,11 +865,15 @@ impl PrimIndex {
         // A culled node the graph erased that the spec fills in composes again
         // only through a rebuild (C++ `PcpChanges::DidChangeSpecs` marking the
         // prim in `didChangePrims`).
-        refresh.needs_rebuild |= self.erased_nodes().any(|culled| {
-            culled.site == *path
+        for culled in self.erased_nodes() {
+            if culled.site == *path
                 && graph.stack_contains(culled.layer_stack, layer)
                 && stack_has_spec(graph, culled.layer_stack, path)
-        });
+            {
+                refresh.needs_rebuild = true;
+                refresh.arc_specs_changed |= culled.shared;
+            }
+        }
         refresh
     }
 
@@ -907,9 +913,8 @@ impl PrimIndex {
     /// significant and answers by dropping the index, so it never reaches this
     /// path; and a node cannot gain or lose its last spec through a
     /// clip-bearing layer without that same presence change.
-    /// [`spec_stack_matches_rebuild`](Self::spec_stack_matches_rebuild) holds
-    /// the carried flag against a freshly computed one, so the reasoning is
-    /// checked rather than trusted.
+    /// [`spec_stack_matches_rebuild`](Self::spec_stack_matches_rebuild) checks
+    /// that the carried flag misses no clip field.
     pub(crate) fn respec_nodes(&mut self, mut runs: NodeRuns) {
         if runs.is_empty() {
             return;
@@ -954,9 +959,9 @@ impl PrimIndex {
     /// the inert / culled flags: those are flipped after the graph is finalized
     /// (an instance-local inerting, often on a clone), so a pre-filtered stack
     /// would go stale. Consumers apply the live flag filter through
-    /// [`live_spec_sites`](Self::live_spec_sites). The clip probes run only
-    /// while `authors_clips` is still false: one site answering yes settles the
-    /// prim, and the rest of the walk asks no more.
+    /// [`live_spec_sites`](Self::live_spec_sites). The clip probes pass over
+    /// inert nodes, and run only while `authors_clips` is still false: one site
+    /// answering yes settles the prim, and the rest of the walk asks no more.
     ///
     /// The folded offset is stable across the spec-tier refresh and across
     /// [`rebase_root`](Self::rebase_root): the spec tier never edits
@@ -979,7 +984,7 @@ impl PrimIndex {
                 id,
                 usize::from(node.spec_from()),
                 &mut stack,
-                Some(&mut authors_clips),
+                (!node.is_inert()).then_some(&mut authors_clips),
             );
         }
         (stack, authors_clips)
@@ -996,20 +1001,28 @@ impl PrimIndex {
     /// property under test, and an authored NaN reproduced exactly is agreement
     /// rather than the divergence float equality would report.
     ///
+    /// Only the entries of nodes that are not inert are compared, the ones
+    /// [`live_spec_sites`](Self::live_spec_sites) reads. An inert node may
+    /// track no dependency, and an edit of its site then leaves its entries as
+    /// they were. The clip flag may stand though no node read authors clips: an
+    /// instance's local nodes go inert after it is set.
+    ///
     /// What it proves is bounded by what the rebuild reads: both sides gate on
     /// the `has_specs` flags the refresh just wrote, so this settles where each
     /// node's entries landed and whether the clip flag survived, not whether a
     /// flag is itself current. The flag transitions are covered by
     /// [`refresh_has_specs_at`](Self::refresh_has_specs_at)'s rebuild rules.
     pub(super) fn spec_stack_matches_rebuild(&self, graph: LayerRead<'_>) -> bool {
+        let read = |site: &&SpecSite| !self.node(site.node).is_inert();
+        let entry = |site: &SpecSite| (site.node, site.layer, site.offset.to_bits());
         let (rebuilt, authors_clips) = self.build_spec_stack(graph);
-        self.authors_clips == authors_clips
-            && self.spec_stack.len() == rebuilt.len()
+        (self.authors_clips || !authors_clips)
             && self
                 .spec_stack
                 .iter()
-                .zip(&rebuilt)
-                .all(|(a, b)| a.node == b.node && a.layer == b.layer && a.offset.to_bits() == b.offset.to_bits())
+                .filter(read)
+                .map(entry)
+                .eq(rebuilt.iter().filter(read).map(entry))
     }
 
     /// Whether this prim authors clip metadata, so a value-clip set can be
@@ -1117,7 +1130,14 @@ impl PrimIndex {
         self.graph
             .nodes()
             .zip(local)
-            .map(|(node, local)| !local && !node.is_inert() && !node.is_culled() && node.has_specs())
+            .map(|(node, local)| !local && node.contributes())
+    }
+
+    /// The path this prim composes at. A prim of a prototype composes at its
+    /// path in the instance the prototype was composed from. `None` for an index
+    /// whose build composed nothing.
+    pub(crate) fn source_path(&self) -> Option<&Path> {
+        self.root().map(|root| self.graph.node(root).path())
     }
 
     /// Whether this index, composing a prim at `depth`, has any instanceable
@@ -1368,6 +1388,8 @@ impl PrimIndex {
             hit_cycle: _,
             has_payloads,
             reads_load_rule,
+            // Read by the build around a nested one alone.
+            authors_instanceable: _,
         } = indexer.build(path)?;
         let mut graph = graph.unwrap_or_default();
         graph.shrink_to_fit();
@@ -1403,8 +1425,9 @@ impl PrimIndex {
     pub(crate) fn context_for_children(&self, parent_ctx: &CompositionContext) -> CompositionContext {
         CompositionContext {
             may_have_clips: parent_ctx.may_have_clips || self.authors_clips,
-            // The cache sets this when the prim itself resolves as an instance.
+            // The cache sets these when the prim itself resolves as an instance.
             instance_depth: parent_ctx.instance_depth,
+            instances: parent_ctx.instances.clone(),
         }
     }
 
@@ -1493,7 +1516,7 @@ impl PrimIndex {
 
 /// Composition context carried from parent prims to children: what a prim's
 /// place in the namespace decides for it before its own index is built.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct CompositionContext {
     /// Whether this prim or an ancestor authors clip metadata, so value
     /// resolution has to consult value clips here (C++
@@ -1515,9 +1538,43 @@ pub(crate) struct CompositionContext {
     /// instance brings in (the instanceable arc and below, plus its implied
     /// classes).
     pub instance_depth: Option<u16>,
+    /// The instances this prim is composed beneath, `None` when it lies in
+    /// none. A prim of a prototype names the instance the prototype was
+    /// composed from, and those around it.
+    pub instances: Option<Arc<EnclosingInstance>>,
+}
+
+/// An instance a prim is composed beneath, with the instances around it. Its
+/// path is in the namespace its index composes in: a nested instance is
+/// `/Outer/Inner`, wherever its prototypes stand.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct EnclosingInstance {
+    /// The instance's path.
+    path: Path,
+    /// The nearest instance above it.
+    outer: Option<Arc<EnclosingInstance>>,
 }
 
 impl CompositionContext {
+    /// This context for the children of the instance `path`, which it may
+    /// already name.
+    pub fn beneath(mut self, path: &Path) -> Self {
+        if self.instances.as_ref().is_none_or(|nearest| nearest.path != *path) {
+            let outer = self.instances.take();
+            self.instances = Some(Arc::new(EnclosingInstance {
+                path: path.clone(),
+                outer,
+            }));
+        }
+        self
+    }
+
+    /// Whether `path` is one of the instances this prim is composed beneath.
+    pub fn is_beneath(&self, path: &Path) -> bool {
+        iter::successors(self.instances.as_deref(), |instance| instance.outer.as_deref())
+            .any(|instance| instance.path == *path)
+    }
+
     /// `true` when this prim is composed inside an instance (spec 11.3.3), so
     /// its local opinions are discarded. Equivalent to
     /// `instance_depth.is_some()`.
@@ -1612,9 +1669,13 @@ fn push_node_run(
 /// Whether `node`'s site belongs to its prim's dependency set: it contributes
 /// opinions, or it is an inert relocation source whose site an edit must still
 /// recompose the relocated prim through, or an inert `defaultPrim`
-/// placeholder whose stack an edit must reach the prim from.
+/// placeholder whose stack an edit must reach the prim from, or an opinion
+/// local to an instance, where an arc of the prim's composition names it.
 fn tracks_dependency(node: Node<'_>) -> bool {
-    !node.is_inert() || node.is_relocate_source() || node.is_default_placeholder()
+    !node.is_inert()
+        || node.is_relocate_source()
+        || node.is_default_placeholder()
+        || (node.is_instance_local() && node.introduces_dependency())
 }
 
 /// Whether `node` is one the reverse dependency map records a *site* for.
@@ -1936,6 +1997,12 @@ def \"D\" {
                 .any(|node| node.path().as_str() == "/B/C" && !node.is_transitive_direct()),
             "the parent's reference reaches the child ancestrally"
         );
+    }
+
+    /// A build that composed nothing leaves an index with no path to name.
+    #[test]
+    fn empty_index_source_path() {
+        assert_eq!(PrimIndex::default().source_path(), None);
     }
 
     /// A site resolves to every arena node at its path: several for the prim
@@ -2868,7 +2935,7 @@ def "Prim" (
         index
             .culled_dependencies()
             .iter()
-            .filter(|culled| culled.placeholder && culled.direct)
+            .filter(|culled| culled.inert && culled.direct)
             .count()
     }
 
@@ -2960,7 +3027,7 @@ def "Prim" (
             matches!(errors.as_slice(), [CompositionDiagnostic::UnresolvedDefaultPrim { .. }]),
             "expected one UnresolvedDefaultPrim error, got {errors:?}"
         );
-        assert!(index.culled_dependencies().iter().any(|culled| culled.placeholder));
+        assert!(index.culled_dependencies().iter().any(|culled| culled.inert));
         let (_, errors) = build_over("/Mount", &layers("#usda 1.0\ndef \"Q\" {}\n"))?;
         assert!(
             matches!(
@@ -3775,7 +3842,8 @@ over "P" (
             map_to_root: MapFunction::from_pair(site.clone(), Path::new("/Ref/Child").unwrap()),
             rank: 0,
             direct: false,
-            placeholder: false,
+            inert: false,
+            shared: false,
         });
         let changed = Path::new("/Source/Child.x").unwrap();
         let project = |direct| {

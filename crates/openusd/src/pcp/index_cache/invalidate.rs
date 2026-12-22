@@ -256,13 +256,15 @@ impl IndexCache {
             dropped,
             rekeyed,
             uncached,
-            appeared,
+            mut appeared,
+            kept,
             spelled,
             dependents,
             ..
         } = rescan;
         self.store.remove_all(&rebuild);
         self.store.remove_all(&dropped);
+        appeared.extend(kept);
         // An index dropped quietly composes as it did, unless the prim itself
         // appeared or vanished (C++ `DidChangeSpecs` changing its spec stack
         // alone).
@@ -444,8 +446,8 @@ impl IndexCache {
 pub(crate) struct Rescanned {
     /// The prims to re-resolve, each standing for itself alone: an index the
     /// refresh could not make current and dropped, a prim reached through an
-    /// ancestor with no index cached, and a prim that gained its first
-    /// opinion or lost its last.
+    /// ancestor with no index cached, a prim that gained its first opinion or
+    /// lost its last, and a prototype root whose instance was dropped.
     pub(crate) resynced: Vec<Path>,
     /// The prims refreshed in place: a site of theirs gained or lost an
     /// opinion, and they compose as they did otherwise.

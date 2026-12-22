@@ -19708,3 +19708,642 @@ fn child_add_parent_unsynced() -> Result<()> {
     assert!(!resynced.contains(&sdf::path("/W")?), "{resynced:?}");
     Ok(())
 }
+
+/// The site paths of the cycle reported in composing `prim`, in chain order.
+fn cycle_paths(stage: &Stage, prim: &str) -> Vec<sdf::Path> {
+    let chain = stage.composition_errors().into_iter().find_map(|error| match error {
+        pcp::CompositionDiagnostic::ArcCycle(chain) if chain.composing.as_str() == prim => Some(chain),
+        _ => None,
+    });
+    chain
+        .expect("a cycle at the prim")
+        .hops
+        .iter()
+        .map(|hop| hop.path.clone())
+        .collect()
+}
+
+/// The paths of the specs `prim` composes, strongest first, and its `v`.
+fn stack_and_v(stage: &usd::Stage, prim: &str) -> Result<(Vec<sdf::Path>, Option<i32>)> {
+    let stack = stage.prim(prim)?.prim_stack()?;
+    let stack = stack.iter().map(|site| site.path.clone()).collect();
+    let v = stage.attribute(format!("{prim}.v"))?.get_at(usd::TimeCode::new(0.0))?;
+    Ok((stack, v))
+}
+
+/// An override beneath an instance stays out of the prims composed through the
+/// instance, whether a class implied to it or a reference from outside reaches
+/// them. The rows are C++ 26.08's.
+#[test]
+fn instance_local_through_arcs() -> Result<()> {
+    const TEXT: &str = r#"#usda 1.0
+def "A" {
+    class "C" {
+        int v = 1
+        def "X" {
+            int v = 1
+        }
+    }
+    def "W" (ARC = </A/C>) {
+        def "Y" (ARC = </A/C>) {}
+    }
+}
+def "I" (
+    instanceable = true
+    references = </A>
+) {
+    over "C" {
+        int v = 100
+        over "X" {
+            int v = 100
+        }
+    }
+    over "W" {
+        int w = 1
+    }
+}
+def "Out" (references = </I/W>) {}
+def "OutC" (references = </I/C>) {}
+def "J" (references = </A>) {
+    over "C" {
+        int v = 100
+    }
+}
+def "OutJ" (references = </J/W>) {}
+"#;
+    // The recomposed `/I` holds no reference of its own beneath `/Out`, which
+    // already holds the one the class came through, so it is no instance there.
+    let rows: [(&str, &[&str], i32); 7] = [
+        ("/I/W", &["/A/W", "/A/C"], 1),
+        ("/I/W/X", &["/A/C/X"], 1),
+        ("/I/W/Y", &["/A/W/Y", "/A/C"], 1),
+        ("/I/C", &["/A/C"], 1),
+        ("/Out", &["/Out", "/I/C", "/A/W", "/A/C"], 100),
+        ("/OutC", &["/OutC", "/A/C"], 1),
+        ("/OutJ", &["/OutJ", "/J/C", "/A/W", "/A/C"], 100),
+    ];
+    for arc in ["inherits", "specializes"] {
+        let dir = tempfile::tempdir()?;
+        for (prim, stack, v) in rows {
+            let mut stack = paths(stack);
+            // A specialized class is weaker than the prim.
+            if arc == "specializes" && stack.len() == 4 {
+                stack.swap(1, 2);
+            }
+            let stage = open_text(&dir, &TEXT.replace("ARC", arc))?;
+            assert_eq!(stack_and_v(&stage, prim)?, (stack, Some(v)), "{arc} {prim}");
+        }
+    }
+    Ok(())
+}
+
+/// Through instances inside instances, the prototype of `/A/N` takes none of the
+/// overrides, and `/I/N` shares it. Composed from `/I/N`, where no other
+/// instance is populated, the prototype holds those of `/A/N`: the recomposed
+/// `/A/N` lacks the reference `/I` already holds. The rows are C++ 26.08's.
+#[test]
+fn nested_instance_local() -> Result<()> {
+    const TEXT: &str = r#"#usda 1.0
+def "B" {
+    class "C" {
+        int v = 1
+    }
+    def "W" (ARC = </B/C>) {}
+    def "M" (
+        instanceable = true
+        references = </D>
+    ) {}
+}
+def "D" {
+    def "X" (ARC = </B/C>) {}
+    class "K" {
+        int v = 7
+    }
+    def "Y" (ARC = </D/K>) {}
+}
+def "A" {
+    def "N" (
+        instanceable = true
+        references = </B>
+    ) {
+        over "C" {
+            int v = 50
+        }
+        over "M" {
+            over "K" {
+                int v = 60
+            }
+        }
+    }
+}
+def "I" (
+    instanceable = true
+    references = </A>
+) {
+    over "N" {
+        over "C" {
+            int v = 100
+        }
+        over "M" {
+            over "K" {
+                int v = 200
+            }
+        }
+    }
+}
+"#;
+    let shared: [(&str, &[&str], i32); 4] = [
+        ("/A/N/W", &["/B/W", "/B/C"], 1),
+        ("/I/N/W", &["/B/W", "/B/C"], 1),
+        ("/I/N/M/X", &["/D/X", "/B/C"], 1),
+        ("/I/N/M/Y", &["/D/Y", "/D/K"], 7),
+    ];
+    let alone: [(&str, &[&str], i32); 3] = [
+        ("/I/N/W", &["/A/N/C", "/B/W", "/B/C"], 50),
+        ("/I/N/M/X", &["/A/N/C", "/D/X", "/B/C"], 50),
+        ("/I/N/M/Y", &["/A/N/M/K", "/D/Y", "/D/K"], 60),
+    ];
+    for arc in ["inherits", "specializes"] {
+        let dir = tempfile::tempdir()?;
+        let stage = open_text(&dir, &TEXT.replace("ARC", arc))?;
+        for (prim, stack, v) in shared {
+            assert_eq!(stack_and_v(&stage, prim)?, (paths(stack), Some(v)), "{arc} {prim}");
+        }
+        for (prim, stack, v) in alone {
+            let stage = open_text(&dir, &TEXT.replace("ARC", arc))?;
+            let mut stack = paths(stack);
+            if arc == "specializes" {
+                stack.swap(0, 1);
+            }
+            assert_eq!(stack_and_v(&stage, prim)?, (stack, Some(v)), "{arc} {prim} alone");
+        }
+    }
+    Ok(())
+}
+
+/// A variant set above an instance still selects for a prim that references a
+/// child of the instance, while the instance's own override stays out. The rows
+/// are C++ 26.08's.
+#[test]
+fn instance_local_variant_above() -> Result<()> {
+    const TEXT: &str = r#"#usda 1.0
+def "B"
+{
+    def "W"
+    {
+        int v = 1
+    }
+}
+def "Far"
+{
+    int v = 9
+}
+def "A" (
+    variants = {
+        string s = "x"
+    }
+    prepend variantSets = "s"
+)
+{
+    def "N" (
+        instanceable = true
+        inherits = </B>
+    )
+    {
+        over "W"
+        {
+            int v = 2
+        }
+    }
+    variantSet "s" = {
+        "x" {
+            over "N"
+            {
+                over "W" (
+                    prepend references = </Far>
+                )
+                {
+                }
+            }
+        }
+    }
+}
+def "Ext" (
+    references = </A/N/W>
+)
+{
+}
+"#;
+    let dir = tempfile::tempdir()?;
+    let stage = open_text(&dir, TEXT)?;
+    for (prim, stack, v) in [
+        ("/A/N/W", &["/B/W"][..], 1),
+        ("/Ext", &["/Ext", "/B/W", "/A{s=x}N/W", "/Far"], 1),
+    ] {
+        assert_eq!(stack_and_v(&stage, prim)?, (paths(stack), Some(v)), "{prim}");
+    }
+    Ok(())
+}
+
+/// A class arc that names a prim beneath the enclosing instance takes none of
+/// the instance's overrides, though the recomposed instance lacks the reference
+/// that makes it one. The rows are C++ 26.08's.
+#[test]
+fn instance_local_named_class() -> Result<()> {
+    const TEXT: &str = r#"#usda 1.0
+def "A" {
+    class "C" {}
+    def "W" (inherits = [</A/C>, </I/C>]) {}
+}
+def "I" (
+    instanceable = true
+    references = </A>
+) {
+    over "C" {
+        int v = 100
+    }
+}
+"#;
+    let dir = tempfile::tempdir()?;
+    let stage = open_text(&dir, TEXT)?;
+    assert_eq!(stack_and_v(&stage, "/I/W")?, (paths(&["/A/W", "/A/C"]), None));
+    Ok(())
+}
+
+/// An override of a class stays out of an instance's children when the class
+/// that inherits it has no spec in the referencing layer, beneath another
+/// instance too. The rows are C++ 26.08's.
+#[test]
+fn instance_local_beneath_empty_class() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("asset.usda"),
+        r#"#usda 1.0
+class "Base" {}
+class "Class" (inherits = </Base>) {}
+def "Model" (inherits = </Class>) {
+    def "I" (
+        instanceable = true
+        references = </Geo>
+    ) {}
+}
+def "Geo" {
+    def "C" {
+        int v = 1
+    }
+}
+"#,
+    )?;
+    for instanceable in ["", "instanceable = true"] {
+        let text = r#"#usda 1.0
+over "Base" {
+    over "I" {
+        over "C" {
+            int v = 100
+        }
+    }
+}
+def "X" (
+    INSTANCEABLE
+    references = @./asset.usda@</Model>
+) {}
+def "Out" (references = </X/I/C>) {}
+"#;
+        let stage = open_text(&dir, &text.replace("INSTANCEABLE", instanceable))?;
+        assert_eq!(
+            stack_and_v(&stage, "/Out")?,
+            (paths(&["/Out", "/Geo/C"]), Some(1)),
+            "{instanceable}"
+        );
+    }
+    Ok(())
+}
+
+/// A prim relocated out of an instance takes nothing from the instance's own
+/// variant. The rows are C++ 26.08's.
+#[test]
+fn instance_local_relocated_out() -> Result<()> {
+    const TEXT: &str = r#"#usda 1.0
+(
+    relocates = { </I/Old>: </B/New> }
+)
+def "Base" {
+    def "Old" {
+        int v = 1
+    }
+}
+def "I" (
+    instanceable = true
+    references = </Base>
+    variants = { string s = "x" }
+    prepend variantSets = "s"
+) {
+    variantSet "s" = {
+        "x" {
+            def "Old" {
+                int v = 100
+            }
+        }
+    }
+}
+def "B" {
+    over "New" {}
+}
+"#;
+    let dir = tempfile::tempdir()?;
+    let stage = open_text(&dir, TEXT)?;
+    assert_eq!(
+        stack_and_v(&stage, "/B/New")?,
+        (paths(&["/B/New", "/Base/Old"]), Some(1))
+    );
+    Ok(())
+}
+
+/// A child reads the variant sets a specialized opinion local to an instance
+/// declares only where the instance shares a prim there (C++ 26.08).
+#[test]
+fn instance_local_child_sets() -> Result<()> {
+    const TEXT: &str = r#"#usda 1.0
+def "A" {
+    def "C" {SHARED}
+}
+def "I" (
+    instanceable = true
+    references = </A>
+) {
+    over "C" (prepend clipSets = ["foo"]) {
+        over "K" (
+            prepend variantSets = "hidden"
+        ) {
+            variantSet "hidden" = {
+                "x" {}
+            }
+        }
+    }
+}
+def "Q" (
+    variants = { string s = "x" }
+    prepend variantSets = "s"
+) {
+    variantSet "s" = {
+        "x" (specializes = </I/C>) {}
+    }
+    def "K" {}
+}
+"#;
+    let rows: [(&str, &[&str]); 2] = [("", &[]), ("\n        def \"K\" {}\n    ", &["hidden"])];
+    for (shared, names) in rows {
+        let stage = open_text(&tempfile::tempdir()?, &TEXT.replace("SHARED", shared))?;
+        assert_eq!(stage.prim("/Q/K")?.variant_sets().names()?, names, "{shared}");
+    }
+    Ok(())
+}
+
+/// An opinion written beneath an instance is no opinion of a prim that
+/// references it, whether or not a spec stands at the site.
+#[test]
+fn instance_local_edit_target() -> Result<()> {
+    const TEXT: &str = r#"#usda 1.0
+def "A" {
+    int a = 1
+}
+def "I" (references = </A>) {
+    over "Only" {}
+}
+def "Out" (references = </I/Only>) {
+    def "K" {
+        int v = 1
+    }
+}
+"#;
+    let stage = open_text(&tempfile::tempdir()?, TEXT)?;
+    let target = stage.edit_target_for_node(&sdf::path("/Out")?, usd::EditTargetArc::Reference)?;
+    stage.prim("/I")?.set_instanceable(true)?;
+    stage.set_edit_target(target)?;
+    let standing = || stage.attribute("/Out/K.v")?.shadowing_opinion();
+    let outside = |result: Result<Option<_>>| {
+        matches!(
+            result,
+            Err(openusd::Error::Authoring(
+                usd::StageAuthoringError::OutsideEditTarget { .. }
+            ))
+        )
+    };
+    assert!(outside(standing()), "no spec at the site");
+    stage
+        .root_layer()
+        .edit(|e| sdf::PrimSpec::new(e.data_mut(), "/I/Only/K", sdf::Specifier::Over, "").map(drop))?;
+    assert!(outside(standing()), "a spec at the site");
+    Ok(())
+}
+
+/// Content a relocation masks stays out of the children of an instance
+/// relocated over it, though a variant authored above the masked prim holds
+/// some. The rows are C++ 26.08's.
+#[test]
+fn instance_local_masked_variant() -> Result<()> {
+    const TEXT: &str = r#"#usda 1.0
+(
+    relocates = { </B/Old>: </B/New> }
+)
+def "Geo" {
+    def "W"
+    {
+        int v = 1
+    }
+}
+def "RefB" (
+    variants = { string s = "x" }
+    prepend variantSets = "s"
+) {
+    def "Old" (
+        instanceable = true
+        references = </Geo>
+    ) {}
+    variantSet "s" = {
+        "x" {
+            def "New" {
+                def "W"
+                {
+                    int v = 100
+                }
+            }
+        }
+    }
+}
+def "B" (references = </RefB>) {}
+def "Out" (references = </B/New/W>) {}
+"#;
+    let dir = tempfile::tempdir()?;
+    let stage = open_text(&dir, TEXT)?;
+    assert_eq!(stack_and_v(&stage, "/Out")?, (paths(&["/Out", "/Geo/W"]), Some(1)));
+    Ok(())
+}
+
+/// A cycle of references between the children of two instances ends where it
+/// closes, though each instance's own site is inert. The row is C++ 26.08's.
+#[test]
+fn instance_children_cycle() -> Result<()> {
+    const TEXT: &str = r#"#usda 1.0
+def "A" {
+    def "C" (references = </J/C>) {}
+}
+def "B" {
+    def "C" (references = </I/C>) {}
+}
+def "I" (
+    instanceable = true
+    references = </A>
+) {}
+def "J" (
+    instanceable = true
+    references = </B>
+) {}
+def "Out" (references = </I/C>) {}
+"#;
+    let dir = tempfile::tempdir()?;
+    let stage = open_text(&dir, TEXT)?;
+    assert_eq!(stack_and_v(&stage, "/Out")?.0, paths(&["/Out", "/A/C", "/B/C"]));
+    assert_eq!(
+        cycle_paths(&stage, "/Out"),
+        paths(&["/I/C", "/A/C", "/J/C", "/B/C", "/I/C"])
+    );
+    Ok(())
+}
+
+/// A cycle in an asset ends where it closes when the prim that references the
+/// asset has the name of the asset's prim. The rows are C++ 26.08's.
+#[test]
+fn asset_cycle_same_name() -> Result<()> {
+    for arc in ["references", "inherits"] {
+        let dir = tempfile::tempdir()?;
+        let asset = r#"#usda 1.0
+def "Model" (references = </Other/Child>) {}
+def "Other" {
+    def "Child" (ARC = </Model>) {}
+}
+"#;
+        fs::write(dir.path().join("asset.usda"), asset.replace("ARC", arc))?;
+        let stage = open_text(
+            &dir,
+            "#usda 1.0\ndef \"Model\" (references = @./asset.usda@</Model>) {}\n",
+        )?;
+        assert_eq!(
+            stack_and_v(&stage, "/Model")?.0,
+            paths(&["/Model", "/Model", "/Other/Child"]),
+            "{arc}"
+        );
+        assert_eq!(
+            cycle_paths(&stage, "/Model"),
+            paths(&["/Model", "/Other/Child", "/Model"]),
+            "{arc}"
+        );
+    }
+    Ok(())
+}
+
+/// A cycle of a class and a reference is reported, though the reference that
+/// closes it names a site the class arc already composed. The rows are C++
+/// 26.08's.
+#[test]
+fn class_reference_cycle() -> Result<()> {
+    const TEXT: &str = r#"#usda 1.0
+def "Model" (inherits = </Other/Child>) {}
+def "Other" {
+    def "Child" (references = </Model>) {}
+}
+"#;
+    let dir = tempfile::tempdir()?;
+    let stage = open_text(&dir, TEXT)?;
+    assert_eq!(stack_and_v(&stage, "/Model")?.0, paths(&["/Model", "/Other/Child"]));
+    assert_eq!(cycle_paths(&stage, "/Model"), paths(&["/Other/Child", "/Model"]));
+    Ok(())
+}
+
+/// An `instanceable` opinion that reaches a prim through the ancestors of its
+/// arc's target makes the prim an instance to one that references its child, and
+/// a stronger `false` stops it (C++ 26.08).
+#[test]
+fn instance_local_grafted_opinion() -> Result<()> {
+    const TEXT: &str = r#"#usda 1.0
+def "Lib" {
+    def "Model" (instanceable = true) {
+        def "C" {
+            int v = 1
+        }
+    }
+}
+def "I" (references = </Lib/Model>) {
+    over "C" {
+        int v = 100
+    }
+}
+def "Out" (references = </I/C>) {}
+"#;
+    let dir = tempfile::tempdir()?;
+    let stage = open_text(&dir, TEXT)?;
+    assert_eq!(stack_and_v(&stage, "/Out")?.1, Some(1));
+    stage.prim("/I")?.set_instanceable(false)?;
+    assert_eq!(stack_and_v(&stage, "/Out")?.1, Some(100));
+    stage.root_layer().edit(|e| {
+        e.data_mut()
+            .erase_field(&sdf::path("/I").expect("a path"), sdf::FieldKey::Instanceable.as_str());
+        Ok(())
+    })?;
+    assert_eq!(stack_and_v(&stage, "/Out")?.1, Some(1));
+    Ok(())
+}
+
+/// A reference on an ancestor of an arc's target is no cycle where it leads
+/// beside the composed prim: the site it reaches is `/A/B`, not `/A` (C++
+/// `_CheckForCycle`).
+#[test]
+fn ancestral_target_beside_prim() -> Result<()> {
+    const TEXT: &str = r#"#usda 1.0
+def "A" {
+    def "C" (references = </D/B>) {}
+    def "B" {
+        int v = 1
+    }
+}
+def "D" (references = </A>) {}
+"#;
+    let dir = tempfile::tempdir()?;
+    let stage = open_text(&dir, TEXT)?;
+    assert_eq!(stack_and_v(&stage, "/A/C")?.1, Some(1));
+    Ok(())
+}
+
+/// An edit that makes a prim an instance, or stops it being one, reaches a prim
+/// that references a child of it.
+#[test]
+fn instanceable_edit_reaches_reference() -> Result<()> {
+    const TEXT: &str = r#"#usda 1.0
+def "A" {
+    def "C"
+    {
+        int v = 1
+    }
+}
+def "I" (
+    instanceable = true
+    references = </A>
+) {
+    over "C"
+    {
+        int v = 100
+    }
+}
+def "OutC" (references = </I/C>) {}
+"#;
+    let dir = tempfile::tempdir()?;
+    let stage = open_text(&dir, TEXT)?;
+    assert_eq!(stack_and_v(&stage, "/OutC")?.1, Some(1));
+    stage.prim("/I")?.set_instanceable(false)?;
+    assert_eq!(stack_and_v(&stage, "/OutC")?.1, Some(100));
+    stage.prim("/I")?.set_instanceable(true)?;
+    assert_eq!(stack_and_v(&stage, "/OutC")?.1, Some(1));
+    stage.prim("/I")?.references().clear()?;
+    assert_eq!(stack_and_v(&stage, "/OutC")?.1, Some(100));
+    Ok(())
+}

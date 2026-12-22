@@ -285,7 +285,6 @@ mod tests {
     use std::rc::Rc;
     use std::sync::atomic::Ordering;
 
-    use crate::usd::composition::is_prototype_root;
     use crate::usd::sink::StageSink;
     use crate::usd::stage::tests::{
         Events, FLIPPED_ROOT, PAYLOAD_FILES, REFERENCED, TARGET, clip_x, define_raw, edit_layer, found, hooked_stage,
@@ -1175,7 +1174,7 @@ def \"I\" (references = </Lib/Q>) {{}}
         fn objects_changed(&self, stage: &Stage, change: &usd::ObjectsChanged<'_>) {
             let cache = stage.composition.settled_cache();
             let mut roots: Vec<sdf::Path> = (change.discovered.iter().chain(change.resynced))
-                .filter(|path| is_prototype_root(path))
+                .filter(|path| pcp::is_prototype_root(path))
                 .cloned()
                 .collect();
             // A resynced `/` names every root, those told before and those

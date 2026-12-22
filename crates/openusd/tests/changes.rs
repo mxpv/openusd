@@ -104,6 +104,684 @@ fn identifier_by_leaf(stage: &usd::Stage, leaf: &str) -> String {
         .expect("layer is loaded")
 }
 
+/// An asset whose `/Lib` inherits `/I/C`, a class the layer that references it
+/// overrides at the same path.
+const CLASS_ASSET: &str = r#"#usda 1.0
+(
+    defaultPrim = "Lib"
+)
+class "I" {
+    class "C" {
+        int v = 5
+    }
+}
+def "Lib" (inherits = </I/C>) {}
+"#;
+
+/// An edit beneath an instance is an edit of the instance's child that
+/// references the edited prim, and none of a child the prim is a class of
+/// through another layer. The override counts for neither child. The rows are
+/// C++ 26.08's.
+#[test]
+fn instance_local_edit_notice() -> Result<()> {
+    const TEXT: &str = r#"#usda 1.0
+def "A" {
+    def "C" {
+        int v = 1
+    }
+    def "W" (references = TARGET) {}
+}
+def "I" (
+    instanceable = true
+    references = </A>
+) {
+    over "C" {
+        int v = 100
+    }
+}
+"#;
+    let rows: [(&str, &[&str]); 2] = [
+        ("</I/C>", &["/A/W.v", "/__Prototype_1/C.v", "/__Prototype_1/W.v"]),
+        ("@./asset.usda@</Lib>", &["/__Prototype_1/C.v"]),
+    ];
+    for (target, reported) in rows {
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join("asset.usda"), CLASS_ASSET)?;
+        let stage = open_text(&dir, &TEXT.replace("TARGET", target))?;
+        stage.traverse(usd::PrimPredicate::ALL, |_| {})?;
+        let read = || stage.attribute("/I/W.v")?.get::<i32>();
+        assert_eq!(read()?, Some(1), "{target}");
+        let (notices, _subscription) = capture_notices(&stage);
+        stage.root_layer().edit(|e| {
+            let mut v = e.attribute_mut("/I/C.v")?.expect("the override is authored");
+            v.set_default(vt::Value::Int(2))?;
+            Ok::<_, sdf::AuthoringError>(())
+        })?;
+        let mut changed = notices.take().changed_info_only;
+        changed.sort();
+        assert_eq!(changed, paths(reported), "{target}");
+        assert_eq!(read()?, Some(1), "{target}");
+    }
+    Ok(())
+}
+
+/// An edit of a class beneath an instance leaves a prim that takes the class
+/// through another layer, or by a specialize inside a variant, as it is and
+/// reports nothing of it (C++ 26.08). The prim's own edits still refresh it.
+#[test]
+fn instance_local_implied_class() -> Result<()> {
+    const TEXT: &str = r#"#usda 1.0
+(
+    subLayers = [@./weak.usda@]
+)
+def "A" {
+    def "C" {
+        int v = 1
+    }
+}
+def "I" (
+    instanceable = true
+    references = </A>
+) {
+    over "C" {
+        int v = 100
+    }
+}
+QUERY"#;
+    const REFERENCE: &str = r#"def "Q" (references = @./asset.usda@) {}
+"#;
+    const VARIANT: &str = r#"def "Q" (
+    variants = { string s = "x" }
+    prepend variantSets = "s"
+) {
+    variantSet "s" = {
+        "x" (specializes = </I/C>) {}
+    }
+}
+"#;
+    for query in [REFERENCE, VARIANT] {
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join("asset.usda"), CLASS_ASSET)?;
+        fs::write(dir.path().join("weak.usda"), "#usda 1.0\nover \"I\" {}\n")?;
+        let stage = open_text(&dir, &TEXT.replace("QUERY", query))?;
+        stage.traverse(usd::PrimPredicate::ALL, |_| {})?;
+        let read = || stage.attribute("/Q.v")?.get::<i32>();
+        assert_eq!(read()?, Some(1));
+        let (notices, _subscription) = capture_notices(&stage);
+        stage.root_layer().edit(|e| {
+            let mut class = e.prim_mut("/I/C")?.expect("the override is authored");
+            class.set_active(false);
+            Ok::<_, sdf::AuthoringError>(())
+        })?;
+        assert_eq!(notices.take().resynced, paths(&["/__Prototype_1/C"]));
+        assert_eq!(read()?, Some(1));
+        let weak = stage.layer(&identifier_by_leaf(&stage, "weak.usda"))?.expect("loaded");
+        let rows: [(&str, &[&str], &[&str]); 2] = [("/I/C", &["/__Prototype_1/C"], &[]), ("/Q", &[], &["/Q"])];
+        for (path, resynced, info) in rows {
+            weak.edit(|e| sdf::PrimSpec::new(e.data_mut(), path, sdf::Specifier::Over, "").map(drop))?;
+            let notice = notices.take();
+            assert_eq!(notice.resynced, paths(resynced), "{path}");
+            assert_eq!(notice.changed_info_only, paths(info), "{path}");
+            assert_eq!(read()?, Some(1), "{path}");
+        }
+    }
+    Ok(())
+}
+
+/// A variant set declared on a class overridden beneath an instance, in a layer
+/// stronger than those that hold it, is among the sets of a prim that inherits
+/// the class (C++ 26.08).
+#[test]
+fn instance_local_class_sets() -> Result<()> {
+    const TEXT: &str = r#"#usda 1.0
+(
+    subLayers = [@./weak.usda@]
+)
+def "A" {
+    def "C" {
+        int v = 1
+    }
+}
+def "I" (
+    instanceable = true
+    references = </A>
+) {}
+def "Q" (references = @./asset.usda@) {}
+"#;
+    const WEAK: &str = r#"#usda 1.0
+over "I" {
+    over "C" {
+        int v = 100
+    }
+}
+"#;
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("asset.usda"), CLASS_ASSET)?;
+    fs::write(dir.path().join("weak.usda"), WEAK)?;
+    let stage = open_text(&dir, TEXT)?;
+    stage.traverse(usd::PrimPredicate::ALL, |_| {})?;
+    let names = || stage.prim("/Q")?.variant_sets().names();
+    assert!(names()?.is_empty());
+    stage.root_layer().edit(|e| {
+        sdf::PrimSpec::new(e.data_mut(), "/I/C", sdf::Specifier::Over, "")?;
+        name_set(e, &sdf::path("/I/C")?);
+        Ok::<_, sdf::AuthoringError>(())
+    })?;
+    assert_eq!(names()?, ["s"]);
+    Ok(())
+}
+
+/// An edit beneath an instance reports a prim whose arc names the edited
+/// opinions' ancestor, and changes none of its variant sets (C++ 26.08).
+#[test]
+fn instance_local_erased_site() -> Result<()> {
+    const TEXT: &str = r#"#usda 1.0
+def "A" {
+    def "Only" {}
+}
+def "I" (
+    instanceable = true
+    references = </A>
+) {
+    over "Only" {}
+}
+def "Out" (references = </I/Only>) {
+    def "K" {}
+}
+"#;
+    let stage = open_text(&tempfile::tempdir()?, TEXT)?;
+    stage.traverse(usd::PrimPredicate::ALL, |_| {})?;
+    let (notices, _subscription) = capture_notices(&stage);
+    let site = sdf::path("/I/Only/K")?;
+    let check = |edit: &str| -> Result<()> {
+        assert_eq!(
+            notices.take().resynced,
+            paths(&["/Out/K", "/__Prototype_1/Only/K"]),
+            "{edit}"
+        );
+        assert!(stage.prim("/Out/K")?.variant_sets().names()?.is_empty(), "{edit}");
+        Ok(())
+    };
+    let root = stage.root_layer();
+    root.edit(|e| sdf::PrimSpec::new(e.data_mut(), &site, sdf::Specifier::Over, "").map(drop))?;
+    check("add")?;
+    root.edit(|e| {
+        name_set(e, &site);
+        Ok::<_, sdf::AuthoringError>(())
+    })?;
+    check("name a set")?;
+    root.edit(|e| e.remove_spec(&site).map(drop))?;
+    check("remove")
+}
+
+/// An empty over added at or beneath the opinion an arc names in an instance
+/// resyncs the prim the arc composes, and one removed changes its info alone.
+/// Neither changes what an instance referencing it shares (C++ 26.08).
+#[test]
+fn instance_local_over_rows() -> Result<()> {
+    const TEXT: &str = r#"#usda 1.0
+def "A" {
+    def "Only" {
+        def "Z" {}
+    }
+}
+def "I" (
+    instanceable = true
+    references = </A>
+) {}
+def "Out" (
+    instanceable = FLAG
+    references = </I/Only>
+) {
+    def "K" {
+        def "L" {}
+    }
+}
+def "Other" (
+    instanceable = FLAG
+    references = </A/Only>
+) {}
+"#;
+    for flag in ["true", "false"] {
+        let stage = open_text(&tempfile::tempdir()?, &TEXT.replace("FLAG", flag))?;
+        stage.traverse(usd::PrimPredicate::ALL, |_| {})?;
+        let prototype = || stage.prim("/Out")?.prototype();
+        let shared = prototype()?;
+        assert_eq!(shared.is_some(), flag == "true");
+        assert_eq!(stage.prim("/Other")?.prototype()?, shared);
+        let (notices, _subscription) = capture_notices(&stage);
+        let sites = match flag {
+            "true" => vec![("/I/Only", "/Out")],
+            _ => vec![
+                ("/I/Only", "/Out"),
+                ("/I/Only/K", "/Out/K"),
+                ("/I/Only/K/L", "/Out/K/L"),
+            ],
+        };
+        for (site, out) in &sites {
+            stage
+                .root_layer()
+                .edit(|e| sdf::PrimSpec::new(e.data_mut(), *site, sdf::Specifier::Over, "").map(drop))?;
+            let notice = notices.take();
+            assert!(notice.resynced.contains(&sdf::path(out)?), "add {site}: {notice:?}");
+            assert!(
+                !notice.resynced.contains(&sdf::path("/Other")?),
+                "add {site}: {notice:?}"
+            );
+            if let Some(prototype) = &shared {
+                assert!(notice.resynced.contains(prototype), "add {site}: {notice:?}");
+                let children = stage.prim(prototype)?.children()?;
+                assert_eq!(children.len(), 1, "add {site}");
+            }
+        }
+        for (site, out) in sites.iter().rev() {
+            stage
+                .root_layer()
+                .edit(|e| e.remove_spec(&sdf::path(site)?).map(drop))?;
+            let notice = notices.take();
+            assert!(!notice.resynced.contains(&sdf::path(out)?), "remove {site}: {notice:?}");
+            assert!(
+                notice.changed_info_only.contains(&sdf::path(out)?),
+                "remove {site}: {notice:?}"
+            );
+        }
+        assert_eq!(prototype()?, shared);
+    }
+    Ok(())
+}
+
+/// A spec that fills in an ancestral arc of one instance leaves the prototype
+/// it shares, and the other instances, as they are.
+#[test]
+fn instance_ancestral_fill_in() -> Result<()> {
+    const ASSET: &str = "#usda 1.0\ndef \"X\" {}\n";
+    const TEXT: &str = r#"#usda 1.0
+def "A" {
+    def "Z" {}
+}
+def "W" (references = @./asset.usda@</X>) {
+    def "Out" (
+        instanceable = true
+        references = </A>
+    ) {}
+}
+def "Other" (
+    instanceable = true
+    references = </A>
+) {}
+"#;
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("asset.usda"), ASSET)?;
+    let stage = open_text(&dir, TEXT)?;
+    stage.traverse(usd::PrimPredicate::ALL, |_| {})?;
+    let shared = stage.prim("/W/Out")?.prototype()?.expect("an instance");
+    let (notices, _subscription) = capture_notices(&stage);
+    let asset = stage.layer(&identifier_by_leaf(&stage, "asset.usda"))?.expect("loaded");
+    asset.edit(|e| sdf::PrimSpec::new(e.data_mut(), "/X/Out", sdf::Specifier::Over, "").map(drop))?;
+    let notice = notices.take();
+    assert!(notice.resynced.contains(&sdf::path("/W/Out")?), "{notice:?}");
+    assert!(!notice.resynced.contains(&sdf::path("/Other")?), "{notice:?}");
+    for instance in ["/W/Out", "/Other"] {
+        assert_eq!(stage.prim(instance)?.prototype()?.as_ref(), Some(&shared));
+    }
+    assert_eq!(stage.prim(&shared)?.children()?.len(), 1);
+    Ok(())
+}
+
+/// A spec that fills in an arc of an instance gives it another prototype,
+/// whatever other site the edit writes and in either order (C++ 26.08).
+#[test]
+fn instance_shared_fill_in() -> Result<()> {
+    const TWO: &str = r#"#usda 1.0
+def "A" {
+    def "Only" {}
+}
+def "Alt" (
+    instanceable = true
+    references = </A/Only>
+) {}
+def "I" (
+    instanceable = true
+    references = </A>
+) {}
+def "Out" (
+    instanceable = true
+    references = [</I/Only>, <REF>]
+) {}
+"#;
+    // Before and after `/I/Only` in path order.
+    for target in ["/B", "/Ref"] {
+        let sites = ["/I/Only", target];
+        let stage = open_text(&tempfile::tempdir()?, &TWO.replace("REF", target))?;
+        stage.traverse(usd::PrimPredicate::ALL, |_| {})?;
+        let shared = stage.prim("/Alt")?.prototype()?.expect("an instance");
+        assert_eq!(stage.prim("/Out")?.prototype()?.as_ref(), Some(&shared));
+        stage.root_layer().edit(|e| {
+            sites
+                .iter()
+                .try_for_each(|site| sdf::PrimSpec::new(e.data_mut(), *site, sdf::Specifier::Over, "").map(drop))
+        })?;
+        let own = stage.prim("/Out")?.prototype()?.expect("still an instance");
+        for (prototype, instance) in [(&shared, "/Alt"), (&own, "/Out")] {
+            assert_eq!(stage.prim(prototype)?.instances()?, [sdf::path(instance)?], "{sites:?}");
+        }
+    }
+    Ok(())
+}
+
+/// A spec a relocation maps from beneath a prototype back onto its root leaves
+/// the prototype as it is (C++ 26.08).
+#[test]
+fn prototype_relocated_onto() -> Result<()> {
+    const WEAK: &str = r#"#usda 1.0
+over "X" {
+    over "W" {
+        over "Old" {}
+    }
+}
+"#;
+    const ASSET: &str = r#"#usda 1.0
+(
+    subLayers = [@./weak.usda@]
+    relocates = {
+        </P/W/Old>: </Model>
+    }
+)
+def "X" {
+    def "W" {}
+}
+def "Geo" {}
+def "P" (references = </X>) {
+    def "W" (
+        instanceable = true
+        references = </Geo>
+    ) {}
+}
+def "Model" {
+    def "Child" (
+        instanceable = false
+        references = </P/W>
+    ) {}
+}
+"#;
+    const TEXT: &str = r#"#usda 1.0
+def "I" (
+    instanceable = true
+    references = @./asset.usda@</Model>
+) {}
+"#;
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("weak.usda"), WEAK)?;
+    fs::write(dir.path().join("asset.usda"), ASSET)?;
+    let stage = open_text(&dir, TEXT)?;
+    let prototype = stage.prim("/I")?.prototype()?.expect("an instance");
+    stage.traverse(usd::PrimPredicate::ALL, |_| {})?;
+    assert_eq!(stage.prim("/I/Child")?.children()?.len(), 0);
+    let asset = stage.layer(&identifier_by_leaf(&stage, "asset.usda"))?.expect("loaded");
+    asset.edit(|e| sdf::PrimSpec::new(e.data_mut(), "/X/W/Old", sdf::Specifier::Over, "").map(drop))?;
+    assert_eq!(stage.prim("/I")?.prototype()?.as_ref(), Some(&prototype));
+    assert_eq!(stage.prim(&prototype)?.children()?.len(), 1);
+    Ok(())
+}
+
+/// A spec a referenced layer holds at a prototype's own path leaves the
+/// prototype as it is, whatever other site the edit writes (C++ 26.08).
+#[test]
+fn prototype_path_in_asset() -> Result<()> {
+    const ASSET: &str = r#"#usda 1.0
+def "A" {
+    def "Only" {
+        def "Z" {}
+    }
+}
+def "z" (
+    instanceable = true
+    references = </A>
+) {}
+"#;
+    const TEXT: &str = r#"#usda 1.0
+def "Out" (
+    instanceable = true
+    references = @./asset.usda@</z/Only>
+) {}
+"#;
+    for sites in [&["/__Prototype_1"][..], &["/__Prototype_1", "/z/Only"]] {
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join("asset.usda"), ASSET)?;
+        let stage = open_text(&dir, TEXT)?;
+        stage.traverse(usd::PrimPredicate::ALL, |_| {})?;
+        let prototype = stage.prim("/Out")?.prototype()?.expect("an instance");
+        assert_eq!(prototype, sdf::path("/__Prototype_1")?);
+        let (_notices, _subscription) = capture_notices(&stage);
+        let asset = stage.layer(&identifier_by_leaf(&stage, "asset.usda"))?.expect("loaded");
+        asset.edit(|e| {
+            sites
+                .iter()
+                .try_for_each(|site| sdf::PrimSpec::new(e.data_mut(), *site, sdf::Specifier::Over, "").map(drop))
+        })?;
+        assert_eq!(stage.prim("/Out")?.prototype()?.as_ref(), Some(&prototype), "{sites:?}");
+        assert_eq!(stage.prim(&prototype)?.children()?.len(), 1, "{sites:?}");
+    }
+    Ok(())
+}
+
+/// A spec at the target of a relocation, which the relocated prim does not
+/// read, leaves the prototype of a relocated instance as it is, with the
+/// prototype an instance nested in it shares (C++ 26.08).
+#[test]
+fn instance_relocated_over() -> Result<()> {
+    const TEXT: &str = r#"#usda 1.0
+(
+    relocates = {
+        </B/Old>: </B/New>
+    }
+)
+def "Leaf" {}
+def "Geo" {
+    def "N" (
+        instanceable = true
+        references = </Leaf>
+    ) {}
+}
+def "RefB" {
+    def "Old" (
+        instanceable = true
+        references = </Geo>
+    ) {}
+}
+def "B" (references = </RefB>) {}
+def "Other" (
+    instanceable = true
+    references = </Leaf>
+) {}
+"#;
+    let stage = open_text(&tempfile::tempdir()?, TEXT)?;
+    stage.traverse(usd::PrimPredicate::ALL, |_| {})?;
+    let shared = stage.prim("/B/New")?.prototype()?.expect("an instance");
+    let leaf = stage.prim("/Other")?.prototype()?;
+    assert_eq!(stage.prim("/B/New/N")?.prototype()?, leaf);
+    let (notices, _subscription) = capture_notices(&stage);
+    stage
+        .root_layer()
+        .edit(|e| sdf::PrimSpec::new(e.data_mut(), "/RefB/New", sdf::Specifier::Over, "").map(drop))?;
+    let notice = notices.take();
+    assert!(!notice.resynced.contains(&sdf::path("/Other")?), "{notice:?}");
+    assert_eq!(stage.prim("/B/New")?.prototype()?.as_ref(), Some(&shared));
+    assert_eq!(stage.prim(&shared)?.children()?.len(), 1);
+    Ok(())
+}
+
+/// One edit that empties an arc target of an instance and writes beneath
+/// another gives the instance a new prototype (C++ 26.08).
+#[test]
+fn instance_shared_emptied() -> Result<()> {
+    const TEXT: &str = r#"#usda 1.0
+def "A" {
+    def "Only" {
+        def "Z" {}
+    }
+}
+over "Base" {}
+def "I" (
+    instanceable = true
+    references = </A>
+) {}
+def "Out" (
+    instanceable = true
+    references = [</I/Only>, </Base>]
+) {}
+"#;
+    let stage = open_text(&tempfile::tempdir()?, TEXT)?;
+    stage.traverse(usd::PrimPredicate::ALL, |_| {})?;
+    let shared = stage.prim("/Out")?.prototype()?.expect("an instance");
+    stage.root_layer().edit(|e| {
+        e.remove_spec(&sdf::path("/Base")?)?;
+        sdf::PrimSpec::new(e.data_mut(), "/I/Only", sdf::Specifier::Over, "").map(drop)
+    })?;
+    let own = stage.prim("/Out")?.prototype()?.expect("still an instance");
+    assert_ne!(own, shared);
+    assert_eq!(stage.prim(&own)?.children()?.len(), 1);
+    Ok(())
+}
+
+/// A spec an instance's target reads through its parent reaches the prototype,
+/// though no node held its site (C++ 26.08).
+#[test]
+fn instance_shared_parent_arc() -> Result<()> {
+    const TEXT: &str = r#"#usda 1.0
+def "X" {}
+def "A" (references = </X>) {
+    def "Only" {}
+}
+def "Out" (
+    instanceable = true
+    references = </A/Only>
+) {}
+"#;
+    let stage = open_text(&tempfile::tempdir()?, TEXT)?;
+    stage.traverse(usd::PrimPredicate::ALL, |_| {})?;
+    let shared = stage.prim("/Out")?.prototype()?;
+    let (notices, _subscription) = capture_notices(&stage);
+    let site = sdf::path("/X/Only")?;
+    stage
+        .root_layer()
+        .edit(|e| sdf::PrimSpec::new(e.data_mut(), site.clone(), sdf::Specifier::Over, "").map(drop))?;
+    let notice = notices.take();
+    let prototype = stage.prim("/Out")?.prototype()?.expect("an instance");
+    assert_eq!(Some(&prototype), shared.as_ref());
+    for prim in [&sdf::path("/Out")?, &prototype] {
+        assert!(notice.resynced.contains(prim), "{prim}: {notice:?}");
+    }
+    stage
+        .root_layer()
+        .edit(|e| sdf::PrimSpec::new(e.data_mut(), "/X/Only/New", sdf::Specifier::Def, "").map(drop))?;
+    assert_eq!(stage.prim(&prototype)?.children()?.len(), 1);
+    Ok(())
+}
+
+/// A spec removed beneath an instance in another layer changes the info of the
+/// prim that reads it, though the two are spelled alike (C++ 26.08).
+#[test]
+fn instance_local_same_spelling() -> Result<()> {
+    const MODEL: &str = r#"#usda 1.0
+def "A" {
+    def "Only" {}
+}
+def "I" (
+    instanceable = true
+    references = </A>
+) {
+    over "Only" {
+        over "K" {
+            over "L" {}
+        }
+    }
+}
+"#;
+    const TEXT: &str = r#"#usda 1.0
+def "I" {
+    def "Only" (references = @./model.usda@</I/Only>) {
+        def "K" {
+            def "L" {}
+        }
+    }
+}
+"#;
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("model.usda"), MODEL)?;
+    let stage = open_text(&dir, TEXT)?;
+    stage.traverse(usd::PrimPredicate::ALL, |_| {})?;
+    let (notices, _subscription) = capture_notices(&stage);
+    let model = stage.layer(&identifier_by_leaf(&stage, "model.usda"))?.expect("loaded");
+    let site = sdf::path("/I/Only/K/L")?;
+    model.edit(|e| e.remove_spec(&site).map(drop))?;
+    let notice = notices.take();
+    assert!(notice.resynced.is_empty(), "{notice:?}");
+    assert_eq!(notice.changed_info_only, [site]);
+    Ok(())
+}
+
+/// Editing `/I/C` in the model reports nothing for `/Out`, whose index erased
+/// the implied class at `/I/C/K`, which holds no spec (C++ 26.08).
+#[test]
+fn instance_local_erased_class() -> Result<()> {
+    const ASSET: &str = r#"#usda 1.0
+class "I" {
+    class "C" {
+        def "K" {
+            int v = 5
+        }
+    }
+}
+def "Lib" (inherits = </I/C>) {}
+"#;
+    const MODEL: &str = r#"#usda 1.0
+def "A" {
+    def "C" {
+        int v = 1
+    }
+}
+def "I" (
+    instanceable = true
+    references = </A>
+) {
+    over "C" {
+        int v = 100
+    }
+}
+def "Q" (references = @./asset.usda@</Lib>) {}
+"#;
+    const TEXT: &str = r#"#usda 1.0
+def "Out" (
+    inherits = </I/C/K>
+    references = @./model.usda@</Q/K>
+) {}
+class "I" {
+    class "C" {
+        class "K" {}
+    }
+}
+"#;
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("asset.usda"), ASSET)?;
+    fs::write(dir.path().join("model.usda"), MODEL)?;
+    let stage = open_text(&dir, TEXT)?;
+    stage.traverse(usd::PrimPredicate::ALL, |_| {})?;
+    let read = || stage.attribute("/Out.v")?.get::<i32>();
+    assert_eq!(read()?, Some(5));
+    let (notices, _subscription) = capture_notices(&stage);
+    let model = stage.layer(&identifier_by_leaf(&stage, "model.usda"))?.expect("loaded");
+    model.edit(|e| {
+        let doc = vt::Value::String("x".into());
+        e.data_mut()
+            .set_field(&sdf::path("/I/C")?, sdf::FieldKey::Documentation.as_str(), doc);
+        Ok::<_, sdf::AuthoringError>(())
+    })?;
+    let notice = notices.take();
+    assert!(notice.changed_info_only.is_empty() && notice.resynced.is_empty());
+    Ok(())
+}
+
 /// Warm two sibling prim indices, author at one — the other must stay indexed.
 #[test]
 fn author_keeps_sibling_indexed() {
@@ -4676,4 +5354,11 @@ fn relocate_projection_rows() -> Result<()> {
         ]
     );
     Ok(())
+}
+
+/// Adds the variant set `s` to the prim spec at `path`.
+fn name_set(e: &mut sdf::LayerEdit<'_>, path: &sdf::Path) {
+    let sets = sdf::StringListOp::prepended(["s".to_string()]);
+    let field = sdf::FieldKey::VariantSetNames.as_str();
+    e.data_mut().set_field(path, field, vt::Value::StringListOp(sets));
 }

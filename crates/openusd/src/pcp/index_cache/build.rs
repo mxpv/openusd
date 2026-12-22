@@ -88,7 +88,7 @@ impl IndexCache {
     pub(super) fn parent_context(&self, path: &Path) -> Option<CompositionContext> {
         let parent = path.parent()?;
         match self.store.context_at(&parent) {
-            Some(context) => Some(*context),
+            Some(context) => Some(context.clone()),
             None => parent.is_abs_root().then(CompositionContext::default),
         }
     }
@@ -125,14 +125,14 @@ impl IndexCache {
 
         // The context the cached parent's children inherit, or the default
         // for a root prim or below an uncached parent.
-        let cached_ctx = parent.and_then(|parent| self.store.context_at(&parent).copied());
+        let cached_ctx = parent.and_then(|parent| self.store.context_at(&parent).cloned());
+        let parent_cached = cached_ctx.is_some();
         let parent_ctx = cached_ctx.unwrap_or_default();
         // Computed per path, not inherited from the parent context: two
         // siblings can have different load rules, and a rule authored on an
         // ancestor doesn't by itself determine this path's own decision (see
         // `LoadRules::effective_rule`'s lookahead).
         let load_payloads = self.is_loaded(path);
-        let parent_cached = cached_ctx.is_some();
         if let Some(demands) = self.waited_demands(path, &parent_ctx, load_payloads, parent_cached) {
             self.raise(demands);
             return Ok(());
@@ -153,7 +153,7 @@ impl IndexCache {
         };
         let waited = (self.waited.is_some() && built.demands.iter().any(Demand::waits)).then(|| Waited {
             demands: built.demands.clone(),
-            context: parent_ctx,
+            context: parent_ctx.clone(),
             load_payloads,
             parent_cached,
         });
@@ -798,13 +798,14 @@ fn child_context(
     parent_ctx: &CompositionContext,
     is_instance: bool,
 ) -> CompositionContext {
-    let mut context = index.context_for_children(parent_ctx);
-    context.instance_depth = if is_instance {
-        Some(path.prim_element_count() as u16)
-    } else {
-        parent_ctx.instance_depth
-    };
-    context
+    let context = index.context_for_children(parent_ctx);
+    if !is_instance {
+        return context;
+    }
+    CompositionContext {
+        instance_depth: Some(path.prim_element_count() as u16),
+        ..context.beneath(index.source_path().expect("an instance composes a root"))
+    }
 }
 
 #[cfg(test)]

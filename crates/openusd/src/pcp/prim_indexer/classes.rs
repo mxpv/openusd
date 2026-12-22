@@ -7,7 +7,6 @@ use crate::sdf::Path;
 use crate::sdf::schema::FieldKey;
 
 use crate::pcp::compose_site::compose_arc_list_in;
-use crate::pcp::layer_stack::LayerStackId;
 use crate::pcp::mapping::MapFunction;
 use crate::pcp::prim_graph::{ArcType, NodeDesc, NodeFlags, NodeId, is_class_based_arc};
 use crate::pcp::prim_index::first_spec_layer;
@@ -121,7 +120,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
         // namespace sites (the spooky / symmetric-rig inherits), which the
         // cycle test would otherwise reject (C++ excludes implied class-based
         // arcs under relocates from the check).
-        if !implied && self.class_arc_is_cycle(parent, parent_stack, &inherit_path) {
+        if !implied && self.closes_cycle(parent, parent_stack, &inherit_path) {
             self.hit_cycle = true;
             self.errors.report(CompositionDiagnostic::ArcCycle(self.cycle_error(
                 parent,
@@ -468,11 +467,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
     /// depth unless it already is (C++ `_InertSubtree`).
     fn inert_subtree(&mut self, root: NodeId) {
         for id in self.subtree_nodes(root) {
-            let node = self.node(id);
-            if !node.is_inert() && node.restriction_depth() == 0 {
-                let depth = node.path().element_count() as u16;
-                self.output.set_restriction_depth(id, depth);
-            }
+            self.output.restrict(id);
             self.output.mark(id, NodeFlags::INERT);
         }
     }
@@ -622,34 +617,6 @@ impl<'a, 'f> Indexer<'a, 'f> {
             self.find_specializes_to_propagate_to_root(child)?;
         }
         Ok(())
-    }
-
-    /// Whether a class-based arc (inherit/specialize) to `(rep, path)` under
-    /// `parent` closes a composition cycle (C++ `_CheckForCycle` /
-    /// `_HasAncestorCycle`): walking the parent chain, an ancestor node in the
-    /// same layer stack whose site is nested with `path` — its path a prefix
-    /// of, or prefixed by, `path` — means the arc would re-introduce a prim
-    /// that contains or is contained by the inheriting one. Variant arcs are
-    /// not class-based and never reach here.
-    fn class_arc_is_cycle(&self, parent: NodeId, layer_stack: LayerStackId, path: &Path) -> bool {
-        let mut cur = parent;
-        while cur.is_valid() {
-            let n = self.node(cur);
-            if n.layer_stack_id() == layer_stack && n.path().is_nested_with(path) {
-                return true;
-            }
-            cur = n.parent().unwrap_or(NodeId::INVALID);
-        }
-        // Continue across parent frames: a class arc landing back on a frame's
-        // build root inherits from an ancestor still under composition — the
-        // cross-frame mutual-inherit cycle (e.g. `Child1` inherits `Child2`,
-        // which inherits `Child1`, each composed as the other's sub-build).
-        for (f, search) in self.frame_sites(path) {
-            if search == f.root_path && f.graph.node_using_site(layer_stack, &search).is_some() {
-                return true;
-            }
-        }
-        false
     }
 }
 

@@ -1196,7 +1196,11 @@ impl Path {
     /// used to detect relocates and composition arcs whose endpoints would
     /// contain, or be contained by, one another.
     pub fn is_nested_with(&self, other: &Path) -> bool {
-        self.has_prefix(other) || other.has_prefix(self)
+        // A path is never a prefix of a shorter one.
+        match self.as_str().len() < other.as_str().len() {
+            true => other.has_prefix(self),
+            false => self.has_prefix(other),
+        }
     }
 
     /// Replaces a prefix path with a new prefix, used for namespace remapping
@@ -2964,6 +2968,13 @@ pub(crate) mod tests {
         assert!(!Path::new("../A").unwrap().has_prefix(&empty));
         assert!(!empty.has_prefix(&empty));
         assert!(!empty.has_prefix(&Path::abs_root()));
+        let listed = cases.iter().flat_map(|&(a, b, _)| [a, b]);
+        let all: Vec<Path> = listed.map(|text| Path::new(text).unwrap()).chain([empty]).collect();
+        for a in &all {
+            for b in &all {
+                assert_eq!(a.is_nested_with(b), a.has_prefix(b) || b.has_prefix(a), "{a} {b}");
+            }
+        }
     }
 
     #[test]

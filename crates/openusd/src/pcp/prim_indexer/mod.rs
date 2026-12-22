@@ -89,6 +89,7 @@
 //! inside a selected variant, and relationship/connection target remapping
 //! through relocates.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, hash_map};
 use std::mem;
@@ -96,6 +97,7 @@ use std::mem;
 use crate::sdf::Path;
 use crate::sdf::schema::{ChildrenKey, FieldKey};
 use crate::tf::Token;
+use crate::vt::Value;
 
 use super::compose_site::{collect_payloads_in, compose_references_in};
 use super::diagnostics::Diagnostics;
@@ -115,13 +117,13 @@ mod variants;
 /// composing to an empty prim index. Matches C++ `MAX_COMPOSITION_DEPTH`.
 const MAX_DEPTH: usize = 100;
 
-/// Each expressed-arc task with the field it composes at a node's site.
-const EXPRESSED_ARCS: [(TaskKind, &str); 5] = [
+/// Each expressed-arc task every build runs, with the field it composes at a
+/// node's site.
+const EXPRESSED_ARCS: [(TaskKind, &str); 4] = [
     (TaskKind::EvalNodeReferences, FieldKey::References.as_str()),
     (TaskKind::EvalNodePayloads, FieldKey::Payload.as_str()),
     (TaskKind::EvalNodeInherits, FieldKey::InheritPaths.as_str()),
     (TaskKind::EvalNodeSpecializes, FieldKey::Specializes.as_str()),
-    (TaskKind::EvalNodeVariantSets, FieldKey::VariantSetNames.as_str()),
 ];
 
 pub(crate) type BuildResult<T> = Result<T, QueryError>;
@@ -210,52 +212,21 @@ struct Frame<'f> {
     /// The path the parent graph is rooted at (its local-root site path), the
     /// prefix replaced out of a cross-frame lookup.
     root_path: Path,
+    /// The node of the parent graph the sub-build's arc is added under (C++
+    /// `PcpPrimIndex_StackFrame::parentNode`).
+    parent: NodeId,
     /// The parent graph, searched for an existing node at the (prefix-replaced)
     /// site during duplicate-node skipping.
     graph: &'f PrimIndexGraph,
     /// The arc that introduced this sub-build, used to label a cross-frame
     /// cycle chain ([`cycle_error`](Indexer::cycle_error)).
     arc: ArcType,
-    /// The layer the requested site resolves in (the sub-build ambient's
-    /// representative), naming the cross-frame cycle chain's site.
-    requested_layer: LayerId,
     /// Whether duplicate-node skipping is in force for the sub-build this frame
     /// introduces, inherited from the arc that spawned it (C++ `_AddArc`'s
     /// `skipDuplicateNodes`). The top-level build has no frame and never skips.
     skip: bool,
     /// The next parent frame, or `None` at the top-level build.
     previous: Option<&'f Frame<'f>>,
-}
-
-/// Walks the parent frame chain (C++ `PcpPrimIndex_StackFrameIterator`),
-/// yielding each frame paired with a target path deepened into that frame's
-/// namespace: a site at the current build's root maps to the frame's requested
-/// path, a deeper site has its current-root prefix replaced (C++
-/// `ReplacePrefix` across the stack frame). The cross-frame duplicate-node
-/// search and cycle check share this deepening and apply their own predicate to
-/// each pair.
-struct FrameSites<'f> {
-    search: Path,
-    current_root: Path,
-    frame: Option<&'f Frame<'f>>,
-}
-
-impl<'f> Iterator for FrameSites<'f> {
-    type Item = (&'f Frame<'f>, Path);
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let f = self.frame?;
-        self.search = if self.current_root == self.search {
-            f.requested_path.clone()
-        } else {
-            f.requested_path
-                .replace_prefix(&self.current_root, &self.search)
-                .unwrap_or_else(|| f.requested_path.clone())
-        };
-        self.current_root = f.root_path.clone();
-        self.frame = f.previous;
-        Some((f, self.search.clone()))
-    }
 }
 
 /// A queued unit of composition work on one node (C++ `Pcp_PrimIndexer::Task`).
@@ -402,6 +373,10 @@ pub(crate) struct BuildOutput {
     /// ([`PrimIndex::reads_load_rule`](super::PrimIndex::reads_load_rule)).
     /// Merged up from every nested sub-build.
     pub(crate) reads_load_rule: bool,
+    /// Whether a nested build met a spec that authors `instanceable`, true or
+    /// false, at a site of its graph. Merged up from an arc target's sub-build
+    /// once its graph is grafted.
+    pub(crate) authors_instanceable: bool,
     /// [`Demand`]s raised by a reference/payload arc whose target layer is not
     /// yet loaded. Non-empty means the build is incomplete and its `graph` must
     /// not be cached; the cache loads these and recomposes.
@@ -513,6 +488,9 @@ pub(crate) struct Indexer<'a, 'f> {
     /// Whether this build met a payload (see
     /// [`BuildOutput::reads_load_rule`]), in this build or one nested in it.
     reads_load_rule: bool,
+    /// Whether this build met a spec that authors `instanceable` (see
+    /// [`BuildOutput::authors_instanceable`]).
+    authors_instanceable: bool,
     /// [`Demand`]s a reference/payload arc raised for a target layer that is
     /// not yet loaded. Returned in [`BuildOutput`] (like
     /// [`errors`](Self::errors)) — a non-empty list means the build is
@@ -571,6 +549,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
             hit_cycle: false,
             has_payloads: false,
             reads_load_rule: false,
+            authors_instanceable: false,
             pending_loads: Vec::new(),
             expr_var_deps: ExprVarDeps::default(),
             seed: None,
@@ -594,6 +573,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
             hit_cycle: self.hit_cycle,
             has_payloads: self.has_payloads,
             reads_load_rule: self.reads_load_rule,
+            authors_instanceable: self.authors_instanceable,
             pending_loads: self.pending_loads,
             expr_var_deps: self.expr_var_deps,
             nodes_copied,
@@ -614,10 +594,8 @@ impl<'a, 'f> Indexer<'a, 'f> {
     /// established or the runaway nesting backstop trips, which the cache
     /// treats as an empty prim index. A composition cycle is likewise recorded
     /// as [`CompositionDiagnostic::ArcCycle`] and the cycle-closing arc dropped
-    /// (by [`class_arc_is_cycle`](Self::class_arc_is_cycle) for
-    /// inherits/specializes and
-    /// [`arc_target_in_bounds`](Self::arc_target_in_bounds) for
-    /// references/payloads), so the rest of the prim still composes.
+    /// ([`closes_cycle`](Self::closes_cycle)), so the rest of the prim still
+    /// composes.
     pub(crate) fn build(mut self, path: &Path) -> BuildResult<BuildOutput> {
         // Backstop pathological growth that site-identity cycle detection
         // cannot catch — an unbounded chain of ever-deeper sites that never
@@ -642,7 +620,9 @@ impl<'a, 'f> Indexer<'a, 'f> {
         //     local opinions and the arcs they spawn are discarded, so the
         //     subtree composes only from the shared arcs the instance brings
         //     in.
-        if !self.root_contributes || self.inputs.ctx.within_instance() {
+        // The context is the composed prim's own, so the second case holds for
+        // the build of that prim alone.
+        if !self.root_contributes || (self.frame.is_none() && self.inputs.ctx.within_instance()) {
             let local_root = self.output.local_root();
             if local_root.is_valid() {
                 self.output.mark(local_root, NodeFlags::INERT);
@@ -653,7 +633,8 @@ impl<'a, 'f> Indexer<'a, 'f> {
                 // depth = the source path's element count). An instance
                 // descendant is fully suppressed instead, so it keeps the
                 // depth-0 inert default.
-                if !self.root_contributes {
+                // The depth an instance above restricted it at stands.
+                if !self.root_contributes && self.node(local_root).restriction_depth() == 0 {
                     self.output
                         .set_restriction_depth(local_root, path.element_count() as u16);
                 }
@@ -793,9 +774,14 @@ impl<'a, 'f> Indexer<'a, 'f> {
             self.seed = Some(seed);
             seed.seed_child(path)
         } else {
-            let Some(mut graph) = self.merge_subindex(self.compose_ancestral_subindex(&parent)?) else {
+            let out = self.compose_ancestral_subindex(&parent)?;
+            // A build outside any frame reads the variant sets in the place of
+            // `instanceable`, so it tells nothing of the latter.
+            let authored = out.authors_instanceable || self.frame.is_none();
+            let Some(mut graph) = self.merge_subindex(out) else {
                 return Ok(false);
             };
+            self.suppress_instance_local(&mut graph, &parent, authored)?;
             graph.append_child_name_to_all_sites(path);
             graph
         };
@@ -807,6 +793,66 @@ impl<'a, 'f> Indexer<'a, 'f> {
             self.add_local_root(path);
         }
         Ok(true)
+    }
+
+    /// Makes the opinions local to the prim at `path` inert in its `graph` when
+    /// it is an instance, so the children composed from the graph take only what
+    /// the instance shares (the end of C++
+    /// `_BuildInitialPrimIndexFromAncestor`).
+    ///
+    /// A nested build may elide the arc that makes a prim an instance, because
+    /// the build around it already holds that arc's site. Whether an ancestor
+    /// of the composed prim is an instance is therefore read from the context.
+    ///
+    /// `authored` is false only where no node of `graph` that contributes
+    /// authors `instanceable`.
+    fn suppress_instance_local(&self, graph: &mut PrimIndexGraph, path: &Path, authored: bool) -> BuildResult<()> {
+        debug_assert!(
+            authored || !matches!(self.composes_instanceable(graph), Ok(true)),
+            "the scan of {path} missed an `instanceable` opinion"
+        );
+        let encloses = self.site.ambient == LayerStackId::ROOT
+            && self
+                .inputs
+                .seeds
+                .parent
+                .and_then(|parent| parent.source_path())
+                .is_some_and(|source| source.has_prefix(path));
+        let instance = if encloses {
+            self.inputs.ctx.is_beneath(path)
+        } else {
+            authored && graph.has_shared_content() && self.composes_instanceable(graph)?
+        };
+        if !instance {
+            return Ok(());
+        }
+        for id in graph.unshared_nodes() {
+            // The variant sets above the instance still select for the node,
+            // unless it was restricted above.
+            if graph.restrict(id) {
+                graph.mark(id, NodeFlags::INERT | NodeFlags::INSTANCE_LOCAL);
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the strongest `instanceable` opinion `graph` composes is `true`
+    /// (the second half of C++ `Pcp_PrimIndexIsInstanceable`).
+    fn composes_instanceable(&self, graph: &PrimIndexGraph) -> BuildResult<bool> {
+        let field = FieldKey::Instanceable.as_str();
+        for &id in graph.strength_order() {
+            let node = graph.node(id);
+            if !node.contributes() {
+                continue;
+            }
+            let members = self.inputs.stack.layer_stack(node.layer_stack_id());
+            for &(layer, _) in members.iter().skip(usize::from(node.spec_from())) {
+                if let Some(value) = self.inputs.stack.layer(layer).data().try_field(node.path(), field)? {
+                    return Ok(matches!(value.as_ref(), Value::Bool(true)));
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// Adds the node `desc` describes under `parent` as a new arc of the prim,
@@ -881,28 +927,29 @@ impl<'a, 'f> Indexer<'a, 'f> {
         self.new_sub(self.site.ambient, self.frame, true).build(parent)
     }
 
-    /// Composes an arc target as its own sub-index, including the ancestral
-    /// opinions above the target (C++ `_AddArc`'s `includeAncestralOpinions`
-    /// branch). A fresh [`Frame`] threads this graph back to the nested build
-    /// so duplicate-node skipping can reach the nodes already composed here.
+    /// Composes the target of an arc under `parent` as its own sub-index,
+    /// including the ancestral opinions above the target (C++ `_AddArc`'s
+    /// `includeAncestralOpinions` branch). A fresh [`Frame`] threads this graph
+    /// back to the nested build so duplicate-node skipping can reach the nodes
+    /// already composed here.
     /// Returns the composed graph (`None` when the target cannot be composed —
     /// a cycle / unestablished seed) and the sub-build's recoverable errors,
     /// which the caller merges into its own.
     fn compose_subindex(
         &self,
+        parent: NodeId,
         target: &Path,
         ambient: LayerStackId,
         skip: bool,
         root_contributes: bool,
         arc: ArcType,
     ) -> BuildResult<BuildOutput> {
-        let requested_layer = self.inputs.stack.layer_stack_root(ambient);
         let frame = Frame {
             requested_path: target.clone(),
             root_path: self.site.path.clone(),
+            parent,
             graph: &self.output,
             arc,
-            requested_layer,
             skip,
             previous: self.frame,
         };
@@ -975,9 +1022,10 @@ impl<'a, 'f> Indexer<'a, 'f> {
         flags: NodeFlags,
         copies_origin: bool,
     ) -> BuildResult<GraftOutcome> {
-        let out = self.compose_subindex(target, ambient, skip, true, arc)?;
+        let out = self.compose_subindex(parent, target, ambient, skip, true, arc)?;
         let hit_cycle = out.hit_cycle;
         let has_payloads = out.has_payloads;
+        let authors_instanceable = out.authors_instanceable;
         let Some(sub) = self.merge_subindex(out) else {
             return Ok(GraftOutcome { node: None, hit_cycle });
         };
@@ -988,6 +1036,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
         // A payload the grafted target introduces is one this index has (C++
         // `PcpPrimIndex::AddChildPrimIndex`).
         self.has_payloads |= has_payloads;
+        self.authors_instanceable |= authors_instanceable;
         self.add_grafted_subtree_tasks(grafted);
         Ok(GraftOutcome {
             node: Some(grafted),
@@ -1008,18 +1057,35 @@ impl<'a, 'f> Indexer<'a, 'f> {
         if self.output.node_using_site(layer_stack, site_path).is_some() {
             return true;
         }
-        self.frame_sites(site_path)
-            .any(|(f, search)| f.graph.node_using_site(layer_stack, &search).is_some())
+        self.any_frame(site_path, |frame, search| {
+            frame.graph.node_using_site(layer_stack, search).is_some()
+        })
     }
 
-    /// Iterates the parent frame chain, deepening `target` into each frame's
-    /// namespace (C++ `PcpPrimIndex_StackFrameIterator`). See [`FrameSites`].
-    fn frame_sites(&self, target: &Path) -> FrameSites<'f> {
-        FrameSites {
-            search: target.clone(),
-            current_root: self.site.path.clone(),
-            frame: self.frame,
+    /// Whether `test` holds for a parent frame, innermost first, and the path
+    /// the site at `target` takes in that frame's namespace (C++
+    /// `PcpPrimIndex_StackFrameIterator`): the site at a build's root maps to
+    /// the path the frame requested, and a deeper one has its root prefix
+    /// replaced (C++ `ReplacePrefix` across the stack frame).
+    fn any_frame(&self, target: &Path, mut test: impl FnMut(&Frame<'f>, &Path) -> bool) -> bool {
+        let mut search = Cow::Borrowed(target);
+        let mut root = &self.site.path;
+        let mut next = self.frame;
+        while let Some(frame) = next {
+            // A frame that requested its build's root leaves the path as it is.
+            if frame.requested_path != *root {
+                search = match frame.requested_path.replace_prefix(root, &search) {
+                    Some(deepened) if *root != *search => Cow::Owned(deepened),
+                    _ => Cow::Borrowed(&frame.requested_path),
+                };
+            }
+            if test(frame, &search) {
+                return true;
+            }
+            root = &frame.root_path;
+            next = frame.previous;
         }
+        false
     }
 
     /// Grafts a composed sub-index under `parent` (C++ `InsertChildSubgraph`).
@@ -1195,29 +1261,38 @@ impl<'a, 'f> Indexer<'a, 'f> {
     ///
     /// A task is enqueued only for a field some layer of the node's stack
     /// authors at its site: a task reading no field composes nothing.
+    ///
+    /// A recursive sub-build defers variants to the top-level build (C++
+    /// `evaluateVariantsAndDynamicPayloads == false`), so a node composed inside
+    /// a frame enqueues no variant work. It notes `instanceable` in the same
+    /// read ([`authors_instanceable`](Self::authors_instanceable)). Ancestral
+    /// variant sets are added only when a sub-index is grafted (C++ `_AddArc`'s
+    /// `includeAncestralOpinions` branch), not here.
     fn add_expressed_arc_tasks(&mut self, node: NodeId) {
-        let authored = self.authored_arc_fields(node);
+        let last = match self.frame {
+            Some(_) => FieldKey::Instanceable,
+            None => FieldKey::VariantSetNames,
+        };
+        let [references, payload, inherits, specializes] = EXPRESSED_ARCS.map(|(_, field)| field);
+        let authored = self.authored_fields(node, &[references, payload, inherits, specializes, last.as_str()]);
         for (bit, &(kind, _)) in EXPRESSED_ARCS.iter().enumerate() {
-            let authors = authored & (1 << bit) != 0;
-            // The node's own (local) variant sets. A recursive sub-build
-            // defers variants to the top-level build (C++
-            // `evaluateVariantsAndDynamicPayloads == false`), so a node
-            // composed inside a frame enqueues no variant work. Ancestral
-            // variant sets are added only when a sub-index is grafted (C++
-            // `_AddArc`'s `includeAncestralOpinions` branch), not here.
-            let runs = kind != TaskKind::EvalNodeVariantSets || self.frame.is_none();
-            if runs && authors {
+            if authored & (1 << bit) != 0 {
                 self.tasks.push(Task::new(kind, node));
+            }
+        }
+        if authored & (1 << EXPRESSED_ARCS.len()) != 0 {
+            match self.frame {
+                Some(_) => self.authors_instanceable = true,
+                None => self.tasks.push(Task::new(TaskKind::EvalNodeVariantSets, node)),
             }
         }
     }
 
-    /// Which [`EXPRESSED_ARCS`] fields the layers of `node`'s stack author at
-    /// its site, bit `i` for entry `i`
+    /// Which of `fields` the layers of `node`'s stack author at its site, bit
+    /// `i` for entry `i`
     /// ([`AbstractData::field_mask`](crate::sdf::AbstractData::field_mask)).
     /// The layers before the node's first spec author none.
-    fn authored_arc_fields(&self, node: NodeId) -> u32 {
-        let fields = EXPRESSED_ARCS.map(|(_, field)| field);
+    fn authored_fields(&self, node: NodeId, fields: &[&str]) -> u32 {
         let n = self.node(node);
         self.inputs
             .stack
@@ -1225,7 +1300,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
             .iter()
             .skip(usize::from(n.spec_from()))
             .fold(0, |mask, &(layer, _)| {
-                mask | self.inputs.stack.layer(layer).data().field_mask(n.path(), &fields)
+                mask | self.inputs.stack.layer(layer).data().field_mask(n.path(), fields)
             })
     }
 

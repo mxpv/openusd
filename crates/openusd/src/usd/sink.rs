@@ -31,7 +31,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use bitflags::bitflags;
 
-use super::composition::is_prototype_root;
 use super::stage::{Stage, WeakStage};
 
 use crate::{pcp, sdf, tf};
@@ -1146,7 +1145,7 @@ impl Covering {
 
     /// Whether the pseudo-root, when among the subtrees, holds `path`.
     fn under_root(&self, path: &sdf::Path) -> bool {
-        self.root && !(self.prototypes_apart && is_prototype_root(path))
+        self.root && !(self.prototypes_apart && pcp::is_prototype_root(path))
     }
 
     /// Whether `path` lies at or beneath one of the subtrees.
@@ -1501,7 +1500,7 @@ impl Payload {
     /// The `/__Prototype_N` roots the finished payload names a change of, at
     /// any coverage.
     pub(super) fn prototype_roots(&self) -> impl Iterator<Item = &sdf::Path> {
-        self.paths().filter(|path| is_prototype_root(path))
+        self.paths().filter(|path| pcp::is_prototype_root(path))
     }
 
     /// The subtrees the finished payload resyncs, each standing for

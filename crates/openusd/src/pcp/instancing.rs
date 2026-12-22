@@ -31,7 +31,7 @@ use super::layer_graph::{LayerGraph, LayerView};
 use super::load_rules::LoadRules;
 use super::population_mask::PopulationMask;
 use super::prim_graph::{NodeId, extend_reversed};
-use super::prim_index::{CompositionContext, PrimIndex};
+use super::prim_index::{CompositionContext, PrimEntry, PrimIndex};
 use super::prim_indexer::ExprVarDeps;
 use super::{LayerStackId, QueryError};
 
@@ -491,28 +491,40 @@ pub(crate) fn is_prototype_namespace(path: &Path) -> bool {
             .is_some_and(|name| name.starts_with(PROTOTYPE_PREFIX))
 }
 
-/// The index a prototype root at `prototype` composes from `canonical`'s
-/// index, `canonical` being the instance that minted it, with the child
-/// context the root hands its descendants and the number of nodes the copy
-/// made. The instance-local nodes are inerted at the instance root's own
-/// depth, so only the arcs introduced at the instance and their subtrees
-/// contribute.
+/// Whether `path` is a `/__Prototype_N` root. A property of the root is not
+/// one.
+pub(crate) fn is_prototype_root(path: &Path) -> bool {
+    is_prototype_namespace(path) && path.is_root_prim() && path.is_prim()
+}
+
+/// The index a prototype root at `prototype` composes from the cached entry of
+/// `canonical_path`, the instance that minted it, with the child context the
+/// root hands its descendants and the number of nodes the copy made. The
+/// instance-local nodes are inerted at the instance root's own depth, so only
+/// the arcs introduced at the instance and their subtrees contribute.
 pub(super) fn prototype_root_index(
-    canonical_index: &PrimIndex,
-    canonical: &Path,
+    canonical: &PrimEntry,
+    canonical_path: &Path,
     prototype: &Path,
 ) -> (PrimIndex, CompositionContext, usize) {
-    let mut index = canonical_index.clone();
-    let depth = canonical.prim_element_count() as u16;
+    let mut index = canonical.index.clone();
+    let depth = canonical_path.prim_element_count() as u16;
     index.mark_instance_local_inert(depth, depth);
     // Re-anchor the seeding instance's composed namespace onto the prototype
     // root so the root's own target translation lands in the prototype
     // namespace, not the canonical instance's.
-    let nodes_copied = index.rebase_root(canonical, prototype);
+    let nodes_copied = index.rebase_root(canonical_path, prototype);
     // Seeded from a namespace root, so the prototype inherits nothing from
     // where its instance sits: its clip presence comes from the arcs the
-    // instanceable prim brings in (spec 11.3.3).
-    let context = index.context_for_children(&CompositionContext::default());
+    // instanceable prim brings in (spec 11.3.3). It still composes beneath the
+    // canonical instance, and beneath the instances around that one.
+    let above = CompositionContext {
+        instances: canonical.context.instances.clone(),
+        ..CompositionContext::default()
+    };
+    let context = index
+        .context_for_children(&above)
+        .beneath(index.source_path().expect("an instance composes a root"));
     (index, context, nodes_copied)
 }
 
@@ -963,7 +975,8 @@ impl IndexCache {
     /// namespace through [`Self::redirect_anchor`], so the prototype subtree is
     /// the one place a set of identical instances' descendants compose.
     fn materialize_prototype(&mut self, graph: &LayerGraph, canonical: &Path, prototype: &Path) {
-        let (index, context, nodes_copied) = prototype_root_index(self.cached(canonical), canonical, prototype);
+        let entry = self.store.entries().get(canonical).expect("an instance is cached");
+        let (index, context, nodes_copied) = prototype_root_index(entry, canonical, prototype);
         self.count_copy(nodes_copied);
         let registration = Registration::of(prototype, &index, graph, ExprVarDeps::default());
         let prim = Cacheable::new(index, Diagnostics::default(), Diagnostics::default());
@@ -1520,5 +1533,16 @@ mod tests {
     /// The roots of `retired`, in order.
     fn roots(retired: &[RetiredPrototype]) -> Vec<Path> {
         retired.iter().map(|prototype| prototype.root.clone()).collect()
+    }
+
+    /// A prototype root is the root prim alone: neither a property of it nor
+    /// a prim beneath it.
+    #[test]
+    fn prototype_root_spellings() -> crate::Result<()> {
+        assert!(is_prototype_root(&sdf::path("/__Prototype_1")?));
+        for path in ["/__Prototype_1.x", "/__Prototype_1/C", "/A"] {
+            assert!(!is_prototype_root(&sdf::path(path)?), "{path}");
+        }
+        Ok(())
     }
 }

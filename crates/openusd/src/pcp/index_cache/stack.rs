@@ -268,17 +268,16 @@ impl IndexCache {
             let Some(root) = self.prototype_root_of(prim) else {
                 return Ok(false);
             };
-            let Some(canonical) = self.prototypes.canonical_of(&root) else {
+            let Some(canonical_path) = self.prototypes.canonical_of(&root) else {
                 return Ok(false);
             };
-            if !self.compose_unculled(graph, &canonical, built)? {
+            if !self.compose_unculled(graph, &canonical_path, built)? {
                 return Ok(false);
             }
-            let canonical_index = &built
-                .get(&canonical)
-                .expect("the canonical instance was just composed")
-                .index;
-            let (index, context, _) = crate::pcp::instancing::prototype_root_index(canonical_index, &canonical, &root);
+            let canonical = built
+                .get(&canonical_path)
+                .expect("the canonical instance was just composed");
+            let (index, context, _) = crate::pcp::instancing::prototype_root_index(canonical, &canonical_path, &root);
             built.insert(root.clone(), unculled_entry(index, context));
             chain.retain(|path| path.has_prefix(&root) && *path != root);
         }
@@ -286,7 +285,7 @@ impl IndexCache {
             let parent_ctx = path
                 .parent()
                 .and_then(|parent| self.store.context_at(&parent))
-                .copied()
+                .cloned()
                 .unwrap_or_default();
             let (mut index, _errors, demands, _deps, _copied) = PrimIndex::build_with_cache_in(
                 &path,
@@ -304,7 +303,7 @@ impl IndexCache {
             if let Some(depth) = parent_ctx.instance_depth {
                 index.mark_instance_local_inert(path.prim_element_count() as u16, depth);
             }
-            let context = self.store.context_at(&path).copied().unwrap_or_default();
+            let context = self.store.context_at(&path).cloned().unwrap_or_default();
             built.insert(path, unculled_entry(index, context));
         }
         Ok(true)

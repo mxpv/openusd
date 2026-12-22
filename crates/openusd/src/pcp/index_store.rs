@@ -25,7 +25,7 @@ use crate::vt;
 
 use super::dependencies::{Dependencies, Registration, ancestral_sites};
 use super::diagnostics::Diagnostics;
-use super::instancing::RetiredPrototype;
+use super::instancing::{RetiredPrototype, is_prototype_root};
 use super::layer_graph::{GraphState, LayerRead, LayerView};
 use super::layer_stack::{LayerStackId, StackMarks};
 use super::prim_index::{
@@ -302,7 +302,9 @@ pub(crate) struct ScopedInvalidation {
 }
 
 /// What one change round's spec-tier refresh found across its sites
-/// ([`IndexStore::refresh_specs`]), each prim in one partition.
+/// ([`IndexStore::refresh_specs`]), each cached prim in one of
+/// [`refreshed`](Self::refreshed), [`rebuild`](Self::rebuild) and
+/// [`dropped`](Self::dropped).
 #[derive(Default)]
 pub(super) struct SpecRescan {
     /// The indices refreshed in place, each with the fresh node runs
@@ -327,6 +329,10 @@ pub(super) struct SpecRescan {
     /// removed ([`PrimIndex::is_empty`](super::PrimIndex::is_empty) flipped),
     /// whichever partition they landed in: the prim appeared or vanished.
     pub(super) appeared: sdf::PathSet,
+    /// The prototype roots an in-place refresh cannot make current whose key
+    /// stands. Their indices stay, refreshed as
+    /// [`refreshed`](Self::refreshed) records, and are reported as resynced.
+    pub(super) kept: sdf::PathSet,
     /// Whether the rescan sorts the prims it reaches into
     /// [`spelled`](Self::spelled) and [`dependents`](Self::dependents), for a
     /// report of what it reached: both stay empty otherwise.
@@ -344,6 +350,20 @@ pub(super) struct SpecRescan {
 }
 
 impl SpecRescan {
+    /// Marks `prim`'s index, which an in-place refresh cannot make current, to
+    /// rebuild. A prototype root whose key stands is [kept](Self::kept) with
+    /// its refreshed `runs`: its index is a copy of an instance's, which no
+    /// build at the root's own path gives.
+    fn condemn(&mut self, prim: Path, runs: NodeRuns) {
+        if is_prototype_root(&prim) && !self.rekeyed.contains(&prim) {
+            self.kept.insert(prim.clone());
+            self.refreshed.insert(prim, runs);
+        } else {
+            self.dropped.remove(&prim);
+            self.rebuild.insert(prim);
+        }
+    }
+
     /// Whether `layer` is in the stage's root layer stack
     /// ([`LayerGraph::in_root_stack`](super::LayerGraph::in_root_stack)),
     /// remembered for the last layer asked: a round's sites come grouped by
@@ -816,9 +836,11 @@ impl IndexStore {
     /// current), recording what else it finds in `rescan`.
     ///
     /// An index needs a rebuild when the local prim holds no contributing node
-    /// at the site (a prior "no spec here" result), or a dependent had *culled*
-    /// the site as an empty arc target that the spec now fills in, which must
-    /// un-cull and graft the target's subtree.
+    /// at the site (a prior "no spec here" result), when no node of a dependent
+    /// provides an added spec, or when a dependent had *culled* the site as an
+    /// empty arc target that the spec now fills in, which must un-cull and graft
+    /// the target's subtree. A prototype root is kept instead while its key
+    /// stands ([`kept`](SpecRescan::kept)).
     ///
     /// The memoized spec stack is left stale: the refresh keeps each touched
     /// node's fresh run in `rescan`, and the caller splices them in once per
@@ -833,6 +855,7 @@ impl IndexStore {
         rescan: &mut SpecRescan,
     ) {
         let exact = self.deps_mut().exact_lookup(graph, layer, path);
+        let added = graph.layer(layer).data().has_spec(path);
         // The prims reached through a site above this one: an ancestor's
         // registration names the prims reading this site through their
         // namespace ancestors, and the arcs a culled ancestor node erased.
@@ -855,15 +878,16 @@ impl IndexStore {
                     false => rescan.dependents.insert(prim.clone()),
                 };
             }
-            // An index this round already condemned recomposes from scratch,
-            // flags included, so the rescan leaves it alone. One dropped only
-            // quietly is scanned again, for a site that rebuilds it for more.
-            if rescan.rebuild.contains(&prim) {
-                continue;
-            }
             let Some(index) = self.entries.get_mut(&prim).map(|entry| &mut entry.index) else {
                 continue;
             };
+            // An index this round already condemned recomposes from scratch, so
+            // only its key is of interest. One dropped only quietly is judged
+            // again, for a site that rebuilds it for more.
+            let condemned = rescan.rebuild.contains(&prim);
+            if condemned && rescan.rekeyed.contains(&prim) {
+                continue;
+            }
             // Taken out so the refresh sees what earlier sites in this round
             // already scanned, and put back under the owned path. It goes back
             // even when no node was touched, since the entry is also what earns
@@ -872,13 +896,16 @@ impl IndexStore {
             let was_empty = index.is_empty();
             let depth = prim.prim_element_count() as u16;
             let refresh = index.refresh_has_specs_at(layer, path, graph.shared(), &mut runs, depth);
+            if refresh.arc_specs_changed {
+                rescan.rekeyed.insert(prim.clone());
+            }
+            if condemned {
+                continue;
+            }
             // Several sites of one round may each flip it, so the set keeps
             // the parity: whether the round as a whole moved it.
             if index.is_empty() != was_empty && !rescan.appeared.remove(&prim) {
                 rescan.appeared.insert(prim.clone());
-            }
-            if refresh.arc_specs_changed {
-                rescan.rekeyed.insert(prim.clone());
             }
             // An instance whose key loses a node is another instance (C++
             // `Pcp_ChildNodeInstanceableChanged` marking it significant). The
@@ -899,10 +926,17 @@ impl IndexStore {
             // inert nodes its graph does not register, and composes nothing
             // from them; once inert nodes register their sites, a prim whose
             // graph does not register the site could skip the rebuild.
-            let uncontributing = prim == *path && !refresh.contributing;
-            if refresh.needs_rebuild || rekeys || (uncontributing && !spelled) {
-                rescan.dropped.remove(&prim);
-                rescan.rebuild.insert(prim);
+            // A layer's own spec at a `/__Prototype_N` path is no site of the
+            // prototype root there.
+            let uncontributing = prim == *path && !refresh.contributing && !is_prototype_root(&prim);
+            // An added spec no node contributes rebuilds the prim too, as where
+            // it holds only an inert one there (C++ `DidChangeSpecs`).
+            let rebuilds = refresh.needs_rebuild
+                || rekeys
+                || (uncontributing && !spelled)
+                || (added && !spelled && index.node_providing_spec(graph, layer, path).is_none());
+            if rebuilds {
+                rescan.condemn(prim, runs);
             } else if refresh.recull || uncontributing || rescan.dropped.contains(&prim) {
                 rescan.dropped.insert(prim);
             } else {
@@ -913,11 +947,9 @@ impl IndexStore {
         // the spec just added: the arc it would compose through was culled and
         // erased in an ancestor's index, so the descendant never deepened a
         // node to here. Rebuild it to pick the spec up (C++ `DidChangeSpecs`
-        // adding the prim to `didChangePrims`). A removed spec has no such prim
-        // to catch up.
-        if !graph.layer(layer).data().has_spec(path) {
-            return;
-        }
+        // adding the prim to `didChangePrims`). A removed one leaves the prim as
+        // it composed: it is recorded as refreshed with no node runs, for its
+        // revision stamp and its report.
         for prim in above {
             if rescan.report {
                 rescan.dependents.insert(prim.clone());
@@ -926,13 +958,18 @@ impl IndexStore {
                 continue;
             }
             let Some(entry) = self.entries.get(&prim) else {
-                rescan.uncached.insert(prim);
+                if added {
+                    rescan.uncached.insert(prim);
+                }
                 continue;
             };
-            if entry.index.node_providing_spec(graph, layer, path).is_none() {
-                rescan.refreshed.remove(&prim);
-                rescan.dropped.remove(&prim);
-                rescan.rebuild.insert(prim);
+            if !added {
+                if !entry.index.is_empty() && !rescan.dropped.contains(&prim) {
+                    rescan.refreshed.entry(prim).or_default();
+                }
+            } else if entry.index.node_providing_spec(graph, layer, path).is_none() {
+                let runs = rescan.refreshed.remove(&prim).unwrap_or_default();
+                rescan.condemn(prim, runs);
             }
         }
     }

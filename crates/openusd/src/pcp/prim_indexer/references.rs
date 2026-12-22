@@ -203,18 +203,13 @@ impl<'a, 'f> Indexer<'a, 'f> {
             (prim_path.clone(), false)
         };
 
-        // A duplicate site reached inside a skip sub-build is skipped, keeping
-        // a class reached both directly and through this arc from grafting
-        // twice.
-        if self.frame_skip() && self.find_duplicate(target_stack, &source) {
-            return Ok(());
-        }
         // A reference/payload that lands back on an active ancestor site closes
         // a composition cycle (C++ `_CheckForCycle`): record it and skip just
-        // this arc, leaving the chain composed so far intact, rather than
-        // abandoning the whole prim. The reference diamond
-        // `GroupRoot → A → B → A` keeps its `[GroupRoot, GroupA, GroupB]` stack
-        // and drops only the closing `B → A`.
+        // this arc, leaving the chain composed so far intact. The reference
+        // diamond `GroupRoot → A → B → A` keeps its
+        // `[GroupRoot, GroupA, GroupB]` stack and drops only the closing
+        // `B → A`. The site that closes a cycle can already be in the graph,
+        // so this comes ahead of the duplicate search.
         if !self.arc_target_in_bounds(parent, target_stack, &source) {
             self.hit_cycle = true;
             self.errors.report(CompositionDiagnostic::ArcCycle(self.cycle_error(
@@ -223,6 +218,12 @@ impl<'a, 'f> Indexer<'a, 'f> {
                 target_root,
                 source,
             )));
+            return Ok(());
+        }
+        // A duplicate site reached inside a skip sub-build is skipped, keeping
+        // a class reached both directly and through this arc from grafting
+        // twice.
+        if self.frame_skip() && self.find_duplicate(target_stack, &source) {
             return Ok(());
         }
         // Referencing a prim that is a relocation source — or a child of one —

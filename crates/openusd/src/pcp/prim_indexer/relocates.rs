@@ -99,8 +99,9 @@ impl<'a, 'f> Indexer<'a, 'f> {
         // to the target). Its root is salted-earth inert; opinions and implied
         // classes carried up across the relocate node translate the source
         // namespace to the target.
-        let out = self.compose_subindex(&source, node_ambient, self.frame_skip(), false, ArcType::Relocate)?;
+        let out = self.compose_subindex(node, &source, node_ambient, self.frame_skip(), false, ArcType::Relocate)?;
         let has_payloads = out.has_payloads;
+        let authors_instanceable = out.authors_instanceable;
         let Some(sub) = self.merge_subindex(out) else {
             return Ok(());
         };
@@ -161,6 +162,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
             return Ok(());
         };
         self.has_payloads |= has_payloads;
+        self.authors_instanceable |= authors_instanceable;
         if let Some(layer) = opinion_layer {
             self.pending_relocation_diagnostics.push((
                 grafted,

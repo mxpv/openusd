@@ -113,6 +113,11 @@ bitflags! {
         /// culled, and erased by the prim's index, which keeps the
         /// dependency it records.
         const DEFAULT_PLACEHOLDER = 1 << 3;
+        /// Holds an opinion local to an instance that a target beneath the
+        /// instance was composed through, and is inert for it. The site stays
+        /// a dependency (C++ `PcpDependencyTypeVirtual`) where the node
+        /// [introduces one](Node::introduces_dependency).
+        const INSTANCE_LOCAL = 1 << 4;
         /// Children are prohibited (e.g. an unloaded payload).
         const PROHIBITED_CHILDREN = 1 << 5;
         /// Added by implied inherit/specialize propagation.
@@ -137,6 +142,7 @@ bitflags! {
 const PER_PRIM: NodeFlags = NodeFlags::INERT
     .union(NodeFlags::CULLED)
     .union(NodeFlags::TRANSITIVE_DIRECT)
+    .union(NodeFlags::INSTANCE_LOCAL)
     .union(NodeFlags::PROHIBITED_CHILDREN);
 
 /// A single node in the composition graph (C++ `PcpNodeRef`): a view of one
@@ -253,9 +259,15 @@ impl<'a> Node<'a> {
     /// spec at its path: the position of the first that does, when the
     /// indexer found [`has_specs`](Self::has_specs) by probing them in order,
     /// and 0 otherwise. A layer before it holds no field at the path either.
+    /// It is 0 for an inert node, whose site an edit may change without
+    /// reaching the index.
     pub(crate) fn spec_from(self) -> u16 {
         let site = self.site();
-        if site.has_specs { site.spec_from } else { 0 }
+        if site.has_specs && !self.is_inert() {
+            site.spec_from
+        } else {
+            0
+        }
     }
 
     /// Namespace depth at which this node's spec contribution was restricted
@@ -289,6 +301,40 @@ impl<'a> Node<'a> {
     /// to the root (C++ `HasTransitiveDirectDependency`).
     pub(crate) fn is_transitive_direct(self) -> bool {
         self.site().flags.contains(NodeFlags::TRANSITIVE_DIRECT)
+    }
+
+    /// Whether this node contributes opinions to value resolution: it is neither
+    /// inert nor culled, and its site authors a spec.
+    pub(crate) fn contributes(self) -> bool {
+        !self.is_inert() && !self.is_culled() && self.has_specs()
+    }
+
+    /// Whether this node brings a prototype of the prim content to share
+    /// ([`PrimIndexGraph::has_shared_content`]).
+    fn is_shared_content(self) -> bool {
+        self.is_transitive_direct() && self.contributes()
+    }
+
+    /// Whether this node stands for a dependency of the prim on its site (C++
+    /// `PcpNodeIntroducesDependency`). An inert class node does only where its
+    /// arc is authored, not where the class was implied or propagated to, and a
+    /// specialize only under the local root.
+    pub(crate) fn introduces_dependency(self) -> bool {
+        if !self.is_inert() {
+            return true;
+        }
+        let direct = self.origin() == self.parent();
+        match self.arc() {
+            ArcType::Inherit => direct,
+            ArcType::Specialize => direct && self.parent() == self.graph.local_root().valid(),
+            _ => true,
+        }
+    }
+
+    /// True when this node is inert because its opinion is local to an instance
+    /// ([`INSTANCE_LOCAL`](NodeFlags::INSTANCE_LOCAL)).
+    pub(crate) fn is_instance_local(self) -> bool {
+        self.site().flags.contains(NodeFlags::INSTANCE_LOCAL)
     }
 
     /// True when this node carries a relocation source site (C++
@@ -596,7 +642,7 @@ pub(crate) struct PrimIndexGraph {
 /// express, because the arc that created them grafted no node or because what
 /// was read is layer metadata rather than a site.
 ///
-/// [`Dependencies`](super::dependencies::Dependencies) registers all three so a
+/// [`Dependencies`](super::dependencies::Dependencies) registers each so a
 /// later edit can still find the index to recompose; each skipped arc is
 /// separately surfaced as its own
 /// [`CompositionDiagnostic`](super::CompositionDiagnostic).
@@ -780,6 +826,19 @@ impl PrimIndexGraph {
         let site = &mut self.sites[id.idx()];
         site.has_specs = first.is_some();
         site.spec_from = first.unwrap_or(0);
+    }
+
+    /// Restricts the node `id` at its own namespace depth, and returns whether
+    /// it did. A node that is inert, or restricted above, stays as it is (C++
+    /// `PcpNodeRef::_RecordRestrictionDepth`).
+    pub(crate) fn restrict(&mut self, id: NodeId) -> bool {
+        let node = self.node(id);
+        if node.is_inert() || node.restriction_depth() != 0 {
+            return false;
+        }
+        let depth = node.path().element_count() as u16;
+        self.set_restriction_depth(id, depth);
+        true
     }
 
     /// Records the depth the node's spec contribution is restricted at.
@@ -1592,6 +1651,35 @@ impl PrimIndexGraph {
         self.finalized = true;
     }
 
+    /// Whether some node brings a prototype of this prim content to share: an
+    /// arc the prim's own indexing added leads to it, and it contributes a spec
+    /// (the first half of C++ `Pcp_PrimIndexIsInstanceable`).
+    ///
+    /// Reads [`TRANSITIVE_DIRECT`](NodeFlags::TRANSITIVE_DIRECT), so it holds for
+    /// the graph of the prim itself, before a child is seeded from it.
+    pub(crate) fn has_shared_content(&self) -> bool {
+        self.nodes().any(Node::is_shared_content)
+    }
+
+    /// The nodes that bring a prototype of this prim nothing to share: those
+    /// outside the subtree of a node that does (C++
+    /// `Pcp_TraverseInstanceableStrongToWeak`).
+    ///
+    /// The walk goes through culled nodes: the indexer culls an empty arc target
+    /// as it adds it, and can compose live nodes beneath one.
+    pub(crate) fn unshared_nodes(&self) -> Vec<NodeId> {
+        let mut local = Vec::new();
+        let mut open: Vec<NodeId> = self.root().valid().into_iter().collect();
+        while let Some(id) = open.pop() {
+            if self.node(id).is_shared_content() {
+                continue;
+            }
+            local.push(id);
+            open.extend(self.children(id));
+        }
+        local
+    }
+
     /// Marks culled every subtree that contributes no opinion to the prim (C++
     /// `_CullSubtreesWithNoOpinions`), children before their parents, so a
     /// node whose subtree is all culled culls in turn. See
@@ -1667,7 +1755,8 @@ impl PrimIndexGraph {
     ///
     /// - one that authors specs: content a relocation masks is culled where it
     ///   is elided, and the namespace editor reads it to tell a masking
-    ///   relocate target;
+    ///   relocate target. The specs of an inert node count for nothing, and
+    ///   keep only a relocation's source;
     /// - one that introduces its arc at this prim: the indexer culls an empty
     ///   arc target as it adds it, where C++ never culls such a node, so the
     ///   arc stays discoverable (an absent payload still counts for the
@@ -1689,9 +1778,10 @@ impl PrimIndexGraph {
             .map(|i| {
                 let site = &self.sites[i];
                 let id = NodeId(i as u32);
-                site.flags.contains(NodeFlags::CULLED)
-                    && (self.node(id).is_default_placeholder()
-                        || (!site.has_specs && self.depth_below_introduction(id) != 0))
+                let node = self.node(id);
+                let ignored = !site.has_specs || (node.is_inert() && node.arc() != ArcType::Relocate);
+                node.is_culled()
+                    && (node.is_default_placeholder() || (ignored && self.depth_below_introduction(id) != 0))
             })
             .collect();
         if !erasable.contains(&true) {

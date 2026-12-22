@@ -92,7 +92,8 @@
 //!
 //! A `CompositionContext` flows from parent prims to children. It carries
 //! what a prim's place in the namespace decides for it: whether an ancestor
-//! authors value clips, and the depth of the instance it sits inside.
+//! authors value clips, the depth of the instance it sits inside, and the
+//! instances it is composed beneath.
 //!
 //! # Variant fallbacks
 //!
@@ -394,7 +395,7 @@ pub(crate) use index_cache::{AttributeValueSource, Gated, IndexCache, StampedVal
 pub(crate) use index_cache::{Descent, IndexedPrim, OutlinedFields, Standing};
 pub use index_cache::{GraphStats, SpecSiteRecord, Tally};
 pub(crate) use index_store::{Owner, PrimRevision};
-pub(crate) use instancing::{Minted, is_prototype_namespace};
+pub(crate) use instancing::{Minted, is_prototype_namespace, is_prototype_root};
 pub use layer_graph::StackIdentity;
 pub(crate) use layer_graph::{
     GraphState, LayerGraph, LayerRead, LayerView, LoadFailure, MuteChange, Reclaim, SublayerDemand,

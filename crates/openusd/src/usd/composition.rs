@@ -3647,12 +3647,6 @@ fn next_group(queue: &mut VecDeque<Pending>) -> Option<Group> {
     })
 }
 
-/// Whether `path` is a `/__Prototype_N` root. A property of the root is not
-/// one.
-pub(super) fn is_prototype_root(path: &sdf::Path) -> bool {
-    pcp::is_prototype_namespace(path) && path.is_root_prim() && path.is_prim()
-}
-
 /// Poisons the stage when dropped armed: a panic left the step it guards
 /// ([`StageComposition::guarded`]).
 struct Unwind<'a> {
@@ -3966,16 +3960,5 @@ mod tests {
             .extend([Notice::Outgoing(outgoing, 1), committed(8)]);
         in_flight.insert_after(Anchor::Commit(7), follow_up("/B"));
         assert_eq!(order(&in_flight), ["7:/A", "7:/B", "8"]);
-    }
-
-    /// A prototype root is the root prim alone: neither a property of it nor
-    /// a prim beneath it.
-    #[test]
-    fn prototype_root_spellings() -> Result<()> {
-        assert!(is_prototype_root(&sdf::path("/__Prototype_1")?));
-        for path in ["/__Prototype_1.x", "/__Prototype_1/C", "/A"] {
-            assert!(!is_prototype_root(&sdf::path(path)?), "{path}");
-        }
-        Ok(())
     }
 }
