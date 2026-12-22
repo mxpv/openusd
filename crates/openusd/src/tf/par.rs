@@ -11,6 +11,8 @@
 
 #[cfg(feature = "rayon")]
 pub(crate) use rayon::iter::ParallelIterator as _;
+use std::any::Any;
+use std::cell::RefCell;
 use std::mem;
 
 /// A collection iterated by reference, on the thread pool under the `rayon`
@@ -111,6 +113,47 @@ pub fn drop_async<T: Default + Send + 'static>(value: &mut T) {
         return;
     }
     mem::drop(value);
+}
+
+thread_local! {
+    /// What [`drop_batched`] has gathered on this thread, while a
+    /// [`batch_drops`] runs on it.
+    static BATCH: RefCell<Option<Vec<Box<dyn Any + Send>>>> = const { RefCell::new(None) };
+}
+
+/// Runs `drops` and frees together, as [`drop_async`] frees one value, what
+/// [`drop_batched`] was handed while it ran: many values each too small to
+/// hand to another thread alone, whose sum is not. A batch within a batch
+/// joins it.
+pub(crate) fn batch_drops<R>(drops: impl FnOnce() -> R) -> R {
+    /// Frees the batch when dropped, a panic in `drops` included.
+    struct Batch;
+
+    impl Drop for Batch {
+        fn drop(&mut self) {
+            if let Some(mut gathered) = BATCH.take() {
+                drop_async(&mut gathered);
+            }
+        }
+    }
+
+    if !is_parallel() || BATCH.with_borrow(Option::is_some) {
+        return drops();
+    }
+    BATCH.set(Some(Vec::new()));
+    let _batch = Batch;
+    drops()
+}
+
+/// Takes what `value` holds into the batch a [`batch_drops`] on this thread
+/// frees, leaving it empty. Outside one it leaves `value` as it is, to drop
+/// where it drops.
+pub(crate) fn drop_batched<T: Default + Send + 'static>(value: &mut T) {
+    BATCH.with_borrow_mut(|batch| {
+        if let Some(batch) = batch {
+            batch.push(Box::new(mem::take(value)));
+        }
+    });
 }
 
 #[cfg(test)]
