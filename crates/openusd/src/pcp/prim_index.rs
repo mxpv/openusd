@@ -85,8 +85,6 @@ pub struct PrimIndex {
 /// change there translates through (C++ `PcpCulledDependency`).
 #[derive(Debug, Clone)]
 pub(crate) struct CulledDependency {
-    /// The node's arc.
-    pub(crate) arc: ArcType,
     /// The layer stack the node composed against.
     pub(crate) layer_stack: LayerStackId,
     /// The node's path in that stack.
@@ -140,12 +138,6 @@ impl CulledDependency {
             Cow::Owned(changed.replace_prefix(&self.site, &self.anchor)?)
         };
         self.map_to_root.translate_to_target(&path)
-    }
-
-    /// The map a change at [`site`](Self::site) reaches the root through,
-    /// once re-anchored.
-    pub(crate) fn map_to_root(&self) -> &MapFunction {
-        &self.map_to_root
     }
 }
 
@@ -452,7 +444,6 @@ impl PrimIndex {
                 anchor = self.graph.node(parent);
             }
             self.culled.push(CulledDependency {
-                arc: node.arc(),
                 layer_stack: node.layer_stack_id(),
                 site: node.path().clone(),
                 anchor: anchor.path().clone(),
@@ -3886,7 +3877,6 @@ over "P" (
         let mut index = PrimIndex::default();
         let site = Path::new("/Source/Child").unwrap();
         index.culled.push(CulledDependency {
-            arc: ArcType::Reference,
             layer_stack: LayerStackId::ROOT,
             site: site.clone(),
             anchor: site.clone(),

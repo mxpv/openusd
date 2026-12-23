@@ -20348,6 +20348,125 @@ def "OutC" (references = </I/C>) {}
     Ok(())
 }
 
+/// Where relocations nest, a target maps from the path its content was authored
+/// at. A path that spells a relocation half way names nothing in the referenced
+/// prim. The rows are what C++ 26.08 reads.
+#[test]
+fn nested_relocate_targets() -> Result<()> {
+    let cases = [
+        // Each relocation, then each target and what it reads as.
+        (
+            vec![("/K/Old", "/K/Deep/New"), ("/K/Deep/New/Child", "/K/Deep/New/R")],
+            vec![
+                ("/B/Old/Child", "/K/Deep/New/R"),
+                ("/B/Deep/New/Child", ""),
+                ("/B/Old", "/K/Deep/New"),
+                ("/B/Old/Child/G", "/K/Deep/New/R/G"),
+                ("/B/Deep/New/R", ""),
+            ],
+        ),
+        (
+            vec![("/K/Deep/Old", "/K/New"), ("/K/New/Child", "/K/New/R")],
+            vec![
+                ("/B/Deep/Old/Child", "/K/New/R"),
+                ("/B/New/Child", ""),
+                ("/B/Deep/Old", "/K/New"),
+            ],
+        ),
+        (
+            vec![
+                ("/K/Old", "/K/P/A"),
+                ("/K/P/A/C", "/K/P/A/D"),
+                ("/K/P/A/D/E", "/K/P/A/D/F"),
+            ],
+            vec![
+                ("/B/Old/C/E", "/K/P/A/D/F"),
+                ("/B/P/A/D/E", ""),
+                ("/B/Old/C", "/K/P/A/D"),
+                ("/B/P/A/C", ""),
+            ],
+        ),
+        (
+            vec![("/K/Old", "/K/T"), ("/K/Else", "/K/T/X"), ("/K/T/X/Y", "/K/T/X/Z")],
+            vec![
+                ("/B/Else/Y", "/K/T/X/Z"),
+                ("/B/Old/X/Y", ""),
+                ("/B/T/X/Y", ""),
+                ("/B/Else", "/K/T/X"),
+            ],
+        ),
+        (
+            vec![("/K/Old", "/K/New"), ("/K/New/Child", "/K/Out")],
+            vec![
+                ("/B/Old/Child/G", "/K/Out/G"),
+                ("/B/New/Child", ""),
+                ("/B/Old", "/K/New"),
+            ],
+        ),
+        // Two that move each other's content, alone and beside one that has no
+        // part in it.
+        (
+            vec![("/K/A/B", "/K/C"), ("/K/C/D", "/K/A")],
+            vec![("/B/A/B/D/B", "/K/C")],
+        ),
+        (
+            vec![("/K/A/B", "/K/C"), ("/K/C/D", "/K/A"), ("/U/Q", "/U/R")],
+            vec![("/B/A/B/D/B", "/K/C")],
+        ),
+    ];
+    for (relocates, targets) in cases {
+        let relocates: Vec<_> = relocates.iter().map(|(from, to)| format!("<{from}>: <{to}>")).collect();
+        let authored: Vec<_> = targets.iter().map(|(target, _)| format!("<{target}>")).collect();
+        let text = format!(
+            r#"#usda 1.0
+(
+    relocates = {{ {} }}
+)
+def "B" {{
+    rel r = [{}]
+    def "Deep" {{
+        def "Old" {{
+            def "Child" {{
+            }}
+        }}
+    }}
+    def "P" {{
+    }}
+    def "Else" {{
+        def "Y" {{
+        }}
+    }}
+    def "Old" {{
+        def "Child" {{
+        }}
+        def "C" {{
+            def "E" {{
+            }}
+        }}
+    }}
+}}
+def "K" (
+    references = </B>
+) {{
+}}
+"#,
+            relocates.join(", "),
+            authored.join(", "),
+        );
+        let dir = tempfile::tempdir()?;
+        let stage = open_text(&dir, &text)?;
+        let read = stage.relationship("/K.r")?.targets()?;
+        let read: Vec<_> = read.iter().map(ToString::to_string).collect();
+        let expected: Vec<_> = targets
+            .iter()
+            .map(|(_, read)| *read)
+            .filter(|read| !read.is_empty())
+            .collect();
+        assert_eq!(read, expected, "{relocates:?}");
+    }
+    Ok(())
+}
+
 /// A relocate that names no prim, or moves a root prim, is reported and
 /// ignored, and the ones beside it apply. A relative path is one of the layer's
 /// root, and the empty path where it climbs above it. The rows are what C++

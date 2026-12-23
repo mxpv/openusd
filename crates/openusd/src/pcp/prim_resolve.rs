@@ -952,92 +952,44 @@ impl PrimIndex {
         Ok((sdf::ListOp::compose_all(&ops), invalid))
     }
 
-    /// Collects the field's path-list-op opinions across the composition graph,
-    /// strongest first, each translated into the stage root namespace. A bare
-    /// `PathVec` (no list-op envelope) is treated as an explicit replacement of
-    /// weaker opinions; a `ValueBlock` stops the walk. Shared by
-    /// [`resolve_path_list_op_validated`](Self::resolve_path_list_op_validated)
-    /// and
-    /// [`resolve_path_list_op_deleted`](Self::resolve_path_list_op_deleted).
-    fn collect_path_list_ops(
-        &self,
-        field: FieldKey,
-        stack: &LayerView<'_>,
-        prop_suffix: Option<&str>,
-    ) -> Result<Vec<sdf::PathListOp>, QueryError> {
-        let field = field.as_str();
-        let mut ops = Vec::new();
-        for opinion in self.opinions(field, stack.shared(), prop_suffix) {
-            let Opinion {
-                node,
-                query_path,
-                value,
-                ..
-            } = opinion?;
-            let list_op = match value.into_owned() {
-                Value::ValueBlock => break,
-                Value::PathListOp(op) => op,
-                Value::PathVec(paths) => sdf::PathListOp::explicit(paths),
-                _ => continue,
-            };
-            ops.push(Self::map_path_list_op_to_root(list_op, &query_path, node.map_to_root()));
-        }
-        Ok(ops)
-    }
-
     /// Resolves the deleted target/connection paths of a path-list-op field:
     /// every mappable, non-empty path named in a `delete` operation across the
     /// property stack, in weak-to-strong application order (C++
-    /// `PcpBuildFilteredTargetIndex`'s `deletedPaths` out-param). An explicit
-    /// opinion overwrites the composed result, so it clears the accumulated
-    /// deletions, matching the C++ `IsExplicit()` clear.
+    /// `PcpBuildFilteredTargetIndex`'s `deletedPaths` out-param). The walk ends
+    /// at the strongest explicit opinion or block, which discards the weaker
+    /// deletions and carries none of its own.
     pub(crate) fn resolve_path_list_op_deleted(
         &self,
         field: FieldKey,
         stack: &LayerView<'_>,
         prop_suffix: Option<&str>,
     ) -> Result<Vec<Path>, QueryError> {
-        // `collect_path_list_ops` yields strongest first; deletions accumulate
-        // as the C++ applies them, weakest to strongest, and an explicit
-        // opinion clears the accumulated deletions.
-        let ops = self.collect_path_list_ops(field, stack, prop_suffix)?;
-        let mut deleted = Vec::new();
-        for op in ops.iter().rev() {
-            // An explicit opinion fully replaces the composed result and
-            // carries no residual deletions (C++ `IsExplicit()`; see
-            // `ListOp::combined_with`), so it discards weaker deletions and
-            // contributes none of its own.
-            if op.is_explicit() {
-                deleted.clear();
-                continue;
-            }
-            deleted.extend(op.deleted_items().iter().cloned());
+        let mut ops = Vec::new();
+        for opinion in self.opinions(field.as_str(), stack.shared(), prop_suffix) {
+            let Opinion {
+                node,
+                query_path,
+                value,
+                ..
+            } = opinion?;
+            let op = match value.into_owned() {
+                Value::ValueBlock | Value::PathVec(_) => break,
+                Value::PathListOp(op) if op.is_explicit() => break,
+                Value::PathListOp(op) => op,
+                _ => continue,
+            };
+            let map = node.map_to_root();
+            ops.push(op.convert(|ty, path| match ty {
+                sdf::ListOpType::Deleted => map.translate_to_target(&absolute_target(&query_path, &path)),
+                _ => None,
+            }));
         }
-        Ok(deleted)
-    }
-
-    /// Translate a path-list-op opinion from one contributing node into the
-    /// composed stage namespace before list-op composition.
-    ///
-    /// Every bucket must be translated, not just contributed values: delete
-    /// and reorder opinions only work when they compare against weaker items
-    /// in the same namespace. Unmappable paths are dropped, matching a
-    /// namespace map whose source domain does not include the authored target.
-    fn map_path_list_op_to_root(op: sdf::PathListOp, anchor: &Path, map: &MapFunction) -> sdf::PathListOp {
-        op.convert(|_, path| {
-            // List-op targets are authored in the contributing node's
-            // namespace; compose them only after translating to the stage
-            // root namespace so deletes and reorders compare like-for-like
-            // across layers and arcs. A variant-qualified anchor makes the
-            // absolute form carry a selection, which map functions never do,
-            // so it is stripped before mapping (as `translate_to_target` does
-            // internally).
-            let mut absolute = absolute_target(anchor, &path);
-            if absolute.has_variant_selection() {
-                absolute = absolute.strip_variant_selections();
-            }
-            map.map_source_to_target(&absolute)
-        })
+        // Deletions apply weakest to strongest.
+        Ok(ops
+            .iter()
+            .rev()
+            .flat_map(|op| op.deleted_items().iter().cloned())
+            .collect())
     }
 
     /// Builds the query path for a node, applying `prop_suffix` if given.

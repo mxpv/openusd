@@ -1,29 +1,22 @@
 //! Relocates: non-destructive namespace remapping.
 //!
-//! Stateless free functions covering all relocate logic — extracting
-//! `layerRelocates` from layer metadata ([`validate_layer_relocates`]),
-//! computing effective relocates in composed namespace
-//! ([`effective_relocates`]), chaining transitive relocates
-//! ([`chain_through_relocates`]), and folding relocated child names
-//! ([`apply_child_relocates`]). Layer authored pairs live on the
-//! [`LayerGraph`](super::LayerGraph); stack-effective queries apply
-//! duplicate-source and conflict rules for the layer stack being composed. All
-//! external data (layer graph, cached indices) is passed in through parameters,
-//! and nothing references [`IndexCache`](super::index_cache::IndexCache)
-//! directly.
+//! Stateless free functions covering all relocate logic: extracting
+//! `layerRelocates` from layer metadata ([`validate_layer_relocates`]), tracing
+//! nested relocates to where their content was authored ([`relocate_origins`])
+//! and folding relocated child names ([`apply_child_relocates`]). Layer
+//! authored pairs live on the [`LayerGraph`](super::LayerGraph);
+//! stack-effective queries apply duplicate-source and conflict rules for the
+//! layer stack being composed. The layer graph is passed in through
+//! parameters, and nothing references
+//! [`IndexCache`](super::index_cache::IndexCache) directly.
 
-use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::sdf::{self, Path, RelocateList, element_cmp};
 use crate::tf::Token;
 
 use super::diagnostics::Diagnostics;
-use super::layer_graph::{GraphState, LayerView};
-use super::layer_stack::LayerStackId;
-use super::mapping::MapFunction;
-use super::prim_graph::ArcType;
-use super::prim_index::PrimEntry;
+use super::layer_graph::LayerView;
 use super::{CompositionDiagnostic, InvalidRelocateReason, LayerId, RelocateConflictReason};
 
 /// Per-layer authored relocates, keyed by layer id.
@@ -55,52 +48,38 @@ impl RelocateOccurrence {
     }
 }
 
-/// Follows `path` to its final location through a set of relocates, applying
-/// the longest matching source prefix at each step until it reaches a fixed
-/// point.
-///
-/// This is the chaining a relocate undergoes when an ancestor (or the relocated
-/// prim itself) is in turn relocated — e.g. `/A` maps onward to `/C` given both
-/// `/A -> /B` and `/B -> /C`, and `…/SubRig/Anim` becomes `…/SubRig2/Anim` once
-/// `/…/SubRig -> /…/SubRig2`. The pair whose source equals `skip_source` is
-/// ignored so a relocate's own endpoints chain only through *other* renames,
-/// not themselves. Choosing the longest source prefix at each step makes the
-/// result independent of the relocate list's order; the step count is bounded
-/// by the number of relocates, so a cyclic (invalid) set cannot loop forever.
-pub(crate) fn chain_through_relocates(path: &Path, relocates: &[(Path, Path)], skip_source: Option<&Path>) -> Path {
-    let mut current = path.clone();
-    for _ in 0..relocates.len() {
-        let next = relocates
-            .iter()
-            .filter(|(s, t)| !t.is_empty() && Some(s) != skip_source)
-            .filter_map(|(s, t)| current.replace_prefix(s, t).map(|p| (s.as_str().len(), p)))
-            .filter(|(_, p)| *p != current)
-            .max_by_key(|(len, _)| *len);
-        match next {
-            Some((_, p)) => current = p,
-            None => break,
-        }
+/// The path the content each of `relocates` moves has before any of them moves
+/// it (C++ `ProcessedRelocateInfo::computedSourceOrigin`).
+pub(crate) fn relocate_origins(relocates: &[(Path, Path, LayerId)]) -> Vec<Path> {
+    let mut origins = vec![None; relocates.len()];
+    for index in 0..relocates.len() {
+        find_origin(index, relocates, &mut origins);
     }
-    current
+    origins.into_iter().flatten().collect()
 }
 
-/// Shifts an endpoint through the single nearest ancestor rename in `renames`.
-///
-/// When an ancestor prim is relocated, a relocate authored below it sits under
-/// the renamed parent in composed namespace (e.g. `…/Rig/SubRig/Anim` becomes
-/// `…/Rig2/SubRig/Anim` once `Rig -> Rig2`). Only the nearest applicable
-/// ancestor — the longest matching source prefix other than `endpoint` itself —
-/// is applied, and it is applied once against the original `endpoint`: matching
-/// C++ USD relocates, a relocate's authored source keeps its as-authored
-/// depth and is never transitively re-chained (`_ConformLegacyRelocates` is a
-/// no-op in USD mode). Returns `endpoint` unchanged when no ancestor matches.
-fn shift_through_nearest_ancestor(endpoint: &Path, renames: &[(Path, Path)]) -> Path {
-    renames
-        .iter()
-        .filter(|(src, tgt)| !tgt.is_empty() && src != endpoint)
-        .filter_map(|(src, tgt)| endpoint.replace_prefix(src, tgt).map(|p| (src.as_str().len(), p)))
-        .max_by_key(|(len, _)| *len)
-        .map_or_else(|| endpoint.clone(), |(_, p)| p)
+/// Fills in the origin of the relocate at `index` (C++
+/// `_ComputeSourceOriginForTargetIfNeeded`). A source beneath the target of
+/// another relocate names content that one moved there, so it is moved back to
+/// the other's origin. The authored source stands in until then, and ends a
+/// cycle of relocates that meets it.
+fn find_origin(index: usize, relocates: &[(Path, Path, LayerId)], origins: &mut [Option<Path>]) {
+    if origins[index].is_some() {
+        return;
+    }
+    let source = &relocates[index].0;
+    origins[index] = Some(source.clone());
+    let enclosing = (relocates.iter().enumerate()).filter(|(_, (_, target, _))| source.has_prefix(target));
+    let Some((outer, (_, target, _))) = enclosing.max_by_key(|(_, (_, target, _))| target.as_str().len()) else {
+        return;
+    };
+    find_origin(outer, relocates, origins);
+    if let Some(origin) = origins[outer]
+        .as_ref()
+        .and_then(|origin| source.replace_prefix(target, origin))
+    {
+        origins[index] = Some(origin);
+    }
 }
 
 /// Applies one node's layer-stack relocates to a running child-name order, in
@@ -112,7 +91,7 @@ fn shift_through_nearest_ancestor(endpoint: &Path, renames: &[(Path, Path)]) -> 
 /// Every relocation source under `parent` is recorded in `prohibited`.
 pub(crate) fn apply_child_relocates(
     parent: &Path,
-    pairs: &[(Path, Path)],
+    pairs: impl IntoIterator<Item = (Path, Path)>,
     name_order: &mut Vec<Token>,
     name_set: &mut HashSet<Token>,
     prohibited: &mut HashSet<Token>,
@@ -561,137 +540,6 @@ fn relocate_invalid_reason(source: &Path, target: &Path) -> Option<InvalidReloca
     source.is_root_prim().then_some(InvalidRelocateReason::RootPrimSource)
 }
 
-/// Computes effective relocates for a parent prim in composed namespace.
-///
-/// Collects relocates from all layers reachable through any cached prim in the
-/// same root subtree, maps them to composed namespace using the layer's
-/// namespace mapping, then folds each endpoint through the nearest ancestor
-/// rename. Used to apply relocates to a relationship/connection's *deleted*
-/// target paths, which have no per-node origin to translate through (resolved
-/// targets translate through their node's own map instead).
-pub(crate) fn effective_relocates(
-    graph: &GraphState,
-    path: &Path,
-    indices: &sdf::PathTable<PrimEntry>,
-) -> RelocateList {
-    let stack_maps = collect_stack_maps(graph, path, indices);
-    let mut result: RelocateList = Vec::new();
-
-    for (stack, map) in &stack_maps {
-        for (src, tgt) in graph.combined_relocates(*stack) {
-            let Some(composed_src) = map.map_source_to_target(&src) else {
-                continue;
-            };
-            let composed_tgt = if tgt.is_empty() {
-                tgt.clone()
-            } else {
-                match map.map_source_to_target(&tgt) {
-                    Some(t) => t,
-                    None => continue,
-                }
-            };
-            let pair = (composed_src, composed_tgt);
-            if !result.contains(&pair) {
-                result.push(pair);
-            }
-        }
-    }
-
-    // Sort by target length descending for longest-prefix-first matching.
-    result.sort_by_key(|(_, tgt)| Reverse(tgt.as_str().len()));
-
-    // Shift each endpoint through a single ancestor rename: when an ancestor
-    // prim is relocated, a relocate authored below it sits under the renamed
-    // parent in composed namespace (e.g. `…/Rig/SubRig/Anim` becomes
-    // `…/Rig2/SubRig/Anim` once `Rig` is relocated to `Rig2`). Matching C++ USD
-    // relocates, sources are not transitively re-chained: a relocate's authored
-    // source keeps its as-authored depth (C++ `_ConformLegacyRelocates` is a
-    // no-op in USD mode), so only the nearest applicable ancestor rename is
-    // folded in.
-    let snapshot = result.clone();
-    for entry in &mut result {
-        entry.0 = shift_through_nearest_ancestor(&entry.0, &snapshot);
-        if !entry.1.is_empty() {
-            entry.1 = shift_through_nearest_ancestor(&entry.1, &snapshot);
-        }
-    }
-
-    result
-}
-
-/// Collects (layer-stack, `map_to_root`) pairs from ancestor prims and from
-/// other cached prims in the same root subtree that have layers with
-/// relocates.
-fn collect_stack_maps(
-    graph: &GraphState,
-    path: &Path,
-    indices: &sdf::PathTable<PrimEntry>,
-) -> Vec<(LayerStackId, MapFunction)> {
-    let mut maps: Vec<(LayerStackId, MapFunction)> = Vec::new();
-
-    // Walk up ancestors. Each node's layer stack is filtered independently, so
-    // a relocate dropped in the root stack can still contribute when that same
-    // layer is referenced as its own stack.
-    for (p, cached_index) in indices.ancestors(path) {
-        if p.is_abs_root() {
-            continue;
-        }
-        for node in cached_index.index.nodes() {
-            if node.arc() == ArcType::Relocate {
-                continue;
-            }
-            let stack = node.layer_stack_id();
-            if !maps.iter().any(|(s, m)| *s == stack && m == node.map_to_root()) {
-                maps.push((stack, node.map_to_root().clone()));
-            }
-        }
-    }
-
-    // Also search cached prims in the same root subtree for layers with
-    // relocates that weren't found in the ancestor walk (e.g. referenced
-    // layers only reachable from a sibling branch).
-    let relocate_layers: Vec<LayerId> = graph
-        .all_ids()
-        .iter()
-        .copied()
-        .filter(|&id| graph.get(id).is_some_and(|node| !node.relocates.is_empty()))
-        .collect();
-    let root_name = path.root_prim_name();
-
-    // Sort for deterministic iteration: the collected layer-map order feeds
-    // downstream relocate composition, so it must not depend on hash order.
-    let mut entries: Vec<(&Path, &PrimEntry)> = indices.iter().collect();
-    entries.sort_by_key(|&(path, _)| path);
-    for (cached_path, cached_index) in entries {
-        if cached_path.root_prim_name() != root_name {
-            continue;
-        }
-        // The culled nodes the index erased composed against their stacks too.
-        let live = cached_index
-            .index
-            .all_nodes()
-            .map(|node| (node.arc(), node.layer_stack_id(), node.map_to_root()));
-        let erased = cached_index
-            .index
-            .erased_nodes()
-            .map(|culled| (culled.arc, culled.layer_stack, culled.map_to_root()));
-        for (arc, stack, map) in live.chain(erased) {
-            if arc == ArcType::Relocate {
-                continue;
-            }
-            let has_relocates = graph
-                .layer_stack(stack)
-                .iter()
-                .any(|&(layer, _)| relocate_layers.contains(&layer));
-            if has_relocates && !maps.iter().any(|(s, m)| *s == stack && m == map) {
-                maps.push((stack, map.clone()));
-            }
-        }
-    }
-
-    maps
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -891,38 +739,6 @@ mod tests {
         }
     }
 
-    /// Only the nearest ancestor rename shifts an endpoint; a relocate's source
-    /// is not transitively re-chained through a rename applied to an already-
-    /// shifted path (C++ `_ConformLegacyRelocates` is a no-op in USD mode).
-    #[test]
-    fn nearest_ancestor_only() {
-        let renames = vec![
-            (Path::new("/Rig").unwrap(), Path::new("/Rig2").unwrap()),
-            (Path::new("/Rig2/Sub").unwrap(), Path::new("/Rig2/SubX").unwrap()),
-        ];
-        // `/Rig` is the only ancestor rename that prefixes the as-authored
-        // endpoint, so the shift applies it once and stops: `/Rig/Sub/Anim`
-        // becomes `/Rig2/Sub/Anim`, and the deeper `/Rig2/Sub` rename — which
-        // matches only the shifted path — is not re-applied.
-        let shifted = shift_through_nearest_ancestor(&Path::new("/Rig/Sub/Anim").unwrap(), &renames);
-        assert_eq!(shifted, Path::new("/Rig2/Sub/Anim").unwrap());
-    }
-
-    /// An endpoint with no ancestor rename is returned unchanged, and a rename
-    /// whose source equals the endpoint itself never applies.
-    #[test]
-    fn no_ancestor_match_unchanged() {
-        let renames = vec![(Path::new("/A").unwrap(), Path::new("/B").unwrap())];
-        assert_eq!(
-            shift_through_nearest_ancestor(&Path::new("/A").unwrap(), &renames),
-            Path::new("/A").unwrap()
-        );
-        assert_eq!(
-            shift_through_nearest_ancestor(&Path::new("/X/Y").unwrap(), &renames),
-            Path::new("/X/Y").unwrap()
-        );
-    }
-
     /// Children relocated in from a different parent are appended in the
     /// normative element order (spec 11.3.1's `path_element_sorted`), not the
     /// authored or byte-lexicographic order: `B9` precedes `B10` because the
@@ -938,7 +754,7 @@ mod tests {
         let mut prohibited = HashSet::new();
         apply_child_relocates(
             &Path::new("/Dst").unwrap(),
-            &pairs,
+            pairs,
             &mut name_order,
             &mut name_set,
             &mut prohibited,

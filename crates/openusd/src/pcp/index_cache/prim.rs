@@ -781,19 +781,17 @@ pub(super) fn compose_child_names(
         // the source name is already in `name_order`; the relocates therefore
         // correctly run before this node's own `primChildren` fold.
         //
-        // The pairs are chained within the node's layer stack
-        // (`combined_relocates`, C++ `GetRelocatesSourceToTarget`): a same-
-        // parent chain `A -> B`, `B -> C` resolves `A` straight to `C`, so the
-        // intermediate `B` (a prohibited source) does not survive as the final
-        // name. TODO(perf): `combined_relocates` rescans and re-allocates the
-        // node's layer-stack relocates on every contributing node (here and in
-        // the indexer's arc-map fold), gated on `has_relocates`. Precompute it
-        // once per distinct ambient, keyed by `LayerStackId` on the composed
-        // stack instance, so this becomes a lookup (C++ caches these on
-        // `PcpLayerStack`).
+        // The pairs are the authored ones (C++
+        // `GetIncrementalRelocatesSourceToTarget`): one whose source is
+        // another's target is a conflict and takes no part.
+        // TODO(perf): each contributing node here, and each arc map the indexer
+        // folds relocates into, analyzes its layer stack's relocates again.
+        // Computed once per layer stack, as C++ `PcpLayerStack` holds them,
+        // this becomes a lookup.
         if has_relocates {
-            let pairs = layers.combined_relocates(node.layer_stack_id());
-            apply_child_relocates(node.path(), &pairs, &mut name_order, &mut name_set, &mut prohibited);
+            let relocates = layers.incremental_relocate_entries(node.layer_stack_id());
+            let pairs = relocates.into_iter().map(|(source, target, _)| (source, target));
+            apply_child_relocates(node.path(), pairs, &mut name_order, &mut name_set, &mut prohibited);
         }
         // The layers that author the prim fold weakest-first; the run is
         // strongest-first, so it is reversed here.

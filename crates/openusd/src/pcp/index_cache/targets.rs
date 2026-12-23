@@ -12,7 +12,6 @@ use crate::pcp::layer_graph::{LayerGraph, LayerView};
 use crate::pcp::prim_graph::ArcType;
 use crate::pcp::prim_index::{PrimIndex, PropertyTargetKind, TargetMemo, TargetMemoKey};
 use crate::pcp::prim_resolve::{self, InstanceTargets, InvalidTargetKind};
-use crate::pcp::relocates::{chain_through_relocates, effective_relocates};
 use crate::pcp::{CompositionDiagnostic, LayerId, QueryError};
 
 use super::IndexCache;
@@ -168,11 +167,8 @@ impl IndexCache {
             self.compute_instance_targets(graph, &resolved_prim, field, &prop_suffix)?
         };
 
-        // The resolved-targets walk translates each target through its
-        // contributing node's map (relocates folded in), so it needs no
-        // separate relocate-chaining. The deleted-paths walk has no per-node
-        // origin, so it still chains every entry through the prim's effective
-        // relocates.
+        // Both walks translate each path through its contributing node's map,
+        // relocates folded in.
         let index = self.cached(&resolved_prim);
         let (mut targets, invalid) = if deleted {
             (
@@ -182,13 +178,6 @@ impl IndexCache {
         } else {
             index.resolve_path_list_op_validated(field, graph, Some(&prop_suffix), &instance_targets)?
         };
-        if deleted && graph.has_relocates() {
-            let relocates = effective_relocates(graph, &resolved_prim, self.store.entries());
-            for target in &mut targets {
-                *target = chain_through_relocates(target, &relocates, None);
-            }
-        }
-
         // Targets dropped during composition are reported in authored order,
         // the `invalid` list already honoring list-op composition (a target
         // shadowed by a stronger explicit, or retracted by a delete, is not
@@ -599,6 +588,107 @@ mod tests {
         // unindexed.
         assert!(!cache.is_indexed(&sdf::path("/Inst/Child")?));
         assert!(cache.is_indexed(&sdf::path("/__Prototype_1/Child")?));
+        Ok(())
+    }
+
+    /// A deleted path the arc brings elsewhere is no deleted path of the
+    /// property, as a target it brings elsewhere is no target (C++ 26.08
+    /// `PcpCache::ComputeRelationshipTargetPaths`).
+    #[test]
+    fn deleted_drops_displaced_path() -> Result<()> {
+        let (graph, mut cache) = in_memory_stack(
+            r#"#usda 1.0
+def "B" {
+    delete rel r = [</K/C>, </B/D>]
+    prepend rel r = </B/T>
+}
+def "K" (references = </B>) {}
+"#,
+        );
+        let composed = cache.compute_relationship_target_paths(&graph.read_view(), &sdf::path("/K.r")?)?;
+        assert_eq!(composed, (vec![sdf::path("/K/T")?], vec![sdf::path("/K/D")?]));
+        Ok(())
+    }
+
+    /// A delete is translated once, through its own node's map with the
+    /// relocations folded in: one authored where the relocation applies keeps
+    /// its path, and one across the arc names the relocated prim by its
+    /// original path alone. The rows are what C++ 26.08 reports.
+    #[test]
+    fn deleted_relocated_path() -> Result<()> {
+        for (on_b, on_k, deleted) in [
+            ("", "/K/Old", vec!["/K/Old"]),
+            ("/B/Old", "", vec!["/K/New"]),
+            ("/B/New", "", vec![]),
+            ("/K/Old", "", vec![]),
+            ("/K/New", "", vec![]),
+        ] {
+            let delete = |path: &str| match path {
+                "" => String::new(),
+                path => format!("delete rel r = <{path}>"),
+            };
+            let (graph, mut cache) = in_memory_stack(&format!(
+                "#usda 1.0\n(\n    relocates = {{ </K/Old>: </K/New> }}\n)\n\
+                 def \"B\" {{\n    {}\n    def \"Old\" {{}}\n}}\n\
+                 def \"K\" (references = </B>) {{\n    {}\n}}\n",
+                delete(on_b),
+                delete(on_k),
+            ));
+            let (_, read) = cache.compute_relationship_target_paths(&graph.read_view(), &sdf::path("/K.r")?)?;
+            let read: Vec<_> = read.iter().map(Path::as_str).collect();
+            assert_eq!(read, deleted, "{on_b} {on_k}");
+        }
+
+        // Beneath a nested relocation, from the path the content is authored
+        // at.
+        for (authored, deleted) in [("/B/Old/Child", vec!["/K/Deep/New/R"]), ("/B/Deep/New/Child", vec![])] {
+            let (graph, mut cache) = in_memory_stack(&format!(
+                r#"#usda 1.0
+(
+    relocates = {{
+        </K/Old>: </K/Deep/New>,
+        </K/Deep/New/Child>: </K/Deep/New/R>
+    }}
+)
+def "B" {{
+    delete rel r = <{authored}>
+    def "Deep" {{
+    }}
+    def "Old" {{
+        def "Child" {{
+        }}
+    }}
+}}
+def "K" (
+    references = </B>
+) {{
+}}
+"#,
+            ));
+            let (_, read) = cache.compute_relationship_target_paths(&graph.read_view(), &sdf::path("/K.r")?)?;
+            let read: Vec<_> = read.iter().map(Path::as_str).collect();
+            assert_eq!(read, deleted, "{authored}");
+        }
+        Ok(())
+    }
+
+    /// Deletes are listed weakest first, and an explicit list or a block
+    /// discards those weaker than it. The rows are what C++ 26.08 reports.
+    #[test]
+    fn deleted_beneath_explicit() -> Result<()> {
+        for (stronger, deleted) in [
+            ("delete rel r = </K/One>", vec!["/K/Two", "/K/One"]),
+            ("rel r = </K/X>", vec![]),
+            ("rel r = None", vec![]),
+        ] {
+            let (graph, mut cache) = in_memory_stack(&format!(
+                "#usda 1.0\ndef \"B\" {{\n    delete rel r = </B/Two>\n}}\n\
+                 def \"K\" (references = </B>) {{\n    {stronger}\n}}\n",
+            ));
+            let (_, read) = cache.compute_relationship_target_paths(&graph.read_view(), &sdf::path("/K.r")?)?;
+            let read: Vec<_> = read.iter().map(Path::as_str).collect();
+            assert_eq!(read, deleted, "{stronger}");
+        }
         Ok(())
     }
 

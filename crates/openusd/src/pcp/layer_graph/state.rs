@@ -13,7 +13,7 @@ use crate::pcp::CompositionDiagnostic;
 use crate::pcp::diagnostics::Diagnostics;
 use crate::pcp::layer_stack::{LayerStackId, LayerStackRegistry, VarsSource};
 use crate::pcp::mapping::MapFunction;
-use crate::pcp::relocates::{analyze_relocate_occurrences, chain_through_relocates};
+use crate::pcp::relocates::{analyze_relocate_occurrences, relocate_origins};
 
 use super::sublayers::SublayerState;
 use super::{ExternalStack, LayerGraph, LayerId, LayerNode, LoadFailure, StackIdentity};
@@ -288,19 +288,27 @@ impl GraphState {
 
     /// The relocation [`MapFunction`] applying at `path` in the layer stack
     /// `ambient` (C++ `PcpLayerStack::GetExpressionForRelocatesAtPath`): every
-    /// relocate whose source lies at or below `path`, chained, plus the
-    /// `(/, /)` identity catch-all. `None` when no relocate affects `path`.
+    /// relocate whose source lies at or below `path`, plus the `(/, /)`
+    /// identity catch-all. `None` when no relocate affects `path`.
     /// `exclude_source` drops the relocate whose source is exactly that path.
+    ///
+    /// Each target has one source, so that the map inverts: the
+    /// [origin](relocate_origins) of the relocate, or its authored source where
+    /// the origin lies outside `path` (C++ `_FilterRelocationsForPath`).
     pub(crate) fn relocates_expression_at(
         &self,
         ambient: LayerStackId,
         path: &Path,
         exclude_source: Option<&Path>,
     ) -> Option<MapFunction> {
-        let mut pairs: Vec<(Path, Path)> = self
-            .combined_relocates(ambient)
+        let mut relocates = self.incremental_relocate_entries(ambient);
+        relocates.retain(|(_, target, _)| !target.is_empty());
+        let applies = |source: &Path| source.has_prefix(path) && Some(source) != exclude_source;
+        let origins = relocate_origins(&relocates);
+        let mut pairs: Vec<(Path, Path)> = relocates
             .into_iter()
-            .filter(|(source, target)| !target.is_empty() && source.has_prefix(path) && Some(source) != exclude_source)
+            .zip(origins)
+            .filter_map(|((source, target, _), origin)| Some(([origin, source].into_iter().find(applies)?, target)))
             .collect();
         if pairs.is_empty() {
             return None;
@@ -414,64 +422,6 @@ impl GraphState {
         self.id_of(identifier).filter(|id| !self.clip_only.contains(id))
     }
 
-    /// Chains the per-layer authored relocates of `ambient` into a single
-    /// source→target map (C++ `GetRelocatesSourceToTarget`): a target that is
-    /// itself a relocation source follows on to the final target, and a
-    /// relocate authored *under* another's target contributes a combined
-    /// pre-relocation-source → final-target pair so a single map application
-    /// reaches the final location through nested relocates.
-    pub(crate) fn combined_relocates(&self, ambient: LayerStackId) -> RelocateList {
-        let mut pairs: RelocateList = self
-            .incremental_relocate_entries(ambient)
-            .into_iter()
-            .map(|(source, target, _)| (source, target))
-            .collect();
-        let snapshot = pairs.clone();
-        for (source, target) in pairs.iter_mut() {
-            if target.is_empty() {
-                continue;
-            }
-            *target = chain_through_relocates(target, &snapshot, Some(source));
-        }
-
-        // Nested relocates: a relocate `s2 → t2` whose source `s2` lies under
-        // another's target `t1` (from `s1 → t1`) means content moved to `t1` is
-        // moved on. Express that as a pair from the pre-relocation source
-        // (`s1` + the suffix of `s2` below `t1`) straight to `t2`, so one map
-        // application covers the whole chain. Iterated to a fixpoint over
-        // chains of any depth; bounded by the relocate count.
-        // TODO(perf): this is O(relocates⁴) with the linear `.any` membership
-        // scans (a `sdf::PathSet` of seen sources would cut it); relocate
-        // counts are tiny in practice, and the per-ambient cache TODO at
-        // `IndexCache::compose_property_paths` would amortize it away.
-        for _ in 0..pairs.len() {
-            let mut added: Vec<(Path, Path)> = Vec::new();
-            for (s1, t1) in &pairs {
-                if t1.is_empty() {
-                    continue;
-                }
-                for (s2, t2) in &pairs {
-                    if s2 == s1 {
-                        continue;
-                    }
-                    let Some(combined) = s2.replace_prefix(t1, s1) else {
-                        continue;
-                    };
-                    // `combined == s2` is already excluded by the `pairs`
-                    // membership check (`s2` is in `pairs`).
-                    if !pairs.iter().any(|(s, _)| *s == combined) && !added.iter().any(|(s, _)| *s == combined) {
-                        added.push((combined, t2.clone()));
-                    }
-                }
-            }
-            if added.is_empty() {
-                break;
-            }
-            pairs.extend(added);
-        }
-        pairs
-    }
-
     /// Whether any layer is muted at all. A cheap gate so the per-arc mute
     /// check skips its anchoring work on the common unmuted stage.
     pub(crate) fn has_muted_layers(&self) -> bool {
@@ -480,8 +430,7 @@ impl GraphState {
 
     /// The stack-effective relocates of `ambient`, strongest layer first, after
     /// duplicate-source and conflict dropping (C++ `GetIncrementalRelocates*`).
-    /// Not chained.
-    fn incremental_relocate_entries(&self, ambient: LayerStackId) -> Vec<(Path, Path, LayerId)> {
+    pub(crate) fn incremental_relocate_entries(&self, ambient: LayerStackId) -> Vec<(Path, Path, LayerId)> {
         let mut entries: Vec<(Path, Path, LayerId)> = Vec::new();
         for &(layer, _) in self.layer_stack(ambient).iter() {
             let Some(node) = self.nodes.get(&layer) else {
@@ -562,16 +511,6 @@ impl GraphState {
         self.freed_aliases.get(canonical).map_or(canonical, String::as_str)
     }
 
-    /// All layer ids in collection order (session layers first).
-    pub(crate) fn all_ids(&self) -> &[LayerId] {
-        &self.order
-    }
-
-    /// Read-only access to a layer node.
-    pub(crate) fn get(&self, id: LayerId) -> Option<&LayerNode> {
-        self.nodes.get(&id)
-    }
-
     /// The value identity of the stack `id`, for capture into an arc-based edit
     /// target: the root stack as [`StackIdentity::Root`], a target stack as its
     /// root layer plus its variable source chain's root layers, walked
@@ -618,5 +557,22 @@ impl Deref for LayerGraph {
 
     fn deref(&self) -> &GraphState {
         &self.state
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    impl GraphState {
+        /// All layer ids in collection order (session layers first).
+        pub(crate) fn all_ids(&self) -> &[LayerId] {
+            &self.order
+        }
+
+        /// Read-only access to a layer node.
+        pub(crate) fn get(&self, id: LayerId) -> Option<&LayerNode> {
+            self.nodes.get(&id)
+        }
     }
 }

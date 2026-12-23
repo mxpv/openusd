@@ -33,8 +33,8 @@
 //! underlying layers. They are split between the indexer and the cache:
 //!
 //! - `layerRelocates` are extracted from each layer's pseudoroot at
-//!   construction and mapped into the composed namespace through each
-//!   layer's namespace mapping.
+//!   construction, and those a layer stack keeps fold into the map of each arc
+//!   they apply to (`GraphState::relocates_expression_at`).
 //! - When composing a prim that is a relocate target, the indexer
 //!   (`eval_node_relocations`) finds the pre-relocation source path, composes
 //!   it as a sub-index, and grafts the result as a `Relocate` arc node. Each
@@ -42,10 +42,9 @@
 //!   source spanning several sublayers keeps every member, not just the
 //!   strongest.
 //! - Child names are folded per composition node: each node's layer-stack
-//!   relocates (chained within the layer stack) rename, remove, or add direct
-//!   children, and every relocation source becomes a prohibited name
-//!   (`IndexCache::compute_prim_child_names` →
-//!   `relocates::apply_child_relocates`).
+//!   relocates rename, remove, or add direct children, and every relocation
+//!   source becomes a prohibited name (`IndexCache::compute_prim_child_names`
+//!   → `relocates::apply_child_relocates`).
 //!
 //! # Module structure
 //!
@@ -70,7 +69,7 @@
 //! | [`VariantFallbackMap`] | `PcpVariantFallbackMap` | Maps variant set names to ordered fallback selections, used when no selection is authored. |
 //! | `load_rules` | `UsdStageLoadRules` | Per-path payload-inclusion policy ([`LoadRules`]/[`Rule`]): nearest-ancestor-with-lookahead rule resolution, plus the `IndexCache` glue that turns a rule change into per-build payload-expansion decisions and bounded cache invalidation. |
 //! | `population_mask` | `UsdStagePopulationMask` | The prim paths a stage exposes ([`PopulationMask`]), as a sorted antichain. Sits here, like `load_rules`, because an instance-relative mask is part of a prototype's instancing key, so two instances the mask reaches differently share no prototype; `usd` re-exports it under its C++ name. |
-//! | `relocates` | — | Stateless relocate free functions (effective relocates, transitive chaining, child-name folding). Layer-authored pairs and stack-effective queries are read from `LayerGraph`; all data is passed through parameters. |
+//! | `relocates` | — | Stateless relocate free functions (validation, conflict analysis, origins, child-name folding). Layer-authored pairs and stack-effective queries are read from `LayerGraph`; all data is passed through parameters. |
 //! | `dependencies` | `Pcp_Dependencies` | Reverse `(LayerId, site) → prim-index paths` map (`Dependencies`) driving surgical change fanout. |
 //! | `diagnostics` | `PcpErrorVector` | The `Diagnostics` collection every recoverable [`CompositionDiagnostic`] is reported into, holding the one insertion invariant its owners share. |
 //!
@@ -220,12 +219,10 @@
 //! ([`translate_to_target`](mapping::MapFunction::translate_to_target), C++
 //! `PcpMapFunction::_Map` / `PcpTranslatePathFromNodeToRoot`) and the relocates
 //! folded into each arc map (C++ `_CreateMapExpressionForArc` /
-//! `GetExpressionForRelocatesAtPath`), including nested relocate chains
-//! (`LayerGraph::combined_relocates`) and the *block* a relocate to an
-//! out-of-scope prim leaves in the composed map. There is no separate
-//! relocate-chaining or escaped-source pass for resolved targets; the
-//! deleted-path walk still chains through the prim's effective relocates
-//! because it has no per-node origin.
+//! `GetExpressionForRelocatesAtPath`), each from the path its content was
+//! authored at where relocates nest, and including the *block* a relocate to an
+//! out-of-scope prim leaves in the composed map. A deleted path translates the
+//! same way.
 //!
 //! A relationship/connection authored in a class that targets a *different*
 //! instance of that class is dropped with the "is authored in a class but
