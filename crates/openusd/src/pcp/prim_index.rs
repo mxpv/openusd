@@ -22,8 +22,8 @@ use super::index_store::PrimRevision;
 use super::layer_stack::LayerStackId;
 use super::mapping::MapFunction;
 use super::prim_graph::{
-    ArcType, FallbackRead, InstanceSite, Node, NodeFlags, NodeId, PrimIndexGraph, RelocateKind, SpecSite,
-    extend_reversed,
+    ArcType, FallbackRead, InstanceSite, InstanceSites, Node, NodeFlags, NodeId, PrimIndexGraph, RelocateKind,
+    SharedRead, SpecSite, extend_reversed,
 };
 use super::prim_indexer::{BuildResult, ExprVarDeps};
 use super::{GraphState, LayerGraph, LayerId, LayerRead, QueryError, VariantFallbackMap};
@@ -671,16 +671,36 @@ impl PrimIndex {
         self.graph.non_site_deps().map_or(&[][..], |d| &d.instances)
     }
 
-    /// The [`instance_sites`](Self::instance_sites) of this prim that are not
-    /// among those of its `parent`, whose recomposition drops this prim too.
-    pub(crate) fn own_instance_sites(&self, parent: &PrimIndex) -> Vec<InstanceSite> {
-        let (own, above) = (self.graph.non_site_deps_shared(), parent.graph.non_site_deps_shared());
+    /// The sites whose spec can decide what an instance this prim reads a child
+    /// of shares (see [`NonSiteDeps::shared`](super::prim_graph::NonSiteDeps)).
+    pub(crate) fn shared_reads(&self) -> &[SharedRead] {
+        self.graph.non_site_deps().map_or(&[][..], |d| &d.shared)
+    }
+
+    /// The layer stacks of the prim's instance sites, repeats included.
+    pub(crate) fn instance_stacks(&self) -> impl Iterator<Item = LayerStackId> {
+        let shared = self.shared_reads().iter().map(|read| read.site.0);
+        self.instance_sites().iter().map(|(stack, _)| *stack).chain(shared)
+    }
+
+    /// Every instance site of this prim, or with a `parent` those it does not
+    /// have, since the recomposition of the parent drops this prim too. A
+    /// parent that read a site in another state does not stand for the prim.
+    pub(crate) fn instance_sites_beyond(&self, parent: Option<&PrimIndex>) -> InstanceSites {
+        let own = self.graph.non_site_deps_shared();
+        let above = parent.and_then(|parent| parent.graph.non_site_deps_shared());
         if own.zip(above).is_some_and(|(own, above)| Arc::ptr_eq(own, above)) {
-            return Vec::new();
+            return InstanceSites::default();
         }
-        let above = parent.instance_sites();
-        let own = self.instance_sites().iter();
-        own.filter(|site| !above.contains(site)).cloned().collect()
+        let (silenced, shared) = parent.map_or((&[][..], &[][..]), |above| {
+            (above.instance_sites(), above.shared_reads())
+        });
+        let own_silenced = self.instance_sites().iter().filter(|site| !silenced.contains(site));
+        let own_shared = self.shared_reads().iter().filter(|read| !shared.contains(read));
+        InstanceSites {
+            silenced: own_silenced.cloned().collect(),
+            shared: own_shared.map(|read| read.site.clone()).collect(),
+        }
     }
 
     /// What this prim's composition recorded of the variant fallback's choice
@@ -1776,6 +1796,12 @@ pub(crate) mod tests {
         /// instance.
         pub(in crate::pcp) fn note_instance_site(&mut self, site: InstanceSite) {
             self.graph.non_site_deps_mut().instances.push(site);
+        }
+
+        /// Records that a spec at the site can decide what an instance shares,
+        /// and whether it held one.
+        pub(in crate::pcp) fn note_shared_read(&mut self, site: InstanceSite, present: bool) {
+            self.graph.non_site_deps_mut().shared.push(SharedRead { site, present });
         }
 
         /// Builds a prim index for a root prim with no cached ancestors (a

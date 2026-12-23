@@ -1652,14 +1652,14 @@ impl IndexStore {
 /// stacks a cached entry owns. The full arena counts, inert and culled nodes
 /// included, since query paths still dereference their stacks, and so do the
 /// stacks a variant fallback chose from, whose variants a change compares
-/// against the choice, and those of the nodes it silenced as local to an
-/// instance, whose sites a change is matched against.
+/// against the choice, and those of its instance sites, which a change is
+/// matched against.
 fn owned_stacks(index: &PrimIndex) -> HashSet<LayerStackId> {
     index
         .arena()
         .map(|node| node.layer_stack_id())
         .chain(index.fallback_reads().iter().map(|read| read.stack))
-        .chain(index.instance_sites().iter().map(|(stack, _)| *stack))
+        .chain(index.instance_stacks())
         .filter(|&stack| stack != LayerStackId::ROOT)
         .collect()
 }
@@ -1742,7 +1742,7 @@ fn complete(entries: &sdf::PathTable<PrimEntry>, path: &Path, registration: &mut
     let above = path.parent().filter(|parent| !parent.is_abs_root());
     let parent = above.as_ref().and_then(|parent| entries.get(parent));
     let orphan = above.is_some() && parent.is_none();
-    if !orphan && !registration.silences() {
+    if !orphan && !registration.reads_instances() {
         return;
     }
     let Some(entry) = entries.get(path) else {
@@ -2004,7 +2004,55 @@ pub(crate) mod tests {
         assert_eq!(reached(&store, "/I"), [child], "an orphan under a deferred parent");
     }
 
-    /// An index owns the stack of a node it silenced as local to an instance,
+    /// A child files a site whose spec can decide what an instance shares
+    /// unless its cached parent read it in the same state, and files it apart
+    /// from a node silenced at the same site.
+    #[test]
+    fn shared_reads_promoted() {
+        let g = graph(1);
+        let mut store = IndexStore::default();
+        let site = || (LayerStackId::ROOT, p("/A"));
+        let reading = |present: bool| {
+            let mut index = PrimIndex::default();
+            index.note_shared_read(site(), present);
+            index
+        };
+        let readers = |store: &IndexStore| {
+            let filed = store.dependencies().instances().sharing(LayerStackId::ROOT, &p("/A"));
+            let mut prims: Vec<Path> = filed.into_iter().flatten().cloned().collect();
+            prims.sort();
+            prims
+        };
+        let (parent, child) = (p("/Q"), p("/Q/C"));
+        register(&mut store, &g, &parent, reading(true));
+        register(&mut store, &g, &child, reading(true));
+        assert_eq!(readers(&store), slice::from_ref(&parent));
+        store.remove_all([&parent]);
+        assert_eq!(readers(&store), slice::from_ref(&child));
+        register(&mut store, &g, &parent, reading(true));
+        assert_eq!(
+            readers(&store),
+            slice::from_ref(&parent),
+            "the parent stands for it again"
+        );
+        store.remove_all([&parent]);
+        register(&mut store, &g, &parent, reading(false));
+        assert_eq!(readers(&store), [parent.clone(), child.clone()], "in another state");
+        store.remove_all([&parent]);
+
+        let mut silencing = PrimIndex::default();
+        silencing.note_instance_site(site());
+        register(&mut store, &g, &parent, silencing);
+        assert_eq!(
+            readers(&store),
+            slice::from_ref(&child),
+            "a silenced node stands for no read"
+        );
+        store.remove_all([&child, &parent]);
+        assert!(readers(&store).is_empty() && store.dependencies().instances().is_empty());
+    }
+
+    /// An index owns the stack of an instance site it read, of either kind,
     /// which may be no node's of its own, and is found among the stack's users.
     #[test]
     fn instance_site_owns_stack() {
@@ -2012,18 +2060,24 @@ pub(crate) mod tests {
         let ExternalStack::Ready(stack) = g.external_stack_id(g.all_ids()[1], LayerStackId::ROOT) else {
             panic!("no minted stack for the second layer");
         };
-        let mut index = PrimIndex::default();
-        index.note_instance_site((stack, p("/I")));
-        assert!(owned_stacks(&index).contains(&stack));
-        let mut store = IndexStore::default();
-        register(&mut store, &g, &p("/Q"), index);
-        assert_eq!(store.dependencies().prims_for_stack(stack), [p("/Q")]);
+        let note: [fn(&mut PrimIndex, LayerStackId); 2] = [
+            |index, stack| index.note_instance_site((stack, p("/I"))),
+            |index, stack| index.note_shared_read((stack, p("/A")), true),
+        ];
+        for note in note {
+            let mut index = PrimIndex::default();
+            note(&mut index, stack);
+            assert!(owned_stacks(&index).contains(&stack));
+            let mut store = IndexStore::default();
+            register(&mut store, &g, &p("/Q"), index);
+            assert_eq!(store.dependencies().prims_for_stack(stack), [p("/Q")]);
 
-        let mut index = PrimIndex::default();
-        index.note_instance_site((LayerStackId::ROOT, p("/I")));
-        register(&mut store, &g, &p("/R"), index);
-        let root_layer = HashSet::from([g.all_ids()[0]]);
-        assert_eq!(store.dependencies().indices_for_layers(&g, &root_layer), [p("/R")]);
+            let mut index = PrimIndex::default();
+            note(&mut index, LayerStackId::ROOT);
+            register(&mut store, &g, &p("/R"), index);
+            let root_layer = HashSet::from([g.all_ids()[0]]);
+            assert_eq!(store.dependencies().indices_for_layers(&g, &root_layer), [p("/R")]);
+        }
     }
 
     /// A promoted grandchild keeps its sites while the parent whose reference

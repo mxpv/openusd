@@ -507,6 +507,233 @@ def "Lib" (inherits = </P/I/C>) {}
     Ok(())
 }
 
+/// The first spec at an arc target of an instanceable prim, or the loss of the
+/// last, can change whether the prim is an instance or what it shares. Either
+/// resyncs a prim that reads a child of it, even where the value stays. A spec
+/// at the inert specialized target, or at one another layer holds too,
+/// leaves the reader alone. The values are those C++ 26.08 reads from a stage
+/// opened on the edited layers.
+#[test]
+fn instance_shared_content() -> Result<()> {
+    /// An edit of the stage.
+    type Step = fn(&usd::Stage) -> Result<()>;
+    /// Adds an empty over at `path` of the layer `leaf` names.
+    fn over(stage: &usd::Stage, leaf: &str, path: &str) -> Result<()> {
+        let layer = stage.layer(&identifier_by_leaf(stage, leaf))?.expect("loaded");
+        layer.edit(|e| sdf::PrimSpec::new(e.data_mut(), path, sdf::Specifier::Over, "").map(drop))?;
+        Ok(())
+    }
+    /// Removes the spec at `path` of the layer `leaf` names.
+    fn remove(stage: &usd::Stage, leaf: &str, path: &str) -> Result<()> {
+        let layer = stage.layer(&identifier_by_leaf(stage, leaf))?.expect("loaded");
+        layer.edit(|e| e.remove_spec(&sdf::path(path)?).map(drop))?;
+        Ok(())
+    }
+    const ROOT: &str = "root.usda";
+    const WEAK: &str = "weak.usda";
+    const TEXT: &str = r#"#usda 1.0
+def "I" (
+    instanceable = true
+    ARCS
+) {
+    over "C" {
+        int v = 100
+    }
+}
+def "Base" {
+    def "A" {
+        def "C" {
+            int v = 7
+        }
+    }
+}
+def "P" (references = </Base>) {}
+def "B" {
+    int v = 1
+}
+def "D" {}
+def "Out" (references = [</I/C>, </B>]) {}
+"#;
+    let arcs = |arcs: &str| TEXT.replace("ARCS", arcs);
+    let layered = arcs("references = </A>").replace("#usda 1.0", "#usda 1.0\n(\n    subLayers = [@./weak.usda@]\n)");
+    let class = arcs("references = </A>").replace("[</I/C>, </B>]", "@./asset.usda@");
+    let masked = arcs("references = </A>").replace("instanceable = true", "instanceable = false");
+    let add: Step = |s| over(s, ROOT, "/A");
+    let drop_it: Step = |s| remove(s, ROOT, "/A");
+    // The name of a case, its root layer, the value the reader opens with, and
+    // per edit the value it leaves and whether it resyncs the reader.
+    type Row = (&'static str, String, i32, Vec<(Step, i32, bool)>);
+    let rows: Vec<Row> = vec![
+        (
+            "inherits",
+            arcs("inherits = </A>"),
+            100,
+            vec![(add, 1, true), (drop_it, 100, true)],
+        ),
+        (
+            "references",
+            arcs("references = </A>"),
+            100,
+            vec![(add, 1, true), (drop_it, 100, true)],
+        ),
+        (
+            "payload",
+            arcs("payload = </A>"),
+            100,
+            vec![(add, 1, true), (drop_it, 100, true)],
+        ),
+        ("class", class, 100, vec![(add, 5, true), (drop_it, 100, true)]),
+        (
+            "specializes",
+            arcs("specializes = </A>"),
+            100,
+            vec![(add, 100, false), (drop_it, 100, false)],
+        ),
+        // The other target keeps the prim an instance.
+        (
+            "two targets",
+            arcs("references = [</A>, </D>]"),
+            1,
+            vec![(add, 1, true), (drop_it, 1, true)],
+        ),
+        (
+            "beneath a target",
+            arcs("references = [</P/A>, </D>]"),
+            1,
+            vec![
+                (|s| over(s, ROOT, "/P/A"), 7, true),
+                (|s| remove(s, ROOT, "/P/A"), 1, true),
+            ],
+        ),
+        (
+            "swapped",
+            arcs("references = [</A>, </E>]"),
+            100,
+            vec![
+                (add, 1, true),
+                (
+                    |s| {
+                        s.root_layer().edit(|e| {
+                            e.remove_spec(&sdf::path("/A")?)?;
+                            sdf::PrimSpec::new(e.data_mut(), "/E", sdf::Specifier::Over, "").map(drop)
+                        })?;
+                        Ok(())
+                    },
+                    1,
+                    true,
+                ),
+                (|s| remove(s, ROOT, "/E"), 100, true),
+            ],
+        ),
+        (
+            "two layers",
+            layered.clone(),
+            1,
+            vec![
+                (add, 1, false),
+                (|s| remove(s, WEAK, "/A"), 1, false),
+                (drop_it, 100, true),
+            ],
+        ),
+        (
+            "muted",
+            layered,
+            1,
+            vec![
+                (
+                    |s| {
+                        s.mute_layer(identifier_by_leaf(s, WEAK));
+                        Ok(())
+                    },
+                    100,
+                    true,
+                ),
+                (
+                    |s| {
+                        s.unmute_layer(&s.muted_layers()[0]);
+                        Ok(())
+                    },
+                    1,
+                    true,
+                ),
+            ],
+        ),
+        (
+            "instanceable later",
+            masked,
+            100,
+            vec![
+                (add, 100, false),
+                (|s| Ok(s.prim("/I")?.set_instanceable(true).map(drop)?), 1, true),
+                (drop_it, 100, true),
+            ],
+        ),
+    ];
+    for (name, text, initial, steps) in rows {
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join("asset.usda"), CLASS_ASSET)?;
+        fs::write(dir.path().join(WEAK), "#usda 1.0\nover \"A\" {}\n")?;
+        let stage = open_text(&dir, &text)?;
+        stage.traverse(usd::PrimPredicate::ALL, |_| {})?;
+        let read = || stage.attribute("/Out.v")?.get::<i32>();
+        assert_eq!(read()?, Some(initial), "{name}");
+        let (notices, _subscription) = capture_notices(&stage);
+        for (at, (step, value, resyncs)) in steps.into_iter().enumerate() {
+            let built = revision(&stage, "/Out");
+            step(&stage)?;
+            assert_eq!(read()?, Some(value), "{name} {at}");
+            assert_eq!(revision(&stage, "/Out") != built, resyncs, "{name} {at}");
+            let resynced = notices.take().resynced.contains(&sdf::path("/Out")?);
+            // The notices captured are those of edits.
+            assert!(name == "muted" || resynced == resyncs, "{name} {at}");
+        }
+    }
+    Ok(())
+}
+
+/// A spec at the arc target of an inactive instanceable prim recomposes the
+/// index of a prim beneath it that reads another child of it. The stage holds
+/// no prototype for such a prim, so its own index is what the edit drops. The
+/// stacks are those a C++ 26.08 `PcpCache` composes on the edited layer.
+#[test]
+fn inactive_instance_shared_content() -> Result<()> {
+    const TEXT: &str = r#"#usda 1.0
+def "Base" {
+    def "A" {
+        def "C" {
+            int v = 7
+        }
+    }
+}
+def "P" (references = </Base>) {}
+def "D" {
+    def "W" (references = </I/C>) {}
+}
+def "I" (
+    active = false
+    instanceable = true
+    references = [</P/A>, </D>]
+) {
+    over "C" {
+        int v = 100
+    }
+}
+"#;
+    let dir = tempfile::tempdir()?;
+    let stage = open_text(&dir, TEXT)?;
+    let stack = || -> Result<Vec<sdf::Path>> {
+        let sites = stage.prim_index("/I/W")?.prim_stack()?;
+        Ok(sites.into_iter().map(|site| site.path).collect())
+    };
+    assert_eq!(stack()?, paths(&["/D/W"]));
+    let layer = stage.root_layer();
+    layer.edit(|e| sdf::PrimSpec::new(e.data_mut(), "/P/A", sdf::Specifier::Over, "").map(drop))?;
+    assert_eq!(stack()?, paths(&["/D/W", "/Base/A/C"]));
+    layer.edit(|e| e.remove_spec(&sdf::path("/P/A")?).map(drop))?;
+    assert_eq!(stack()?, paths(&["/D/W"]));
+    Ok(())
+}
+
 /// A variant set declared on a class overridden beneath an instance, in a layer
 /// stronger than those that hold it, is among the sets of a prim that inherits
 /// the class (C++ 26.08).

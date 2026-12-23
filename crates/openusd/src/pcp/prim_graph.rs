@@ -309,10 +309,19 @@ impl<'a> Node<'a> {
         !self.is_inert() && !self.is_culled() && self.has_specs()
     }
 
-    /// Whether this node brings a prototype of the prim content to share
-    /// ([`PrimIndexGraph::has_shared_content`]).
+    /// Whether this node brings a prototype of the prim content to share: an
+    /// arc the prim's own indexing added leads to it, and it contributes a
+    /// spec.
     fn is_shared_content(self) -> bool {
-        self.is_transitive_direct() && self.contributes()
+        self.may_share_content() && self.has_specs()
+    }
+
+    /// Whether this node brings a prototype of the prim content to share, or
+    /// may with a spec at its site. A direct node that is not inert and has no
+    /// spec counts even when culled, since the indexer can cull an empty arc
+    /// target as it adds it.
+    fn may_share_content(self) -> bool {
+        self.is_transitive_direct() && !self.is_inert() && (!self.is_culled() || !self.has_specs())
     }
 
     /// Whether this node stands for a dependency of the prim on its site (C++
@@ -683,11 +692,45 @@ pub(crate) struct NonSiteDeps {
     /// of its site can change what the instance shares, or make it an ordinary
     /// prim, and with it what the prim composes.
     pub(crate) instances: Vec<InstanceSite>,
+    /// The sites whose spec can decide what an instanceable prim shares, and
+    /// so whether it is an instance, for each such prim the prim reads a child
+    /// of ([`PrimIndexGraph::shared_reads`]).
+    pub(crate) shared: Vec<SharedRead>,
 }
 
 /// The site of a node local to an instance: a layer stack and the node's path
 /// in it.
 pub(crate) type InstanceSite = (LayerStackId, Path);
+
+/// A site whose spec can give a prototype of an instanceable prim content to
+/// share, and whether one was there when the prim composed. The first spec at
+/// the site, or the loss of the last, may change what the prim shares.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct SharedRead {
+    /// The site of the node the arc leads to.
+    pub(crate) site: InstanceSite,
+    /// Whether a layer of the stack held a spec at the site.
+    pub(crate) present: bool,
+}
+
+/// The instance sites a prim's composition read, by how an edit reaches the
+/// prim through one.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct InstanceSites {
+    /// The sites of the nodes silenced as local to an instance
+    /// ([`NonSiteDeps::instances`]).
+    pub(crate) silenced: Vec<InstanceSite>,
+    /// The sites whose spec can decide what an instance shares
+    /// ([`NonSiteDeps::shared`]).
+    pub(crate) shared: Vec<InstanceSite>,
+}
+
+impl InstanceSites {
+    /// Whether the prim read no instance site.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.silenced.is_empty() && self.shared.is_empty()
+    }
+}
 
 /// A variant set whose selection a build left to the cache's variant fallbacks
 /// (C++ `_EvalNodeFallbackVariant`), and the fallback it chose.
@@ -721,6 +764,8 @@ impl NonSiteDeps {
         self.fallbacks.dedup();
         self.instances.sort_unstable();
         self.instances.dedup();
+        self.shared.sort_unstable();
+        self.shared.dedup();
     }
 }
 
@@ -1663,14 +1708,23 @@ impl PrimIndexGraph {
         self.finalized = true;
     }
 
-    /// Whether some node brings a prototype of this prim content to share: an
-    /// arc the prim's own indexing added leads to it, and it contributes a spec
-    /// (the first half of C++ `Pcp_PrimIndexIsInstanceable`).
+    /// The sites whose spec can decide what this prim shares: those of the
+    /// nodes that bring a prototype content to share, and of those that may
+    /// with a spec at their site. The prim shares content where one of them
+    /// holds a spec (the first half of C++ `Pcp_PrimIndexIsInstanceable`).
+    /// While the graph keeps its nodes and their flags, that and
+    /// [`unshared_nodes`](Self::unshared_nodes) change only when a site gains
+    /// its first spec or loses its last.
     ///
-    /// Reads [`TRANSITIVE_DIRECT`](NodeFlags::TRANSITIVE_DIRECT), so it holds for
-    /// the graph of the prim itself, before a child is seeded from it.
-    pub(crate) fn has_shared_content(&self) -> bool {
-        self.nodes().any(Node::is_shared_content)
+    /// Reads [`TRANSITIVE_DIRECT`](NodeFlags::TRANSITIVE_DIRECT), so it holds
+    /// for the graph of the prim itself, before a child is seeded from it.
+    pub(crate) fn shared_reads(&self) -> impl Iterator<Item = SharedRead> {
+        self.nodes()
+            .filter(|node| node.may_share_content())
+            .map(|node| SharedRead {
+                site: (node.layer_stack_id(), node.path().clone()),
+                present: node.has_specs(),
+            })
     }
 
     /// The nodes that bring a prototype of this prim nothing to share: those

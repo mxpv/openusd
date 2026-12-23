@@ -101,11 +101,11 @@ use crate::tf;
 
 use super::clip;
 use super::compose_site::compose_token_children;
-use super::dependencies::InstanceReads;
 use super::index_cache::Rescanned;
 use super::index_store::{ScopedInvalidation, ValueScope};
 use super::layer_graph::{LayerGraph, LayerView};
 use super::layer_stack::StackVarsDelta;
+use super::prim_graph::SharedRead;
 use super::prim_index::{PropertyTargetKind, TargetMemoKey, stack_has_spec};
 use super::{IndexCache, LayerId, LayerStackId, VariantFallbackMap};
 
@@ -618,7 +618,7 @@ impl Changes {
         }
         let instances = cache.store().dependencies().instances();
         if !instances.is_empty() {
-            self.match_instances(instances, graph, changes);
+            self.match_instances(cache, graph, changes);
         }
     }
 
@@ -634,25 +634,48 @@ impl Changes {
                 .any(|(field, change)| change != sdf::FieldChange::Restored && Self::is_index_field(field.as_str()))
     }
 
-    /// Resyncs the prims that silenced a node of an instance
-    /// ([`PrimIndex::instance_sites`](super::PrimIndex::instance_sites)) at or
-    /// beneath a prim whose edit
-    /// [`recomposes_instance`](Self::recomposes_instance).
+    /// Resyncs the prims that read a child of an instance the edit changes,
+    /// through a site that may stand for no dependency of the prim:
     ///
-    /// Such a prim is resynced whether or not the edit changes what it
-    /// composes: a variant selection of the instance that no set it composes
-    /// declares changes nothing.
+    /// - a node they silenced
+    ///   ([`PrimIndex::instance_sites`](super::PrimIndex::instance_sites)) at
+    ///   or beneath a prim whose edit
+    ///   [`recomposes_instance`](Self::recomposes_instance);
+    /// - a site whose spec can decide what the instance shares
+    ///   ([`PrimIndex::shared_reads`](super::PrimIndex::shared_reads)), where
+    ///   the edit adds the stack's first spec or removes its last.
     ///
-    /// A silenced node may introduce no dependency of the prim. Where it is the
-    /// prim's only tie to the instance, C++ 26.08 keeps the prim's cached index
-    /// and reports nothing of it.
-    fn match_instances(&mut self, instances: &InstanceReads, graph: &LayerGraph, changes: &[LayerChanges<'_>]) {
+    /// Such a prim is resynced even when it composes as before: a variant
+    /// selection of the instance that no set it composes declares can leave it
+    /// so, as can an empty over at one target of an instance that shares
+    /// another.
+    ///
+    /// Where the site is the prim's only tie to the instance, C++ 26.08 keeps
+    /// the prim's cached index and reports no resync of it.
+    fn match_instances(&mut self, cache: &IndexCache, graph: &LayerGraph, changes: &[LayerChanges<'_>]) {
+        let store = cache.store();
+        let instances = store.dependencies().instances();
+        let view = graph.read_view();
         let mut victims: BTreeSet<Path> = BTreeSet::new();
         for edit in changes {
             let entries = edit.changes.entries().iter();
             for (path, _) in entries.filter(|(_, entry)| Self::recomposes_instance(entry)) {
                 for stack in graph.stacks_using(edit.layer) {
                     victims.extend(instances.beneath(stack, path).cloned());
+                }
+            }
+            for (path, _) in edit.changes.specs() {
+                for stack in graph.stacks_using(edit.layer) {
+                    let Some(readers) = instances.sharing(stack, path) else {
+                        continue;
+                    };
+                    // The record of a prim composed before the site changed.
+                    let stale = SharedRead {
+                        site: (stack, path.clone()),
+                        present: !stack_has_spec(view.shared(), stack, path),
+                    };
+                    let moved = |reader: &&Path| store.cached(reader).shared_reads().contains(&stale);
+                    victims.extend(readers.iter().filter(moved).cloned());
                 }
             }
         }

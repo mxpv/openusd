@@ -818,12 +818,31 @@ impl<'a, 'f> Indexer<'a, 'f> {
                 .parent
                 .and_then(|parent| parent.source_path())
                 .is_some_and(|source| source.has_prefix(path));
-        let instance = if encloses {
+        let candidate = if encloses {
             self.inputs.ctx.is_beneath(path)
         } else {
-            authored && graph.has_shared_content() && self.composes_instanceable(graph)?
+            authored
         };
-        if !instance {
+        if !candidate {
+            return Ok(());
+        }
+        let reads: Vec<_> = graph.shared_reads().collect();
+        // A site that holds a spec shares it.
+        let shares = encloses || reads.iter().any(|read| read.present);
+        if !reads.is_empty() {
+            if !encloses {
+                // An unreadable opinion fails the build only where the graph
+                // has content to share. Elsewhere it counts as `true`, since a
+                // spec at one of the sites can make it matter.
+                match self.composes_instanceable(graph) {
+                    Err(error) if shares => return Err(error),
+                    Ok(false) => return Ok(()),
+                    _ => {}
+                }
+            }
+            graph.non_site_deps_mut().shared.extend(reads);
+        }
+        if !shares {
             return Ok(());
         }
         for id in graph.unshared_nodes() {
@@ -994,6 +1013,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
                 merged.default_prim.extend(sub.default_prim.iter().copied());
                 merged.fallbacks.extend(sub.fallbacks.iter().cloned());
                 merged.instances.extend(sub.instances.iter().cloned());
+                merged.shared.extend(sub.shared.iter().cloned());
             } else {
                 self.output.adopt_non_site_deps(sub.clone());
             }
