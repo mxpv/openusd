@@ -1372,6 +1372,15 @@ impl SampleTimesResolver {
             false => Step::Stop,
         }
     }
+
+    /// Answers with the map `samples` authored at `site`, placed in the stage.
+    fn take_map(&mut self, samples: &sdf::TimeSampleMap, site: &OpinionSite<'_>) -> Step {
+        let map = site.node.map_to_root();
+        self.map = Some(prim_resolve::samples_in_stage(samples, site.offset, map));
+        self.map_site = Some(site.select());
+        self.answered = true;
+        Step::Stop
+    }
 }
 
 impl OpinionResolver for SampleTimesResolver {
@@ -1401,12 +1410,7 @@ impl OpinionResolver for SampleTimesResolver {
     fn on_time_samples(&mut self, samples: &sdf::TimeSampleMap, site: &OpinionSite<'_>) -> Step {
         // A flattened layer keeps whatever map won, blocks included.
         if self.want == Want::Flatten {
-            let mut map = samples.clone();
-            site.offset.apply_to_samples(&mut map);
-            self.map = Some(map);
-            self.map_site = Some(site.select());
-            self.answered = true;
-            return Step::Stop;
+            return self.take_map(samples, site);
         }
         // A map supplying no value is not a value source, so it contributes no
         // times — the same judgement the value read and the resolve info make
@@ -1446,10 +1450,7 @@ impl OpinionResolver for SampleTimesResolver {
                 return Step::Stop;
             }
             if self.want == Want::Map {
-                let mut map = samples.clone();
-                site.offset.apply_to_samples(&mut map);
-                self.map = Some(map);
-                self.map_site = Some(site.select());
+                return self.take_map(samples, site);
             }
         }
         self.answered = true;

@@ -12121,6 +12121,158 @@ def \"A\" (
     Ok(())
 }
 
+/// An expression read across an arc drops each path the arc brings elsewhere:
+/// through a reference from `/I` to `/B`, `/I/C` names nothing of `/B`'s. The
+/// default, a sample, the whole sample map and an array element agree, and the
+/// expected text is what C++ 26.08 reads.
+#[test]
+fn expression_drops_displaced_path() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = open_text(
+        &dir,
+        r#"#usda 1.0
+def "B"
+{
+    pathExpression e = "/I/C /B/D /Z //x"
+    pathExpression e.timeSamples = {
+        1: "/I/C /B/D",
+        2: "/B/D /Z",
+    }
+    pathExpression[] v = ["/I/C /B/D", "/I/C"]
+    pathExpression n = "/B/D - /I/C"
+    pathExpression w = "%/I:e %/B:e %:e /B/D"
+}
+def "I" (
+    references = </B>
+)
+{
+}
+"#,
+    )?;
+    let text = |name: &str| -> Result<String> {
+        let value = stage.attribute(format!("/I.{name}"))?.get::<sdf::PathExpression>()?;
+        Ok(value.expect("an expression").to_string())
+    };
+    let mut rows = vec![
+        ("e", text("e")?, "/I/D /Z //x"),
+        ("n", text("n")?, "/I/D"),
+        ("w", text("w")?, "%/I:e %:e /I/D"),
+    ];
+    let e = stage.attribute("/I.e")?;
+    let map = e.time_samples()?.expect("samples");
+    let metadata = e.metadata::<sdf::TimeSampleMap>("timeSamples")?.expect("samples");
+    let flattened = stage.flatten()?;
+    let flattened = flattened.attribute("/I.e")?.expect("the flattened attribute");
+    let flattened = flattened.get::<sdf::TimeSampleMap>("timeSamples").expect("samples");
+    for (index, expected) in ["/I/D", "/I/D /Z"].into_iter().enumerate() {
+        let at = usd::TimeCode::new(index as f64 + 1.0);
+        let sample = e.get_at::<sdf::PathExpression>(at)?.expect("a sample").to_string();
+        rows.push(("sample", sample, expected));
+        for (name, samples) in [("map", &map), ("metadata", &metadata), ("flattened", &flattened)] {
+            let value = samples[index].1.clone();
+            let value = value.try_as_path_expression().expect("an expression");
+            rows.push((name, value.to_string(), expected));
+        }
+    }
+    let v = stage.attribute("/I.v")?.get::<vt::Value>()?;
+    let v = v.and_then(vt::Value::try_as_path_expression_vec).expect("expressions");
+    rows.push(("v[0]", v[0].to_string(), "/I/D"));
+    rows.push(("v[1]", v[1].to_string(), ""));
+    let wrong: Vec<_> = rows.iter().filter(|(_, read, expected)| read != expected).collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    Ok(())
+}
+
+/// The reader anchors a `default`. An expression in a sample or a dictionary of
+/// this layer crosses the arc as written: a relative path stays relative, and
+/// drops where the arc maps no path outside its source. A dictionary's entries
+/// are mapped before a weaker dictionary merges in. The expected text is what
+/// C++ 26.08 reads.
+#[test]
+fn expression_relative_path() -> Result<()> {
+    const B: &str = r#"#usda 1.0
+def "B" (
+    customData = {
+        dictionary d = {
+            pathExpression e = "/I/C /B/D"
+            pathExpression relative = "D"
+        }
+        pathExpression top = "/B/D"
+    }
+)
+{
+    pathExpression e = "D"
+    pathExpression e.timeSamples = {
+        1: "D",
+        2: "/B/D",
+    }
+    pathExpression[] v.timeSamples = {
+        1: ["D", "/I/C /B/D"],
+    }
+}
+"#;
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("b.usda"), B)?;
+    let refs = r#"def "I" (
+    references = </B>
+    customData = {
+        dictionary d = {
+            pathExpression strong = "/B/D"
+        }
+    }
+) {}
+def "X" (references = @./b.usda@</B>) {}
+"#;
+    let stage = open_text(&dir, &format!("{B}{refs}"))?;
+    let text = |value: vt::Value| value.try_as_path_expression().expect("an expression").to_string();
+    // Of each prim: the default, the relative and the absolute sample, the
+    // elements of the array sample, and the entries of the dictionary.
+    for (prim, default, samples, array, entries) in [
+        (
+            "/B",
+            "/B/D",
+            ["D", "/B/D"],
+            ["D", "/I/C /B/D"],
+            ["/I/C /B/D", "D", "/B/D"],
+        ),
+        ("/I", "/I/D", ["D", "/I/D"], ["D", "/I/D"], ["/I/D", "D", "/I/D"]),
+        ("/X", "/X/D", ["", "/X/D"], ["", "/X/D"], ["/X/D", "", "/X/D"]),
+    ] {
+        let e = stage.attribute(format!("{prim}.e").as_str())?;
+        let read = e.get::<sdf::PathExpression>()?.expect("a default");
+        assert_eq!(read.to_string(), default, "{prim}");
+        let map = e.time_samples()?.expect("samples");
+        let times: Vec<_> = map.iter().map(|(time, _)| *time).collect();
+        assert_eq!(times, [1.0, 2.0], "{prim}");
+        for ((time, value), expected) in map.into_iter().zip(samples) {
+            assert_eq!(text(value), expected, "{prim} at {time}");
+            let read = e.get_at::<sdf::PathExpression>(usd::TimeCode::new(time))?;
+            assert_eq!(read.expect("a sample").to_string(), expected, "{prim} at {time}");
+        }
+
+        let v = stage.attribute(format!("{prim}.v").as_str())?;
+        let map = v.time_samples()?.expect("samples");
+        let read = v.get_at::<vt::Value>(usd::TimeCode::new(1.0))?.expect("a sample");
+        for value in [map[0].1.clone(), read] {
+            let read = value.try_as_path_expression_vec().expect("expressions");
+            let read: Vec<_> = read.iter().map(ToString::to_string).collect();
+            assert_eq!(read, array, "{prim}");
+        }
+
+        let data = stage
+            .prim(prim)?
+            .metadata::<vt::Value>("customData")?
+            .and_then(vt::Value::try_as_dictionary)
+            .expect("a dictionary");
+        let inner = data["d"].clone().try_as_dictionary().expect("a dictionary");
+        let read = [&inner["e"], &inner["relative"], &data["top"]].map(|value| text(value.clone()));
+        let strong = inner.get("strong").map(|value| text(value.clone()));
+        assert_eq!(strong.as_deref(), (prim == "/I").then_some("/B/D"), "{prim}");
+        assert_eq!(read, entries, "{prim}");
+    }
+    Ok(())
+}
+
 /// An opinion the composition ignores does not end it: the sources it goes on
 /// to draw on still reach the cached query and the sample times.
 #[test]

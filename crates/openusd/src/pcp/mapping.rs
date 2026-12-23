@@ -246,9 +246,8 @@ impl MapFunction {
     /// Maps a path from the source namespace to the target namespace (C++
     /// `PcpMapFunction::MapSourceToTarget`, without the invertibility check).
     ///
-    /// This is the bare prefix mapping the indexer and value resolution use.
-    /// The stricter, invertibility-checked translation used for relationship
-    /// and connection targets is
+    /// This is the bare prefix mapping. The stricter, invertibility-checked
+    /// translation, for the paths a composed value holds, is
     /// [`translate_to_target`](Self::translate_to_target).
     pub fn map_source_to_target(&self, path: &Path) -> Option<Path> {
         self.map_impl(path, false, false)
@@ -262,7 +261,8 @@ impl MapFunction {
 
     /// Maps every pattern prefix and reference path of `expr` from the source
     /// namespace to the target (C++ `PcpMapFunction::MapSourceToTarget` for an
-    /// `SdfPathExpression`). An atom whose path is outside the domain becomes
+    /// `SdfPathExpression`). An atom whose path
+    /// [`translate_to_target`](Self::translate_to_target) drops becomes
     /// [`nothing`](sdf::PathExpression::nothing). A pattern opening with `//`
     /// searches every namespace and stays as written, and the empty path of a
     /// reference by name stays empty.
@@ -277,7 +277,9 @@ impl MapFunction {
 
     /// Maps `expr` from the target namespace back to the source, as
     /// [`expression_to_target`](Self::expression_to_target) maps it forward
-    /// (C++ `PcpMapFunction::MapTargetToSource` for an `SdfPathExpression`).
+    /// (C++ `PcpMapFunction::MapTargetToSource` for an `SdfPathExpression`),
+    /// but through the bare
+    /// [`map_target_to_source`](Self::map_target_to_source).
     pub fn expression_to_source(&self, expr: sdf::PathExpression) -> sdf::PathExpression {
         self.map_expression(expr, true)
     }
@@ -286,13 +288,11 @@ impl MapFunction {
     /// and [`expression_to_source`](Self::expression_to_source) (C++
     /// `PcpMapFunction::_MapPathExpressionImpl`).
     fn map_expression(&self, expr: sdf::PathExpression, invert: bool) -> sdf::PathExpression {
-        // Map functions carry no variant selections.
-        let map = |path: &Path| {
-            if path.has_variant_selection() {
-                self.map_impl(&path.strip_variant_selections(), invert, false)
-            } else {
-                self.map_impl(path, invert, false)
-            }
+        // TODO: the inverse is to be checked as the forward direction is, with
+        // the edit targets that author through it.
+        let map = |path: &Path| match invert {
+            true => self.map_target_to_source(&path.strip_variant_selections()),
+            false => self.translate_to_target(path),
         };
         expr.map_atoms(
             |mut pattern| {
@@ -322,9 +322,10 @@ impl MapFunction {
         )
     }
 
-    /// Translates a relationship/connection target to the root namespace
-    /// through this node's map (C++ `PcpTranslatePathFromNodeToRoot` →
-    /// `MapSourceToTarget` with the full `_Map` invertibility check). Unlike
+    /// Translates a path a value holds, a relationship or connection target or
+    /// a path of an expression, to the root namespace through this node's map
+    /// (C++ `PcpTranslatePathFromNodeToRoot` → `MapSourceToTarget` with the
+    /// full `_Map` invertibility check). Unlike
     /// [`map_source_to_target`](Self::map_source_to_target), the result is
     /// dropped when some other entry's target shadows it (C++
     /// `_HasBetterTargetMatch`) — the rule that makes a class target naming the

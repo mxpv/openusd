@@ -137,34 +137,40 @@ impl Composing {
 
     /// Folds in one source's `value`, weaker than everything folded so far.
     ///
-    /// `query_path` and `map_to_root` are what place a path expression in the
-    /// root namespace: the node's own namespace is not the one the result is
-    /// read in, and two nodes' expressions cannot compose until both are
-    /// rooted.
+    /// `map_to_root` places a path expression in the root namespace: the node's
+    /// own namespace is not the one the result is read in, and two nodes'
+    /// expressions cannot compose until both are rooted. `query_path`, where
+    /// the opinion is authored, anchors an expression that text spells. A typed
+    /// expression is mapped as it is stored.
     pub(crate) fn fold(&mut self, value: Value, query_path: &Path, map_to_root: &MapFunction) -> Folded {
-        // The anchor is built inside the rooting, so only a source that turns
-        // out to hold an expression pays for it. It is the query's prim with
-        // its variant selections stripped: a variant selection is no pattern
-        // prefix.
-        self.compose(value, &|expr| {
-            map_to_root.expression_to_target(expr.make_absolute(&query_path.prim_path().strip_variant_selections()))
-        })
+        self.compose(value, Some((query_path, map_to_root)))
     }
 
     /// [`fold`](Self::fold) for a value already in the root namespace, which a
     /// schema fallback is: no node introduced it, so nothing translates it.
     pub(crate) fn fold_rooted(&mut self, value: Value) -> Folded {
-        self.compose(value, &|expr| expr)
+        self.compose(value, None)
     }
 
-    /// The shared fold: `root` places an expression in the root namespace,
-    /// and every expression that enters the value goes through it — including
+    /// The shared fold: `site`, the path and the map to the root of the node an
+    /// opinion comes from, places an expression in the root namespace, and
+    /// every expression that enters the value goes through it — including
     /// one a `string` or `token` opinion spells, which is an expression like
     /// any other once it is read as one.
-    fn compose(&mut self, value: Value, root: &dyn Fn(sdf::PathExpression) -> sdf::PathExpression) -> Folded {
+    fn compose(&mut self, value: Value, site: Option<(&Path, &MapFunction)>) -> Folded {
         if value_resolve::is_block(&value) {
             return Folded::Blocked;
         }
+        let root = |expr| match site {
+            Some((_, map_to_root)) => map_to_root.expression_to_target(expr),
+            None => expr,
+        };
+        // Dictionaries merge entry by entry, so an expression in one is rooted
+        // while the opinion that holds it is known.
+        let value = match value {
+            Value::Dictionary(_) => value.map_path_expressions(root).unwrap_or(value),
+            value => value,
+        };
         let Some(composed) = self.value.take() else {
             // The strongest source stands on its own; what it holds decides
             // whether anything weaker is read at all.
@@ -192,10 +198,14 @@ impl Composing {
             // A string or token opinion reads as the expression it spells,
             // matching the schema-less reads collection queries accept.
             (Value::PathExpression(expr), weaker) => {
-                let Some(weaker) = weaker.into_path_expression() else {
+                let is_text = !matches!(weaker, Value::PathExpression(_));
+                let Some(mut weaker) = weaker.into_path_expression() else {
                     self.value = Some(Value::PathExpression(expr));
                     return Folded::Skipped;
                 };
+                if let Some((query_path, _)) = site.filter(|_| is_text) {
+                    weaker = weaker.make_absolute(&query_path.prim_path().strip_variant_selections());
+                }
                 let expr = expr.compose_over(&root(weaker));
                 let folded = match expr.has_weaker_reference() {
                     true => Folded::Composed,
@@ -570,6 +580,24 @@ pub(crate) fn rooted_at(value: Value, site: &OpinionSite<'_>) -> Value {
     let mut composing = Composing::new();
     composing.fold(value, &site.query_path, site.node.map_to_root());
     composing.into_open().unwrap_or(Value::ValueBlock)
+}
+
+/// The sample map `samples` of a node that `map_to_root` maps, with its times
+/// and time-valued samples moved through `offset` and its path expressions
+/// placed in the root namespace (C++ `UsdStage::_GetMetadata` maps both).
+pub(crate) fn samples_in_stage(
+    samples: &sdf::TimeSampleMap,
+    offset: LayerOffset,
+    map_to_root: &MapFunction,
+) -> sdf::TimeSampleMap {
+    let mut samples = samples.clone();
+    offset.retime_samples(&mut samples, |sample| match sample {
+        Value::PathExpression(_) | Value::PathExpressionVec(_) => {
+            sample.map_path_expressions(|expr| map_to_root.expression_to_target(expr))
+        }
+        _ => offset.apply_to_value(sample),
+    });
+    samples
 }
 
 /// Whether a composition would read a value of this kind at all — as one that
@@ -1125,14 +1153,13 @@ impl PrimIndex {
         let mut composing = Composing::new();
         for opinion in self.opinions(field, layers, prop_suffix) {
             let opinion = opinion?;
-            let anchor = opinion.query_path.prim_path();
             let value = assets(
                 opinion.value.into_owned(),
                 &opinion.node,
                 opinion.layer,
                 &opinion.query_path,
             );
-            let folded = composing.fold(value, &anchor, opinion.node.map_to_root());
+            let folded = composing.fold(value, &opinion.query_path, opinion.node.map_to_root());
             if folded.step().stop() {
                 break;
             }
@@ -1142,7 +1169,8 @@ impl PrimIndex {
 
     /// Resolves `timeSamples` across the composition graph, applying each
     /// node's effective layer offset (spec 12.3.2.1) so authored layer time is
-    /// mapped to stage time.
+    /// mapped to stage time, and placing a path expression in the root
+    /// namespace.
     ///
     /// Walks nodes strongest-to-weakest and returns the first node that authors
     /// time samples, retimed by that node's `map_to_root` offset. A
@@ -1157,9 +1185,7 @@ impl PrimIndex {
         prop_suffix: Option<&str>,
     ) -> Result<Option<sdf::TimeSampleMap>, QueryError> {
         self.first_time_samples(layers, prop_suffix, |map, opinion| {
-            let mut samples = map.clone();
-            opinion.offset.apply_to_samples(&mut samples);
-            samples
+            samples_in_stage(map, opinion.offset, opinion.node.map_to_root())
         })
     }
 
@@ -1793,15 +1819,19 @@ mod tests {
         let anchored = value.map_path_expressions(|e| e.make_absolute(&query)).unwrap();
         composing.fold(anchored, &query, &MapFunction::identity());
         assert_eq!(composing.close(), Some(expr("/A/B// + /A/B/C")));
-        // A relative expression on a variant's own attribute anchors at the
-        // prim the variant sits on.
-        let mut composing = Composing::new();
-        composing.fold(
-            expr(".//"),
-            &sdf::path("/A{v=s}.attr").unwrap(),
-            &MapFunction::identity(),
-        );
-        assert_eq!(composing.close(), Some(expr("/A//")));
+    }
+
+    /// A relative path of a weaker expression stays relative, and one that text
+    /// spells anchors where the text is authored.
+    #[test]
+    fn weaker_text_anchors() {
+        let query = sdf::path("/A").unwrap();
+        for (weaker, composed) in [(expr("C"), "/x// C"), (Value::String("C".to_string()), "/x// /A/C")] {
+            let mut composing = Composing::new();
+            composing.fold(expr("/x// %_"), &query, &MapFunction::identity());
+            composing.fold(weaker, &query, &MapFunction::identity());
+            assert_eq!(composing.close(), Some(expr(composed)));
+        }
     }
 
     /// A relative path on a variant or its property is anchored at the prim the

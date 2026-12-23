@@ -1105,8 +1105,8 @@ mod tests {
     }
 
     /// An expression authored across an external reference arc translates
-    /// into the root namespace: relative patterns anchor to the referenced
-    /// prim first, and an atom outside the arc's domain drops to nothing.
+    /// into the root namespace, and an atom outside the arc's domain drops to
+    /// nothing.
     #[test]
     fn path_expr_maps_across_reference() -> Result<()> {
         let root = parse_named_layer(
@@ -1120,7 +1120,7 @@ mod tests {
                 l.data_mut().set_field(
                     &class,
                     "expr",
-                    Value::PathExpression(sdf::PathExpression::parse("child// /Class/Sets// /Elsewhere//")),
+                    Value::PathExpression(sdf::PathExpression::parse("/Class/child// /Class/Sets// /Elsewhere//")),
                 );
                 Ok(())
             })
@@ -1171,7 +1171,7 @@ mod tests {
                     "exprs",
                     Value::PathExpressionVec(
                         vec![
-                            sdf::PathExpression::parse("child//"),
+                            sdf::PathExpression::parse("/Class/child//"),
                             sdf::PathExpression::parse("/Class/Sets// %_"),
                         ]
                         .into(),
