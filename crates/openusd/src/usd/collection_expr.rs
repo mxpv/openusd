@@ -181,9 +181,6 @@ fn resolve_impl(collection: &CollectionAPI, state: &mut ResolveState) -> Result<
             cacheable: true,
         });
     };
-    // Composition already anchored and namespace-mapped a typed expression;
-    // anchoring again covers the lenient string-typed opinions.
-    let expression = expression.make_absolute(collection.path());
     let mut cacheable = true;
     let mut error = None;
     let expression = expression.resolve_references(&mut |reference| {

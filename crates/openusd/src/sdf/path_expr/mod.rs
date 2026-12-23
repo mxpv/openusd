@@ -664,6 +664,14 @@ impl Value {
             _ => None,
         })
     }
+
+    /// This value with every path expression it holds made absolute at the
+    /// nearest prim at or above `owner`.
+    pub(crate) fn anchor_path_expressions(self, owner: &Path) -> Value {
+        let mut anchor = None;
+        self.map_path_expressions(|expr| expr.make_absolute(anchor.get_or_insert_with(|| owner.nearest_prim_path())))
+            .unwrap_or(self)
+    }
 }
 
 /// Visits a postfix node list depth first, operands left to right, on a stack

@@ -10,6 +10,7 @@ use crate::pcp::compose_site::compose_arc_list_in;
 use crate::pcp::mapping::MapFunction;
 use crate::pcp::prim_graph::{ArcType, NodeDesc, NodeFlags, NodeId, is_class_based_arc};
 use crate::pcp::prim_index::first_spec_layer;
+use crate::pcp::prim_resolve::absolute_target;
 use crate::pcp::{CompositionDiagnostic, LayerId};
 
 use super::{BuildResult, Indexer, determine_inherit_path};
@@ -31,12 +32,13 @@ impl<'a, 'f> Indexer<'a, 'f> {
         let node_path = self.node(node).path().clone();
         let node_ambient = self.node(node).layer_stack_id();
         for (arc_num, class_path) in arcs.iter().enumerate() {
-            let resolved = node_path.make_absolute(class_path);
+            let resolved = absolute_target(&node_path, class_path);
             // A class arc must target a prim, not a variant selection. A target
             // that resolves to a variant-selection path is left uncomposed (the
             // strip/re-add of selections is future work, see
-            // `add_class_based_arc`).
-            if resolved.is_variant_selection() {
+            // `add_class_based_arc`). One that climbs above the pseudo-root
+            // names no class.
+            if resolved.is_empty() || resolved.is_variant_selection() {
                 continue;
             }
             // Inheriting/specializing a prim that is itself a relocation source

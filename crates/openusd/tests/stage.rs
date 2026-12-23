@@ -20347,3 +20347,182 @@ def "OutC" (references = </I/C>) {}
     assert_eq!(stack_and_v(&stage, "/OutC")?.1, Some(100));
     Ok(())
 }
+
+/// A relocate that names no prim, or moves a root prim, is reported and
+/// ignored, and the ones beside it apply. A relative path is one of the layer's
+/// root, and the empty path where it climbs above it. The rows are what C++
+/// 26.08 reads.
+#[test]
+fn malformed_relocates_ignored() -> Result<()> {
+    let moved = ("/K/Good", "/K/Moved");
+    let cases = [
+        (vec![("", "/K/T"), ("/K/T/C", "/K/R"), moved], "/K/Moved", 1),
+        (vec![("K/Good", "K/Moved")], "/K/Moved", 0),
+        (vec![("/Gone", "")], "/K/Good", 1),
+        (vec![("/K/Good.x", "/K/Moved"), moved], "/K/Moved", 1),
+        (vec![("/K{a=b}Good", "/K/Moved"), moved], "/K/Moved", 1),
+        (vec![("/K/Good", "/K{a=b}Moved")], "/K/Good", 1),
+        (vec![("/", "/K/Moved"), moved], "/K/Moved", 1),
+        (vec![("/K/Good", "/")], "/K/Good", 1),
+        (vec![("/K/Good", ".foo")], "/K/Good", 1),
+        (vec![("/K/Good", "/K.r[../.x]")], "/K/Good", 1),
+        (vec![("../K/Good", "/K/Moved")], "/K/Good", 1),
+        (vec![("../K/Good.x", "/K/Moved")], "/K/Good", 1),
+        (vec![("/K/Good", "/Moved")], "/Moved", 0),
+    ];
+    for (relocates, target, errors) in cases {
+        let dir = tempfile::tempdir()?;
+        let stage = open_text(
+            &dir,
+            r#"#usda 1.0
+def "B" {
+    rel r = </B/Good>
+    def "Good" {
+    }
+}
+def "K" (
+    references = </B>
+) {
+}
+def "Gone" {
+}
+"#,
+        )?;
+        let path = |path: &str| match path {
+            "" => sdf::Path::default(),
+            path => sdf::path(path).expect("a path"),
+        };
+        let pairs = relocates.iter().map(|(from, to)| (path(from), path(to))).collect();
+        stage.root_layer().edit(|e| e.set_relocates(pairs))?;
+        assert_eq!(stage.relationship("/K.r")?.targets()?, [path(target)], "{relocates:?}");
+        assert!(stage.prim("/Gone")?.is_valid()?, "{relocates:?}");
+        assert_eq!(stage.prim("/K/Good")?.is_valid()?, target == "/K/Good", "{relocates:?}");
+        let invalid =
+            |error: &pcp::CompositionDiagnostic| matches!(error, pcp::CompositionDiagnostic::InvalidRelocate { .. });
+        let reported = stage.composition_errors().into_iter().filter(invalid).count();
+        assert_eq!(reported, errors, "{relocates:?}");
+    }
+    Ok(())
+}
+
+/// `/K` references `/B`, whose child `Good` has no spec of its own under `/K`.
+const REFERENCED_CHILD: &str = r#"#usda 1.0
+def "B" {
+    def "Good" {
+    }
+}
+def "K" (
+    references = </B>
+) {
+}
+"#;
+
+/// A move of a prim that a relocate with relative paths brought to its place
+/// moves the relocate's target. A relocate the move does not change stays as
+/// authored.
+#[test]
+fn relative_relocate_moved() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = open_text(&dir, REFERENCED_CHILD)?;
+    let ignored = (sdf::path("../K/Good")?, sdf::path("K/Other")?);
+    let relocates = vec![ignored.clone(), (sdf::path("K/Good")?, sdf::path("K/Moved")?)];
+    stage.root_layer().edit(|e| e.set_relocates(relocates))?;
+    assert_eq!(child_names(&stage, "/K")?, ["Moved"]);
+
+    let mut editor = usd::NamespaceEditor::new(&stage);
+    editor.move_prim("/K/Moved", "/K/Next")?;
+    editor.apply()?;
+    assert_eq!(child_names(&stage, "/K")?, ["Next"]);
+    let expected = vec![ignored, (sdf::path("/K/Good")?, sdf::path("/K/Next")?)];
+    assert_eq!(stage.root_layer().relocates()?, expected);
+    Ok(())
+}
+
+/// A relocate target that climbs above the root is empty, which deletes the
+/// source, as C++ 26.08 reads it.
+#[test]
+fn climbing_relocate_deletes() -> Result<()> {
+    for target in ["../K/Moved", "../K/Good.x", "../K{v=s}"] {
+        let dir = tempfile::tempdir()?;
+        let stage = open_text(&dir, REFERENCED_CHILD)?;
+        let relocates = vec![(sdf::path("/K/Good")?, sdf::path(target)?)];
+        stage.root_layer().edit(|e| e.set_relocates(relocates))?;
+        assert!(child_names(&stage, "/K")?.is_empty(), "{target}");
+        assert!(stage.composition_errors().is_empty(), "{target}");
+    }
+    Ok(())
+}
+
+/// A membership expression that climbs above the root of the class authoring it
+/// stays as written, and matches nothing where the class is inherited.
+#[test]
+fn climbing_membership_unmatched() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = open_text(
+        &dir,
+        r#"#usda 1.0
+class "C" (
+    prepend apiSchemas = ["CollectionAPI:c"]
+) {
+    pathExpression collection:c:membershipExpression = "../../X"
+}
+def "World" {
+    def "X" {
+    }
+    def "A" {
+        def "B" (
+            inherits = </C>
+        ) {
+        }
+    }
+}
+def "X" {
+}
+"#,
+    )?;
+    let collection = usd::CollectionAPI::from_prim_unchecked(stage.prim("/World/A/B")?, "c");
+    assert_eq!(usd::complete_membership_expression(&collection)?.to_string(), "../../X");
+    let query = collection.membership_query()?;
+    for path in ["/X", "/World/X", "/World/A/B"] {
+        assert!(!query.is_included(&sdf::path(path)?), "{path}");
+    }
+    Ok(())
+}
+
+/// An absolute target maps across an arc and matches a delete with its
+/// bracketed path as authored, one with no absolute form included. The rows are
+/// what C++ 26.08 reads.
+#[test]
+fn bracketed_target_composed() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = open_text(
+        &dir,
+        r#"#usda 1.0
+def "A" {
+    rel r = [</A.r[../../B].w>, </A.r[../.x].w>, </A/C>]
+}
+def "J" (
+    references = </A>
+) {
+}
+def "I" (
+    references = </A>
+) {
+    delete rel r = </I.r[../.x].w>
+}
+"#,
+    )?;
+    let cases = [
+        ("/A.r", vec!["/A.r[../../B].w", "/A.r[../.x].w", "/A/C"]),
+        ("/J.r", vec!["/J.r[../../B].w", "/J.r[../.x].w", "/J/C"]),
+        ("/I.r", vec!["/I.r[../../B].w", "/I/C"]),
+    ];
+    for (rel, expected) in cases {
+        let targets = stage.relationship(rel)?.targets()?;
+        let targets: Vec<_> = targets.iter().map(sdf::Path::as_str).collect();
+        assert_eq!(targets, expected, "{rel}");
+    }
+    let (_, deleted) = stage.relationship("/I.r")?.compute_targets()?;
+    assert_eq!(deleted, [sdf::path("/I.r[../.x].w")?]);
+    Ok(())
+}

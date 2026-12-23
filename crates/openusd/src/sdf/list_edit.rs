@@ -11,9 +11,10 @@ use crate::sdf;
 /// [`PrimSpec::edit_inherits`](sdf::PrimSpec::edit_inherits) and
 /// [`PrimSpec::edit_specializes`](sdf::PrimSpec::edit_specializes) hand out.
 /// Every path given is made absolute against the prim path the spec hands
-/// the edit: its own, less its variant selections for a class arc, which
-/// addresses the namespace composition maps it in. The list is written back
-/// as [`Spec::edit_list`](sdf::Spec::edit_list) writes one.
+/// the edit. A class path that names no variant selection is then stripped of
+/// those the anchor brings, for the namespace composition maps a class arc in.
+/// The list is written back as [`Spec::edit_list`](sdf::Spec::edit_list)
+/// writes one.
 ///
 /// TODO: refuse a path the field does not admit (C++
 /// `SdfSchema::IsValidInheritPath` and kin behind
@@ -59,22 +60,36 @@ where
         self.spec.edit_list(self.key, |op| *op = sdf::ListOp::explicit(paths))
     }
 
+    /// `path` as the list holds it: absolute, and for a class arc without the
+    /// variant selections the anchor brings. A class path that names a
+    /// selection itself is no arc target, and keeps every selection.
+    fn canonical(&self, path: impl sdf::IntoPath) -> Result<sdf::Path, sdf::AuthoringError> {
+        let path = sdf::try_into_path(path)?;
+        let class_arc = matches!(self.key, sdf::FieldKey::InheritPaths | sdf::FieldKey::Specializes);
+        let strip = class_arc && !path.has_variant_selection();
+        let absolute = canonical(&self.anchor, path)?;
+        Ok(match strip {
+            true => absolute.strip_variant_selections(),
+            false => absolute,
+        })
+    }
+
     /// `paths`, each made absolute against the edit's anchor.
     fn anchored(&self, paths: impl IntoIterator<Item: sdf::IntoPath>) -> Result<Vec<sdf::Path>, sdf::AuthoringError> {
-        paths.into_iter().map(|path| canonical(&self.anchor, path)).collect()
+        paths.into_iter().map(|path| self.canonical(path)).collect()
     }
 
     /// Put `path` first among the prepended paths, as
     /// [`ListOp::prepend`](sdf::ListOp::prepend) puts it (C++ `Prepend`).
     pub fn prepend(self, path: impl sdf::IntoPath) -> Result<(), sdf::AuthoringError> {
-        let path = canonical(&self.anchor, path)?;
+        let path = self.canonical(path)?;
         self.spec.edit_list(self.key, |op| op.prepend(path))
     }
 
     /// Put `path` last among the appended paths, as
     /// [`ListOp::append`](sdf::ListOp::append) puts it (C++ `Append`).
     pub fn append(self, path: impl sdf::IntoPath) -> Result<(), sdf::AuthoringError> {
-        let path = canonical(&self.anchor, path)?;
+        let path = self.canonical(path)?;
         self.spec.edit_list(self.key, |op| op.append(path))
     }
 
@@ -82,7 +97,7 @@ where
     /// [`ListOp::remove`](sdf::ListOp::remove) removes it (C++ `Remove`).
     /// Returns whether an opinion changed.
     pub fn remove(self, path: impl sdf::IntoPath) -> Result<bool, sdf::AuthoringError> {
-        let path = canonical(&self.anchor, path)?;
+        let path = self.canonical(path)?;
         self.spec.edit_list(self.key, |op| op.remove(&path))
     }
 
@@ -90,7 +105,7 @@ where
     /// [`ListOp::erase`](sdf::ListOp::erase) drops it (C++ `Erase`). Returns
     /// whether any held it.
     pub fn erase(self, path: impl sdf::IntoPath) -> Result<bool, sdf::AuthoringError> {
-        let path = canonical(&self.anchor, path)?;
+        let path = self.canonical(path)?;
         self.spec.edit_list(self.key, |op| op.erase(&path))
     }
 
@@ -133,6 +148,22 @@ mod tests {
     use crate::sdf;
     use crate::sdf::path::tests::strings;
     use crate::sdf::spec::tests::data_with_spec;
+
+    /// A relative class path on a prim in a variant climbs through the
+    /// selection, as the text of the same arc does.
+    #[test]
+    fn variant_class_path_climbs() -> Result<(), sdf::AuthoringError> {
+        let (mut data, path) = data_with_spec("/A{v=s}B", sdf::SpecType::Prim);
+        let mut prim = sdf::PrimSpecMut::get(&mut data, path).expect("prim spec");
+        prim.edit_inherits().set(["../../../C", "../../D", "../D", "/E"])?;
+        prim.edit_specializes().set(["../../D"])?;
+        let op: sdf::PathListOp = prim.get(sdf::FieldKey::InheritPaths).expect("authored");
+        assert_eq!(strings(op.explicit_items()), ["/C", "/A/D", "/E"]);
+        assert!(!prim.edit_inherits().erase("../D{x=y}")?);
+        let op: sdf::PathListOp = prim.get(sdf::FieldKey::Specializes).expect("authored");
+        assert_eq!(strings(op.explicit_items()), ["/A/D"]);
+        Ok(())
+    }
 
     /// A relative path is anchored at the owning prim, whichever list it
     /// goes to or is matched against.
@@ -177,8 +208,8 @@ mod tests {
     }
 
     /// A property authored in a variant anchors at the prim the variant
-    /// belongs to, and a prim's arc lists at the prim less any variant
-    /// selection along its path.
+    /// belongs to. A prim's arc lists anchor at the prim, and hold the path
+    /// without the variant selections along it.
     #[test]
     fn variant_and_prim_anchors() -> Result<(), sdf::AuthoringError> {
         let (mut data, path) = data_with_spec("/A{v=x}.rel", sdf::SpecType::Relationship);

@@ -25,7 +25,7 @@ use std::{
 use crate::gf;
 use crate::sdf::{
     self, AbstractData, AssetPath, ChildrenKey, FieldKey, FormatError, LayerOffset, ListOp, Path, Payload, Reference,
-    SpecType, Specifier, Variability,
+    Relocate, SpecType, Specifier, Unanchored, Variability,
 };
 use crate::tf::{self, Token};
 use crate::ts;
@@ -364,9 +364,9 @@ impl Emitter<'_> {
         let default = get_value(data, path, FieldKey::Default.as_str());
         let time_samples = get_value(data, path, FieldKey::TimeSamples.as_str());
         let spline = get_value(data, path, FieldKey::Spline.as_str());
-        let connections = get_value(data, path, FieldKey::ConnectionPaths.as_str());
+        let connections = readable_paths(data, path, FieldKey::ConnectionPaths);
         // Only a list op with an effect writes a connection statement.
-        let connections_written = matches!(&connections, Some(Value::PathListOp(op)) if !op.is_empty());
+        let connections_written = connections.as_ref().is_some_and(|op| !op.is_empty());
         let meta_fields = metadata_fields(data, path, is_attribute_structural_field);
 
         // The declaration, which C++ `Sdf_WriteAttribute` writes only when it
@@ -407,7 +407,7 @@ impl Emitter<'_> {
             writeln!(self.out)?;
         }
 
-        if let Some(Value::PathListOp(op)) = connections {
+        if let Some(op) = connections {
             self.emit_targets_statement(&format!("{variability}{type_name} {name}.connect"), &op)?;
         }
 
@@ -559,9 +559,9 @@ impl Emitter<'_> {
             get_value(data, path, FieldKey::Custom.as_str()),
             Some(Value::Bool(true))
         );
-        let targets = get_value(data, path, FieldKey::TargetPaths.as_str());
+        let targets = readable_paths(data, path, FieldKey::TargetPaths);
         let meta_fields = metadata_fields(data, path, is_relationship_structural_field);
-        let list_ops = matches!(&targets, Some(Value::PathListOp(op)) if !op.is_empty() && !op.is_explicit());
+        let list_ops = targets.as_ref().is_some_and(|op| !op.is_empty() && !op.is_explicit());
 
         // The declaration, which C++ `Sdf_WriteRelationship` writes only when
         // it carries metadata or explicit targets, or nothing else declares
@@ -583,7 +583,7 @@ impl Emitter<'_> {
                 self.out.write_all(b"custom ")?;
             }
             write!(self.out, "{varying}rel {name}")?;
-            if let Some(Value::PathListOp(op)) = &targets
+            if let Some(op) = &targets
                 && op.is_explicit()
             {
                 self.out.write_all(b" = ")?;
@@ -595,7 +595,7 @@ impl Emitter<'_> {
 
         // The `delete`, `add`, `prepend`, `append` and `reorder` target
         // statements.
-        if let Some(Value::PathListOp(op)) = &targets
+        if let Some(op) = &targets
             && !op.is_explicit()
         {
             self.emit_targets_statement(&format!("{varying}rel {name}"), op)?;
@@ -734,17 +734,19 @@ impl Emitter<'_> {
             name
         };
 
-        // A prim's relocates are relative to the prim and sorted, as C++
-        // `Sdf_WritePrimMetadata` keeps them in an `SdfRelocatesMap`; a
-        // layer's are absolute and in their stored order.
+        // A prim's relocates are relative to the prim a reader anchors them at
+        // and sorted, as C++ `Sdf_WritePrimMetadata` keeps them in an
+        // `SdfRelocatesMap`; a layer's are absolute and in their stored order.
+        // A variant's, which C++ text does not hold, are written as a prim's.
         if let Value::Relocates(relocates) = value {
             if name != FieldKey::Relocates.as_str() {
-                return self.emit_relocates(keyword, relocates);
+                return self.emit_relocates(keyword, &readable_relocates(path, relocates.iter().cloned()));
             }
-            let mut relative: Vec<_> = relocates
+            let anchor = path.prim_path();
+            let relative = relocates
                 .iter()
-                .map(|(source, target)| (source.make_relative(path), target.make_relative(path)))
-                .collect();
+                .map(|(source, target)| (source.make_relative(&anchor), target.make_relative(&anchor)));
+            let mut relative = readable_relocates(path, relative);
             // Sorted by source, each source once with its first target.
             relative.sort_by(|(a, _), (b, _)| a.cmp(b));
             relative.dedup_by(|(a, _), (b, _)| a == b);
@@ -763,7 +765,7 @@ impl Emitter<'_> {
         }
 
         // ListOps in metadata blocks render as multi-line prepend/append/... entries.
-        if let Some(emitted) = self.try_emit_listop_metadata(keyword, value)?
+        if let Some(emitted) = self.try_emit_listop_metadata(path, keyword, value)?
             && emitted
         {
             return Ok(());
@@ -826,9 +828,16 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// Returns `Ok(Some(true))` if this value was a `ListOp` and was fully emitted;
+    /// Emits `value`, a field of the spec at `path`, where it is a `ListOp` or
+    /// a class arc's path vector. Returns `Ok(Some(true))` if it was emitted;
     /// `Ok(Some(false))` / `Ok(None)` if caller should emit as a normal field.
-    fn try_emit_listop_metadata(&mut self, name: &str, value: &Value) -> Result<Option<bool>, FormatError> {
+    fn try_emit_listop_metadata(
+        &mut self,
+        path: &Path,
+        name: &str,
+        value: &Value,
+    ) -> Result<Option<bool>, FormatError> {
+        let class_arc = matches!(name, "inherits" | "specializes");
         match value {
             Value::TokenListOp(op) => {
                 self.emit_listop_statement(name, op, |s, t| write_quoted(s, t.as_str()))?;
@@ -838,11 +847,18 @@ impl Emitter<'_> {
                 self.emit_listop_statement(name, op, |s, t| write_quoted(s, t))?;
                 Ok(Some(true))
             }
+            Value::PathListOp(op) if class_arc => {
+                self.emit_listop_statement(name, &without_climbing(path, op.clone()), write_path)?;
+                Ok(Some(true))
+            }
+            // Reads back as an explicit list.
+            Value::PathVec(paths) if class_arc => {
+                let op = without_climbing(path, ListOp::explicit(paths.iter().cloned()));
+                self.emit_listop_statement(name, &op, write_path)?;
+                Ok(Some(true))
+            }
             Value::PathListOp(op) => {
-                self.emit_listop_statement(name, op, |s, p| {
-                    write!(s, "<{}>", p.as_str())?;
-                    Ok(())
-                })?;
+                self.emit_listop_statement(name, op, write_path)?;
                 Ok(Some(true))
             }
             Value::ReferenceListOp(op) => {
@@ -1733,6 +1749,53 @@ fn is_attribute_structural_field(name: &str) -> bool {
 
 fn is_relationship_structural_field(name: &str) -> bool {
     RELATIONSHIP_STRUCTURAL_FIELDS.contains(&name)
+}
+
+/// The path list the property at `path` holds in `key`, a plain path vector
+/// as an explicit list, less the paths [`without_climbing`] drops.
+fn readable_paths(data: &dyn AbstractData, path: &Path, key: FieldKey) -> Option<ListOp<Path>> {
+    let op = match get_value(data, path, key.as_str())? {
+        Value::PathListOp(op) => op,
+        Value::PathVec(paths) => ListOp::explicit(paths),
+        _ => return None,
+    };
+    Some(without_climbing(path, op))
+}
+
+/// `op`, authored on the spec at `path`, less each relative path that climbs
+/// above the pseudo-root from the nearest prim. Such a path names nothing, and
+/// the reader refuses a file that holds one. C++ writes it, and refuses the
+/// file too.
+fn without_climbing(path: &Path, op: ListOp<Path>) -> ListOp<Path> {
+    let anchor = path.nearest_prim_path();
+    let climbs = |item: &Path| !item.is_abs() && anchor.try_make_absolute(item) == Err(Unanchored::AboveRoot);
+    let climbing = sdf::ListOpType::ALL.into_iter().flat_map(|ty| op.items(ty)).any(climbs);
+    match climbing {
+        true => op.convert(|_, item| (!climbs(&item)).then_some(item)),
+        false => op,
+    }
+}
+
+/// The pairs of `relocates`, spelled as the spec at `anchor` is to write them,
+/// that text can hold: a source, and a target unless it is empty, is a prim
+/// path without a variant selection. A target that climbs above the
+/// pseudo-root deletes the source, and is written as the empty path. Any other
+/// pair relocates nothing and is left out, where C++ writes text neither
+/// reader takes.
+fn readable_relocates(anchor: &Path, relocates: impl IntoIterator<Item = Relocate>) -> Vec<Relocate> {
+    let readable = |path: &Path| path.is_prim() && !path.has_variant_selection();
+    relocates
+        .into_iter()
+        .filter(|(source, _)| readable(source))
+        .filter_map(|(source, target)| {
+            let target = match anchor.try_make_absolute(&target) {
+                Err(Unanchored::AboveRoot) => Path::default(),
+                _ if target.is_empty() || readable(&target) => target,
+                _ => return None,
+            };
+            Some((source, target))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -3031,6 +3094,139 @@ end\""""
                 Some(&Value::String(text.clone())),
                 "{text:?}"
             );
+        }
+    }
+
+    /// A relative path that climbs above the pseudo-root is not written in a
+    /// class arc, target or connection list, and the text reads back. A property
+    /// whose list holds nothing else keeps its declaration, and a list in any
+    /// other field keeps the path.
+    #[test]
+    fn climbing_paths_unwritten() {
+        let source = r#"#usda 1.0
+def "A" (
+    variantSets = "v"
+) {
+    rel r
+    int x
+    variantSet "v" = {
+        "s" {
+            rel r
+        }
+    }
+}
+"#;
+        let write = |spec: &str, field: FieldKey, value: Value| {
+            let mut specs = Parser::new(source).parse().expect("parse");
+            specs.get_mut(&path(spec).unwrap()).unwrap().add(field, value);
+            let emitted = TextWriter::write_to_string(&Data::from_specs(specs) as &dyn AbstractData).unwrap();
+            Parser::new(&emitted).parse().expect("the written text reads");
+            emitted
+        };
+        let items = || ["../../B", "/B"].map(|item| path(item).unwrap());
+        let fields = [
+            ("/A", FieldKey::InheritPaths, "inherits"),
+            ("/A", FieldKey::Specializes, "specializes"),
+            ("/A.r", FieldKey::TargetPaths, "rel r"),
+            ("/A.x", FieldKey::ConnectionPaths, "int x.connect"),
+            ("/A{v=s}.r", FieldKey::TargetPaths, "rel r"),
+        ];
+        for (spec, field, name) in fields {
+            for (ty, keyword) in [
+                (sdf::ListOpType::Explicit, ""),
+                (sdf::ListOpType::Deleted, "delete "),
+                (sdf::ListOpType::Added, "add "),
+                (sdf::ListOpType::Prepended, "prepend "),
+                (sdf::ListOpType::Appended, "append "),
+                (sdf::ListOpType::Ordered, "reorder "),
+            ] {
+                let mut op = ListOp::default();
+                op.set_items(ty, items());
+                let emitted = write(spec, field, Value::PathListOp(op));
+                let statement = format!("{keyword}{name} = </B>\n");
+                assert!(emitted.contains(&statement), "{spec} {statement}\n{emitted}");
+            }
+            let emitted = write(spec, field, Value::PathVec(items().to_vec()));
+            assert!(emitted.contains(&format!("{name} = </B>\n")), "{spec}\n{emitted}");
+        }
+        let mut lone = ListOp::default();
+        lone.append(path("../../B").unwrap());
+        let emitted = write("/A.r", FieldKey::TargetPaths, Value::PathListOp(lone));
+        assert!(emitted.contains("\n    rel r\n"), "{emitted}");
+
+        // The reader anchors no other field's paths, which stay as they are.
+        let mut specs = Parser::new(source).parse().expect("parse");
+        let prim = specs.get_mut(&path("/A").unwrap()).unwrap();
+        prim.add("foo", Value::PathListOp(ListOp::explicit(items())));
+        let emitted = TextWriter::write_to_string(&Data::from_specs(specs) as &dyn AbstractData).unwrap();
+        assert!(emitted.contains("<../../B>"), "{emitted}");
+    }
+
+    /// A relocate text cannot hold is not written, and one whose target climbs
+    /// above the root is written as the deletion it is. The text reads back.
+    #[test]
+    fn unreadable_relocates_unwritten() {
+        let path = |path: &str| match path {
+            "" => Path::default(),
+            path => Path::new(path).expect("a path"),
+        };
+        let cases = [
+            (("", "/K/M"), None),
+            (("/K/G", ""), Some("</K/G>: <>")),
+            (("/K/G", "../K/M"), Some("</K/G>: <>")),
+            (("/K/G", "../K/G.x"), Some("</K/G>: <>")),
+            (("K/G", "K/M"), Some("<K/G>: <K/M>")),
+            (("/K/G", ".foo"), None),
+            (("/K/G.x", "/K/M"), None),
+            (("/K/G", "/K{v=s}M"), None),
+        ];
+        for ((source, target), written) in cases {
+            let mut layer = sdf::Layer::new_in_memory("root.usda");
+            let relocates = vec![(path(source), path(target)), (path("/K/A"), path("/K/C"))];
+            layer.edit(|e| e.set_relocates(relocates)).expect("relocates");
+            let emitted = TextWriter::write_to_string(layer.data()).unwrap();
+            let first = written.map(|pair| format!("        {pair}, \n")).unwrap_or_default();
+            let expected = format!("relocates = {{\n{first}        </K/A>: </K/C>\n    }}");
+            assert!(emitted.contains(&expected), "{source} -> {target}:\n{emitted}");
+            Parser::new(&emitted).parse().expect("the written text reads");
+        }
+    }
+
+    /// The relocates of a variant, and of a prim in one, read back as they
+    /// were.
+    #[test]
+    fn variant_relocates_round_trip() {
+        let source = r#"#usda 1.0
+def "A" (
+    variantSets = "v"
+) {
+    variantSet "v" = {
+        "s" (
+            relocates = {
+                </B/X>: </B/Y>,
+                </A/C>: </A/D>
+            }
+        ) {
+            def "In" (
+                relocates = {
+                    <C>: <D>,
+                    <E>: <..>
+                }
+            ) {
+            }
+        }
+    }
+}
+"#;
+        let read = |text: &str| Data::from_specs(Parser::new(text).parse().expect("the text reads"));
+        let data = read(source);
+        let emitted = TextWriter::write_to_string(&data as &dyn AbstractData).unwrap();
+        assert!(emitted.contains("<C>: <D>"), "{emitted}");
+        let written = read(&emitted);
+        for spec in ["/A{v=s}", "/A{v=s}In"] {
+            let field = |data: &Data| get_value(data, &path(spec).unwrap(), FieldKey::Relocates.as_str());
+            assert!(field(&data).is_some(), "{spec}");
+            assert_eq!(field(&written), field(&data), "{emitted}");
         }
     }
 

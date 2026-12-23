@@ -234,12 +234,13 @@ impl Stage {
     /// Reduces `path` to an absolute prim path (`prim_path` strips a property
     /// suffix and `strip_variant_selections` collapses any variant
     /// segment — [`pcp::LoadRules`]' table requires genuinely prim-only
-    /// paths), then drops a path in the reserved `/__Prototype_N` namespace,
-    /// where load rules are never consulted (see [`pcp::LoadRules`]'s
-    /// instancing notes) — silently, where C++ reports a coding error before
-    /// dropping it (`UsdStage::_IsValidForUnload`, which likewise rejects the
-    /// relative path this absolutizes). The test is syntactic, so it
-    /// does not depend on whether that prototype has been registered yet.
+    /// paths), then drops a path that climbs above the pseudo-root and one in
+    /// the reserved `/__Prototype_N` namespace, where load rules are never
+    /// consulted (see [`pcp::LoadRules`]'s instancing notes) — silently, where
+    /// C++ reports a coding error before dropping it
+    /// (`UsdStage::_IsValidForUnload`, which likewise rejects the relative path
+    /// this absolutizes). The test is syntactic, so it does not depend on
+    /// whether that prototype has been registered yet.
     ///
     /// A cheap early exit for `load`/`unload`/`load_and_unload` — the real
     /// enforcement of the same invariant lives in `IndexCache::set_load_rules`,
@@ -248,7 +249,7 @@ impl Stage {
     /// sees) passes through.
     fn normalize_load_target(path: &sdf::Path) -> Option<sdf::Path> {
         let path = sdf::Path::abs_root().make_absolute(&path.prim_path().strip_variant_selections());
-        (!pcp::is_prototype_namespace(&path)).then_some(path)
+        (!path.is_empty() && !pcp::is_prototype_namespace(&path)).then_some(path)
     }
 
     /// `true` if `path`'s own payload is included by the stage's load rules —
@@ -1607,6 +1608,18 @@ def \"I\" (
             !stage.prim("/Root/Child")?.is_valid()?,
             "the deleted payload contributes nothing"
         );
+        Ok(())
+    }
+
+    /// A path that climbs above the pseudo-root sets no load rule.
+    #[test]
+    fn climbing_path_ignored() -> Result<()> {
+        let stage = Stage::builder().in_memory("root.usda")?;
+        let rules = stage.load_rules();
+        stage.unload("../B")?;
+        assert_eq!(stage.load_rules(), rules);
+        stage.load("../B", LoadPolicy::WithDescendants)?;
+        assert_eq!(stage.load_rules(), rules);
         Ok(())
     }
 }

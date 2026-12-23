@@ -691,10 +691,16 @@ fn composed(attr: &Attribute) -> Result<Option<Value>> {
 
 /// `collection`'s composed `membershipExpression`, if there is one, as
 /// membership resolution reads it. Composition already substituted `%_`
-/// chains and mapped the expression across arcs; a string- or token-typed
-/// opinion parses leniently, and one of another kind reads as none.
+/// chains, and anchored and mapped the expression across arcs. A string- or
+/// token-typed opinion parses leniently and is anchored at the collection's
+/// prim, and one of another kind reads as none.
 pub(super) fn membership_expression(collection: &CollectionAPI) -> Result<Option<sdf::PathExpression>> {
-    Ok(composed(&collection.membership_expression_attr())?.and_then(Value::into_path_expression))
+    Ok(match composed(&collection.membership_expression_attr())? {
+        Some(Value::PathExpression(expression)) => Some(expression),
+        value => value
+            .and_then(Value::into_path_expression)
+            .map(|expression| expression.make_absolute(collection.path())),
+    })
 }
 
 /// The composed value of `attr` as a `T`, or `T::default()` where there is

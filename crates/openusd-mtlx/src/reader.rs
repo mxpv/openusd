@@ -1708,7 +1708,7 @@ mod tests {
     fn looks_reported() {
         let text = translated(&light(
             "",
-            r#"<collection name="c.x" includegeom="/a" includecollection="missing" />
+            r#"<collection name="c.x" includegeom="/a, ../../../b" includecollection="missing" />
                <collection name="c_x" includegeom="/b" />
                <look name="l.a"><materialassign name="ma" material="m" collection="c.x" /></look>
                <look name="l_a"><materialassign name="mb" material="m" /></look>"#,
@@ -1720,6 +1720,7 @@ mod tests {
         assert!(!text.contains("/MaterialX/Collections/b"), "{text}");
         assert!(!text.contains("def \"mb\""), "{text}");
         for warning in [
+            "collection:c_x:includes: ../../../b is not a USD path, and is left out",
             "c.x: no collection missing to include",
             "c_x: not translated, its USD name is that of c.x",
             "l_a: not translated, its USD name is that of l.a",

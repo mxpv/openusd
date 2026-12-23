@@ -344,10 +344,14 @@ impl MapFunction {
         self.map_impl(path, false, true)
     }
 
-    /// Longest-prefix map in the chosen direction (or the root identity). When
-    /// `check_bijection` is set, drops the result if the bidirectional
-    /// invertibility requirement is not met (C++ `_HasBetterTargetMatch`).
+    /// Longest-prefix map in the chosen direction (or the root identity). The
+    /// empty path names nothing and maps to nothing. When `check_bijection` is
+    /// set, drops the result if the bidirectional invertibility requirement is
+    /// not met (C++ `_HasBetterTargetMatch`).
     fn map_impl(&self, path: &Path, invert: bool, check_bijection: bool) -> Option<Path> {
+        if path.is_empty() {
+            return None;
+        }
         let pairs = self.path_map.as_slice();
         let best = Self::best_prefix(path, pairs, invert, 0);
         let result = match best {
@@ -918,5 +922,19 @@ mod tests {
         assert_eq!(mapped.to_string(), "//geo /Shot/a %/Shot:set");
         let back = map.expression_to_source(sdf::PathExpression::parse("/Shot/a + %:local"));
         assert_eq!(back.to_string(), "/Asset/a + %:local");
+    }
+
+    /// The empty path maps to nothing, through the root identity too.
+    #[test]
+    fn empty_path_unmapped() {
+        let empty = Path::default();
+        for map in [
+            MapFunction::identity(),
+            MapFunction::from_pair_identity(p("/A"), p("/B")),
+        ] {
+            assert_eq!(map.map_source_to_target(&empty), None);
+            assert_eq!(map.map_target_to_source(&empty), None);
+            assert_eq!(map.translate_to_target(&empty), None);
+        }
     }
 }

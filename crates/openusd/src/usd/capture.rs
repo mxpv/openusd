@@ -1654,6 +1654,22 @@ mod tests {
         Ok(())
     }
 
+    /// A relocate that deletes its source replays through the destination's
+    /// edit target.
+    #[test]
+    fn replay_deletion_relocate() -> Result<()> {
+        let source = ReplayStage::from(in_memory_stage()?);
+        let destination = in_memory_stage()?;
+        let relocates = vec![(sdf::path("/K/Good")?, sdf::Path::default())];
+        let root = source.root_layer().identifier().to_string();
+        source.edit_layer(&root, |edit| edit.set_relocates(relocates.clone()))?;
+        for diff in source.diff() {
+            destination.apply_diff(&diff, ApplyMode::CurrentEditTarget)?;
+        }
+        assert_eq!(destination.root_layer().relocates()?, relocates);
+        Ok(())
+    }
+
     /// Siblings one edit creates replay in the source's order, whatever order
     /// the diff lists them in, through either apply mode.
     #[test]

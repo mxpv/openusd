@@ -1148,7 +1148,7 @@ impl LayerGraph {
     /// Re-derives every node's structurally valid relocate pairs from its
     /// current layer data, replacing [`relocates`](GraphDiagnostics::relocates)
     /// with the recoverable relocate diagnostics (C++
-    /// `PcpErrorInvalidAuthoredRelocates` and conflict diagnostics). Run once
+    /// `PcpErrorInvalidAuthoredRelocation` and conflict diagnostics). Run once
     /// at construction and again whenever a `subLayers`/`layerRelocates` edit
     /// lands.
     ///

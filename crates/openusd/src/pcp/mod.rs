@@ -412,7 +412,9 @@ pub(crate) use prim_index::Demand;
 pub use prim_index::{PrimIndex, PrimIndexView};
 pub(crate) use prim_resolve::Composing;
 pub(crate) use prim_resolve::RequiredRule;
-pub(crate) use relocates::{BatchRelocate, analyze_relocate_occurrences, first_unrepresentable_relocate};
+pub(crate) use relocates::{
+    BatchRelocate, absolute_relocates, analyze_relocate_occurrences, first_unrepresentable_relocate,
+};
 pub(crate) use value_resolve::{Interp, Resolution, ResolveMode, ResolveSourceKind, TimedValue, spline_value_at};
 pub use value_resolve::{ResolveNode, ResolveStackIdentity};
 
@@ -1018,10 +1020,11 @@ pub enum CompositionDiagnostic {
         reason: RelocateConflictReason,
     },
 
-    /// An authored relocate that breaks a structural rule — source and target
-    /// identical or nested, or a root-prim source — is invalid and ignored (C++
-    /// `PcpErrorInvalidAuthoredRelocates`). It is dropped while the layer stack
-    /// still composes. `reason` is the specific rule violated.
+    /// An authored relocate that breaks a structural rule — a path that names
+    /// no prim or holds a variant selection, source and target identical or
+    /// nested, or a root-prim source — is invalid and ignored (C++
+    /// `PcpErrorInvalidAuthoredRelocation`). It is dropped while the layer
+    /// stack still composes. `reason` is the specific rule violated.
     #[error("invalid relocate from {source_path} to {target_path} authored in {layer}: {reason}")]
     InvalidRelocate {
         /// The relocate source path.
@@ -1121,6 +1124,15 @@ impl From<sdf::layer_registry::Error> for CompositionDiagnostic {
 /// Structural rule violated by an authored relocate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 pub enum InvalidRelocateReason {
+    /// A relocate names the prim it moves.
+    #[error("Relocates source paths cannot be empty.")]
+    EmptySource,
+    /// A relocate moves a prim to a prim path.
+    #[error("Only prims can be relocated.")]
+    NotAPrim,
+    /// A relocate lies outside any variant.
+    #[error("Relocates cannot have any variant selections.")]
+    VariantSelection,
     /// A root prim cannot be relocated.
     #[error("Root prims cannot be the source of a relocate.")]
     RootPrimSource,

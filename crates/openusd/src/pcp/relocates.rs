@@ -174,12 +174,29 @@ pub(crate) fn apply_child_relocates(
     }
 }
 
+/// The pairs a layer authors as `relocates`, with each relative path made
+/// absolute at the pseudo-root (C++ `_CollectRelocates`), and empty where it
+/// climbs above it. A path with no absolute form for another reason, such as
+/// `.foo`, stays as authored: an empty target would delete the source.
+pub(crate) fn absolute_relocates(relocates: RelocateList) -> RelocateList {
+    let root = Path::abs_root();
+    let absolute = |path: Path| match root.try_make_absolute(&path) {
+        Ok(absolute) => absolute,
+        Err(sdf::Unanchored::AboveRoot) => Path::default(),
+        Err(sdf::Unanchored::Unrepresentable) => path,
+    };
+    relocates
+        .into_iter()
+        .map(|(source, target)| (absolute(source), absolute(target)))
+        .collect()
+}
+
 /// Validates each layer's authored `layerRelocates` against the
 /// [`LayerGraph`](super::LayerGraph): structurally valid pairs
 /// `(source, target)` are returned keyed by layer id (layers without valid
 /// relocates are omitted), and each invalid pair becomes a
 /// [`CompositionDiagnostic::InvalidRelocate`] reported in authored order (C++
-/// `PcpErrorInvalidAuthoredRelocates`). Conflicts are scoped to a single layer
+/// `PcpErrorInvalidAuthoredRelocation`). Conflicts are scoped to a single layer
 /// stack via
 /// [`relocate_conflict_scopes`](super::layer_graph::LayerGraph::relocate_conflict_scopes).
 pub(crate) fn validate_layer_relocates(graph: &LayerView<'_>) -> (LayerRelocates, Diagnostics) {
@@ -195,7 +212,7 @@ pub(crate) fn validate_layer_relocates(graph: &LayerView<'_>) -> (LayerRelocates
             continue;
         }
         let layer = graph.layer(id);
-        for (source, target) in layer.relocates() {
+        for (source, target) in absolute_relocates(layer.relocates()) {
             match relocate_invalid_reason(&source, &target) {
                 None => all.push((source, target, id, layer.identifier().to_string())),
                 Some(reason) => errors.report(CompositionDiagnostic::InvalidRelocate {
@@ -503,32 +520,45 @@ pub(crate) fn analyze_relocate_occurrences(pairs: &[(Path, Path)]) -> Vec<Reloca
 }
 
 /// The rule an authored relocate `source -> target` violates, or `None` when it
-/// is valid (C++ `Pcp_ComputeRelocationsForLayerStack`'s authored-relocate
-/// validation, whose messages this mirrors). An invalid relocate is ignored
-/// rather than composed; composing one whose source and target are nested
-/// recurses without terminating (the bug-92827 hang).
+/// is valid (C++ `_IsValidRelocatesEntryForComposing`, whose messages and order
+/// this mirrors). An invalid relocate is ignored rather than composed;
+/// composing one whose source and target are nested recurses without
+/// terminating (the bug-92827 hang).
 ///
-/// A deletion relocate (empty target) is always valid. Otherwise: a root prim
-/// cannot be a relocate source, and the target must not equal, be an ancestor
-/// of, or be a descendant of the source — the moved prim would otherwise
-/// contain or be contained by its own destination.
+/// The source is a prim path without a variant selection, and not a root prim.
+/// The target is empty, which deletes the source, or is a prim path without a
+/// variant selection that neither contains nor lies at or beneath the source.
 fn relocate_invalid_reason(source: &Path, target: &Path) -> Option<InvalidRelocateReason> {
-    if target.is_empty() {
-        return None;
+    // A path ending in a variant selection is no prim path either, and is
+    // reported for the selection.
+    let path_reason = |path: &Path| {
+        if !path.is_prim() && !path.is_variant_selection() {
+            return Some(InvalidRelocateReason::NotAPrim);
+        }
+        path.has_variant_selection()
+            .then_some(InvalidRelocateReason::VariantSelection)
+    };
+    if source.is_empty() {
+        return Some(InvalidRelocateReason::EmptySource);
     }
-    if source.is_root_prim() {
-        return Some(InvalidRelocateReason::RootPrimSource);
+    if let Some(reason) = path_reason(source) {
+        return Some(reason);
     }
-    if source == target {
-        return Some(InvalidRelocateReason::SourceEqualsTarget);
+    if !target.is_empty() {
+        if let Some(reason) = path_reason(target) {
+            return Some(reason);
+        }
+        if source == target {
+            return Some(InvalidRelocateReason::SourceEqualsTarget);
+        }
+        if target.has_prefix(source) {
+            return Some(InvalidRelocateReason::TargetIsDescendant);
+        }
+        if source.has_prefix(target) {
+            return Some(InvalidRelocateReason::TargetIsAncestor);
+        }
     }
-    if source.has_prefix(target) {
-        return Some(InvalidRelocateReason::TargetIsAncestor);
-    }
-    if target.has_prefix(source) {
-        return Some(InvalidRelocateReason::TargetIsDescendant);
-    }
-    None
+    source.is_root_prim().then_some(InvalidRelocateReason::RootPrimSource)
 }
 
 /// Computes effective relocates for a parent prim in composed namespace.
@@ -839,6 +869,26 @@ mod tests {
         // Deletion relocate (empty target) keeps its source as a prohibited
         // name.
         assert_eq!(reason("/Rig/Model", ""), None);
+        assert_eq!(reason("/Rig", ""), Some(InvalidRelocateReason::RootPrimSource));
+        // Only a prim path outside any variant moves, or is moved to.
+        assert_eq!(reason("", "/Rig/Model"), Some(InvalidRelocateReason::EmptySource));
+        for path in ["/", "/Rig/Model.size", "/Rig{v=a}Model.size"] {
+            assert_eq!(
+                reason(path, "/Rig/Other"),
+                Some(InvalidRelocateReason::NotAPrim),
+                "{path}"
+            );
+            assert_eq!(
+                reason("/Rig/Other", path),
+                Some(InvalidRelocateReason::NotAPrim),
+                "{path}"
+            );
+        }
+        for path in ["/Rig{v=a}Model", "/Rig/Model{v=a}"] {
+            let selection = Some(InvalidRelocateReason::VariantSelection);
+            assert_eq!(reason(path, "/Rig/Other"), selection, "{path}");
+            assert_eq!(reason("/Rig/Other", path), selection, "{path}");
+        }
     }
 
     /// Only the nearest ancestor rename shifts an endpoint; a relocate's source

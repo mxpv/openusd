@@ -81,6 +81,7 @@ pub(crate) use layer_store::{
     SweepHold,
 };
 pub use ordering::{apply_ordering, element_cmp, order_properties, reorder};
+pub(crate) use path::Unanchored;
 pub use path::{
     IntoPath, Path, PathComponent, PathComponents, PathElement, PathHasher, PathMap, PathParseError, PathSet, path,
     try_into_path,

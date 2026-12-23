@@ -906,7 +906,7 @@ impl PrimIndex {
             // Translate one authored target, dropping (and recording, when not
             // shadowed) an out-of-scope or instance target.
             let mut authored = |path: Path| {
-                let absolute = query_path.make_absolute(&path);
+                let absolute = absolute_target(&query_path, &path);
                 let mapped = map.translate_to_target(&absolute);
                 let (kind, composed) = match &mapped {
                     Some(t) if instance_targets.contains(&(absolute.clone(), query_path.as_ref().clone())) => {
@@ -934,7 +934,7 @@ impl PrimIndex {
                 }
                 // Deletes and reorders translate silently; a deleted composed
                 // path also retracts a matching instance error below.
-                let mapped = map.translate_to_target(&query_path.make_absolute(&path));
+                let mapped = map.translate_to_target(&absolute_target(&query_path, &path));
                 if ty == sdf::ListOpType::Deleted
                     && let Some(deleted) = &mapped
                 {
@@ -1032,7 +1032,7 @@ impl PrimIndex {
             // absolute form carry a selection, which map functions never do,
             // so it is stripped before mapping (as `translate_to_target` does
             // internally).
-            let mut absolute = anchor.make_absolute(&path);
+            let mut absolute = absolute_target(anchor, &path);
             if absolute.has_variant_selection() {
                 absolute = absolute.strip_variant_selections();
             }
@@ -1743,6 +1743,16 @@ fn retime_clip_stage_times(value: Value, offset: LayerOffset) -> Value {
     }
 }
 
+/// A target, connection or class path authored on the spec at `anchor`, made
+/// absolute at the nearest prim, as the text reader makes it. An absolute path
+/// stays as authored, brackets included.
+pub(crate) fn absolute_target(anchor: &Path, path: &Path) -> Path {
+    match path.is_abs() {
+        true => path.clone(),
+        false => anchor.nearest_prim_path().make_absolute(path),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::mem;
@@ -1840,6 +1850,23 @@ mod tests {
             &MapFunction::identity(),
         );
         assert_eq!(composing.close(), Some(expr("/A//")));
+    }
+
+    /// A relative path on a variant or its property is anchored at the prim the
+    /// variant belongs to, and one on a prim in a variant climbs through the
+    /// selection.
+    #[test]
+    fn variant_target_anchor() {
+        for (anchor, path, expected) in [
+            ("/A{v=s}.r", "../B", "/B"),
+            ("/A{v=s}.r", "../../B", ""),
+            ("/A{v=s}", "../B", "/B"),
+            ("/A{v=s}B.r", "../../../C", "/C"),
+            ("/A.r", "/A.r[../../B].w", "/A.r[../../B].w"),
+        ] {
+            let absolute = absolute_target(&sdf::path(anchor).unwrap(), &sdf::path(path).unwrap());
+            assert_eq!(absolute.as_str(), expected, "{path} at {anchor}");
+        }
     }
 
     /// A weaker reference nothing answered resolves to the empty expression, so

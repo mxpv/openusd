@@ -617,18 +617,19 @@ where
     }
 
     /// The `inheritPaths` list as it is edited (C++
-    /// `SdfPrimSpec::GetInheritPathList`), anchored at the prim less its
-    /// variant selections.
+    /// `SdfPrimSpec::GetInheritPathList`), anchored at the prim. A path
+    /// that names no variant selection is held without those the anchor brings.
     pub fn edit_inherits(&mut self) -> sdf::PathListEdit<'_, 'a, B> {
-        let anchor = self.path().prim_path().strip_variant_selections();
+        let anchor = self.path().nearest_prim_path();
         sdf::PathListEdit::new(self, sdf::FieldKey::InheritPaths, anchor)
     }
 
     /// The `specializes` list as it is edited (C++
-    /// `SdfPrimSpec::GetSpecializesPathList`), anchored at the prim less its
-    /// variant selections.
+    /// `SdfPrimSpec::GetSpecializesPathList`), anchored at the prim. A
+    /// path that names no variant selection is held without those the anchor
+    /// brings.
     pub fn edit_specializes(&mut self) -> sdf::PathListEdit<'_, 'a, B> {
-        let anchor = self.path().prim_path().strip_variant_selections();
+        let anchor = self.path().nearest_prim_path();
         sdf::PathListEdit::new(self, sdf::FieldKey::Specializes, anchor)
     }
 
@@ -1356,13 +1357,7 @@ where
     /// coercion.
     fn coerce_for_declared(&self, value: vt::Value) -> Result<vt::Value, sdf::AuthoringError> {
         let declared = self.declared_type()?.ok_or(sdf::ValueTypeError::Empty)?;
-        let mut anchor = None;
-        let value = value
-            .map_path_expressions(|expr| {
-                expr.make_absolute(anchor.get_or_insert_with(|| self.path().nearest_prim_path()))
-            })
-            .unwrap_or(value);
-        Ok(declared.coerce(value)?)
+        Ok(declared.coerce(value.anchor_path_expressions(self.path()))?)
     }
 
     /// Set the `colorSpace` token (C++ `SdfAttributeSpec::SetColorSpace`).

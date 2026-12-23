@@ -521,7 +521,7 @@ impl<'a> Parser<'a> {
                 current_path,
                 self.parse_one_or_list(|c| types::parse_path_reference(c).context("Connection path expected"))
                     .context("Unable to parse connection targets")?,
-            );
+            )?;
             let path = current_path.append_property(name)?;
 
             let spec = data
@@ -579,13 +579,7 @@ impl<'a> Parser<'a> {
         // A path expression default is anchored at the nearest prim, as C++
         // `_SetDefault` anchors it, so `.//` reads as `/Prim//`, and `.//`
         // in a variant of `/Prim` reads as `/Prim//` too.
-        let value = types::parse_value(&mut self.cursor, &type_name)?;
-        let mut anchor = None;
-        let value = value
-            .map_path_expressions(|expression| {
-                expression.make_absolute(anchor.get_or_insert_with(|| current_path.nearest_prim_path()))
-            })
-            .unwrap_or(value);
+        let value = types::parse_value(&mut self.cursor, &type_name)?.anchor_path_expressions(current_path);
         let path = current_path.append_property(name)?;
 
         if self.cursor.at_punctuation('(')? {
@@ -740,7 +734,7 @@ impl<'a> Parser<'a> {
             &path,
             self.parse_one_or_list(types::parse_path_reference)
                 .context("Unable to parse relationship targets")?,
-        );
+        )?;
 
         let (ty, list_op) = apply_list_op(list_op, targets).context("Unable to build relationship targets listOp")?;
 
@@ -757,18 +751,24 @@ impl<'a> Parser<'a> {
     }
 
     /// Parse an inherits or specializes list, each path anchored at the prim
-    /// `anchor` less its variant selections, the namespace composition maps
-    /// a class arc in; `arc` names the arc in a diagnostic. An arc path
-    /// addresses a prim, so a variant selection is refused here, where the
-    /// path production shared with relationship targets and connections
-    /// admits one. C++ anchors at the prim path as spelled and refuses the
-    /// selection an arc authored under a variant then carries.
+    /// `anchor` and stripped of the variant selections that brings, for the
+    /// namespace composition maps a class arc in; `arc` names the arc in a
+    /// diagnostic. An arc path addresses a prim, so a variant selection is
+    /// refused here, where the path production shared with relationship targets
+    /// and connections admits one. C++ refuses the selection an arc authored
+    /// under a variant carries once anchored.
     fn parse_arc_paths(&mut self, anchor: &sdf::Path, arc: &str) -> Result<Vec<sdf::Path>, RawError> {
         let paths = self.parse_one_or_list(types::parse_path_reference)?;
         for p in &paths {
             types::reject_variant_selection_in_path(p, arc)?;
         }
-        Ok(anchored(&anchor.strip_variant_selections(), paths))
+        let mut paths = anchored(anchor, paths)?;
+        for path in &mut paths {
+            if path.has_variant_selection() {
+                *path = path.strip_variant_selections();
+            }
+        }
+        Ok(paths)
     }
 
     /// Parse prim metadata contained either within parentheses or directly after the prim
@@ -993,15 +993,22 @@ impl PropertyNames {
 /// Each of `paths` made absolute against the nearest prim at or above
 /// `anchor`, as C++ anchors a target, connection, inherits or specializes
 /// path at `GetPrimPath()`, so a target written in a variant of `/P` resolves
-/// against `/P`. One left empty, the empty path included, is dropped where
-/// C++ refuses the file.
-fn anchored(anchor: &sdf::Path, paths: Vec<sdf::Path>) -> Vec<sdf::Path> {
+/// against `/P`. A relative path that climbs above the pseudo-root is an error,
+/// as in C++. One otherwise left empty, the empty path included, is dropped
+/// where C++ refuses the file. An absolute path with a bracketed target that
+/// has no absolute form stays as written.
+fn anchored(anchor: &sdf::Path, mut paths: Vec<sdf::Path>) -> Result<Vec<sdf::Path>, RawError> {
     let anchor = anchor.nearest_prim_path();
-    paths
-        .into_iter()
-        .map(|p| anchor.make_absolute(&p))
-        .filter(|p| !p.is_empty())
-        .collect()
+    for path in &mut paths {
+        *path = match anchor.try_make_absolute(path) {
+            Ok(absolute) => absolute,
+            Err(_) if path.is_abs() => continue,
+            Err(sdf::Unanchored::AboveRoot) => bail!("<{path}> climbs above the root from <{anchor}>"),
+            Err(sdf::Unanchored::Unrepresentable) => sdf::Path::default(),
+        };
+    }
+    paths.retain(|path| !path.is_empty());
+    Ok(paths)
 }
 
 /// Wrap `items` in the list op the `op` keyword names, or an explicit list when
@@ -2158,6 +2165,63 @@ def Mesh "visual" (
             arcs(FieldKey::Specializes).explicit_items(),
             [sdf::path("/A/B/D").unwrap()]
         );
+    }
+
+    /// An absolute target keeps a bracketed path that climbs above the
+    /// pseudo-root, as in C++ 26.08.
+    #[test]
+    fn climbing_bracket_kept() {
+        let text = "#usda 1.0\ndef \"A\"\n{\n    rel r = </A.r[../../B].w>\n}\n";
+        let paths = field(text, "/A.r", FieldKey::TargetPaths.as_str())
+            .and_then(vt::Value::try_as_path_list_op)
+            .expect("targets");
+        assert_eq!(paths.explicit_items(), [sdf::path("/A.r[../../B].w").unwrap()]);
+    }
+
+    /// A class path in a variant climbs through the selection, one step for the
+    /// variant and one for its prim, as in C++ 26.08, and is stripped of a
+    /// selection it lands under, which C++ refuses.
+    #[test]
+    fn variant_arc_path_climbs() {
+        for (inherits, expected) in [("../../../C", "/C"), ("../../D", "/A/D"), ("../D", "/A/D")] {
+            let text = format!(
+                r#"#usda 1.0
+def "A" (
+    variantSets = "v"
+) {{
+    variantSet "v" = {{
+        "s" {{
+            def "B" (
+                inherits = <{inherits}>
+            ) {{
+            }}
+        }}
+    }}
+}}
+"#
+            );
+            let paths = field(&text, "/A{v=s}B", FieldKey::InheritPaths.as_str())
+                .and_then(vt::Value::try_as_path_list_op)
+                .expect("inherits");
+            assert_eq!(paths.explicit_items(), [sdf::path(expected).unwrap()], "{inherits}");
+        }
+    }
+
+    /// A target or class path that climbs above the pseudo-root refuses the
+    /// file, as in C++ 26.08.
+    #[test]
+    fn climbing_paths_refused() {
+        for (metadata, property) in [
+            ("inherits = <../../B>", ""),
+            ("specializes = <../../B>", ""),
+            ("", "rel r = <../../B>"),
+            ("", "rel r = <.q[../../B].w>"),
+            ("", "delete rel r = <../../B>"),
+            ("", "int x.connect = <../../B.y>"),
+        ] {
+            let text = format!("#usda 1.0\ndef \"A\" (\n    {metadata}\n)\n{{\n    {property}\n}}\n");
+            assert!(Parser::new(&text).parse().is_err(), "{metadata}{property}");
+        }
     }
 
     #[test]

@@ -565,7 +565,7 @@ pub(super) fn parse_payload(cursor: &mut Cursor<'_>) -> Result<sdf::Payload, Raw
 ///
 /// Both paths of a pair are made absolute against `anchor`, the prim or the
 /// layer's root that holds them, as C++ reads them; an empty target stays
-/// empty.
+/// empty, and a path that climbs above the pseudo-root becomes empty.
 pub(super) fn parse_relocates(
     cursor: &mut Cursor<'_>,
     anchor: &sdf::Path,
@@ -576,12 +576,17 @@ pub(super) fn parse_relocates(
         c.expect_punctuation(':')
             .context("Expected ':' between relocate source and target")?;
         let tgt = c.expect_path_ref().context("Expected relocate target path")?;
-        // An empty target (`<>`) removes the relocation, so only the source
-        // must name a prim.
+        // An empty target (`<>`) deletes the source. Every other path names a
+        // prim.
         let src_path = sdf::Path::new(src)?;
         let tgt_path = path_ref_to_path(tgt)?;
         reject_variant_selection_in_path(&src_path, "Relocate source")?;
         reject_variant_selection_in_path(&tgt_path, "Relocate target")?;
+        ensure!(src_path.is_prim(), "Relocate source must be a prim path: <{src_path}>");
+        ensure!(
+            tgt_path.is_empty() || tgt_path.is_prim(),
+            "Relocate target must be a prim path: <{tgt_path}>"
+        );
         pairs.push((anchor.make_absolute(&src_path), anchor.make_absolute(&tgt_path)));
         Ok(())
     })?;
@@ -1135,5 +1140,30 @@ mod tests {
         // Default one
         assert_eq!(offsets[1].offset, 0.0);
         assert_eq!(offsets[1].scale, 1.0);
+    }
+
+    /// The relocate paths C++ 26.08 reads and refuses in a layer's metadata. A
+    /// path that climbs above the pseudo-root reads as the empty path.
+    #[test]
+    fn relocate_paths_as_cpp() {
+        let read = |pair: &str| {
+            let text = format!("{{ {pair} }}");
+            parse_relocates(&mut Cursor::new(&text), &sdf::Path::abs_root()).map(|pairs| {
+                let (source, target) = pairs.into_iter().next().expect("one pair");
+                (source.as_str().to_owned(), target.as_str().to_owned())
+            })
+        };
+        for (path, expected) in [("/K/G", "/K/G"), ("K/G", "/K/G"), ("..", ""), ("../K/G", "")] {
+            let source = read(&format!("<{path}>: </K/Z>")).expect("source reads");
+            assert_eq!(source, (expected.to_owned(), "/K/Z".to_owned()));
+            let target = read(&format!("</K/Q>: <{path}>")).expect("target reads");
+            assert_eq!(target, ("/K/Q".to_owned(), expected.to_owned()));
+        }
+        for path in ["/K/G.x", ".foo", "/", "../K/G.x", "../.foo", "/K/G{v=s}", "/K{v=s}G"] {
+            assert!(read(&format!("<{path}>: </K/Z>")).is_err(), "source {path}");
+            assert!(read(&format!("</K/Q>: <{path}>")).is_err(), "target {path}");
+        }
+        assert!(read("<>: </K/Z>").is_err());
+        assert_eq!(read("</K/Q>: <>").expect("deletes"), ("/K/Q".to_owned(), String::new()));
     }
 }

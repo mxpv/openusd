@@ -33,10 +33,11 @@
 //! content arriving across an arc nested below the target has no spec to move,
 //! so the editor synthesizes a `layerRelocates` pair into the target's stack (in
 //! the target's namespace) — the only stack where, per spec §10.3.2.6, that
-//! relocate takes effect. A source that also composes from a layer stack the
-//! target does not own — a stronger override above a reference target, or a
-//! sibling arc — cannot be expressed through the target's stack and is rejected
-//! ([`RequiresRelocate`](NamespaceEditError::RequiresRelocate)). A move onto a
+//! relocate takes effect. Two sources cannot be expressed that way and are
+//! rejected ([`RequiresRelocate`](NamespaceEditError::RequiresRelocate)): one
+//! that also composes from a layer stack the target does not own — a stronger
+//! override above a reference target, or a sibling arc — and one arriving
+//! across an arc inside a variant, which no relocate can name. A move onto a
 //! destination already occupied on the composed stage collides
 //! ([`DestinationExists`](NamespaceEditError::DestinationExists)) rather than
 //! silently merging.
@@ -176,7 +177,8 @@ pub enum NamespaceEditError {
     /// reference target, or a sibling arc — so a direct edit would leave it
     /// composed and no relocate the target's stack can carry would suppress it.
     /// Content arriving across an arc nested below the target is realized by a
-    /// synthesized relocate instead and does not raise this.
+    /// synthesized relocate, except inside a variant, where this is raised: a
+    /// relocate path cannot hold a variant selection.
     #[error("the edit at {0} would need a relocate the current edit target cannot author")]
     RequiresRelocate(sdf::Path),
 
@@ -636,10 +638,10 @@ impl NamespaceEditor {
     /// layer stack the target does not own — a stronger override above a
     /// reference target, or a sibling arc — cannot be expressed through the
     /// target's stack and is rejected
-    /// ([`RequiresRelocate`](NamespaceEditError::RequiresRelocate)). Per spec
-    /// §10.3.2.6 a relocate only takes effect in the stack where its bringing-in
-    /// arc is authored, so authoring it anywhere else would not relink
-    /// composition.
+    /// ([`RequiresRelocate`](NamespaceEditError::RequiresRelocate)), as is one
+    /// that needs a relocate inside a variant. Per spec §10.3.2.6 a relocate
+    /// only takes effect in the stack where its bringing-in arc is authored, so
+    /// authoring it anywhere else would not relink composition.
     fn plan_mapped(&self, layer_id: pcp::LayerId, target: EditTarget) -> Result<BatchPlan<'_>, NamespaceEditError> {
         self.stage.settle()?;
         let map = |path: &sdf::Path| {
@@ -691,9 +693,13 @@ impl NamespaceEditor {
             if facts.property_below {
                 return Err(NamespaceEditError::PropertyAcrossArc(stage_src));
             }
-            // A prim arriving across an arc below the target needs (and can
-            // carry) a relocate; a property is moved or deleted directly.
+            // A prim arriving across an arc below the target needs a relocate,
+            // whose paths hold no variant selection; a property is moved or
+            // deleted directly.
             let relocated = facts.below_target;
+            if relocated && src.has_variant_selection() {
+                return Err(NamespaceEditError::RequiresRelocate(stage_src));
+            }
             let (dst, occupied, mapped) = match edit {
                 NamespaceEdit::Move { dst, kind, .. } => {
                     let mapped_dst = map(dst)?;
@@ -1383,13 +1389,18 @@ struct RelocatedEntry {
     source: sdf::Path,
     target: sdf::Path,
     layer: pcp::LayerId,
-    /// The pair as it was seeded from the layer, or `None` when the batch
-    /// synthesized this occurrence. An occurrence is fresh — created or changed
-    /// by the batch — when this is `None` or differs from the current pair, even
-    /// if the current pair's value happens to coincide with another layer's
-    /// pre-existing one. Validation blames fresh occurrences by identity, not by
-    /// value.
-    original: Option<sdf::Relocate>,
+    /// The pair this occurrence was seeded from, or `None` when the batch
+    /// synthesized it.
+    seed: Option<RelocateSeed>,
+}
+
+/// A relocate pair as the batch found it in its layer.
+struct RelocateSeed {
+    /// The pair as the layer authors it, whose paths may be relative. An
+    /// occurrence the batch leaves unchanged is written back in this form.
+    authored: sdf::Relocate,
+    /// The pair with its paths absolute, as composition reads them.
+    absolute: sdf::Relocate,
     /// Whether Pcp dropped this seed when classifying the pre-batch relocate set,
     /// for any reason — structurally invalid, duplicate source, or conflict. An
     /// immutable before-snapshot, used only to reject a batch that would make a
@@ -1402,26 +1413,25 @@ struct RelocatedEntry {
     /// be reconstructed from the surviving entries alone. This bool is the minimal
     /// record of the "before" half of the resurrection check; the live analysis
     /// over the current pairs supplies the "after" half.
-    dropped_at_seed: bool,
+    dropped: bool,
 }
 
 impl RelocatedEntry {
     /// Whether the batch created or changed this occurrence, so validation may
-    /// blame it for being invalid or conflicting.
+    /// blame it for being invalid or conflicting. The comparison is with the
+    /// occurrence's own seed, as its value may coincide with another layer's
+    /// pre-existing pair.
     fn is_fresh(&self) -> bool {
-        self.original
-            .as_ref()
-            .is_none_or(|(s, t)| s != &self.source || t != &self.target)
+        self.seed.as_ref().is_none_or(|seed| {
+            let (source, target) = &seed.absolute;
+            source != &self.source || target != &self.target
+        })
     }
 
     /// Whether the batch collapsed a created or non-identity seed pair to an
     /// identity relocate omitted from authored metadata.
     fn drops_as_identity(&self) -> bool {
-        self.source == self.target
-            && match &self.original {
-                None => true,
-                Some((source, target)) => source != target,
-            }
+        self.source == self.target && self.seed.as_ref().is_none_or(|seed| seed.absolute.0 != seed.absolute.1)
     }
 }
 
@@ -1466,21 +1476,25 @@ impl RelocateStackPlan {
         let seeded: Vec<(pcp::LayerId, sdf::Relocate)> = ordered_layers
             .iter()
             .filter_map(|layer| seeds.get(layer).map(|pairs| (*layer, pairs)))
-            .flat_map(|(layer, pairs)| pairs.iter().map(move |pair| (layer, (pair.0.clone(), pair.1.clone()))))
+            .flat_map(|(layer, pairs)| pairs.iter().map(move |pair| (layer, pair.clone())))
             .collect();
-        let pairs: sdf::RelocateList = seeded.iter().map(|(_, pair)| pair.clone()).collect();
+        let pairs = pcp::absolute_relocates(seeded.iter().map(|(_, pair)| pair.clone()).collect());
         let status = pcp::analyze_relocate_occurrences(&pairs);
         let entries = seeded
             .into_iter()
+            .zip(pairs)
             .zip(status)
-            .map(|((layer, pair), status)| RelocatedEntry {
-                source: pair.0.clone(),
-                target: pair.1.clone(),
+            .map(|(((layer, authored), absolute), status)| RelocatedEntry {
+                source: absolute.0.clone(),
+                target: absolute.1.clone(),
                 layer,
-                // Pcp did not apply this seed over the initial stack: the
-                // before-snapshot for the resurrection check.
-                dropped_at_seed: !status.is_active(),
-                original: Some(pair),
+                seed: Some(RelocateSeed {
+                    authored,
+                    absolute,
+                    // Pcp did not apply this seed over the initial stack: the
+                    // before-snapshot for the resurrection check.
+                    dropped: !status.is_active(),
+                }),
             })
             .collect();
         Self {
@@ -1515,8 +1529,7 @@ impl RelocateStackPlan {
                 source: src.clone(),
                 target: dst.clone(),
                 layer: self.edit_target,
-                original: None,
-                dropped_at_seed: false,
+                seed: None,
             });
         }
         Ok(())
@@ -1565,8 +1578,7 @@ impl RelocateStackPlan {
                 source: path.clone(),
                 target: sdf::Path::default(),
                 layer: self.edit_target,
-                original: None,
-                dropped_at_seed: false,
+                seed: None,
             });
         }
         Ok(())
@@ -1662,7 +1674,7 @@ impl RelocateStackPlan {
             .map(|e| pcp::BatchRelocate {
                 pair: (e.source.clone(), e.target.clone()),
                 fresh: e.is_fresh(),
-                dropped_seed: e.dropped_at_seed,
+                dropped_seed: e.seed.as_ref().is_some_and(|seed| seed.dropped),
             })
             .collect()
     }
@@ -1701,7 +1713,12 @@ impl RelocateStackPlan {
             if e.drops_as_identity() {
                 continue;
             }
-            by_layer.entry(e.layer).or_default().push((e.source, e.target));
+            let fresh = e.is_fresh();
+            let pair = match e.seed {
+                Some(seed) if !fresh => seed.authored,
+                _ => (e.source, e.target),
+            };
+            by_layer.entry(e.layer).or_default().push(pair);
         }
         by_layer
     }
@@ -3262,6 +3279,45 @@ mod tests {
             editor.can_apply(),
             Err(NamespaceEditError::RequiresRelocate(_))
         ));
+    }
+
+    /// A prim arriving across an arc inside a variant moves or goes only by a
+    /// relocate, and a relocate holds no variant selection, so an edit on the
+    /// variant's target is refused.
+    #[test]
+    fn variant_arc_content_refused() {
+        let text = r#"#usda 1.0
+            def "Asset" {
+                def "Child" {}
+            }
+            def "Prim" (
+                variants = { string set = "sel" }
+                variantSets = "set"
+            ) {
+                variantSet "set" = {
+                    "sel" (references = </Asset>) {}
+                }
+            }
+"#;
+        let stage = usda_stage(text);
+        assert!(valid(&stage, "/Prim/Child"));
+        let root = stage.root_layer().identifier().to_string();
+        stage
+            .set_edit_target(EditTarget::for_local_direct_variant(root, path("/Prim{set=sel}").unwrap()).unwrap())
+            .unwrap();
+
+        let edits: [fn(&mut NamespaceEditor); 2] = [
+            |editor| editor.move_prim("/Prim/Child", "/Prim/Renamed").map(drop).unwrap(),
+            |editor| editor.delete_prim("/Prim/Child").map(drop).unwrap(),
+        ];
+        for stage_edit in edits {
+            let mut editor = NamespaceEditor::new(&stage);
+            stage_edit(&mut editor);
+            assert!(matches!(
+                editor.can_apply(),
+                Err(NamespaceEditError::RequiresRelocate(_))
+            ));
+        }
     }
 
     /// A stage where `/Ref` references `model.usda`'s `/Model`, bringing in two

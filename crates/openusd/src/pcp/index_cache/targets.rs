@@ -11,7 +11,7 @@ use crate::pcp::diagnostics::Diagnostics;
 use crate::pcp::layer_graph::{LayerGraph, LayerView};
 use crate::pcp::prim_graph::ArcType;
 use crate::pcp::prim_index::{PrimIndex, PropertyTargetKind, TargetMemo, TargetMemoKey};
-use crate::pcp::prim_resolve::{InstanceTargets, InvalidTargetKind};
+use crate::pcp::prim_resolve::{self, InstanceTargets, InvalidTargetKind};
 use crate::pcp::relocates::{chain_through_relocates, effective_relocates};
 use crate::pcp::{CompositionDiagnostic, LayerId, QueryError};
 
@@ -300,7 +300,7 @@ impl IndexCache {
                         _ => continue,
                     };
                     for path in list_op.iter() {
-                        let target = property.make_absolute(path);
+                        let target = prim_resolve::absolute_target(&property, path);
                         // A target inside the class itself is a normal
                         // within-class target (C++
                         // `connectionPathInsideInheritedClass`); only a target

@@ -248,7 +248,7 @@ impl<'d> Context<'d> {
     fn add_geom(&mut self, prim: &sdf::Path, rel: &str, geom: &str) {
         let target = sdf::Path::new(geom).ok().and_then(|path| match path.is_abs() {
             true => path.replace_prefix(&sdf::Path::abs_root(), prim),
-            false => Some(prim.make_absolute(&path)),
+            false => Some(prim.make_absolute(&path)).filter(|path| !path.is_empty()),
         });
         let entry = self.rel(prim, rel);
         match target {

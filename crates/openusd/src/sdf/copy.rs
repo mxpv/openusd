@@ -1140,10 +1140,10 @@ impl vt::Value {
     /// a list of a list op that changes keeps the first of equal items
     /// ([`ListOp::modify`](sdf::ListOp::modify)). An external reference or
     /// payload (whose prim path lives in the referenced layer's namespace) is
-    /// never offered to `remap`; a
-    /// relocate pair is dropped when its source maps to `None`; a
-    /// `PathExpression` atom whose path maps to `None` collapses to the empty
-    /// expression.
+    /// never offered to `remap`, and neither is an empty end of a relocate,
+    /// which deletes the source where it is the target; a relocate pair is
+    /// dropped when its source maps to `None`; a `PathExpression` atom whose
+    /// path maps to `None` collapses to the empty expression.
     pub fn filter_map_paths(&self, remap: impl Fn(&sdf::Path) -> Option<sdf::Path>) -> vt::Value {
         let remap = &remap;
         match self {
@@ -1156,14 +1156,16 @@ impl vt::Value {
                     Cow::Owned(mapped)
                 })
             })),
-            vt::Value::Relocates(relocates) => vt::Value::Relocates(
-                relocates
-                    .iter()
-                    // Drop a pair whose source maps away; a target that maps away
-                    // keeps its original (a relocate must keep both endpoints).
-                    .filter_map(|(s, t)| remap(s).map(|s| (s, remap(t).unwrap_or_else(|| t.clone()))))
-                    .collect(),
-            ),
+            vt::Value::Relocates(relocates) => {
+                let end = |path: &sdf::Path| match path.is_empty() {
+                    true => Some(path.clone()),
+                    false => remap(path),
+                };
+                // Drop a pair whose source maps away; a target that maps away
+                // keeps its original (a relocate must keep both endpoints).
+                let pair = |(s, t): &sdf::Relocate| Some((end(s)?, end(t).unwrap_or_else(|| t.clone())));
+                vt::Value::Relocates(relocates.iter().filter_map(pair).collect())
+            }
             vt::Value::ReferenceListOp(op) => vt::Value::ReferenceListOp(op.modify(|reference| {
                 if !reference.asset_path.is_empty() || reference.prim_path.is_empty() {
                     return Some(Cow::Borrowed(reference));

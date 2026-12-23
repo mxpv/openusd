@@ -975,7 +975,8 @@ impl Attribute {
     /// declares this attribute, or declares it without a fallback.
     ///
     /// An `asset` fallback is anchored against the schematics that declared
-    /// it, at wherever that layer resolved from.
+    /// it, at wherever that layer resolved from, and a path expression at the
+    /// owning prim.
     pub fn fallback_value(&self) -> Result<Option<vt::Value>> {
         let Some((info, name)) = authoring::schema_definition(&self.stage, &self.path)? else {
             return Ok(None);
@@ -986,8 +987,10 @@ impl Attribute {
         let Some(value) = property.attribute_fallback() else {
             return Ok(None);
         };
-        // Anchoring passes a non-asset value through untouched, so this gates
-        // only to keep the ordinary read off the composition borrow it takes.
+        let value = value.anchor_path_expressions(&self.path);
+        // Asset anchoring passes any other value through untouched, so this
+        // gates only to keep the ordinary read off the composition borrow it
+        // takes.
         if !value.is_asset_valued() {
             return Ok(Some(value));
         }
@@ -1901,7 +1904,7 @@ mod tests {
     use crate::sdf::path::tests::strings;
     use crate::usd::SchemaRegistry;
     use crate::usd::stage::tests::{authored, reference_scene, scene, stage};
-    use crate::usd::{Object, Property};
+    use crate::usd::{self, Object, Property};
 
     /// A downstream value type with its own conversion error, standing in for
     /// an application extending the generic accessors.
@@ -5401,6 +5404,27 @@ class Thing "Thing" (
             matches!(refused, Err(StageAuthoringError::OutsideEditTarget { .. })),
             "{refused:?}"
         );
+        Ok(())
+    }
+
+    /// A relative path expression a schema falls back on names paths beneath
+    /// the prim that reads it.
+    #[test]
+    fn fallback_expression_anchored() -> Result<()> {
+        static SITE: &usd::SchemaFamily<'_> = &usd::SchemaFamily::new(
+            "site",
+            &[usd::SchemaDecl::new("Widget", usd::SchemaKind::ConcreteTyped)
+                .bases(&["Typed"])
+                .properties(&[usd::PropertyDecl::attribute("rule", "pathExpression")
+                    .fields(&[usd::Field::new("default", || {
+                        sdf::PathExpression::parse("Child").into()
+                    })])])],
+        );
+        let registry = usd::SchemaRegistry::builder().register(SITE).build()?;
+        let stage = usd::Stage::builder().schema_registry(registry).in_memory("root.usda")?;
+        stage.define_typed_prim("/M", "Widget")?;
+        let rule = stage.attribute("/M.rule")?.get::<sdf::PathExpression>()?;
+        assert_eq!(rule.expect("the fallback").to_string(), "/M/Child");
         Ok(())
     }
 }

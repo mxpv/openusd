@@ -161,6 +161,16 @@ impl FromStr for Path {
     }
 }
 
+/// Why a relative path has no absolute form at an anchor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unanchored {
+    /// The path climbs above the pseudo-root.
+    AboveRoot,
+    /// The path names a property of the pseudo-root, which [`Path`] does not
+    /// represent.
+    Unrepresentable,
+}
+
 impl Path {
     /// Parses `path`, validating it against the path grammar described on
     /// the type. The empty path is not parseable; construct it with
@@ -1369,10 +1379,10 @@ impl Path {
     /// then made absolute at the result's nearest prim, an absolute path's
     /// included.
     ///
-    /// Equivalent to C++ `SdfPath::MakeAbsolutePath`. When the combination
-    /// is not a representable path (e.g. a property-relative step anchored at
-    /// the pseudo-root, `"/"` + `".y"`), the empty path is returned —
-    /// C++'s empty-path failure mode.
+    /// Equivalent to C++ `SdfPath::MakeAbsolutePath`. When the path climbs
+    /// above the pseudo-root, or the combination is not a representable path
+    /// (e.g. a property-relative step anchored at the pseudo-root, `"/"` +
+    /// `".y"`), the empty path is returned — C++'s empty-path failure mode.
     ///
     /// ```text
     /// "/A/B".make_absolute("../C")        -> "/A/C"
@@ -1381,9 +1391,15 @@ impl Path {
     /// "/X".make_absolute("/A.r[../B]")    -> "/A.r[/B]"
     /// ```
     pub fn make_absolute(&self, target: &Path) -> Path {
+        self.try_make_absolute(target).unwrap_or_default()
+    }
+
+    /// [`make_absolute`](Self::make_absolute), with the reason a path has no
+    /// absolute form.
+    pub(crate) fn try_make_absolute(&self, target: &Path) -> Result<Path, Unanchored> {
         let s = target.as_str();
         if s.is_empty() {
-            return target.clone();
+            return Ok(target.clone());
         }
         if s.starts_with('/') {
             return target.anchor_target();
@@ -1400,12 +1416,12 @@ impl Path {
             None => s,
         };
         while let Some(tail) = rest.strip_prefix("..") {
-            anchor = anchor.parent().unwrap_or_else(Path::abs_root);
+            anchor = anchor.parent().ok_or(Unanchored::AboveRoot)?;
             rest = tail.strip_prefix('/').unwrap_or(tail);
         }
 
         if rest.is_empty() {
-            return anchor;
+            return Ok(anchor);
         }
         // A property/relational tail (`.attr`, `.outputs:surface`) attaches to
         // the prim directly via its own `.`; a prim tail joins as a child.
@@ -1414,31 +1430,32 @@ impl Path {
         } else {
             anchor.join(rest)
         };
-        match Path::try_from(combined) {
-            Ok(path) => path.anchor_target(),
-            Err(_) => Path::default(),
-        }
+        Path::try_from(combined)
+            .map_err(|_| Unanchored::Unrepresentable)?
+            .anchor_target()
     }
 
     /// This absolute path with the target of its last target or mapper
     /// element made absolute at its nearest prim, as C++
     /// `SdfPath::MakeAbsolutePath` anchors it: `/A.r[../B].w[C]` becomes
     /// `/A.r[../B].w[/A/C]`. A target is a path of its own, anchored the same
-    /// way. The call recurses once per nested target, at most as deep as the
+    /// way, and one that has no absolute form leaves the whole path without
+    /// one. The call recurses once per nested target, at most as deep as the
     /// path grammar nests them.
-    fn anchor_target(&self) -> Path {
+    fn anchor_target(&self) -> Result<Path, Unanchored> {
         if !self.path.contains('[') {
-            return self.clone();
+            return Ok(self.clone());
         }
         let Some((open, close)) = self.split().and_then(|split| split.target) else {
-            return self.clone();
+            return Ok(self.clone());
         };
         let target = Path::from_str_unchecked(&self.path[open + 1..close]);
-        let anchored = self.nearest_prim_path().make_absolute(&target);
-        if anchored.is_empty() || anchored == target {
-            return self.clone();
+        let anchored = self.nearest_prim_path().try_make_absolute(&target)?;
+        if anchored == target {
+            return Ok(self.clone());
         }
-        Path::from_string_unchecked([&self.path[..=open], anchored.as_str(), &self.path[close..]].concat())
+        let text = [&self.path[..=open], anchored.as_str(), &self.path[close..]].concat();
+        Ok(Path::from_string_unchecked(text))
     }
 
     #[inline]
@@ -3199,6 +3216,16 @@ pub(crate) mod tests {
         assert!(abs("/A/B", "").is_empty());
         assert_eq!(abs("/A/B", "../C").as_str(), "/A/C");
         assert_eq!(abs("/A/B/C", "../../D").as_str(), "/A/D");
+
+        // A path may climb to the pseudo-root and no further.
+        assert_eq!(abs("/A", "..").as_str(), "/");
+        assert_eq!(abs("/A/B", "../../C").as_str(), "/C");
+        for (anchor, climbing) in [("/", ".."), ("/", "../C"), ("/A", "../../C"), ("/A/B", "../../../C")] {
+            assert!(abs(anchor, climbing).is_empty(), "{anchor} {climbing}");
+        }
+        for target in ["/A.r[../../B]", "/A.r[../../B].w", "/A.r.mapper[../../B]"] {
+            assert!(abs("/", target).is_empty(), "{target}");
+        }
         assert_eq!(abs("/A", "../X").as_str(), "/X");
         assert_eq!(abs("/A/B", "..").as_str(), "/A");
         assert_eq!(abs("/A/B", "C/D").as_str(), "/A/B/C/D");
