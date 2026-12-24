@@ -23,9 +23,9 @@ impl<'a, 'f> Indexer<'a, 'f> {
     /// the arc type; [`add_class_based_arc`](Self::add_class_based_arc) routes
     /// a specializes through the inert-placeholder / copy-to-root path.
     pub(super) fn eval_class_arcs(&mut self, node: NodeId, field: FieldKey, arc: ArcType) -> BuildResult<()> {
-        // An inert node (a non-contributing implied placeholder) authors
-        // nothing.
-        if self.node(node).is_inert() {
+        // An inert node (a non-contributing implied placeholder) contributes
+        // nothing, nor does one a relocation elided after this task was queued.
+        if !self.node(node).can_contribute_specs() {
             return Ok(());
         }
         let arcs = compose_arc_list_in::<Path>(&[self.node(node)], field, self.inputs.stack)?;
@@ -43,8 +43,8 @@ impl<'a, 'f> Indexer<'a, 'f> {
             }
             // Inheriting/specializing a prim that is itself a relocation source
             // — or a child of one — is prohibited (salted earth, C++
-            // `PcpErrorArcToProhibitedChild`): the source is empty after
-            // relocation, so the arc is dropped and reported.
+            // `PcpErrorArcToProhibitedChild`), which is reported. The arc keeps
+            // an inert node, and the classes beneath it are still implied.
             if let Some((reloc_source, reloc_layer)) = self.prohibiting_relocation_source(node_ambient, &resolved) {
                 let site_layer = self.introducing_layer(node);
                 self.errors.report(CompositionDiagnostic::ProhibitedRelocationSource {
@@ -57,7 +57,6 @@ impl<'a, 'f> Indexer<'a, 'f> {
                     reloc_layer,
                     composing: self.site.path.clone(),
                 });
-                continue;
             }
             // The class-arc map sends the class to the instance; every other
             // path (notably root classes) maps through the added root identity.
@@ -170,12 +169,10 @@ impl<'a, 'f> Indexer<'a, 'f> {
             let add_placeholder = parent != self.output.local_root() || self.frame.is_some();
             if add_placeholder {
                 let first_spec = first_spec_layer(self.inputs.stack, parent_stack, &inherit_path);
-                let has_specs = first_spec.is_some();
                 let mut desc = NodeDesc::new(parent_stack, rep, inherit_path, arc, inherit_map);
                 desc.origin = Some(origin);
                 desc.sibling_num_at_origin = arc_num;
-                desc.has_specs = has_specs;
-                desc.spec_from = first_spec.unwrap_or(0);
+                desc.set_first_spec(first_spec);
                 desc.flags = NodeFlags::HAS_SPECIALIZES | NodeFlags::INERT;
                 if implied {
                     desc.flags |= NodeFlags::IMPLIED_CLASS;
@@ -245,12 +242,10 @@ impl<'a, 'f> Indexer<'a, 'f> {
         }
 
         let first_spec = first_spec_layer(self.inputs.stack, parent_stack, &inherit_path);
-        let has_specs = first_spec.is_some();
         let mut desc = NodeDesc::new(parent_stack, rep, inherit_path, arc, inherit_map);
         desc.origin = Some(origin);
         desc.sibling_num_at_origin = arc_num;
-        desc.has_specs = has_specs;
-        desc.spec_from = first_spec.unwrap_or(0);
+        desc.set_first_spec(first_spec);
         if arc == ArcType::Specialize {
             desc.flags |= NodeFlags::HAS_SPECIALIZES;
         }
@@ -263,11 +258,10 @@ impl<'a, 'f> Indexer<'a, 'f> {
             desc.flags |= NodeFlags::INERT;
         }
         let new_node = self.add_arc(parent, desc);
-        // A target authoring no spec is culled like an empty reference/payload
-        // target, so a later inert spec at the site rebuilds rather than
-        // flipping `has_specs` in place. The node still drives implied-class
-        // propagation through the tasks below, so the cull only adds the flag.
-        if !has_specs {
+        // A target authoring no spec is culled as a reference's is, so a later
+        // inert spec at the site rebuilds the index. The node still drives
+        // implied-class propagation through the tasks below.
+        if first_spec.is_none() {
             self.cull_empty(new_node);
         }
 
@@ -309,19 +303,14 @@ impl<'a, 'f> Indexer<'a, 'f> {
     ) -> BuildResult<()> {
         // Implied classes are not propagated onto a relocate node (its class
         // children are only placeholders); instead they go directly to the
-        // relocate node's parent, with the relocate's map folded into the
-        // transfer function (C++ `_EvalImpliedClassTree`'s relocate branch).
-        // The relocate node still needs its own ancestral class hierarchies
-        // propagated, so re-enqueue `EvalImpliedClasses` on it.
+        // relocate node's parent. A relocate maps by the identity, so the
+        // transfer function carries over (C++ `_EvalImpliedClassTree`'s
+        // relocate branch). The relocate node still needs its own ancestral
+        // class hierarchies propagated, so re-enqueue `EvalImpliedClasses` on
+        // it.
         if self.node(dest).arc() == ArcType::Relocate {
             if let Some(dest_parent) = self.node(dest).parent() {
-                let new_transfer = self
-                    .node(dest)
-                    .map_to_parent()
-                    .clone()
-                    .with_root_identity()
-                    .compose(transfer);
-                self.eval_implied_class_tree(dest_parent, src, &new_transfer, start_of_tree)?;
+                self.eval_implied_class_tree(dest_parent, src, transfer, start_of_tree)?;
             }
             self.enqueue_implied(dest);
             return Ok(());
@@ -369,20 +358,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
             };
             let child_site = (c.layer_id(), c.path().clone());
             let sibling = c.sibling_num_at_origin();
-            // A reference or inherit moves both the class and its instance, so
-            // the class arc conjugates through the transfer. A relocate moves
-            // only the instance — the class keeps its pre-relocation path — so
-            // the transfer post-composes onto the class arc's target instead,
-            // preserving a relocated leaf (e.g. `Seg2 -> Knee`) on the instance
-            // while the class stays `Seg2`. The relocation's own
-            // `source -> target` pair is not a class-to-instance mapping, so it
-            // is dropped (it would otherwise alias the instance and make the
-            // inherit-path lookup ambiguous).
-            let dest_class_func = if self.node(src).arc() == ArcType::Relocate {
-                transfer.compose(&child_map).dropping_source(self.node(src).path())
-            } else {
-                transfer.implied_class(&child_map)
-            };
+            let dest_class_func = transfer.implied_class(&child_map);
 
             // Reuse the implied node already propagated for this child, else
             // add it; either may be absent (no appropriate site to inherit).
@@ -537,7 +513,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
     }
 
     /// Copies a specializes node under the local root for strength ordering
-    /// (C++ `_PropagateNodeToRoot`). The copy carries the source's map-to-root,
+    /// (C++ `_PropagateNodeToRoot`). The copy carries the source's map to it,
     /// site, sibling number, and the source as its origin, so it is recognised
     /// as a propagated specializes node. A sub-root target is composed with its
     /// ancestral opinions and grafted; a root-prim target is added directly.
@@ -584,21 +560,19 @@ impl<'a, 'f> Indexer<'a, 'f> {
         }
 
         let first_spec = first_spec_layer(self.inputs.stack, src_stack, &src_path);
-        let has_specs = first_spec.is_some();
         let mut desc = NodeDesc::new(src_stack, rep, src_path, ArcType::Specialize, map);
         desc.origin = Some(src);
         desc.sibling_num_at_origin = sibling;
-        desc.has_specs = has_specs;
-        desc.spec_from = first_spec.unwrap_or(0);
+        desc.set_first_spec(first_spec);
         desc.flags = NodeFlags::HAS_SPECIALIZES;
         // The copy is as direct as the node it copies (C++ `_AddArc` with
         // `copyAncestorFlagFromOrigin`).
         desc.flags
             .set(NodeFlags::TRANSITIVE_DIRECT, self.node(src).is_transitive_direct());
         let new_node = self.output.add_child(root, desc);
-        // An empty specialize target is culled like an empty reference/payload
-        // target so a later inert spec at the site rebuilds the index.
-        if !has_specs {
+        // A target authoring no spec is culled as a reference's is, so a later
+        // inert spec at the site rebuilds the index.
+        if first_spec.is_none() {
             self.cull_empty(new_node);
         }
         self.add_tasks_for_node(new_node);

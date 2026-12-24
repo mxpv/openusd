@@ -282,7 +282,7 @@ impl Expansion {
         let descends = descends && matches!(built.instanceable, Ok(false));
         Some(Self {
             status,
-            children: descends.then(|| compose_child_names(index, layers, None).0),
+            children: descends.then(|| compose_child_names(index, layers, false).0),
         })
     }
 }

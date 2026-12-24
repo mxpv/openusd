@@ -112,7 +112,7 @@ pub(crate) struct Minted {
 /// the arcs introduced at the instance and everything below them — with the
 /// instance-local opinions (the local root override and the ancestral arcs the
 /// instance is nested under) inerted (see
-/// [`PrimIndex::mark_instance_local_inert`]). The index composes in the
+/// [`PrimIndex::mark_unshared_inert`]). The index composes in the
 /// canonical instance's namespace ([`PrimIndex::source_path`]), and what is
 /// read from it is named in the reader's ([`InstancePathMap`]). Its descendants
 /// compose in place by deepening that graph, and every sharing instance's
@@ -500,16 +500,16 @@ pub(crate) fn is_prototype_root(path: &Path) -> bool {
     is_prototype_namespace(path) && path.is_root_prim() && path.is_prim()
 }
 
-/// The index a prototype root composes from the cached entry of
-/// `canonical_path`, the instance that minted it, with the child context the
-/// root hands its descendants. The instance-local nodes are inerted at the
-/// instance root's own depth, so only the arcs introduced at the instance and
-/// their subtrees contribute. The index stays in the canonical instance's
-/// namespace, as C++ composes a prototype through its source prim index.
-pub(super) fn prototype_root_index(canonical: &PrimEntry, canonical_path: &Path) -> (PrimIndex, CompositionContext) {
+/// The index a prototype root composes from `canonical`, the cached entry of
+/// the instance that minted it, with the child context the root hands its
+/// descendants. The nodes that bring the prototype nothing to share are inert
+/// (C++ `Pcp_DisableNonInstanceableNodesVisitor`), so which instance is the
+/// canonical one changes nothing the others read. The index stays in the
+/// canonical instance's namespace, as C++ composes a prototype through its
+/// source prim index.
+pub(super) fn prototype_root_index(canonical: &PrimEntry) -> (PrimIndex, CompositionContext) {
     let mut index = canonical.index.clone();
-    let depth = canonical_path.prim_element_count() as u16;
-    index.mark_instance_local_inert(depth, depth);
+    index.mark_unshared_inert();
     // Seeded from a namespace root, so the prototype inherits nothing from
     // where its instance sits: its clip presence comes from the arcs the
     // instanceable prim brings in (spec 11.3.3). It still composes beneath the
@@ -1029,7 +1029,7 @@ impl IndexCache {
     /// the one place a set of identical instances' descendants compose.
     fn materialize_prototype(&mut self, graph: &LayerGraph, canonical: &Path, prototype: &Path) {
         let entry = self.store.entries().get(canonical).expect("an instance is cached");
-        let (index, context) = prototype_root_index(entry, canonical);
+        let (index, context) = prototype_root_index(entry);
         let registration = Registration::of(prototype, &index, graph, ExprVarDeps::default());
         let prim = Cacheable::new(index, Diagnostics::default(), Diagnostics::default());
         self.cache_index(prototype, prim, context, registration);

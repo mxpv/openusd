@@ -228,8 +228,8 @@ impl<'a, 'f> Indexer<'a, 'f> {
         }
         // Referencing a prim that is a relocation source — or a child of one —
         // is prohibited (C++ `PcpErrorArcToProhibitedChild`, "CANNOT
-        // reference"): the target is empty after relocation. Drop the arc and
-        // report it.
+        // reference"): the target is empty after relocation, and the arc keeps
+        // an inert node.
         if let Some((reloc_source, reloc_layer)) = self.prohibiting_relocation_source(target_stack, &source) {
             self.errors.report(CompositionDiagnostic::ProhibitedRelocationSource {
                 arc,
@@ -241,7 +241,6 @@ impl<'a, 'f> Indexer<'a, 'f> {
                 reloc_layer,
                 composing: self.site.path.clone(),
             });
-            return Ok(());
         }
 
         // Variant selections address opinion storage but are not part of
@@ -272,8 +271,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
             let first_spec = first_spec_layer(self.inputs.stack, target_stack, &source);
             let mut desc = NodeDesc::new(target_stack, rep, source, arc, map);
             desc.flags = NodeFlags::INERT | NodeFlags::CULLED | NodeFlags::DEFAULT_PLACEHOLDER;
-            desc.has_specs = first_spec.is_some();
-            desc.spec_from = first_spec.unwrap_or(0);
+            desc.set_first_spec(first_spec);
             desc.sibling_num_at_origin = arc_num;
             self.add_arc(parent, desc);
             return Ok(());
@@ -308,17 +306,17 @@ impl<'a, 'f> Indexer<'a, 'f> {
             return Ok(());
         }
 
-        // An arc target authoring no spec is culled (C++ culling): it
-        // contributes no opinions to value resolution. The unresolved-prim-path
-        // task reports it.
-        let empty = !self.stack_has_spec(target_stack, &source);
+        // An arc target authoring no spec contributes no opinions, so it is
+        // culled unless a relocation reads or empties its namespace. The
+        // unresolved-prim-path task reports one that composes nothing.
+        let first_spec = first_spec_layer(self.inputs.stack, target_stack, &source);
         let mut desc = NodeDesc::new(target_stack, rep, source, arc, map);
+        desc.set_first_spec(first_spec);
         desc.sibling_num_at_origin = arc_num;
         let new_node = self.add_arc(parent, desc);
-        self.enqueue_unresolved_checks(new_node);
-        if empty {
+        self.enqueue_unresolved_check(new_node);
+        if first_spec.is_none() {
             self.cull_empty(new_node);
-            return Ok(());
         }
 
         // The new node may itself author references, payloads, and inherits.

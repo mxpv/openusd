@@ -1997,8 +1997,7 @@ mod tests {
 
         // Author the nested target through the recording proxy.
         let cl = edit_layer(graph.handle(base_id), |l| {
-            l.data_mut()
-                .create_spec(sdf::path("/Parent/Empty").unwrap(), sdf::SpecType::Prim);
+            sdf::PrimSpec::new(l.data_mut(), "/Parent/Empty", sdf::Specifier::Def, "")?;
             Ok(())
         })
         .unwrap();
@@ -2008,6 +2007,32 @@ mod tests {
 
         // /A now composes the reference.
         assert!(cache.has_composition_arc(&graph.read_view(), &a)?);
+        Ok(())
+    }
+
+    /// The first spec at a target that already composes keeps the index of each
+    /// prim reading it, as C++ 26.08 does.
+    #[test]
+    fn first_spec_keeps_readers() -> Result<()> {
+        for arc in ["references", "payload", "inherits", "specializes"] {
+            let (mut graph, mut cache) = in_memory_stack(&format!(
+                "#usda 1.0\n(relocates = {{ </Far/A>: </Far/B> }})\ndef \"Far\" {{}}\n\
+                 def \"Lib\" {{\n    def \"Child\" {{}}\n}}\n\
+                 def \"Parent\" (references = </Lib>) {{}}\ndef \"A\" ({arc} = </Parent/Child>) {{}}\n"
+            ));
+            let root = graph.root_id().unwrap();
+            let a = sdf::path("/A")?;
+            assert!(cache.has_composition_arc(&graph.read_view(), &a)?, "{arc}");
+            let cl = edit_layer(graph.handle(root), |l| {
+                sdf::PrimSpec::new(l.data_mut(), "/Parent/Child", sdf::Specifier::Over, "")?;
+                Ok(())
+            })
+            .unwrap();
+            let mut changes = Changes::new();
+            changes.did_change(&cache, &graph, &[LayerChanges::plain(root, &cl)]);
+            changes.apply(&mut cache, &mut graph);
+            assert!(cache.store().is_indexed(&a), "{arc}");
+        }
         Ok(())
     }
 

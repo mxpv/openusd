@@ -825,7 +825,7 @@ mod tests {
     use crate::pcp::layer_graph::LayerGraph;
     use crate::pcp::load_rules::LoadRules;
     use crate::pcp::population_mask::PopulationMask;
-    use crate::pcp::prim_graph::{NodeId, RelocateKind};
+    use crate::pcp::prim_graph::{ArcType, NodeId};
     use crate::pcp::value_resolve::TimedValue;
     use crate::pcp::{ExpressionContext, LayerId};
 
@@ -888,13 +888,11 @@ mod tests {
         Ok(())
     }
 
-    /// A relocated prim's index carries relocate nodes (tagged
-    /// `RELOCATE_SOURCE`) whose grafted source subtree forms a consistent
-    /// tree: every stored parent link is mirrored by the parent's child list.
+    /// A relocated prim's index carries relocate nodes whose grafted source
+    /// subtree forms a consistent tree: every stored parent link is mirrored by
+    /// the parent's child list.
     #[test]
     fn relocate_nodes_form_subtree() -> Result<()> {
-        use crate::pcp::prim_graph::NodeFlags;
-
         let root = format!(
             "{}vendor/core-spec-supplemental-release_dec2025/composition/tests/assets/\
              BasicRelocateToAnimInterface_root/usda/root.usd",
@@ -910,7 +908,7 @@ mod tests {
         // nothing — its ancestral children carry the relocated opinions — so it
         // is retained in the arena but skipped by `nodes`/`all_nodes`.
         assert!(
-            index.arena().any(|n| n.flags().contains(NodeFlags::RELOCATE_SOURCE)),
+            index.arena().any(|n| n.arc() == ArcType::Relocate),
             "relocated prim has a relocate source node"
         );
         for node in index.all_nodes() {
@@ -931,8 +929,6 @@ mod tests {
     /// `/World/Dst`, whose relocate node must carry both layers.
     #[test]
     fn relocate_source_spans_sublayers() -> Result<()> {
-        use crate::pcp::prim_graph::NodeFlags;
-
         let root = format!("{}/fixtures/relocate_multilayer/root.usda", manifest_dir());
         let (graph, mut cache) = collected_stack(&root);
         let path = sdf::path("/World/Dst")?;
@@ -943,7 +939,7 @@ mod tests {
         // retained in the arena but skipped by `nodes`/`all_nodes`.
         let relocate = index
             .arena()
-            .find(|n| n.flags().contains(NodeFlags::RELOCATE_SOURCE))
+            .find(|n| n.arc() == ArcType::Relocate)
             .expect("relocated prim has a relocate source node");
         let layers: Vec<LayerId> = graph
             .layer_stack(relocate.layer_stack_id())
@@ -1113,9 +1109,8 @@ mod tests {
         Ok(())
     }
 
-    /// A relocate grafted at the relocation itself carries the source-to-target
-    /// rename in its own map, so a change at the source translates straight
-    /// through it (C++ `_ProcessDependentNode`'s ordinary path).
+    /// A relocate holds the identity map, so a change at the source steps out
+    /// into the target's namespace (C++ `_ProcessDependentNode`).
     #[test]
     fn direct_relocate_translates() -> Result<()> {
         let root = format!("{}/fixtures/relocate_cross_hierarchy/root.usda", manifest_dir());
@@ -1128,7 +1123,7 @@ mod tests {
         let node = *nodes_at_site(index, &dst, graph.root_id().unwrap(), &src, &graph.read_view())
             .first()
             .expect("the relocate node registers its source site");
-        assert_eq!(index.node(node).relocate_kind(), Some(RelocateKind::Direct));
+        assert_eq!(index.node(node).arc(), ArcType::Relocate);
         assert_eq!(index.translate_dependency_path(node, &src), Some(dst.clone()));
         assert_eq!(
             index.translate_dependency_path(node, &sdf::path("/Source/Inner.op")?),
@@ -1138,10 +1133,8 @@ mod tests {
         Ok(())
     }
 
-    /// A relocate propagated up an ancestor arc holds the identity map, so a
-    /// path steps out into the parent's namespace instead of mapping through it
-    /// — the case C++ handles by walking out of relocate nodes before
-    /// translating.
+    /// A relocate implied up an ancestor arc translates as the one it is
+    /// implied from: a path steps out into the parent's namespace.
     #[test]
     fn implied_relocate_translates() -> Result<()> {
         let (graph, mut cache) = referenced_relocate_stack();
@@ -1155,8 +1148,8 @@ mod tests {
         let rig = sdf::path("/Ref/Rig")?;
         let node = *nodes_at_site(index, &scope, graph.root_id().unwrap(), &rig, &graph.read_view())
             .first()
-            .expect("the propagated placeholder registers its source site");
-        assert_eq!(index.node(node).relocate_kind(), Some(RelocateKind::Propagated));
+            .expect("the implied placeholder registers its source site");
+        assert_eq!(index.node(node).arc(), ArcType::Relocate);
         assert_eq!(index.translate_dependency_path(node, &rig), Some(scope.clone()));
         Ok(())
     }
@@ -1187,7 +1180,7 @@ mod tests {
         let node = *nodes_at_site(index, &scope, graph.root_id().unwrap(), &rig, &graph.read_view())
             .first()
             .expect("the placeholder registers its source site");
-        assert_eq!(index.node(node).relocate_kind(), Some(RelocateKind::Propagated));
+        assert_eq!(index.node(node).arc(), ArcType::Relocate);
         assert_eq!(
             index.translate_dependency_path(node, &rig),
             Some(sdf::path("/Inst/Scope")?)
@@ -1361,6 +1354,50 @@ mod tests {
                 .contains(&dst),
             "an edit at relocation source /Source/Inner must invalidate /Dest/Moved"
         );
+        Ok(())
+    }
+
+    /// A relocation an enclosing one replaces reaches no referencing prim:
+    /// `/Outer/View` depends on `/Outer/Old`, implied by the relocation onto
+    /// `/A/New`, and not on `/Outer/Src`, from the one behind the `/B`
+    /// reference it replaces (C++ 26.08). Without the enclosing relocation it
+    /// depends on `/Outer/Src`.
+    #[test]
+    fn replaced_relocate_registers_nothing() -> Result<()> {
+        let scene = |enclosing: &str| {
+            format!(
+                "#usda 1.0\n(\n    relocates = {{ {enclosing}</B/Src>: </B/New> }}\n)\n{}",
+                r#"
+def "Base" {
+    def "Old" {
+        def "O" {}
+    }
+}
+def "Other" {
+    def "Src" {
+        def "SChild" {}
+    }
+}
+def "A" (references = [</Base>, </B>]) {
+    def "View" (references = </A/New>) {}
+}
+def "B" (references = </Other>) {}
+def "Outer" (references = </A>) {}
+"#
+            )
+        };
+        let view = sdf::path("/Outer/View")?;
+        for (enclosing, old, src) in [("</A/Old>: </A/New>, ", true, false), ("", false, true)] {
+            let (mut graph, mut cache) = in_memory_stack(&scene(enclosing));
+            settled_index(&mut graph, &mut cache, &view)?;
+            for (site, expected) in [("/Outer/Old", old), ("/Outer/Src", src)] {
+                let reached = cache
+                    .store()
+                    .graph_ancestor_lookup(&graph, graph.root_id().unwrap(), &sdf::path(site)?)
+                    .contains(&view);
+                assert_eq!(reached, expected, "{enclosing:?} {site}");
+            }
+        }
         Ok(())
     }
 

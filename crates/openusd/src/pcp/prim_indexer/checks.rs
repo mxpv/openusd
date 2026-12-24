@@ -63,18 +63,6 @@ impl<'a, 'f> Indexer<'a, 'f> {
         }
     }
 
-    /// Whether `node` or any descendant contributes a spec — used to tell a
-    /// sub-root arc whose target composed real opinions from one whose target
-    /// was elided to nothing (e.g. by a cycle in its own ancestral chain),
-    /// which is an unresolved prim path.
-    pub(super) fn subtree_has_specs(&self, node: NodeId) -> bool {
-        let n = self.node(node);
-        if n.has_specs() {
-            return true;
-        }
-        n.children().any(|c| self.subtree_has_specs(c))
-    }
-
     /// Whether an arc to `(layer_stack, path)` under `parent` is within the
     /// depth bound and closes no cycle ([`closes_cycle`](Self::closes_cycle)).
     pub(super) fn arc_target_in_bounds(&self, parent: NodeId, layer_stack: LayerStackId, path: &Path) -> bool {
@@ -105,14 +93,6 @@ impl<'a, 'f> Indexer<'a, 'f> {
         stack_has_spec(self.inputs.stack, stack, path)
     }
 
-    /// Whether `node` can contribute opinions (C++
-    /// `PcpNodeRef::CanContributeSpecs`): a non-inert site that authors a spec
-    /// at its path.
-    pub(super) fn node_can_contribute_specs(&self, node: NodeId) -> bool {
-        let n = self.node(node);
-        !n.is_inert() && n.has_specs()
-    }
-
     /// Whether `node` may contribute opinions to the ancestral site `path` (C++
     /// `_NodeCanContributeAncestralOpinions`).
     ///
@@ -120,8 +100,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
     /// `d`, so a relocate source (restricted at its own depth) still feeds the
     /// spooky-ancestor opinions above it while suppressing its own site. An
     /// inert node carrying no explicit restriction depth (an implied
-    /// placeholder, an elided subtree, the synthetic root) is treated as fully
-    /// restricted.
+    /// placeholder, the synthetic root) is treated as fully restricted.
     pub(super) fn node_can_contribute_ancestral(&self, node: NodeId, path: &Path) -> bool {
         let n = self.node(node);
         if n.restriction_depth() == 0 {

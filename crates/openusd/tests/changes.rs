@@ -4483,6 +4483,157 @@ def "I2" (
     Ok(())
 }
 
+/// An edit reaching a prim through an arc inside a relocated variant names the
+/// prim that composes it, where C++ 26.08 names the relocation's source. A
+/// site a relocation in the referenced layer blocks names nothing, as in C++.
+#[test]
+fn relocated_variant_rows() -> Result<()> {
+    const ROOT: &str = r#"(
+    relocates = { </A/Old>: </A/New> }
+)
+def "A" (
+    variants = { string v = "x" }
+    prepend variantSets = "v"
+) {
+    variantSet "v" = {
+        "x" {
+            def "Old" {
+                def "Mount" (references = @lib.usda@</Lib>) {}
+            }
+        }
+    }
+    over "New" {}
+}
+"#;
+    const LIB: &str = r#"(
+    relocates = {
+        </Lib/Src>: </Else/Dst>,
+        </Lib/One/Src>: </Lib/Two/Dst>
+    }
+)
+def "Lib" (references = </Base>) {
+    def "One" (references = </Part>) {}
+    def "Two" {}
+}
+def "Part" {
+    def "Src" {
+        double p = 1
+    }
+}
+def "Base" {
+    double q = 1
+    def "Src" {
+        double p = 1
+    }
+}
+def "Else" {}
+"#;
+    const VIEW: &str = "def \"View\" (references = @root.usda@</A/New>) {}\n";
+    let dir = tempfile::tempdir()?;
+    open_layers(
+        &dir,
+        &[("root.usda", ROOT), ("lib.usda", LIB), ("view.usda", VIEW)],
+        &[],
+    )?;
+    for (file, parent) in [("root.usda", "/A/New"), ("view.usda", "/View")] {
+        for (site, expected) in [
+            ("/Base/Src.p", None),
+            ("/Base.q", Some("Mount.q")),
+            ("/Part/Src.p", Some("Mount/Two/Dst.p")),
+        ] {
+            let stage = usd::Stage::open(dir.path().join(file).to_str().expect("utf-8 temp path"))?;
+            stage.traverse(usd::PrimPredicate::DEFAULT, |_| {})?;
+            let (heard, _sink) = capture_rows(&stage);
+            set_default(&stage, &identifier_by_leaf(&stage, "lib.usda"), site, 5.0)?;
+            let expected = expected.map_or(String::new(), |path| format!("I{parent}/{path}[default]"));
+            assert_eq!(cpp_rows(&heard.borrow()), expected, "{site} in {file}");
+        }
+    }
+    Ok(())
+}
+
+/// An edit to what a second relocation moves out of a relocated prim names it
+/// where that relocation puts it, composed or not.
+#[test]
+fn relocated_twice_rows() -> Result<()> {
+    const ROOT: &str = r#"(
+    relocates = {
+        </A/Old>: </A/New>,
+        </A/New/X>: </B/Y>
+    }
+)
+def "A" (references = </Base>) {}
+def "B" {}
+def "Base" {
+    def "Old" {
+        def "X" {
+            double p = 1
+        }
+    }
+}
+"#;
+    let dir = tempfile::tempdir()?;
+    let stage = open_layers(&dir, &[("root.usda", ROOT)], &["/A/New"])?;
+    let (heard, _sink) = capture_rows(&stage);
+    set_default(&stage, &identifier_by_leaf(&stage, "root.usda"), "/Base/Old/X.p", 5.0)?;
+    assert_eq!(cpp_rows(&heard.borrow()), "I/B/Y.p[default] I/Base/Old/X.p[default]");
+    Ok(())
+}
+
+/// An edit to what an arc in a variant brings to a relocation's target names
+/// the prim there, whether a relocation moves it on its way or not.
+#[test]
+fn variant_at_target_rows() -> Result<()> {
+    let cases = [
+        ("", "New", "I/View/New/C.p[default]"),
+        (
+            "</A/Old>: </A/New>, ",
+            "Old",
+            "I/View/New/C.p[default] I/View/Old/C.p[default]",
+        ),
+    ];
+    for (pairs, name, rows) in cases {
+        let text = format!(
+            r#"(
+    relocates = {{ {pairs}</View/Spare>: </View/New> }}
+)
+def "A" (
+    prepend variantSets = "v"
+    variants = {{ string v = "x" }}
+) {{
+    variantSet "v" = {{
+        "x" {{
+            def "{name}" {{
+                def "C" {{
+                    double p = 1
+                }}
+            }}
+        }}
+    }}
+}}
+def "View" (
+    prepend variantSets = "w"
+    variants = {{ string w = "y" }}
+) {{
+    variantSet "w" = {{
+        "y" (references = </A>) {{}}
+    }}
+}}
+"#
+        );
+        let dir = tempfile::tempdir()?;
+        let stage = open_layers(&dir, &[("root.usda", &text)], &["/View/New"])?;
+        let read = usd::AttributeQuery::new(&stage.attribute("/View/New/C.p")?);
+        assert_eq!(read.get::<f64>()?, Some(1.0), "{name}");
+        let (heard, _sink) = capture_rows(&stage);
+        let site = format!("/A{{v=x}}{name}/C.p");
+        set_default(&stage, &identifier_by_leaf(&stage, "root.usda"), &site, 5.0)?;
+        assert_eq!(cpp_rows(&heard.borrow()), rows, "{name}");
+        assert_eq!(read.get::<f64>()?, Some(5.0), "{name}");
+    }
+    Ok(())
+}
+
 /// The composed report's contract, row by row: each stage path once, with
 /// its coverage, the entries that reached it and their fields.
 ///
@@ -5985,7 +6136,8 @@ fn default_prim_rows() -> Result<()> {
 }
 
 /// A relocated prim is named at its target for an edit at, above or below
-/// the relocation's source (C++ 26.08).
+/// the relocation's source, and not for one at the site the target hides
+/// (C++ 26.08).
 #[test]
 fn relocate_projection_rows() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -5999,7 +6151,7 @@ fn relocate_projection_rows() -> Result<()> {
             ),
             (
                 "lib.usda",
-                "def \"L\" {\n    def \"C\" {\n        def \"G\" {}\n    }\n}\n",
+                "def \"L\" {\n    def \"C\" {\n        def \"G\" {}\n    }\n    def \"D\" {}\n}\n",
             ),
         ],
         &["/Mount/D/G"],
@@ -6011,6 +6163,7 @@ fn relocate_projection_rows() -> Result<()> {
     set_doc(&stage, &lib, "/L")?;
     set_doc(&stage, &lib, "/")?;
     set_doc(&stage, &lib, "/L/C/G")?;
+    set_doc(&stage, &lib, "/L/D")?;
 
     let doc = ["documentation"];
     assert_eq!(

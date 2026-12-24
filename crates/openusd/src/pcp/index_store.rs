@@ -313,8 +313,9 @@ pub(super) struct SpecRescan {
     /// The indices an in-place refresh cannot make current, to drop.
     pub(super) rebuild: sdf::PathSet,
     /// The indices dropped though the prim composes as it did, none of them in
-    /// [`rebuild`](Self::rebuild): to cull an arc target that lost its last
-    /// spec ([`SpecRefresh::recull`](crate::pcp::prim_index::SpecRefresh::recull)),
+    /// [`rebuild`](Self::rebuild): for an arc target that lost its last spec
+    /// or gained the first in its subtree
+    /// ([`SpecRefresh::recompose`](crate::pcp::prim_index::SpecRefresh::recompose)),
     /// or for a site the prim is only spelled like.
     pub(super) dropped: sdf::PathSet,
     /// The indices in which a node an arc introduced gained or lost its specs
@@ -907,11 +908,12 @@ impl IndexStore {
             if index.is_empty() != was_empty && !rescan.appeared.remove(&prim) {
                 rescan.appeared.insert(prim.clone());
             }
-            // An instance whose key loses a node is another instance (C++
-            // `Pcp_ChildNodeInstanceableChanged` marking it significant). The
-            // node held specs, so the index was one exactly where its composed
-            // `instanceable` is true, which an inert spec leaves as it was.
-            let rekeys = refresh.recull
+            // An instance whose key gains or loses a node is another instance
+            // (C++ `Pcp_ChildNodeInstanceableChanged` marking it significant).
+            // The node holds specs, or did, so the index is one, or was, where
+            // its composed `instanceable` is true, which an inert spec leaves
+            // as it was.
+            let rekeys = refresh.flipped
                 && refresh.arc_specs_changed
                 && matches!(
                     index.resolve_plain(sdf::FieldKey::Instanceable.as_str(), graph.shared()),
@@ -922,10 +924,9 @@ impl IndexStore {
             // rebuild any index whose culled site the spec just filled in. A
             // prim merely spelled like the site composes as it did, so its drop
             // is quiet.
-            // TODO(perf): a prim merely spelled like the site holds there only
-            // inert nodes its graph does not register, and composes nothing
-            // from them; once inert nodes register their sites, a prim whose
-            // graph does not register the site could skip the rebuild.
+            // TODO(perf): skip the rebuild for a prim merely spelled like the
+            // site. The nodes it holds there are inert and introduce no
+            // dependency, so it composes nothing from them.
             // A layer's own spec at a `/__Prototype_N` path is no site of the
             // prototype root there.
             let uncontributing = prim == *path && !refresh.contributing && !is_prototype_root(&prim);
@@ -937,7 +938,7 @@ impl IndexStore {
                 || (added && !spelled && index.node_providing_spec(graph, layer, path).is_none());
             if rebuilds {
                 rescan.condemn(prim, runs);
-            } else if refresh.recull || uncontributing || rescan.dropped.contains(&prim) {
+            } else if refresh.recompose || uncontributing || rescan.dropped.contains(&prim) {
                 rescan.dropped.insert(prim);
             } else {
                 rescan.refreshed.insert(prim, runs);

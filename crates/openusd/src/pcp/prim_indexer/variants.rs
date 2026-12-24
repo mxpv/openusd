@@ -23,10 +23,11 @@ impl<'a, 'f> Indexer<'a, 'f> {
     /// authored-selection task for each (C++ `_EvalNodeVariantSets` →
     /// `_EvalVariantSetsAtSite`).
     pub(super) fn eval_node_variant_sets(&mut self, node: NodeId) -> BuildResult<()> {
-        if !self.node_can_contribute_specs(node) {
+        let n = self.node(node);
+        if !n.contributes() {
             return Ok(());
         }
-        let site_path = self.node(node).path().clone();
+        let site_path = n.path().clone();
         self.eval_variant_sets_at_site(node, &site_path, false)
     }
 
@@ -37,8 +38,8 @@ impl<'a, 'f> Indexer<'a, 'f> {
     /// above it were already handled when that selection was made.
     pub(super) fn eval_node_ancestral_variant_sets(&mut self, node: NodeId) -> BuildResult<()> {
         for p in self.node(node).path().strict_ancestors_below_root() {
-            // A node restricted below this depth (a relocate source past its
-            // own site) contributes no opinions here, so skip the set scan (C++
+            // A node restricted at this depth or above it contributes no
+            // opinions here, so skip the set scan (C++
             // `_NodeCanContributeAncestralOpinions`).
             if self.node_can_contribute_ancestral(node, &p) {
                 self.eval_variant_sets_at_site(node, &p, true)?;
@@ -192,7 +193,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
         // Each candidate's site is the set path mapped from `start` down the
         // arc chain to that candidate (C++
         // `_ComposeVariantSelectionAcrossNodes`), one arc's reverse map
-        // (`map_target_to_source`) per step. A path that leaves an arc's
+        // (`translate_to_source`) per step. A path that leaves an arc's
         // co-domain drops that node's whole subtree, as C++ `PruneChildren`
         // does, so an ancestral selection does not cross a reference boundary
         // that cannot map the set path. A node restricted from contributing at
@@ -218,7 +219,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
                     if restricted && child_node.children().next().is_none() {
                         return None;
                     }
-                    let in_child = child_node.map_to_parent().map_target_to_source(&site)?;
+                    let in_child = child_node.map_to_parent().translate_to_source(&site)?;
                     Some((child, in_child))
                 }),
             );
@@ -264,7 +265,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
         }
         let node = self.node(n);
         let in_parent = self.path_beneath(start, node.parent()?, path)?;
-        node.map_to_parent().map_target_to_source(&in_parent)
+        node.map_to_parent().translate_to_source(&in_parent)
     }
 
     /// The selection for variant set `vset` that `n` authors for the prim at
@@ -359,7 +360,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
         // the root and let a stronger frame's ancestral selection leak across a
         // reference boundary the per-arc maps actually block.
         while cur_node != local_root && cur_node != self.output.root() {
-            let Some(in_parent) = self.node(cur_node).map_to_parent().map_source_to_target(&cur_path) else {
+            let Some(in_parent) = self.node(cur_node).map_to_parent().translate_to_target(&cur_path) else {
                 break;
             };
             let Some(parent) = self.node(cur_node).parent() else {
@@ -419,7 +420,6 @@ impl<'a, 'f> Indexer<'a, 'f> {
             return Ok(());
         };
         let first_spec = first_spec_layer(self.inputs.stack, stack_id, &var_path);
-        let has_specs = first_spec.is_some();
         // A variant does not remap the scenegraph namespace — it branches into
         // a different section of layer storage — so its map is the
         // whole-namespace identity (C++ `_AddVariantArc`). The `{vset=vsel}`
@@ -429,13 +429,12 @@ impl<'a, 'f> Indexer<'a, 'f> {
         let map = MapFunction::identity();
         let mut desc = NodeDesc::new(stack_id, rep, var_path.clone(), ArcType::Variant, map);
         desc.sibling_num_at_origin = vt.vset_num;
-        desc.has_specs = has_specs;
-        desc.spec_from = first_spec.unwrap_or(0);
+        desc.set_first_spec(first_spec);
         let new_node = self.add_arc(node, desc);
         // A selected variant whose `{vset=vsel}` site authors no spec is culled
         // like an empty reference/payload target so a later inert spec at the
         // site rebuilds the index.
-        if !has_specs {
+        if first_spec.is_none() {
             self.cull_empty(new_node);
         }
         self.add_tasks_for_node(new_node);
@@ -569,7 +568,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
         if is_ancestral {
             self.node_can_contribute_ancestral(node, vset_path)
         } else {
-            self.node_can_contribute_specs(node)
+            self.node(node).contributes()
         }
     }
 

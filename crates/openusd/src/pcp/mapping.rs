@@ -177,26 +177,9 @@ impl MapFunction {
     /// Creates a mapping with one explicit pair plus the root identity, so
     /// paths outside the explicit domain map to themselves.
     ///
-    /// The standard mapping for arcs within the same layer stack: inherits,
-    /// specializes, internal references, variants, and relocates.
+    /// The mapping of an edit target inside a local variant.
     pub fn from_pair_identity(source: Path, target: Path) -> Self {
         Self::from_parts(vec![(source, target)], true, sdf::LayerOffset::IDENTITY)
-    }
-
-    /// Returns this mapping with any pair whose source is exactly `source`
-    /// removed.
-    pub fn dropping_source(&self, source: &Path) -> MapFunction {
-        if !self.path_map.as_slice().iter().any(|(s, _)| s == source) {
-            return self.clone();
-        }
-        let pairs: Vec<(Path, Path)> = self
-            .path_map
-            .as_slice()
-            .iter()
-            .filter(|(s, _)| s != source)
-            .cloned()
-            .collect();
-        Self::from_parts(pairs, self.has_root_identity, self.time_offset)
     }
 
     /// Returns `true` if this is an identity mapping (identity paths *and*
@@ -318,6 +301,13 @@ impl MapFunction {
             return self.map_impl(&path.strip_variant_selections(), false, true);
         }
         self.map_impl(path, false, true)
+    }
+
+    /// Translates `path` from the target namespace back to the source with the
+    /// invertibility check (C++ `PcpMapFunction::MapTargetToSource`). A path
+    /// whose image another pair owns, or a block stops, is dropped.
+    pub(crate) fn translate_to_source(&self, path: &Path) -> Option<Path> {
+        self.map_impl(path, true, true)
     }
 
     /// Longest-prefix map in the chosen direction (or the root identity). The
@@ -492,6 +482,87 @@ impl MapFunction {
         m
     }
 
+    /// Returns this mapping with every target at or beneath `from` moved to
+    /// `to` (prefix replacement). A pair whose target is outside `from` and the
+    /// root identity stay as they are.
+    ///
+    /// A map can also reach `from` through a pair targeting an ancestor of it,
+    /// or through the root identity. The source that map sends to `from`, when
+    /// it maps back there, gains the explicit pair `source → to`.
+    pub(crate) fn rebase_target(&self, from: &Path, to: &Path) -> MapFunction {
+        let covering = self
+            .map_target_to_source(from)
+            .filter(|source| self.map_source_to_target(source).as_ref() == Some(from));
+        let rebased: Vec<(Path, Path)> = self
+            .path_map
+            .as_slice()
+            .iter()
+            .map(|(s, t)| (s.clone(), t.replace_prefix(from, to).unwrap_or_else(|| t.clone())))
+            .chain(covering.map(|source| (source, to.clone())))
+            .collect();
+        Self::from_parts(rebased, self.has_root_identity, self.time_offset)
+    }
+
+    /// Applies `inner`, then this map, to the paths beneath the sources `inner`
+    /// lists. A path is blocked where this map gives its image no target, or,
+    /// if `hides`, where another pair of this map owns that target. The root
+    /// identity of `inner` is not carried.
+    pub(crate) fn compose_exact(&self, inner: &MapFunction, hides: bool) -> MapFunction {
+        let pairs = inner.path_map.as_slice();
+        let mut composed: Vec<(Path, Path)> = Vec::new();
+        for (at, (source, target)) in pairs.iter().enumerate() {
+            let Some(over) = self.over_site(target, hides) else {
+                composed.push((source.clone(), Path::default()));
+                continue;
+            };
+            composed.extend(over.into_iter().filter_map(|(site, image)| {
+                let source = site.replace_prefix(target, source)?;
+                (Self::best_prefix(&source, pairs, false, 0) == Some(at)).then_some((source, image))
+            }));
+        }
+        Self::from_parts(composed, false, self.time_offset.concatenate(&inner.time_offset))
+    }
+
+    /// The pairs of this map over `site` and what is beneath it alone, or
+    /// `None` when it gives `site` no image. If `hides`, it is `None` too when
+    /// a pair with a deeper target owns that image, and a block stands at each
+    /// path beneath `site` whose image such a pair owns.
+    fn over_site(&self, site: &Path, hides: bool) -> Option<Vec<(Path, Path)>> {
+        let pairs = self.path_map.as_slice();
+        let image = self.map_source_to_target(site)?;
+        if hides {
+            let best = Self::best_prefix(site, pairs, false, 0);
+            let deeper = best.map_or(0, |i| pairs[i].1.element_count() + 1);
+            if Self::best_prefix(&image, pairs, true, deeper).is_some() {
+                return None;
+            }
+        }
+        let beneath = |path: &Path, of: &Path| path != of && path.has_prefix(of);
+        let mut over: Vec<(Path, Path)> = pairs
+            .iter()
+            .filter(|(source, _)| beneath(source, site))
+            .cloned()
+            .chain([(site.clone(), image)])
+            .collect();
+        if !hides {
+            return Some(over);
+        }
+        // The paths beneath each kept pair that land on another pair's target.
+        let blocks: Vec<(Path, Path)> = over
+            .iter()
+            .flat_map(|(source, target)| {
+                let owned = pairs.iter().filter(move |(_, owned)| beneath(owned, target));
+                owned.filter_map(move |(_, owned)| Some((owned.replace_prefix(target, source)?, owned)))
+            })
+            .filter(|(path, owned)| {
+                self.map_source_to_target(path).as_ref() == Some(*owned) && !pairs.iter().any(|(own, _)| own == path)
+            })
+            .map(|(path, _)| (path, Path::default()))
+            .collect();
+        over.extend(blocks);
+        Some(over)
+    }
+
     /// Returns this class-arc map deepened so its non-identity pairs apply at
     /// `node_path` rather than at the shallower site where the arc was
     /// introduced (used by the ancestor-seed implied-class conjugation).
@@ -577,6 +648,70 @@ mod tests {
 
     fn p(s: &str) -> Path {
         Path::new(s).unwrap()
+    }
+
+    /// Taken over one site, a map keeps what is beneath it and blocks what a
+    /// deeper pair owns.
+    #[test]
+    fn over_site_cases() {
+        let map = MapFunction::new([(p("/L"), p("/M")), (p("/L/C"), p("/M/D")), (p("/L/Other"), p("/M/D/G"))]);
+        // `/L/C` owns `/M/D`, so `/L/D` has no image.
+        assert_eq!(map.over_site(&p("/L/D"), true), None);
+        let kept = MapFunction::new(map.over_site(&p("/L/D"), false).unwrap());
+        assert_eq!(kept.map_source_to_target(&p("/L/D/G.p")), Some(p("/M/D/G.p")));
+        assert_eq!(map.over_site(&p("/X"), false), None);
+        // `/L/Other` owns `/M/D/G`, beneath the image of `/L/C`.
+        let at = MapFunction::new(map.over_site(&p("/L/C"), true).unwrap());
+        assert_eq!(at.map_source_to_target(&p("/L/C.p")), Some(p("/M/D.p")));
+        assert_eq!(at.map_source_to_target(&p("/L/C/G")), None);
+        assert_eq!(at.map_source_to_target(&p("/L/Other")), None);
+        // `/L/C/X` owns `/M/D/Y`, and `/L/Other` a path beneath that.
+        let map = MapFunction::new([
+            (p("/L/C"), p("/M/D")),
+            (p("/L/C/X"), p("/M/D/Y")),
+            (p("/L/Other"), p("/M/D/Y/G")),
+        ]);
+        let at = MapFunction::new(map.over_site(&p("/L/C"), true).unwrap());
+        assert_eq!(at.map_source_to_target(&p("/L/C/X.p")), Some(p("/M/D/Y.p")));
+        for hidden in ["/L/C/Y", "/L/C/X/G", "/L/C/Y/G"] {
+            assert_eq!(at.map_source_to_target(&p(hidden)), None, "{hidden}");
+        }
+
+        // `/A/X` sends `/A/X/G` elsewhere, off the path `/A/Other` owns.
+        let map = MapFunction::new([(p("/A"), p("/R")), (p("/A/X"), p("/R/Y")), (p("/A/Other"), p("/R/X/G"))]);
+        let at = MapFunction::new(map.over_site(&p("/A"), true).unwrap());
+        assert_eq!(at.map_source_to_target(&p("/A/X/G.p")), Some(p("/R/Y/G.p")));
+
+        // Two sources of one target each keep it.
+        let map = MapFunction::new([(p("/B/Old/Orig"), p("/A/Child")), (p("/B/N/New/Orig"), p("/A/Child"))]);
+        for site in ["/B/Old/Orig", "/B/N/New/Orig"] {
+            let at = MapFunction::new(map.over_site(&p(site), true).unwrap());
+            assert_eq!(at.translate_to_target(&p(site)), Some(p("/A/Child")), "{site}");
+        }
+    }
+
+    /// Rebasing `/World/I` onto `/P` re-anchors a pair targeting it or below
+    /// it, and the part of a pair above it or of the root identity that
+    /// covers it.
+    #[test]
+    fn rebase_target_cases() {
+        let (from, to) = (p("/World/I"), p("/P"));
+        let above = MapFunction::from_pair(p("/Asset"), p("/World")).rebase_target(&from, &to);
+        assert_eq!(above.map_source_to_target(&p("/Asset/I/K")), Some(p("/P/K")));
+        assert_eq!(above.map_source_to_target(&p("/Asset/J")), Some(p("/World/J")));
+
+        let at = MapFunction::from_pair(p("/Base"), from.clone()).rebase_target(&from, &to);
+        assert_eq!(at.path_pairs(), [(p("/Base"), p("/P"))]);
+
+        let identity = MapFunction::identity().rebase_target(&from, &to);
+        assert_eq!(identity, MapFunction::from_pair_identity(from.clone(), to.clone()));
+
+        let unrelated = MapFunction::from_pair(p("/Base"), p("/Other"));
+        assert_eq!(unrelated.rebase_target(&from, &to), unrelated);
+
+        // `/Asset/I` maps to `/Else`: no source maps to `/World/I`.
+        let elsewhere = MapFunction::new(vec![(p("/Asset"), p("/World")), (p("/Asset/I"), p("/Else"))]);
+        assert_eq!(elsewhere.rebase_target(&from, &to), elsewhere);
     }
 
     #[test]

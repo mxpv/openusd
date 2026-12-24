@@ -4,7 +4,6 @@
 //! contribute opinions to a single composed prim. See the
 //! [module-level docs](super) for the full composition overview.
 
-use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Deref;
 use std::sync::Arc;
@@ -20,9 +19,8 @@ use super::diagnostics::Diagnostics;
 use super::index_store::Owner;
 use super::index_store::PrimRevision;
 use super::layer_stack::LayerStackId;
-use super::mapping::MapFunction;
 use super::prim_graph::{
-    ArcType, FallbackRead, InstanceSite, InstanceSites, Node, NodeFlags, NodeId, PrimIndexGraph, RelocateKind,
+    ArcType, DependencyMap, FallbackRead, InstanceSite, InstanceSites, Node, NodeFlags, NodeId, PrimIndexGraph,
     SharedRead, SpecSite, extend_reversed,
 };
 use super::prim_indexer::{BuildResult, ExprVarDeps};
@@ -89,13 +87,9 @@ pub(crate) struct CulledDependency {
     pub(crate) layer_stack: LayerStackId,
     /// The node's path in that stack.
     pub(crate) site: Path,
-    /// The path a change at [`site`](Self::site) is re-anchored on before it
-    /// maps to the root: the site itself, or for a
-    /// [`Propagated`](RelocateKind::Propagated) relocate, the path of the
-    /// first ancestor that is not one (C++ `unrelocatedSitePath`).
-    anchor: Path,
-    /// The `map_to_root` of the node the [`anchor`](Self::anchor) belongs to.
-    map_to_root: MapFunction,
+    /// The map a change at [`site`](Self::site) reaches the root through
+    /// ([`PrimIndexGraph::dependency_map`]).
+    map: DependencyMap<'static>,
     /// How many of the kept nodes were stronger than this one: its place in
     /// the strength order, for a query about its site.
     pub(crate) rank: usize,
@@ -103,8 +97,8 @@ pub(crate) struct CulledDependency {
     /// ([`PrimIndex::direct_subtrees`]), which C++ records a culled
     /// dependency for alone (`Pcp_AddCulledDependencies`).
     pub(crate) direct: bool,
-    /// Whether the node composes nothing whatever specs land at its site: a
-    /// `defaultPrim` placeholder, or an opinion local to an instance.
+    /// Whether the node composes nothing whatever specs land at its site, as
+    /// any inert one but a relocation source.
     pub(crate) inert: bool,
     /// Whether an instance composed here shares the node
     /// ([`PrimIndex::instance_local_nodes`]), so specs at its site enter the
@@ -132,12 +126,7 @@ impl CulledDependency {
     /// [`site`](Self::site), lands on; `None` when the node's namespace cannot
     /// carry it.
     pub(crate) fn translate(&self, changed: &Path) -> Option<Path> {
-        let path = if self.anchor == self.site {
-            Cow::Borrowed(changed)
-        } else {
-            Cow::Owned(changed.replace_prefix(&self.site, &self.anchor)?)
-        };
-        self.map_to_root.translate_to_target(&path)
+        self.map.translate(changed)
     }
 }
 
@@ -270,10 +259,16 @@ pub(crate) struct SpecRefresh {
     /// at the site gained a spec (un-cull and graft the target's subtree, C++
     /// `didChangePrims`).
     pub needs_rebuild: bool,
-    /// A contributing arc target lost its last spec, so the index is rebuilt
-    /// to cull it like an always-empty target. The prim composes as it did, so
-    /// C++ reports the change as one to its spec stack (`didChangeSpecs`).
-    pub recull: bool,
+    /// A contributing arc target lost its last spec, or gained its first where
+    /// none stood at it or beneath, so the index is composed again. The one
+    /// culls like an always-empty target. The other, for a reference or
+    /// payload, is no unresolved prim path any more. The prim composes as it
+    /// did, so C++ reports the change as one to its spec stack
+    /// (`didChangeSpecs`).
+    pub recompose: bool,
+    /// A contributing arc target lost its last spec, or a direct one gained its
+    /// first, which can change what an instance shares.
+    pub flipped: bool,
     /// A node a direct arc introduced, or one in such a node's subtree, gained
     /// its first spec or lost its last. Such a node enters or leaves an
     /// instance's key (C++ `Pcp_ChildNodeInstanceableChanged`).
@@ -433,24 +428,13 @@ impl PrimIndex {
             if !erasable[node.id().idx()] || !tracks_dependency(node) {
                 continue;
             }
-            // A propagated relocate holds the identity map: a change steps out
-            // to the first ancestor that is not one and maps through it, as
-            // `translate_dependency_path` does for a live node.
-            let mut anchor = node;
-            while anchor.relocate_kind() == Some(RelocateKind::Propagated) {
-                let Some(parent) = anchor.parent() else {
-                    break;
-                };
-                anchor = self.graph.node(parent);
-            }
             self.culled.push(CulledDependency {
                 layer_stack: node.layer_stack_id(),
                 site: node.path().clone(),
-                anchor: anchor.path().clone(),
-                map_to_root: anchor.map_to_root().clone(),
+                map: self.graph.dependency_map(node.id()).into_owned(),
                 rank: rank[node.id().idx()],
                 direct: direct[node.id().idx()],
-                inert: node.is_default_placeholder() || node.is_instance_local(),
+                inert: node.is_inert() && node.arc() != ArcType::Relocate,
                 shared: iter::successors(Some(node.id()), |&id| self.graph.node(id).parent()).any(|id| {
                     self.graph.node(id).arc() != ArcType::Root && self.graph.depth_below_introduction(id) == 0
                 }),
@@ -500,7 +484,7 @@ impl PrimIndex {
     ) {
         let admits = |node: Node<'_>| match mask {
             DependencyMask::NonRoot => node.arc() != ArcType::Root,
-            DependencyMask::NonVirtual => !node.is_inert() && !node.is_culled(),
+            DependencyMask::NonVirtual => node.can_contribute_specs(),
         };
         let nodes = self
             .dependency_nodes()
@@ -603,21 +587,9 @@ impl PrimIndex {
     /// that function's `pathWasTranslated` gate: an unmappable path has no
     /// image here, so there is nothing to invalidate.
     ///
-    /// A [`Propagated`](RelocateKind::Propagated) relocate holds the identity
-    /// map, so the path first steps out into the parent's namespace and keeps
-    /// climbing while the parents are placeholders too; every other node —
-    /// a [`Direct`](RelocateKind::Direct) relocate included, whose own map
-    /// carries the rename — maps through `map_to_root` directly.
+    /// [`PrimIndexGraph::dependency_map`] says what the change maps through.
     pub(crate) fn translate_dependency_path(&self, node: NodeId, changed: &Path) -> Option<Path> {
-        let mut id = node;
-        let mut path = Cow::Borrowed(changed);
-        while self.node(id).relocate_kind() == Some(RelocateKind::Propagated) {
-            let placeholder = self.node(id);
-            let parent = placeholder.parent()?;
-            path = Cow::Owned(path.replace_prefix(placeholder.path(), self.node(parent).path())?);
-            id = parent;
-        }
-        self.node(id).map_to_root().translate_to_target(&path)
+        self.graph.dependency_map(node).translate(changed)
     }
 
     /// Layer ids of reference/payload target roots this prim's composition
@@ -712,7 +684,7 @@ impl PrimIndex {
     pub(crate) fn live_spec_sites(&self) -> impl DoubleEndedIterator<Item = (&SpecSite, Node<'_>)> {
         self.spec_stack.iter().filter_map(|site| {
             let node = self.node(site.node);
-            (!node.is_inert() && !node.is_culled()).then_some((site, node))
+            node.can_contribute_specs().then_some((site, node))
         })
     }
 
@@ -820,7 +792,7 @@ impl PrimIndex {
     /// stack holds for that node, so the matches are kept for
     /// [`respec_nodes`](Self::respec_nodes). That scan is complete where the
     /// flag alone stops at the first member answering yes; the splice pays it
-    /// back, except on the branches that end in `needs_rebuild` or `recull`,
+    /// back, except on the branches that end in `needs_rebuild` or `recompose`,
     /// where the index is dropped and its runs go with it — a cost that grows
     /// with the stack's depth. `runs` accumulates across a change round's
     /// sites for one index, and a node already in it is left alone — its run
@@ -832,8 +804,8 @@ impl PrimIndex {
     /// than flipping in place: a *culled* node that gains a spec (un-culling it
     /// must graft the target's subtree, [`SpecRefresh::needs_rebuild`]), and a
     /// contributing arc target that loses its last spec (it must cull to match
-    /// an always-empty target, so a later re-add takes the un-cull path,
-    /// [`SpecRefresh::recull`]).
+    /// an always-empty target, so a later re-add takes the un-cull path), or
+    /// gains the first in its subtree ([`SpecRefresh::recompose`]).
     //
     // Each node's `layer_stack` handle is resolved against the live `graph`,
     // which is sound because this rescan runs only on the spec-tier
@@ -874,6 +846,8 @@ impl PrimIndex {
             };
             let has_specs = !run.is_empty();
             let live_arc = node.arc() != ArcType::Root && !node.is_inert();
+            let lost = live_arc && node.has_specs() && !has_specs;
+            let gained = live_arc && !node.has_specs() && has_specs;
             if node.is_culled() {
                 // An empty arc target the spec just filled in: rebuild so the
                 // arc un-culls and grafts the target's subtree.
@@ -882,11 +856,14 @@ impl PrimIndex {
                 // An arc target that just lost its last spec must re-cull to
                 // match an always-empty target, so a later re-add takes the
                 // un-cull rebuild path. The local root and inert placeholders
-                // never cull.
-                let lost_last_spec = node.has_specs() && !has_specs;
-                refresh.recull |= lost_last_spec && live_arc;
+                // never cull. A reference or payload target kept though its
+                // subtree held no spec is reported as unresolved until it is
+                // composed again.
+                let gained = gained && node.is_transitive_direct();
+                refresh.flipped |= lost || gained;
+                refresh.recompose |= lost || (gained && !self.graph.subtree_has_specs(id));
             }
-            if live_arc && node.has_specs() != has_specs {
+            if lost || gained {
                 let local = local.get_or_insert_with(|| self.instance_local_nodes(depth, depth));
                 refresh.arc_specs_changed |= !local[id.idx()];
             }
@@ -1209,6 +1186,17 @@ impl PrimIndex {
         for (i, is_local) in local.into_iter().enumerate() {
             if is_local {
                 self.graph.mark(NodeId(i as u32), NodeFlags::INERT);
+            }
+        }
+    }
+
+    /// Inerts the nodes of an instance's index that bring its prototype nothing
+    /// to share, an arc target without a spec among them (C++
+    /// `Pcp_DisableNonInstanceableNodesVisitor`). A culled node stays as it is.
+    pub(crate) fn mark_unshared_inert(&mut self) {
+        for id in self.graph.unshared_nodes() {
+            if !self.graph.node(id).is_culled() {
+                self.graph.mark(id, NodeFlags::INERT);
             }
         }
     }
@@ -1664,16 +1652,13 @@ fn push_node_run(
     }
 }
 
-/// Whether `node`'s site belongs to its prim's dependency set: it contributes
-/// opinions, or it is an inert relocation source whose site an edit must still
-/// recompose the relocated prim through, or an inert `defaultPrim`
-/// placeholder whose stack an edit must reach the prim from, or an opinion
-/// local to an instance, where an arc of the prim's composition names it.
+/// Whether `node`'s site belongs to its prim's dependency set (C++
+/// `PcpClassifyNodeDependency`): it contributes opinions, or it is inert and
+/// stands for an arc the composition reads through, such as a relocation
+/// source, a prohibited or default target, or an opinion local to an instance.
+/// An inert root contributes nothing the prim depends on.
 fn tracks_dependency(node: Node<'_>) -> bool {
-    !node.is_inert()
-        || node.is_relocate_source()
-        || node.is_default_placeholder()
-        || (node.is_instance_local() && node.introduces_dependency())
+    !node.is_inert() || (node.arc() != ArcType::Root && node.introduces_dependency())
 }
 
 /// Whether `node` is one the reverse dependency map records a *site* for.
@@ -3773,8 +3758,8 @@ over "P" (
         index.culled.push(CulledDependency {
             layer_stack: LayerStackId::ROOT,
             site: site.clone(),
-            anchor: site.clone(),
-            map_to_root: MapFunction::from_pair(site.clone(), Path::new("/Ref/Child").unwrap()),
+            map: DependencyMap::of(&MapFunction::from_pair(site.clone(), Path::new("/Ref/Child").unwrap()))
+                .into_owned(),
             rank: 0,
             direct: false,
             inert: false,

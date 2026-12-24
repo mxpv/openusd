@@ -583,6 +583,14 @@ impl<'a, 'f> Indexer<'a, 'f> {
     /// Packages the build's accumulated outputs around its own composed graph.
     fn finish_built(mut self) -> BuildOutput {
         let mut graph = mem::take(&mut self.output);
+        // An unreadable opinion counts as `true`, which hides less.
+        if self.frame.is_none()
+            && graph.has_relocates()
+            && graph.shared_reads().next().is_some()
+            && self.composes_instanceable(&graph).unwrap_or(true)
+        {
+            graph.mark_instanceable();
+        }
         graph.finalize_non_site_deps();
         self.finish(Some(graph))
     }
@@ -645,6 +653,11 @@ impl<'a, 'f> Indexer<'a, 'f> {
         // non-inert node sits at a relocation source in its layer stack, this
         // prim is a prohibited namespace child and contributes nothing.
         if self.elide_if_prohibited() {
+            // The nodes still say whether a spec stands at their sites, which
+            // the unresolved-prim-path check of an arc to this prim reads.
+            for i in 0..self.output.len() {
+                self.rescan_specs(NodeId(i as u32));
+            }
             self.output.finalize_strength_order();
             return Ok(self.finish_built());
         }
@@ -849,7 +862,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
             // The variant sets above the instance still select for the node,
             // unless it was restricted above.
             if graph.restrict(id) {
-                graph.mark(id, NodeFlags::INERT | NodeFlags::INSTANCE_LOCAL);
+                graph.mark(id, NodeFlags::INERT);
                 let node = graph.node(id);
                 let site = (node.layer_stack_id(), node.path().clone());
                 graph.non_site_deps_mut().instances.push(site);
@@ -1023,10 +1036,9 @@ impl<'a, 'f> Indexer<'a, 'f> {
 
     /// Composes an arc target as its own ancestral sub-index and grafts it
     /// under `parent` (C++ `_AddArc`'s `includeAncestralOpinions` branch +
-    /// `InsertChildSubgraph`). The grafted subtree's implied classes still need
-    /// to cascade up the new arc, and its variants were skipped in the nested
-    /// build, so [`add_grafted_subtree_tasks`](Self::add_grafted_subtree_tasks)
-    /// enqueues both.
+    /// `InsertChildSubgraph`).
+    /// [`add_grafted_subtree_tasks`](Self::add_grafted_subtree_tasks) enqueues
+    /// what the nested build left undone.
     ///
     /// The outcome's node is `None` when the target cannot be composed (a
     /// cycle) or has no single local root to graft; its `hit_cycle` reports
@@ -1233,10 +1245,11 @@ impl<'a, 'f> Indexer<'a, 'f> {
 
     /// Recomputes `has_specs` at the path of each seeded node that had a spec
     /// at the parent's path, leaving the rest false, and enqueues the
-    /// expressed-arc tasks for the non-inert spec-bearing nodes (C++
+    /// expressed-arc tasks for the contributing spec-bearing nodes (C++
     /// `_ConvertNodeForChild`, then `AddTasksForRootNode` →
     /// `_AddTasksForNodeRecursively`, restricted to the ported tasks). A node
-    /// with no spec at its path authors no arc, so it gets no task.
+    /// with no spec at its path authors no arc, so only a relocation can give
+    /// it a task.
     ///
     /// Only the expressed-arc tasks are enqueued, not implied-class/specializes
     /// propagation: the seed is the already-composed ancestor graph (C++
@@ -1247,32 +1260,26 @@ impl<'a, 'f> Indexer<'a, 'f> {
     fn scan_and_enqueue(&mut self) {
         for i in 0..self.output.len() {
             let node = NodeId(i as u32);
-            let n = self.node(node);
-            let (inert, had_specs) = (n.is_inert(), n.has_specs());
-            // A node that authored no spec at the parent's path authors none at
-            // the child's: a prim spec lives under its parent's spec in the
-            // same layer (C++ `_ConvertNodeForChild`). `sdf` authoring keeps
-            // that nesting, but `sdf::AbstractData` does not check it, so a
-            // layer holding a child spec without its parent's composes without
-            // the child's opinions. Inert placeholders are rescanned too, so
-            // none keeps a flag its parent's site earned.
-            let first_spec = match had_specs {
-                true => first_spec_layer(self.inputs.stack, n.layer_stack_id(), n.path()),
-                false => None,
-            };
-            let has_specs = first_spec.is_some();
-            if had_specs {
-                self.output.set_first_spec(node, first_spec);
-            }
-            if inert {
-                continue;
-            }
-            if has_specs {
-                self.add_expressed_arc_tasks(node);
-            }
-            // Relocations are evaluated regardless of whether the node authors
-            // a spec (C++ `CanContributeSpecs` does not require `HasSpecs`).
+            self.rescan_specs(node);
+            self.add_expressed_arc_tasks(node);
             self.enqueue_relocations(node);
+        }
+    }
+
+    /// Recomputes `has_specs` of a seeded node at its path (C++
+    /// `_ConvertNodeForChild`).
+    ///
+    /// A node that authored no spec at the parent's path authors none at the
+    /// child's: a prim spec lives under its parent's spec in the same layer.
+    /// `sdf` authoring keeps that nesting, but `sdf::AbstractData` does not
+    /// check it, so a layer holding a child spec without its parent's composes
+    /// without the child's opinions. An inert placeholder is rescanned too, so
+    /// it does not keep a flag its parent's site earned.
+    fn rescan_specs(&mut self, node: NodeId) {
+        let n = self.node(node);
+        if n.has_specs() {
+            let first_spec = first_spec_layer(self.inputs.stack, n.layer_stack_id(), n.path());
+            self.output.set_first_spec(node, first_spec);
         }
     }
 
@@ -1283,8 +1290,9 @@ impl<'a, 'f> Indexer<'a, 'f> {
     /// are added separately by [`add_tasks_for_node`](Self::add_tasks_for_node)
     /// when an arc is composed.
     ///
-    /// A task is enqueued only for a field some layer of the node's stack
-    /// authors at its site: a task reading no field composes nothing.
+    /// A task is enqueued only for a node that contributes a spec, and a field
+    /// some layer of its stack authors there (C++ `_ScanArcs`): a task reading
+    /// no field composes nothing.
     ///
     /// A recursive sub-build defers variants to the top-level build (C++
     /// `evaluateVariantsAndDynamicPayloads == false`), so a node composed inside
@@ -1293,6 +1301,9 @@ impl<'a, 'f> Indexer<'a, 'f> {
     /// variant sets are added only when a sub-index is grafted (C++ `_AddArc`'s
     /// `includeAncestralOpinions` branch), not here.
     fn add_expressed_arc_tasks(&mut self, node: NodeId) {
+        if !self.node(node).contributes() {
+            return;
+        }
         let last = match self.frame {
             Some(_) => FieldKey::Instanceable,
             None => FieldKey::VariantSetNames,
@@ -1365,52 +1376,50 @@ impl<'a, 'f> Indexer<'a, 'f> {
 
     /// Enqueues the tasks a freshly-grafted ancestral sub-index needs (C++
     /// `_AddArc`'s `AddTasksForNode` with `ExpressedArcTasks` stripped): the
-    /// grafted root's implied-class/specializes propagation, plus — for every
-    /// node in the grafted subtree at the top-level build — its local and
-    /// ancestral variant sets.
+    /// grafted root's implied-class/specializes propagation, the implied
+    /// relocations of the subtree's own relocates, plus — for every node in the
+    /// grafted subtree at the top-level build — its local and ancestral variant
+    /// sets.
     ///
-    /// The nested build already evaluated references, payloads, inherits, and
-    /// specializes on the subtree, but skipped all variants
+    /// The nested build already evaluated references, payloads, inherits,
+    /// specializes, and relocations on the subtree, but skipped all variants
     /// (`evaluateVariantsAndDynamicPayloads == false`); since the arc included
     /// ancestral opinions, the top-level build must (re-)evaluate both the
     /// local variant sets and the variant sets authored above each grafted node
     /// (C++ `_EvalNodeAncestralVariantSets`).
     fn add_grafted_subtree_tasks(&mut self, root: NodeId) {
         self.add_implied_tasks_for_node(root);
-        // Relocations are evaluated on every grafted node, including in a
-        // nested sub-build (unlike variants, which the top-level build defers).
-        for id in self.subtree_nodes(root) {
-            self.enqueue_relocations(id);
-        }
-        if self.frame.is_some() {
+        let evaluates_variants = self.frame.is_none();
+        if !evaluates_variants && !self.inputs.stack.has_relocates() {
             return;
         }
-        // C++ `_AddTasksForNodeRecursively` visits every node in the grafted
-        // subtree, inert ones included: a relocate source is inert at its own
-        // site yet still feeds the ancestral variant sets above it. The
-        // handlers gate per node (local sets need a contributing site,
-        // ancestral sets a permissive restriction depth), so enqueuing
-        // unconditionally is safe.
         for id in self.subtree_nodes(root) {
-            self.tasks.push(Task::new(TaskKind::EvalNodeVariantSets, id));
-            self.tasks.push(Task::new(TaskKind::EvalNodeAncestralVariantSets, id));
+            // The nested build evaluated each node's relocation. What is left
+            // is to carry the relocates up the arcs the graft puts above them.
+            if self.node(id).arc() == ArcType::Relocate && !self.output.is_due_to_ancestor(id) {
+                self.tasks.push(Task::new(TaskKind::EvalImpliedRelocations, id));
+            }
+            // C++ `_AddTasksForNodeRecursively` visits every node in the
+            // grafted subtree, inert ones included: a relocate source is inert
+            // at its own site yet still feeds the ancestral variant sets above
+            // it. The handlers gate per node (local sets need a contributing
+            // site, ancestral sets a permissive restriction depth).
+            if evaluates_variants {
+                self.tasks.push(Task::new(TaskKind::EvalNodeVariantSets, id));
+                self.tasks.push(Task::new(TaskKind::EvalNodeAncestralVariantSets, id));
+                self.enqueue_unresolved_check(id);
+            }
         }
-        self.enqueue_unresolved_checks(root);
     }
 
-    /// Enqueues the unresolved-prim-path check for each reference or payload
-    /// node in `root`'s subtree. Only the top-level build checks (C++
+    /// Enqueues the unresolved-prim-path check for `node` when it is a
+    /// reference or payload node. Only the top-level build checks (C++
     /// `AddTasksForNode`'s `!previousFrame` gate). A nested build defers its
     /// variants, and a target a variant supplies is still empty there. A
     /// nested build's nodes are checked once the top-level build grafts them.
-    fn enqueue_unresolved_checks(&mut self, root: NodeId) {
-        if self.frame.is_some() {
-            return;
-        }
-        for id in self.subtree_nodes(root) {
-            if matches!(self.node(id).arc(), ArcType::Reference | ArcType::Payload) {
-                self.tasks.push(Task::new(TaskKind::EvalUnresolvedPrimPath, id));
-            }
+    fn enqueue_unresolved_check(&mut self, node: NodeId) {
+        if self.frame.is_none() && matches!(self.node(node).arc(), ArcType::Reference | ArcType::Payload) {
+            self.tasks.push(Task::new(TaskKind::EvalUnresolvedPrimPath, node));
         }
     }
 
@@ -1423,7 +1432,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
         let exists = if self.node(node).is_default_placeholder() {
             true
         } else if self.output.depth_below_introduction(node) == 0 {
-            self.subtree_has_specs(node)
+            self.output.subtree_has_specs(node)
         } else {
             self.subtree_nodes(node)
                 .into_iter()
@@ -1543,7 +1552,9 @@ impl<'a, 'f> Indexer<'a, 'f> {
         // and must not re-express the arcs its origin site already composed; an
         // implied inherit at the referencing prim's own path would otherwise
         // duplicate that prim's references (C++ keeps the placeholder inert).
-        if self.node(node).is_inert() {
+        // A node a relocation elided after this task was queued contributes
+        // none either.
+        if !self.node(node).can_contribute_specs() {
             return Ok(());
         }
         // The expression variables in scope for `${VAR}` asset paths authored
@@ -1585,10 +1596,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
                 )?;
                 // The index has a payload whether or not the load rule
                 // includes it (C++ `_EvalNodePayloads` marks the graph before
-                // it consults the included set). A culled node's payload
-                // adds its arcs when included, which makes the build read
-                // the rule. The index does not count that payload as one it
-                // has.
+                // it consults the included set).
                 //
                 // TODO(perf): an unloaded prim anchors every payload asset
                 // path, one resolver `create_identifier` per item, only to
@@ -1597,7 +1605,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
                 // items could evaluate its expressions alone.
                 let composes = !payloads.is_empty();
                 self.reads_load_rule |= composes;
-                self.has_payloads |= composes && !self.node(node).is_culled();
+                self.has_payloads |= composes;
                 let arcs = if self.inputs.load_payloads {
                     payloads
                         .into_iter()
@@ -1621,14 +1629,21 @@ impl<'a, 'f> Indexer<'a, 'f> {
         Ok(())
     }
 
-    /// Marks `node` as a culled empty arc target (C++ culling): it contributes
-    /// no opinions to value resolution. A stage prim's index erases it and
-    /// records its site ([`PrimIndex::culled_dependencies`](super::PrimIndex)),
-    /// so a later spec there rebuilds the prim, which grafts the target's
-    /// subtree. The target authors no spec, so `has_specs` is `false`.
+    /// Marks `node`, an arc target authoring no spec, as culled, unless a
+    /// relocation reads or empties its namespace. A culled node contributes no
+    /// opinions to value resolution. A stage prim's index records its site
+    /// ([`PrimIndex::culled_dependencies`](super::PrimIndex)) where it erases
+    /// the node, so a later spec there rebuilds the prim, which grafts the
+    /// target's subtree.
+    ///
+    /// C++ `_NodeCanBeCulled` keeps every newly added arc. Here one is kept
+    /// where a relocation brings a prim to its site or beneath it, or takes
+    /// away the name of a child there.
     fn cull_empty(&mut self, node: NodeId) {
-        self.output.mark(node, NodeFlags::CULLED);
-        self.output.set_has_specs(node, false);
+        let n = self.node(node);
+        if !self.inputs.stack.has_relocates_at(n.layer_stack_id(), n.path()) {
+            self.output.mark(node, NodeFlags::CULLED);
+        }
     }
 
     /// Unions a node's named children (a `TokenVec` field) at `path` across its

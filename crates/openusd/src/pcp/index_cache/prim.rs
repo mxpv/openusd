@@ -10,7 +10,7 @@ use crate::vt::Value;
 
 use crate::pcp::asset_resolve::{self, AssetMode, AssetSite};
 use crate::pcp::diagnostics::Diagnostics;
-use crate::pcp::instancing::Answer;
+use crate::pcp::instancing::{Answer, is_prototype_root};
 use crate::pcp::layer_graph::{LayerGraph, LayerRead, LayerView};
 use crate::pcp::layer_stack::LayerStackId;
 use crate::pcp::prim_graph::{ArcType, Node, NodeId, SpecSite};
@@ -542,21 +542,10 @@ impl IndexCache {
     ) -> Result<(Vec<Token>, HashSet<Token>), QueryError> {
         self.ensure_index(graph, path)?;
 
-        // An instance prim's children come only from its composition arcs;
-        // opinions authored at the instance's own namespace — the local root
-        // and the ancestral arcs the instance is nested under — are discarded
-        // (spec 11.3.3). The instance prim's own index is otherwise left
-        // intact.
-        let drop_local = self.is_instance(graph, path)?;
-
-        let index = self.cached(path);
-        // The instance-local partition is keyed by the prim's own namespace
-        // depth ([`PrimIndex::instance_local_nodes`]).
-        let local = drop_local.then(|| {
-            let depth = path.prim_element_count() as u16;
-            index.instance_local_nodes(depth, depth)
-        });
-        Ok(compose_child_names(index, graph.shared(), local.as_deref()))
+        // An instance's children, and its prototype's, come only from the nodes
+        // that bring content to share (spec 11.3.3).
+        let shared = is_prototype_root(path) || self.is_instance(graph, path)?;
+        Ok(compose_child_names(self.cached(path), graph.shared(), shared))
     }
 
     /// Returns the composed list of property names for a prim path.
@@ -721,7 +710,7 @@ fn fold_property_children<'a>(
 ) {
     let field = ChildrenKey::PropertyChildren.as_str();
     for (node, run) in index.spec_runs_weakest_first() {
-        if node.is_inert() || node.is_culled() {
+        if !node.can_contribute_specs() {
             continue;
         }
         for site in run.iter().rev() {
@@ -757,10 +746,14 @@ fn fold_property_children<'a>(
 /// orderings. The recursive build already grafts inherit/specialize/reference
 /// targets with their subtrees, so a single structural walk covers class
 /// children.
+///
+/// Where `shared`, the prim is an instance or a prototype root, and only the
+/// nodes that bring content to share give names and relocations (C++
+/// `_ComposePrimChildNamesForInstance`).
 pub(super) fn compose_child_names(
     index: &PrimIndex,
     layers: LayerRead<'_>,
-    local: Option<&[bool]>,
+    shared: bool,
 ) -> (Vec<Token>, HashSet<Token>) {
     let has_relocates = layers.has_relocates();
     let mut name_order: Vec<Token> = Vec::new();
@@ -773,9 +766,9 @@ pub(super) fn compose_child_names(
     // node (inert or culled) is skipped (C++ `_ComposePrimChildNamesAtNode`'s
     // `CanContributeSpecs` guard): an inert relocate placeholder or salted-
     // earth source must not inject names or relocates at its site.
-    let runs = index.spec_runs_weakest_first().filter(|(node, _)| {
-        !(node.is_inert() || node.is_culled() || local.is_some_and(|local| local[node.id().idx()]))
-    });
+    let runs = index
+        .spec_runs_weakest_first()
+        .filter(|(node, _)| node.can_contribute_specs() && (!shared || node.is_shared_content()));
 
     for (node, run) in runs {
         // Apply this node's layer-stack relocates to the names contributed so

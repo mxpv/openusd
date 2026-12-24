@@ -277,7 +277,7 @@ impl IndexCache {
             let canonical = built
                 .get(&canonical_path)
                 .expect("the canonical instance was just composed");
-            let (index, context) = crate::pcp::instancing::prototype_root_index(canonical, &canonical_path);
+            let (index, context) = crate::pcp::instancing::prototype_root_index(canonical);
             built.insert(root.clone(), unculled_entry(index, context));
             chain.retain(|path| path.has_prefix(&root) && *path != root);
         }

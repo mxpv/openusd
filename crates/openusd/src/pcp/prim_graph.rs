@@ -7,6 +7,7 @@
 //! [module-level docs](super) for the composition overview and
 //! [`PrimIndex`](crate::pcp::PrimIndex) for value resolution over the graph.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -113,26 +114,16 @@ bitflags! {
         /// culled, and erased by the prim's index, which keeps the
         /// dependency it records.
         const DEFAULT_PLACEHOLDER = 1 << 3;
-        /// Holds an opinion local to an instance that a target beneath the
-        /// instance was composed through, and is inert for it. The site stays
-        /// a dependency (C++ `PcpDependencyTypeVirtual`) where the node
-        /// [introduces one](Node::introduces_dependency).
-        const INSTANCE_LOCAL = 1 << 4;
         /// Children are prohibited (e.g. an unloaded payload).
-        const PROHIBITED_CHILDREN = 1 << 5;
+        const PROHIBITED_CHILDREN = 1 << 4;
         /// Added by implied inherit/specialize propagation.
-        const IMPLIED_CLASS = 1 << 6;
+        const IMPLIED_CLASS = 1 << 5;
         /// Introduced by a directly-authored arc (not implied).
-        const DIRECT = 1 << 7;
+        const DIRECT = 1 << 6;
         /// Introduced through a specializes arc; globally weak (spec 10.4.1).
-        const HAS_SPECIALIZES = 1 << 8;
-        /// Introduced by a relocate.
-        const RELOCATE_SOURCE = 1 << 9;
+        const HAS_SPECIALIZES = 1 << 7;
         /// Lies inside a selected variant branch.
-        const VARIANT_BRANCH = 1 << 10;
-        /// A relocate node propagated up an ancestor arc rather than grafted at
-        /// the relocation itself. See [`RelocateKind`].
-        const PROPAGATED_RELOCATE = 1 << 11;
+        const VARIANT_BRANCH = 1 << 8;
     }
 }
 
@@ -142,7 +133,6 @@ bitflags! {
 const PER_PRIM: NodeFlags = NodeFlags::INERT
     .union(NodeFlags::CULLED)
     .union(NodeFlags::TRANSITIVE_DIRECT)
-    .union(NodeFlags::INSTANCE_LOCAL)
     .union(NodeFlags::PROHIBITED_CHILDREN);
 
 /// A single node in the composition graph (C++ `PcpNodeRef`): a view of one
@@ -278,6 +268,18 @@ impl<'a> Node<'a> {
         self.site().restriction_depth
     }
 
+    /// Whether the node may contribute the specs at its site (C++
+    /// `PcpNodeRef::CanContributeSpecs`): it is neither inert nor culled.
+    pub(crate) fn can_contribute_specs(self) -> bool {
+        !self.site().flags.intersects(NodeFlags::INERT | NodeFlags::CULLED)
+    }
+
+    /// Whether the node contributes an opinion: it
+    /// [may](Self::can_contribute_specs), and its site holds a spec.
+    pub(crate) fn contributes(self) -> bool {
+        self.can_contribute_specs() && self.has_specs()
+    }
+
     /// Composition state bits.
     pub fn flags(self) -> NodeFlags {
         self.data().flags | self.site().flags
@@ -304,16 +306,10 @@ impl<'a> Node<'a> {
         self.site().flags.contains(NodeFlags::TRANSITIVE_DIRECT)
     }
 
-    /// Whether this node contributes opinions to value resolution: it is neither
-    /// inert nor culled, and its site authors a spec.
-    pub(crate) fn contributes(self) -> bool {
-        !self.is_inert() && !self.is_culled() && self.has_specs()
-    }
-
     /// Whether this node brings a prototype of the prim content to share: an
     /// arc the prim's own indexing added leads to it, and it contributes a
     /// spec.
-    fn is_shared_content(self) -> bool {
+    pub(crate) fn is_shared_content(self) -> bool {
         self.may_share_content() && self.has_specs()
     }
 
@@ -327,8 +323,13 @@ impl<'a> Node<'a> {
 
     /// Whether this node stands for a dependency of the prim on its site (C++
     /// `PcpNodeIntroducesDependency`). An inert class node does only where its
-    /// arc is authored, not where the class was implied or propagated to, and a
-    /// specialize only under the local root.
+    /// arc is authored, not where the class was implied or propagated to.
+    ///
+    /// An inert specialize whose parent is not the local root also needs a site
+    /// that no instance silences; [`NonSiteDeps::instances`] records those that
+    /// one does. C++ never counts such a specialize, since it has a copy under
+    /// the root. Where that copy is inert too, C++ keeps the prim's index when
+    /// the class goes.
     pub(crate) fn introduces_dependency(self) -> bool {
         if !self.is_inert() {
             return true;
@@ -336,23 +337,21 @@ impl<'a> Node<'a> {
         let direct = self.origin() == self.parent();
         match self.arc() {
             ArcType::Inherit => direct,
-            ArcType::Specialize => direct && self.parent() == self.graph.local_root().valid(),
+            ArcType::Specialize => {
+                direct && (self.parent() == self.graph.local_root().valid() || !self.is_instance_silenced())
+            }
             _ => true,
         }
     }
 
-    /// True when this node is inert because its opinion is local to an instance
-    /// ([`INSTANCE_LOCAL`](NodeFlags::INSTANCE_LOCAL)).
-    pub(crate) fn is_instance_local(self) -> bool {
-        self.site().flags.contains(NodeFlags::INSTANCE_LOCAL)
-    }
-
-    /// True when this node carries a relocation source site (C++
-    /// `PcpNodeRef::IsRestricted` relocate placeholder). It is inert for value
-    /// resolution, but its source site must still be tracked as a dependency so
-    /// an edit there recomposes the relocated prim.
-    pub(crate) fn is_relocate_source(self) -> bool {
-        self.data().flags.contains(NodeFlags::RELOCATE_SOURCE)
+    /// Whether the node's site lies at or beneath one an instance silences
+    /// ([`NonSiteDeps::instances`]).
+    fn is_instance_silenced(self) -> bool {
+        self.graph.non_site_deps().is_some_and(|deps| {
+            deps.instances
+                .iter()
+                .any(|(stack, path)| *stack == self.layer_stack_id() && self.path().has_prefix(path))
+        })
     }
 
     /// True when this node is a `defaultPrim` target at the pseudo-root
@@ -361,26 +360,6 @@ impl<'a> Node<'a> {
     /// reaches the prim.
     pub(crate) fn is_default_placeholder(self) -> bool {
         self.data().flags.contains(NodeFlags::DEFAULT_PLACEHOLDER)
-    }
-
-    /// Which of the two relocate shapes this node is, or `None` when it is not
-    /// a relocate arc at all.
-    ///
-    /// The kind is recorded when the node is built rather than inferred here,
-    /// because every property that would betray it — the map, inertness, the
-    /// parent link — is rewritten by grafting or propagation.
-    pub(crate) fn relocate_kind(self) -> Option<RelocateKind> {
-        let data = self.data();
-        let propagated = data.flags.contains(NodeFlags::PROPAGATED_RELOCATE);
-        debug_assert!(
-            !propagated || data.arc == ArcType::Relocate,
-            "PROPAGATED_RELOCATE marks a node that is not a relocate arc",
-        );
-        (data.arc == ArcType::Relocate).then_some(if propagated {
-            RelocateKind::Propagated
-        } else {
-            RelocateKind::Direct
-        })
     }
 }
 
@@ -450,6 +429,13 @@ impl NodeDesc {
             restriction_depth: 0,
             flags: NodeFlags::empty(),
         }
+    }
+
+    /// Records the position in the node's stack of the strongest layer that
+    /// authors a spec at its path, `None` when no layer does.
+    pub(crate) fn set_first_spec(&mut self, first: Option<u16>) {
+        self.has_specs = first.is_some();
+        self.spec_from = first.unwrap_or(0);
     }
 }
 
@@ -553,20 +539,6 @@ struct NodeSite {
     flags: NodeFlags,
 }
 
-/// How a [`Relocate`](ArcType::Relocate) node came to be, which decides how a
-/// path translates through it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RelocateKind {
-    /// Grafted at the relocation itself, carrying the source-to-target rename
-    /// in its own map function.
-    Direct,
-    /// Propagated up an ancestor arc by `_EvalImpliedRelocations` so implied
-    /// class arcs keep crossing the relocation. It holds the identity map, so
-    /// the rename lives on the direct relocate it originated from and a path
-    /// translates by stepping out into the parent's namespace.
-    Propagated,
-}
-
 /// One contributing prim spec in a [`PrimIndex`](crate::pcp::PrimIndex)'s
 /// memoized spec stack (C++ `PcpPrimIndex`'s spec stack): the node it came
 /// from, the layer that authored it, and that layer's time offset folded to the
@@ -591,6 +563,42 @@ pub(crate) struct SpecSite {
     pub(crate) offset: LayerOffset,
 }
 
+/// The map from a node's site to the composed prim's namespace that a change at
+/// the site is reported through ([`PrimIndexGraph::dependency_map`]).
+#[derive(Debug, Clone)]
+pub(crate) struct DependencyMap<'a> {
+    map: Cow<'a, MapFunction>,
+    /// Whether a path is dropped where another pair of the map owns the target
+    /// it lands on. An arc in a variant keeps what it brings there.
+    check_owner: bool,
+}
+
+impl<'a> DependencyMap<'a> {
+    /// A node's whole `map_to_root`.
+    pub(crate) fn of(map: &'a MapFunction) -> Self {
+        Self {
+            map: Cow::Borrowed(map),
+            check_owner: true,
+        }
+    }
+
+    /// The composed path a change at `changed` lands on, if any.
+    pub(crate) fn translate(&self, changed: &Path) -> Option<Path> {
+        match self.check_owner {
+            true => self.map.translate_to_target(changed),
+            false => self.map.map_source_to_target(&changed.strip_variant_selections()),
+        }
+    }
+
+    /// This map, owning its mapping.
+    pub(crate) fn into_owned(self) -> DependencyMap<'static> {
+        DependencyMap {
+            map: Cow::Owned(self.map.into_owned()),
+            check_owner: self.check_owner,
+        }
+    }
+}
+
 /// The nodes of a composition graph with everything a prim's children take
 /// from it unchanged: the arena of [`NodeData`], the strength order over it,
 /// and the root.
@@ -603,6 +611,9 @@ struct GraphData {
     /// The synthetic tree root, or [`NodeId::INVALID`] before
     /// [`PrimIndexGraph::init_root`].
     root: NodeId,
+    /// Whether a relocate or an arc map holding a relocation was ever added, to
+    /// this graph, one grafted into it or an ancestor's it was seeded from.
+    has_relocates: bool,
 }
 
 /// Arena-based composition graph.
@@ -645,6 +656,10 @@ pub(crate) struct PrimIndexGraph {
     /// Whether the strength order is the pre-order walk of the tree. Inserting
     /// a node, or making room for one ([`reserve`](Self::reserve)), clears it.
     finalized: bool,
+    /// Whether the prim composes `instanceable` to `true`, which makes it an
+    /// instance where it has content to share. Recorded only for a graph that
+    /// holds relocations.
+    instanceable: bool,
 }
 
 /// Dependencies of a prim index that the site registration of its nodes does
@@ -802,6 +817,135 @@ impl PrimIndexGraph {
         ranks
     }
 
+    /// The map that carries a change at or beneath `id`'s site to the composed
+    /// prim: the node's `map_to_root`, or a map of that site alone where a
+    /// relocation comes between the two.
+    ///
+    /// A relocate holds the identity map, and so does a variant beneath one, so
+    /// `map_to_root` alone can leave a change at the relocation's source. Here
+    /// each relocate on the way up moves what is still at its source to its
+    /// target, and leaves what an arc beneath it has moved already. C++
+    /// `_ProcessDependentNode` steps out of a relocate node only, and so names
+    /// no prim, or its path before the relocation, for a relocated variant.
+    ///
+    /// A prim can also read a relocation's source by an arc of its own. The
+    /// arcs beneath map to the relocation's target, which that prim does not
+    /// read, so they are taken as authored. C++ names the target alone.
+    ///
+    /// A specialize copied under the root composes there, past the relocations
+    /// of the arcs its origin lies beneath. Its site maps as the site of the
+    /// topmost of those arcs. Where that arc lies in a variant, a relocation at
+    /// the root does not hide the path, though it hides the copy.
+    ///
+    /// The site is blocked when an arc on the way hides it behind a relocation
+    /// to the path it lands on. An arc in a variant hides nothing: C++
+    /// `_EvalNodeRelocations` keeps the variants of a relocation's target,
+    /// though a path a value there holds can still fail to translate.
+    ///
+    /// The relocations of a node that [`is_silent`](Self::is_silent) do not move
+    /// what the arcs beneath it bring, so those arcs are taken as authored.
+    pub(crate) fn dependency_map(&self, id: NodeId) -> DependencyMap<'_> {
+        let own = self.node(id).map_to_root();
+        if !self.shared.has_relocates {
+            return DependencyMap::of(own);
+        }
+        let shares = self.instanceable && self.nodes().any(Node::is_shared_content);
+        let above = |id: NodeId| self.node(id).parent();
+        let is_arc = |id: &NodeId| self.arc_of(*id) != ArcType::Root;
+        let is_unmoved = |id| self.arc_parent(id).is_some_and(|parent| self.is_silent(parent, shares));
+        let is_plain = |id| {
+            !matches!(self.arc_of(id), ArcType::Relocate | ArcType::Variant)
+                && !self.is_propagated_specializes(id)
+                && !is_unmoved(id)
+        };
+        let site = self.node(id).path().strip_variant_selections();
+        if iter::successors(Some(id), |&id| above(id))
+            .take_while(is_arc)
+            .all(is_plain)
+        {
+            return DependencyMap::of(own);
+        }
+        let mut map = MapFunction::from_pair(site.clone(), site);
+        let mut check_owner = true;
+        let mut next = Some(id);
+        while let Some(mut at) = next.filter(is_arc) {
+            if self.is_propagated_specializes(at) {
+                let top = self.topmost_arc(at);
+                let site = |id: NodeId| self.node(id).path().strip_variant_selections();
+                map = MapFunction::from_pair(site(at), site(top)).compose_exact(&map, false);
+                at = top;
+            }
+            next = above(at);
+            if self.arc_of(at) == ArcType::Relocate {
+                let (source, target) = self.authored_arc(at);
+                map = map.rebase_target(&source, &target);
+                continue;
+            }
+            let hides = next.is_none_or(|parent| self.arc_of(parent) != ArcType::Variant);
+            check_owner &= hides;
+            let to_parent = self.node(at).map_to_parent();
+            if to_parent.is_identity() {
+                continue;
+            }
+            map = if is_unmoved(at) || self.leads_to_source(at) {
+                let (source, target) = self.authored_arc(at);
+                MapFunction::from_pair(source, target).compose_exact(&map, hides)
+            } else {
+                to_parent.compose_exact(&map, hides)
+            };
+        }
+        DependencyMap {
+            map: Cow::Owned(map),
+            check_owner,
+        }
+    }
+
+    /// The nearest node above `id` that is no relocate and no variant: the one
+    /// whose relocations apply to what `id`'s arc brings.
+    fn arc_parent(&self, id: NodeId) -> Option<NodeId> {
+        iter::successors(self.node(id).parent(), |&id| self.node(id).parent())
+            .find(|&id| !matches!(self.arc_of(id), ArcType::Relocate | ArcType::Variant))
+    }
+
+    /// Whether the relocations of the node `id` move and hide nothing, because
+    /// it can contribute no specs: it is inert, or the prim `shares` content as
+    /// an instance and `id` is among its
+    /// [`unshared_nodes`](Self::unshared_nodes), which go inert for the
+    /// children.
+    fn is_silent(&self, id: NodeId, shares: bool) -> bool {
+        let mut up = iter::successors(Some(id), |&id| self.node(id).parent());
+        self.node(id).is_inert() || (shares && !up.any(|id| self.node(id).is_shared_content()))
+    }
+
+    /// The topmost arc over the origin of `copy`, a specialize copied under the
+    /// root: the origin itself where no arc lies above it. Relocates and
+    /// variants, which bring no site of their own, do not count.
+    fn topmost_arc(&self, copy: NodeId) -> NodeId {
+        let above = |&id: &NodeId| self.node(id).parent().map(|parent| self.unpropagated(parent));
+        iter::successors(Some(self.unpropagated(copy)), above)
+            .filter(|&id| !matches!(self.arc_of(id), ArcType::Root | ArcType::Relocate | ArcType::Variant))
+            .last()
+            .expect("a copied specialize has an origin")
+    }
+
+    /// Whether the next arc above the node `id`, past the relocates and
+    /// variants, reads another path than the node's own map takes the site to.
+    /// That map has relocations folded in.
+    fn leads_to_source(&self, id: NodeId) -> bool {
+        let site = |id: NodeId| self.node(id).path().strip_variant_selections();
+        self.arc_parent(id)
+            .is_some_and(|read| self.node(id).map_to_parent().map_source_to_target(&site(id)) != Some(site(read)))
+    }
+
+    /// The source and target of `id`'s arc as authored, with no relocation
+    /// folded in.
+    fn authored_arc(&self, id: NodeId) -> (Path, Path) {
+        (
+            self.path_at_introduction(id).strip_variant_selections(),
+            self.intro_path(id).strip_variant_selections(),
+        )
+    }
+
     /// The node behind `id`.
     pub(crate) fn node(&self, id: NodeId) -> Node<'_> {
         debug_assert!(id.idx() < self.len(), "node handle out of range");
@@ -848,6 +992,7 @@ impl PrimIndexGraph {
                 nodes,
                 strength_order: Vec::new(),
                 root: shared.root,
+                has_relocates: shared.has_relocates,
             });
         }
         self.finalized = false;
@@ -861,6 +1006,23 @@ impl PrimIndexGraph {
     pub(crate) fn reserve(&mut self, additional: usize) {
         self.data_for_insert(additional).nodes.reserve(additional);
         self.sites.reserve(additional);
+    }
+
+    /// Whether this graph, or one it was made from, holds a relocation.
+    pub(crate) fn has_relocates(&self) -> bool {
+        self.shared.has_relocates
+    }
+
+    /// Records that the prim composes `instanceable` to `true`.
+    pub(crate) fn mark_instanceable(&mut self) {
+        self.instanceable = true;
+    }
+
+    /// Records that an arc map of this graph holds a relocation.
+    pub(crate) fn mark_relocated(&mut self) {
+        if !self.shared.has_relocates {
+            self.data_mut().has_relocates = true;
+        }
     }
 
     /// Sets per-prim `flags` on the node behind `id`. The flags that describe
@@ -941,6 +1103,7 @@ impl PrimIndexGraph {
             sites,
             non_site_deps: self.non_site_deps.clone(),
             finalized: self.finalized,
+            instanceable: false,
         }
     }
 
@@ -1074,6 +1237,7 @@ impl PrimIndexGraph {
         });
         let id = NodeId(self.len() as u32);
         let data = self.data_for_insert(0);
+        data.has_relocates |= desc.arc == ArcType::Relocate;
         data.nodes.push(NodeData {
             layer_stack: desc.layer_stack,
             representative: desc.representative,
@@ -1144,6 +1308,9 @@ impl PrimIndexGraph {
     /// subgraph's links. `copies` gives the copy of each node of `source`. The
     /// children of a node with no copy are left to the caller.
     pub(crate) fn link_grafted(&mut self, source: &PrimIndexGraph, copies: &[Option<NodeId>]) {
+        if source.shared.has_relocates {
+            self.mark_relocated();
+        }
         let nodes = &mut self.data_mut().nodes;
         for node in source.nodes() {
             let Some(parent) = copies[node.id().idx()] else {
@@ -1542,6 +1709,14 @@ impl PrimIndexGraph {
             && self.same_site(id, self.origin_of(id))
     }
 
+    /// `id`, or for a specialize copied under the root, the node it copies.
+    fn unpropagated(&self, mut id: NodeId) -> NodeId {
+        while self.is_propagated_specializes(id) {
+            id = self.origin_of(id);
+        }
+        id
+    }
+
     /// Start of a node's origin chain and the number of hops to it (C++
     /// `PcpNodeRef::GetOriginRootNode`): follows `origin` while it differs from
     /// `parent` (an authored arc has `origin == parent`).
@@ -1780,6 +1955,14 @@ impl PrimIndexGraph {
         !site.has_specs || site.flags.contains(NodeFlags::INERT)
     }
 
+    /// Whether a spec stands at the site of `id` or of any descendant, an inert
+    /// one included. A reference or payload whose target has none names an
+    /// unresolved prim path.
+    pub(crate) fn subtree_has_specs(&self, id: NodeId) -> bool {
+        let node = self.node(id);
+        node.has_specs() || node.children().any(|child| self.subtree_has_specs(child))
+    }
+
     /// Which nodes [`erase`](Self::erase) may drop, by [`NodeId`]: the culled
     /// ones, less any a live node's origin chain reaches, and the parents of
     /// those (C++ `_ComputeEraseCulledNodeIndexMapping`). Strength ordering
@@ -1927,6 +2110,7 @@ impl PrimIndexGraph {
             .map(|&id| remap[id.idx()])
             .collect();
         let root = map(shared.root);
+        let has_relocates = shared.has_relocates;
         let copied = if Arc::strong_count(&self.shared) > 1 {
             nodes.len()
         } else {
@@ -1938,6 +2122,7 @@ impl PrimIndexGraph {
             nodes,
             strength_order,
             root,
+            has_relocates,
         });
         copied
     }

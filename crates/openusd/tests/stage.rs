@@ -170,10 +170,22 @@ fn fixture_path(relative: &str) -> String {
     format!("{}/fixtures/{relative}", manifest_dir())
 }
 
+/// The head of a layer with the relocates `pairs`.
+fn relocates(pairs: &str) -> String {
+    format!("#usda 1.0\n(\n    relocates = {{ {pairs} }}\n)\n")
+}
+
 // Composed-scene query shims used throughout these tests: each routes
 // through the handle that now owns the query so the assertions stay terse.
 fn child_names(stage: &Stage, path: impl sdf::IntoPath) -> Result<Vec<String>> {
     Ok(stage.prim(path)?.child_names()?.into_iter().map(String::from).collect())
+}
+
+/// The child names of `path`, sorted.
+fn sorted_child_names(stage: &Stage, path: impl sdf::IntoPath) -> Result<Vec<String>> {
+    let mut names = child_names(stage, path)?;
+    names.sort();
+    Ok(names)
 }
 
 /// Writes `text` as the root layer of a stage in `dir` and opens it.
@@ -181,6 +193,16 @@ fn open_text(dir: &tempfile::TempDir, text: &str) -> Result<Stage> {
     let root = dir.path().join("root.usda");
     fs::write(&root, text)?;
     Stage::open(root.to_str().unwrap())
+}
+
+/// How many composition errors of `stage` report a prohibited relocation
+/// source.
+fn prohibited_sources(stage: &Stage) -> usize {
+    stage
+        .composition_errors()
+        .iter()
+        .filter(|error| matches!(error, pcp::CompositionDiagnostic::ProhibitedRelocationSource { .. }))
+        .count()
 }
 
 fn prop_names(stage: &Stage, path: impl sdf::IntoPath) -> Result<Vec<String>> {
@@ -6938,15 +6960,10 @@ fn instance_flag() -> Result<()> {
 fn instance_children_from_arcs_only() -> Result<()> {
     let stage = Stage::open(fixture_path("instancing.usda"))?;
 
-    let mut children = child_names(&stage, "/Instance")?;
-    children.sort();
-    assert_eq!(children, vec!["Child".to_string()]);
-
+    assert_eq!(sorted_child_names(&stage, "/Instance")?, ["Child"]);
     // A plain (non-instance) reference still merges local and referenced
     // children.
-    let mut non_instance = child_names(&stage, "/NonInstance")?;
-    non_instance.sort();
-    assert_eq!(non_instance, vec!["Child".to_string(), "LocalOnly".to_string()]);
+    assert_eq!(sorted_child_names(&stage, "/NonInstance")?, ["Child", "LocalOnly"]);
     Ok(())
 }
 
@@ -7881,6 +7898,763 @@ fn variant_selection_states() -> Result<()> {
     assert_eq!(selection()?, [("v".to_string(), "a".to_string())]);
     author(|spec| spec.block_variant_selection("v"))?;
     assert!(selection()?.is_empty());
+    Ok(())
+}
+
+/// A prim relocated onto a site replaces what an ancestor's reference brings
+/// there, the arcs authored at that site included (C++ 26.08: `/A/New` holds
+/// `C` and `O`, and instances that differ only in the replaced arcs share a
+/// prototype).
+#[test]
+fn relocation_replaces_arcs() -> Result<()> {
+    let asset = r#"#usda 1.0
+def "Base" {
+    def "Old" {
+        def "O" {}
+    }
+}
+def "Common" {
+    def "C" {}
+}
+def "One" {
+    def "New" (
+        ARC = </First>
+    ) {}
+}
+def "First" {
+    def "F" {}
+}
+def "Two" {
+    def "New" (
+        ARC = </Second>
+    ) {}
+}
+def "Second" {
+    def "S" {}
+}
+"#;
+    let root = r#"#usda 1.0
+(
+    relocates = {
+        </A/Old>: </A/New>,
+        </B/Old>: </B/New>
+    }
+)
+def "A" (
+    references = [@./asset.usda@</Base>, @./asset.usda@</One>]
+)
+{
+    over "New" (
+        instanceable = true
+        references = @./asset.usda@</Common>
+    ) {}
+}
+def "B" (
+    references = [@./asset.usda@</Base>, @./asset.usda@</Two>]
+)
+{
+    over "New" (
+        instanceable = true
+        references = @./asset.usda@</Common>
+    ) {}
+}
+"#;
+    for arc in ["references", "payload", "inherits", "specializes"] {
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join("asset.usda"), asset.replace("ARC", arc))?;
+        let stage = open_text(&dir, root)?;
+        for path in ["/A/New", "/B/New"] {
+            assert_eq!(sorted_child_names(&stage, path)?, ["C", "O"], "{arc} {path}");
+        }
+        let prototype = stage.prim("/A/New")?.prototype()?;
+        assert!(prototype.is_some(), "{arc}");
+        assert_eq!(prototype, stage.prim("/B/New")?.prototype()?, "{arc}");
+    }
+    Ok(())
+}
+
+/// A referenced prim holds what its own relocation left there: the arcs and
+/// variants authored directly on the relocation target, and those of its
+/// children (C++ 26.08).
+#[test]
+fn relocation_target_referenced() -> Result<()> {
+    let one = relocates("</A/Old>: </A/New>");
+    let two = relocates("</A/Old>: </A/New>, </B/Old>: </B/New>");
+    let base = r#"
+def "Base" {
+    def "Old" {
+        def "O" {}
+    }
+}
+def "A" (references = </Base>) {
+    over "New" (references = </Common>) {}
+}
+"#;
+    let common = r#"
+def "Common" {
+    int p = 1
+    def "C" {}
+}
+"#;
+    // The referencing prim's selection reaches a variant set of the direct arc.
+    let dir = tempfile::tempdir()?;
+    let stage = open_text(
+        &dir,
+        &format!(
+            "{one}{base}{}",
+            r#"
+def "Common" (prepend variantSets = "v") {
+    int p = 1
+    variantSet "v" = {
+        "x" {
+            def "C" {}
+        }
+    }
+}
+def "View" (
+    references = </A/New>
+    variants = { string v = "x" }
+) {}
+"#
+        ),
+    )?;
+    assert_eq!(sorted_child_names(&stage, "/View")?, ["C", "O"]);
+    assert_eq!(sorted_child_names(&stage, "/A/New")?, ["O"]);
+    assert_eq!(prop_names(&stage, "/View")?, ["p"]);
+
+    // An arc a child of the direct arc's target authors.
+    for arc in ["references", "payload", "inherits", "specializes"] {
+        let dir = tempfile::tempdir()?;
+        let stage = open_text(
+            &dir,
+            &format!(
+                "{one}{}{}",
+                base.replace("\"O\"", "\"C\""),
+                r#"
+def "Common" {
+    over "C" (ARC = </Extra>) {}
+}
+def "Extra" {
+    def "Leaf" {}
+}
+def "View" (references = </A/New>) {}
+"#
+                .replace("ARC", arc)
+            ),
+        )?;
+        assert_eq!(sorted_child_names(&stage, "/View/C")?, ["Leaf"], "{arc}");
+        assert_eq!(sorted_child_names(&stage, "/A/New/C")?, ["Leaf"], "{arc}");
+    }
+
+    // A second relocation behind the direct arc, with a variant above its
+    // source.
+    let dir = tempfile::tempdir()?;
+    let stage = open_text(
+        &dir,
+        &format!(
+            "{two}{}{}",
+            base.replace("</Common>", "</B/New>"),
+            r#"
+def "B" (
+    variants = { string v = "x" }
+    prepend variantSets = "v"
+) {
+    variantSet "v" = {
+        "x" {
+            def "Old" {
+                def "C" {}
+            }
+        }
+    }
+}
+def "View" (references = </A/New>) {}
+"#
+        ),
+    )?;
+    assert_eq!(sorted_child_names(&stage, "/View")?, ["C", "O"]);
+    assert_eq!(sorted_child_names(&stage, "/B/New")?, ["C"]);
+
+    // Further arcs above the referencing prim.
+    for (view, up) in [
+        (r#"def "View" (references = </A/New>) {}"#, "/View"),
+        (r#"def "View" (inherits = </A/New>) {}"#, "/View"),
+        (r#"def "View" (references = </A>) {}"#, "/View/New"),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let stage = open_text(
+            &dir,
+            &format!("{one}{base}{common}{view}\ndef \"Up\" (references = <{up}>) {{}}\n"),
+        )?;
+        for path in [up, "/Up"] {
+            assert_eq!(sorted_child_names(&stage, path)?, ["C", "O"], "{view} {path}");
+            assert_eq!(prop_names(&stage, path)?, ["p"], "{view} {path}");
+        }
+    }
+    Ok(())
+}
+
+/// Relocations of unrelated arcs keep a class both bring under the stronger
+/// one, beneath a relocation that replaces one of them as well. `/View`, which
+/// references `/Main/C`, builds the prim anew and can read the other arc's
+/// value. The values are those C++ 26.08 reads.
+#[test]
+fn relocated_class_owner() -> Result<()> {
+    let both = "</Base/Src>: </Base/C>, </Cls/Old>: </Cls/C>";
+    let nested = format!("</A/Init>: </A/C>, {both}");
+    let scenes = [
+        (
+            "inherits",
+            2,
+            both,
+            r#"
+def "Main" (
+    references = </Base>
+    inherits = </Cls>
+) {}
+def "One" {
+    def "Src" (inherits = </Shared>) {
+        int val = 2
+    }
+}
+def "Two" {
+    def "Old" (inherits = </Shared>) {}
+}
+def "Shared" {
+    int val = 1
+}
+"#,
+        ),
+        (
+            "variant selection",
+            2,
+            both,
+            r#"
+def "Main" (
+    references = </Base>
+    inherits = </Cls>
+) {}
+def "One" {
+    def "Src" (
+        inherits = </Shared>
+        variants = { string v = "b" }
+    ) {}
+}
+def "Two" {
+    def "Old" (inherits = </Shared>) {}
+}
+def "Shared" (
+    prepend variantSets = "v"
+    variants = { string v = "a" }
+) {
+    variantSet "v" = {
+        "a" (references = </ValueA>) {}
+        "b" (references = </ValueB>) {}
+    }
+}
+def "ValueA" {
+    int val = 1
+}
+def "ValueB" {
+    int val = 2
+}
+"#,
+        ),
+        (
+            "specializes",
+            1,
+            both,
+            r#"
+def "Main" (references = [</Cls>, </Base>]) {}
+def "One" {
+    def "Src" (specializes = </Shared>) {}
+}
+def "Two" {
+    def "Old" (specializes = [</Shared>, </Other>]) {}
+}
+def "Shared" {
+    int val = 1
+}
+def "Other" {
+    int val = 2
+}
+"#,
+        ),
+        (
+            "kept beneath a variant",
+            2,
+            nested.as_str(),
+            r#"
+def "Main" (references = [</A>, </Base>]) {}
+def "A" (
+    references = </Extra>
+    prepend variantSets = "v"
+    variants = { string v = "x" }
+) {
+    variantSet "v" = {
+        "x" (references = </Cls>) {}
+    }
+}
+def "Extra" {
+    def "Init" {}
+}
+def "One" {
+    def "Src" (inherits = </Shared>) {
+        int val = 2
+    }
+}
+def "Two" {
+    def "Old" (inherits = </Shared>) {}
+}
+def "Shared" {
+    int val = 1
+}
+"#,
+        ),
+        (
+            "kept beneath a reference",
+            1,
+            nested.as_str(),
+            r#"
+def "Main" (references = [</A>, </Base>]) {}
+def "A" (references = </Cls>) {}
+def "One" {
+    def "Src" (inherits = </Shared>) {
+        int val = 2
+    }
+}
+def "Two" {
+    def "Init" (inherits = </Shared>) {}
+    def "Old" (references = </Shared>) {}
+}
+def "Shared" {
+    int val = 1
+}
+"#,
+        ),
+        (
+            "replaced",
+            1,
+            nested.as_str(),
+            r#"
+def "Main" (references = [</A>, </Base>]) {}
+def "A" (references = </Cls>) {}
+def "One" {
+    def "Src" (inherits = </Two/C>) {}
+}
+def "Two" {
+    def "Init" {}
+    def "Old" {}
+    def "C" {
+        int val = 1
+    }
+}
+"#,
+        ),
+    ];
+    let bases = r#"def "Base" (references = </One>) {}
+def "Cls" (references = </Two>) {}
+def "View" (references = </Main/C>) {}
+"#;
+    for (name, view, pairs, body) in scenes {
+        let dir = tempfile::tempdir()?;
+        let stage = open_text(&dir, &format!("{}{bases}{body}", relocates(pairs)))?;
+        assert_eq!(stage.attribute("/Main/C.val")?.get::<i32>()?, Some(1), "{name}");
+        assert_eq!(stage.attribute("/View.val")?.get::<i32>()?, Some(view), "{name}");
+    }
+    Ok(())
+}
+
+/// A variant beneath a relocation's target keeps its opinions, and those the
+/// target has across an inherit are ignored, a variant's included (C++ 26.08).
+#[test]
+fn relocation_target_variants() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = open_text(
+        &dir,
+        r#"#usda 1.0
+(
+    relocates = { </A/Old>: </A/C/New> }
+)
+over "A" (inherits = </Base>) {
+    def "C" (
+        prepend variantSets = "v"
+        variants = { string v = "x" }
+    ) {
+        variantSet "v" = {
+            "x" {
+                int val = 2
+                def "New" (specializes = </Base>) {}
+            }
+        }
+    }
+}
+def "Base" (
+    variants = { string v = "x" }
+) {
+    def "C" {
+        def "New" (prepend variantSets = "v") {
+            variantSet "v" = {
+                "x" {
+                    int val = 11
+                }
+            }
+        }
+    }
+}
+"#,
+    )?;
+    assert_eq!(stage.attribute("/A/C.val")?.get::<i32>()?, Some(2));
+    assert_eq!(stage.attribute("/A/C/New.val")?.get::<i32>()?, None);
+    assert_eq!(child_names(&stage, "/A/C/New")?, ["C"]);
+    Ok(())
+}
+
+/// A relocation beneath another's target reads the references of both levels,
+/// from outside the layer stack too, and an edit through either reaches the
+/// reading prim (C++ 26.08).
+#[test]
+fn nested_relocation_references() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("lib.usda"),
+        r#"#usda 1.0
+def "Base" {
+    def "Old" {
+        def "Orig" {
+            int fromBase = 1
+            def "B" {}
+        }
+    }
+}
+def "Extra" {
+    def "Orig" {
+        int fromExtra = 2
+        def "E" {}
+    }
+}
+"#,
+    )?;
+    let head = relocates("</A/Old>: </A/New>, </A/New/Orig>: </A/New/Child>");
+    fs::write(
+        dir.path().join("model.usda"),
+        format!(
+            r#"{head}def "A" (references = @./lib.usda@</Base>) {{
+    over "New" (references = @./lib.usda@</Extra>) {{
+        over "Child" {{}}
+    }}
+}}
+"#
+        ),
+    )?;
+    let stage = open_text(
+        &dir,
+        "#usda 1.0\ndef \"View\" (references = @./model.usda@</A/New/Child>) {}\n",
+    )?;
+    assert_eq!(sorted_child_names(&stage, "/View")?, ["B", "E"]);
+    assert_eq!(stage.attribute("/View.fromBase")?.get::<i32>()?, Some(1));
+    assert_eq!(stage.attribute("/View.fromExtra")?.get::<i32>()?, Some(2));
+
+    let lib = identifier_by_leaf(&stage, "lib.usda");
+    stage.set_edit_target(EditTarget::for_layer(lib))?;
+    stage.define_prim("/Extra/Orig/E2")?;
+    assert_eq!(sorted_child_names(&stage, "/View")?, ["B", "E", "E2"]);
+    stage.define_prim("/Base/Old/Orig/B2")?;
+    assert_eq!(sorted_child_names(&stage, "/View")?, ["B", "B2", "E", "E2"]);
+    Ok(())
+}
+
+/// A target or an expression authored inside a variant above a relocation's
+/// source keeps the source's path (C++ 26.08).
+#[test]
+fn relocated_variant_targets() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = open_text(
+        &dir,
+        r#"#usda 1.0
+(
+    relocates = { </A/Old>: </A/New> }
+)
+def "A" (
+    prepend variantSets = "v"
+    variants = { string v = "x" }
+) {
+    variantSet "v" = {
+        "x" {
+            def "Old" {
+                rel r = </A/Old/Mat>
+                pathExpression e = "/A/Old/Mat"
+                int in.connect = </A/Old/Mat.out>
+                def "Mat" {
+                    int out = 1
+                }
+            }
+        }
+    }
+}
+def "View" (references = </A>) {}
+"#,
+    )?;
+    for (prim, source) in [("/A/New", "/A/Old/Mat"), ("/View/New", "/View/Old/Mat")] {
+        let prim = sdf::path(prim)?;
+        assert_eq!(child_names(&stage, &prim)?, ["Mat"]);
+        let targets = stage.relationship(prim.append_property("r")?)?.targets()?;
+        assert_eq!(targets, [sdf::path(source)?]);
+        let connections = stage.attribute(prim.append_property("in")?)?.connections()?;
+        assert_eq!(connections, [sdf::path(source)?.append_property("out")?]);
+        let e = stage.attribute(prim.append_property("e")?)?;
+        assert_eq!(e.get::<sdf::PathExpression>()?.expect("a value").to_string(), source);
+    }
+    Ok(())
+}
+
+/// An edit inside a variant above a relocation's source reaches the prims
+/// beneath its target, through a reference or specialize inside the variant
+/// too (C++ 26.08 leaves their children stale).
+#[test]
+fn relocated_variant_edit() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("weak.usda"),
+        r#"#usda 1.0
+def "A" {
+    variantSet "v" = {
+        "x" {
+            def "Old" {
+                def "C" {}
+                def "Mount" (references = </Lib>) {}
+                def "Kind" (specializes = </Base>) {}
+            }
+        }
+    }
+}
+def "Lib" {
+    variantSet "w" = {
+        "y" {
+            def "C" {}
+        }
+    }
+}
+def "Base" {
+    def "C" {}
+}
+"#,
+    )?;
+    fs::write(
+        dir.path().join("root.usda"),
+        r#"#usda 1.0
+(
+    subLayers = [@./weak.usda@]
+    relocates = { </A/Old>: </A/New> }
+)
+def "A" (
+    prepend variantSets = "v"
+    variants = { string v = "x" }
+) {
+    variantSet "v" = {
+        "x" {
+            over "Old" {}
+        }
+    }
+    over "New" {}
+}
+def "Lib" (
+    prepend variantSets = "w"
+    variants = { string w = "y" }
+) {
+    variantSet "w" = {
+        "y" {}
+    }
+}
+def "Base" {}
+"#,
+    )?;
+    fs::write(
+        dir.path().join("view.usda"),
+        "#usda 1.0\ndef \"View\" (references = @./root.usda@</A/New>) {}\n",
+    )?;
+    for (file, parent) in [("root.usda", "/A/New"), ("view.usda", "/View")] {
+        let stage = Stage::open(dir.path().join(file).to_str().expect("utf-8 temp path"))?;
+        let author = |path: &str| {
+            stage.edit_layer(&identifier_by_leaf(&stage, "root.usda"), |edit| {
+                sdf::PrimSpec::new(edit.data_mut(), path, sdf::Specifier::Over, "")?;
+                Ok(())
+            })
+        };
+        for (child, site) in [("C", "/A{v=x}Old/C"), ("Mount/C", "/Lib{w=y}C"), ("Kind/C", "/Base/C")] {
+            let prim = format!("{parent}/{child}");
+            assert_eq!(stage.prim(prim.as_str())?.prim_stack()?.len(), 1, "{prim}");
+            assert_eq!(child_names(&stage, prim.as_str())?, [""; 0], "{prim}");
+            author(site)?;
+            assert_eq!(stage.prim(prim.as_str())?.prim_stack()?.len(), 2, "{prim}");
+            author(&format!("{site}/G"))?;
+            assert_eq!(child_names(&stage, prim.as_str())?, ["G"], "{prim}");
+        }
+    }
+    Ok(())
+}
+
+/// An edit beneath a reference the relocated prim takes, at an ancestor, at
+/// its source or inside a variant, reaches the prims at its target, and a
+/// stage that references the target.
+#[test]
+fn relocated_reference_edit() -> Result<()> {
+    const WEAK: &str = "over \"Base\" {\n    over \"Old\" {\n        def \"C\" {}\n    }\n}\n\
+        over \"Lib\" {\n    def \"D\" {}\n}\n";
+    const LIB: &str = "(\n    subLayers = [@./weak.usda@]\n)\n\
+        def \"Base\" {\n    def \"Old\" (references = </Lib>) {}\n}\ndef \"Lib\" {}\n";
+    const MODEL: &str = r#"(
+    subLayers = [@./weak.usda@]
+    relocates = { </A/Old>: </A/New>, </V/Old>: </V/New> }
+)
+def "A" (references = @./lib.usda@</Base>) {
+    over "New" {}
+}
+def "V" (
+    prepend variantSets = "v"
+    variants = { string v = "x" }
+) {
+    over "New" {}
+    variantSet "v" = {
+        "x" {
+            def "Old" (references = </Lib>) {}
+        }
+    }
+}
+def "Lib" {}
+"#;
+    const VIEW: &str = "def \"A\" (references = @./model.usda@</A/New>) {}\n\
+        def \"V\" (references = @./model.usda@</V/New>) {}\n";
+    let dir = tempfile::tempdir()?;
+    for (file, text) in [
+        ("weak.usda", WEAK),
+        ("lib.usda", LIB),
+        ("model.usda", MODEL),
+        ("view.usda", VIEW),
+    ] {
+        fs::write(dir.path().join(file), format!("#usda 1.0\n{text}"))?;
+    }
+    for (file, under) in [("model.usda", "/New"), ("view.usda", "")] {
+        let stage = Stage::open(dir.path().join(file).to_str().expect("utf-8 temp path"))?;
+        for (prim, layer, site) in [
+            (format!("/A{under}/C"), "lib.usda", "/Base/Old/C"),
+            (format!("/A{under}/D"), "lib.usda", "/Lib/D"),
+            (format!("/V{under}/D"), "model.usda", "/Lib/D"),
+        ] {
+            assert_eq!(stage.prim(prim.as_str())?.prim_stack()?.len(), 1, "{prim} in {file}");
+            stage.edit_layer(&identifier_by_leaf(&stage, layer), |edit| {
+                sdf::PrimSpec::new(edit.data_mut(), site, sdf::Specifier::Over, "")?;
+                Ok(())
+            })?;
+            assert_eq!(stage.prim(prim.as_str())?.prim_stack()?.len(), 2, "{prim} in {file}");
+        }
+    }
+    Ok(())
+}
+
+/// A prototype whose instance takes its arcs through a variant or a relocation
+/// reads the selection its child authors, and hears an edit there.
+#[test]
+fn prototype_child_selection() -> Result<()> {
+    const BASE: &str = r#"def "Base" {
+    def "Old" {
+        def "X" (
+            prepend variantSets = "v"
+            variants = { string v = "x" }
+        ) {
+            variantSet "v" = {
+                "x" {
+                    def "In" {}
+                }
+            }
+        }
+    }
+}
+"#;
+    const RELOCATED: &str = r#"#usda 1.0
+(
+    relocates = { </A/Old>: </A/New> }
+)
+def "A" (references = </Base>) {
+    over "New" (instanceable = true) {}
+}
+"#;
+    const VARIANT: &str = r#"#usda 1.0
+def "A" {
+    def "New" (
+        instanceable = true
+        prepend variantSets = "s"
+        variants = { string s = "on" }
+    ) {
+        variantSet "s" = {
+            "on" (references = </Base/Old>) {}
+        }
+    }
+}
+"#;
+    for (kind, text) in [("relocated", RELOCATED), ("variant", VARIANT)] {
+        let dir = tempfile::tempdir()?;
+        let stage = open_text(&dir, &format!("{text}{BASE}"))?;
+        let prototype = stage.prim("/A/New")?.prototype()?.expect("an instance has a prototype");
+        let child = format!("{prototype}/X");
+        assert_eq!(child_names(&stage, child.as_str())?, ["In"], "{kind}");
+        stage.root_layer().edit(|edit| {
+            sdf::PrimSpec::new(edit.data_mut(), "/Base/Old/X/More", sdf::Specifier::Def, "")?;
+            Ok::<_, sdf::AuthoringError>(())
+        })?;
+        assert_eq!(sorted_child_names(&stage, child.as_str())?, ["In", "More"], "{kind}");
+    }
+    Ok(())
+}
+
+/// Each layer with an opinion at a relocation's source is reported, below an
+/// ancestor's relocation as well (C++ 26.08).
+#[test]
+fn relocation_source_opinions() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let over = "over \"A\" {\n    over \"New\" {\n        over \"Orig\" {}\n    }\n}\n";
+    fs::write(dir.path().join("sub.usda"), format!("#usda 1.0\n{over}"))?;
+    let stage = open_text(
+        &dir,
+        r#"#usda 1.0
+(
+    subLayers = [@./sub.usda@]
+    relocates = {
+        </A/Old>: </A/New>,
+        </A/New/Orig>: </A/New/Child>
+    }
+)
+def "Base" {
+    def "Old" {
+        def "Orig" {
+            def "O" {}
+        }
+    }
+}
+over "A" (references = </Base>) {
+    over "New" {
+        over "Orig" {}
+    }
+}
+"#,
+    )?;
+    assert_eq!(child_names(&stage, "/A/New/Child")?, ["O"]);
+    let errors = stage.composition_errors();
+    let mut layers: Vec<&str> = errors
+        .iter()
+        .filter_map(|error| match error {
+            pcp::CompositionDiagnostic::OpinionAtRelocationSource { source_path, layer, .. }
+                if source_path.as_str() == "/A/New/Orig" =>
+            {
+                Some(layer.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    layers.sort_unstable();
+    assert!(
+        matches!(layers[..], [root, sub] if root.ends_with("root.usda") && sub.ends_with("sub.usda")),
+        "{errors:?}"
+    );
     Ok(())
 }
 
@@ -21364,5 +22138,1241 @@ def "I" (
     }
     let (_, deleted) = stage.relationship("/I.r")?.compute_targets()?;
     assert_eq!(deleted, [sdf::path("/I.r[../.x].w")?]);
+    Ok(())
+}
+
+/// An arc to a relocation's target reaches the prim the relocation brings
+/// there, with no spec at the target itself (C++ `_EvalNodeRelocations`).
+#[test]
+fn relocation_target_specless() -> Result<()> {
+    for arc in ["references", "payload", "inherits", "specializes"] {
+        let dir = tempfile::tempdir()?;
+        let body = format!(
+            r#"
+def "Base" {{
+    def "Old" {{
+        int v = 8
+        def "K" {{}}
+    }}
+}}
+def "A" (references = </Base>) {{}}
+def "View" ({arc} = </Moved>) {{}}
+"#
+        );
+        let stage = open_text(&dir, &format!("{}{body}", relocates("</A/Old>: </Moved>")))?;
+        assert_eq!(stage.attribute("/View.v")?.get::<i32>()?, Some(8), "{arc}");
+        assert_eq!(child_names(&stage, "/View")?, ["K"], "{arc}");
+        assert!(stage.composition_errors().is_empty(), "{arc}");
+    }
+    Ok(())
+}
+
+/// An arc to a site that holds no spec still reaches a prim a relocation brings
+/// beneath it. A reference or payload reports its target as unresolved, as in
+/// C++ 26.08.
+#[test]
+fn relocation_beneath_specless() -> Result<()> {
+    for (arc, errors) in [("references", 1), ("payload", 1), ("inherits", 0), ("specializes", 0)] {
+        let dir = tempfile::tempdir()?;
+        let body = format!(
+            r#"
+def "Base" {{
+    def "Old" {{
+        int v = 8
+    }}
+}}
+def "A" (references = </Base>) {{}}
+def "View" ({arc} = </Moved>) {{}}
+"#
+        );
+        let stage = open_text(&dir, &format!("{}{body}", relocates("</A/Old>: </Moved/K>")))?;
+        assert_eq!(child_names(&stage, "/View")?, ["K"], "{arc}");
+        assert_eq!(stage.attribute("/View/K.v")?.get::<i32>()?, Some(8), "{arc}");
+        assert_eq!(stage.composition_errors().len(), errors, "{arc}");
+    }
+    Ok(())
+}
+
+/// A relocation beneath an arc target that holds no spec makes the prim beneath
+/// it an instance, before a spec stands at the target and after (C++ 26.08).
+#[test]
+fn relocated_instance_specless() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let body = r#"
+def "D" {}
+def "Lib" {
+    def "X" (references = </D>) {}
+}
+def "Src" (references = </Lib>) {}
+def "P" (references = </A>) {
+    def "I" (instanceable = true) {
+        over "C" {
+            int v = 100
+        }
+    }
+}
+def "B" {
+    int v = 1
+}
+def "Out" (references = [</P/I/C>, </B>]) {}
+"#;
+    let stage = open_text(&dir, &format!("{}{body}", relocates("</Src/X>: </A/I>")))?;
+    assert_eq!(stage.attribute("/Out.v")?.get::<i32>()?, Some(1));
+    stage.override_prim("/A")?;
+    assert_eq!(stage.attribute("/Out.v")?.get::<i32>()?, Some(1));
+    Ok(())
+}
+
+/// A relocation or deletion of a child of an arc target that holds no spec
+/// takes the child of a weaker target too (C++ 26.08). Without the relocates
+/// the child is back.
+#[test]
+fn relocation_out_of_specless() -> Result<()> {
+    for arc in ["references", "payload"] {
+        for pairs in ["</Missing/K>: </Else/K>", "</Missing/K>: <>"] {
+            let dir = tempfile::tempdir()?;
+            let body = format!(
+                r#"
+def "Else" {{}}
+def "Weak" {{
+    def "K" {{
+        int v = 9
+    }}
+}}
+def "View" ({arc} = [</Missing>, </Weak>]) {{}}
+"#
+            );
+            let stage = open_text(&dir, &format!("{}{body}", relocates(pairs)))?;
+            let read = || -> Result<_> {
+                Ok((
+                    child_names(&stage, "/View")?,
+                    stage.attribute("/View/K.v")?.get::<i32>()?,
+                    stage.composition_errors().len(),
+                ))
+            };
+            assert_eq!(read()?, (vec![], None, 1), "{arc} {pairs}");
+            let root = sdf::Path::abs_root();
+            let field = sdf::FieldKey::LayerRelocates.as_str();
+            let mut authored = None;
+            stage.root_layer().edit(|edit| {
+                authored = edit.data().try_field(&root, field)?.map(Cow::into_owned);
+                edit.data_mut().erase_field(&root, field);
+                Ok(())
+            })?;
+            assert_eq!(read()?, (vec!["K".to_owned()], Some(9), 1), "{arc} {pairs}");
+            stage.root_layer().edit(|edit| {
+                edit.data_mut()
+                    .set_field(&root, field, authored.expect("the relocates"));
+                Ok(())
+            })?;
+            assert_eq!(read()?, (vec![], None, 1), "{arc} {pairs}");
+        }
+    }
+    Ok(())
+}
+
+/// Instances that share a prototype read the same content whichever of them the
+/// prototype comes from. A relocation out of an arc target that holds no spec
+/// takes no child from an instance, as the target brings it nothing to share
+/// (C++ 26.08).
+#[test]
+fn specless_relocation_shares() -> Result<()> {
+    for arc in ["inherits", "specializes", "references", "payload"] {
+        for pairs in ["</Missing/K>: </Else/K>", "</Missing/K>: <>"] {
+            let dir = tempfile::tempdir()?;
+            let body = format!(
+                r#"
+def "Else" {{}}
+def "Weak" {{
+    def "K" {{
+        int v = 9
+    }}
+}}
+def "A" (
+    instanceable = true
+    {arc} = [</Missing>, </Weak>]
+) {{}}
+def "B" (
+    instanceable = true
+    {arc} = </Weak>
+) {{}}
+"#
+            );
+            let text = format!("{}{body}", relocates(pairs));
+            for order in [["/A", "/B"], ["/B", "/A"]] {
+                let stage = open_text(&dir, &text)?;
+                for prim in order {
+                    assert_eq!(child_names(&stage, prim)?, ["K"], "{arc} {pairs} {prim}");
+                    let v = stage.attribute(format!("{prim}/K.v"))?.get::<i32>()?;
+                    assert_eq!(v, Some(9), "{arc} {pairs} {prim}");
+                }
+                let prototype = |prim| stage.prim(prim)?.prototype();
+                assert_eq!(prototype("/A")?, prototype("/B")?);
+
+                // A spec at the target makes it content of `/A` alone, and
+                // resolves the arc.
+                let unresolved = usize::from(matches!(arc, "references" | "payload"));
+                assert_eq!(stage.composition_errors().len(), unresolved, "{arc} {pairs}");
+                let (notices, _sink) = capture_notices(&stage);
+                stage.override_prim("/Missing")?;
+                assert!(child_names(&stage, "/A")?.is_empty(), "{arc} {pairs}");
+                assert_eq!(stage.attribute("/A/K.v")?.get::<i32>()?, None, "{arc} {pairs}");
+                assert_eq!(child_names(&stage, "/B")?, ["K"], "{arc} {pairs}");
+                assert_eq!(stage.attribute("/B/K.v")?.get::<i32>()?, Some(9), "{arc} {pairs}");
+                assert_ne!(prototype("/A")?, prototype("/B")?, "{arc} {pairs}");
+                assert_eq!(stage.composition_errors().len(), 0, "{arc} {pairs}");
+                let resynced = notices.borrow().resynced.clone();
+                assert!(resynced.contains(&sdf::path("/A")?), "{arc} {pairs}: {resynced:?}");
+
+                stage.root_layer().edit(|edit| {
+                    edit.remove_spec(&sdf::path("/Missing")?)?;
+                    Ok(())
+                })?;
+                for prim in order {
+                    assert_eq!(child_names(&stage, prim)?, ["K"], "{arc} {pairs} {prim}");
+                    let v = stage.attribute(format!("{prim}/K.v"))?.get::<i32>()?;
+                    assert_eq!(v, Some(9), "{arc} {pairs} {prim}");
+                }
+                assert_eq!(prototype("/A")?, prototype("/B")?, "{arc} {pairs}");
+                assert_eq!(stage.composition_errors().len(), unresolved, "{arc} {pairs}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// An instance is resynced by the first spec at an empty target, and by the
+/// loss of the last, where only its child names were read (C++ 26.08).
+#[test]
+fn specless_target_resyncs_names() -> Result<()> {
+    for arc in ["inherits", "specializes", "references", "payload"] {
+        let dir = tempfile::tempdir()?;
+        let body = format!(
+            r#"
+def "Weak" {{
+    def "K" {{}}
+}}
+def "A" (
+    instanceable = true
+    {arc} = [</Missing>, </Weak>]
+) {{}}
+"#
+        );
+        let stage = open_text(&dir, &format!("{}{body}", relocates("</Missing/K>: <>")))?;
+        assert_eq!(child_names(&stage, "/A")?, ["K"], "{arc}");
+        let (notices, _sink) = capture_notices(&stage);
+        stage.override_prim("/Missing")?;
+        let resynced = notices.borrow().resynced.clone();
+        assert!(resynced.contains(&sdf::path("/A")?), "{arc}: {resynced:?}");
+        assert!(child_names(&stage, "/A")?.is_empty(), "{arc}");
+        stage.root_layer().edit(|edit| {
+            edit.remove_spec(&sdf::path("/Missing")?)?;
+            Ok(())
+        })?;
+        let resynced = notices.borrow().resynced.clone();
+        assert!(resynced.contains(&sdf::path("/A")?), "{arc}: {resynced:?}");
+        assert_eq!(child_names(&stage, "/A")?, ["K"], "{arc}");
+    }
+    Ok(())
+}
+
+/// The selection of a variant set at a relocated prim comes from the paths that
+/// stand for it across each arc. `/P2/T` does not stand for `/P1/T`, which the
+/// relocation of `/P1/C/S` owns (C++ 26.08).
+#[test]
+fn variant_selection_owned_path() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("b.usda"),
+        r#"#usda 1.0
+def "P2" {
+    over "C" (
+        variants = { string v = "x" }
+        prepend variantSets = "v"
+    ) {
+        variantSet "v" = {
+            "x" {
+                int val = 7
+                def "K" {}
+            }
+        }
+    }
+    def "T" (inherits = </P2/C>) {}
+}
+"#,
+    )?;
+    let body = r#"
+def "P0" (specializes = </P1>) {}
+over "P1" (
+    variants = { string v = "x" }
+    prepend variantSets = "v"
+) {
+    def "C" (variants = { string v = "x" }) {}
+    variantSet "v" = {
+        "x" (references = @./b.usda@</P2>) {}
+    }
+}
+"#;
+    let stage = open_text(&dir, &format!("{}{body}", relocates("</P1/C/S>: </P1/T>")))?;
+    for prim in ["/P1/T", "/P0/T"] {
+        assert_eq!(child_names(&stage, prim)?, ["K"], "{prim}");
+        assert_eq!(stage.attribute(format!("{prim}.val"))?.get::<i32>()?, Some(7), "{prim}");
+    }
+    Ok(())
+}
+
+/// A prim whose arc leads to a relocation's source takes nothing across it, the
+/// ancestral variants of the source included (C++ 26.08).
+#[test]
+fn prohibited_source_variants() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let body = r#"
+def "P0" (inherits = </P1>) {}
+over "P1" (specializes = </P3/S>) {
+    over "T" {
+        over "S" (inherits = </P1/C/T>) {}
+    }
+}
+def "P3" {
+    def "S" {
+        over "C" (
+            variants = { string v = "x" }
+            prepend variantSets = "v"
+        ) {
+            variantSet "v" = {
+                "x" (inherits = </P3/T>) {}
+            }
+        }
+    }
+    def "T" {
+        def "T" {
+            int val = 7
+            def "K" {}
+        }
+    }
+}
+"#;
+    let stage = open_text(&dir, &format!("{}{body}", relocates("</P3/S/C>: </P3/T>")))?;
+    for prim in ["/P1/T/S", "/P0/T/S"] {
+        assert!(child_names(&stage, prim)?.is_empty(), "{prim}");
+        assert_eq!(stage.attribute(format!("{prim}.val"))?.get::<i32>()?, None, "{prim}");
+    }
+    Ok(())
+}
+
+/// An arc to a relocated prim leaves an inert node, and what that prim
+/// specializes is weaker than what a stronger arc specializes (C++ 26.08).
+#[test]
+fn prohibited_target_specializes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("a_b.usda"),
+        r#"#usda 1.0
+(
+    relocates = {
+        </P4/S>: </P4/T>
+    }
+)
+def "P4" (
+    specializes = </G>
+)
+{
+    over "C" (
+        specializes = </P4/S>
+    )
+    {
+    }
+}
+class "G"
+{
+    def "S"
+    {
+        int val = 2
+    }
+}
+"#,
+    )?;
+    let stage = open_text(
+        &dir,
+        r#"#usda 1.0
+(
+    relocates = {
+        </P1/S>: </P1/C>
+    }
+)
+over "P1" (
+    variants = {
+        string v = "x"
+    }
+    prepend variantSets = "v"
+)
+{
+    variantSet "v" = {
+        "x" (
+            references = @./a_b.usda@</P4>
+            specializes = </G>
+        ) {
+            def "C" (
+                payload = @./a_b.usda@</P4>
+            )
+            {
+            }
+        }
+    }
+}
+class "G"
+{
+    def "S"
+    {
+        int val = 1
+    }
+}
+"#,
+    )?;
+    for prim in ["/P1/C", "/P1/C/C"] {
+        assert_eq!(stage.attribute(format!("{prim}.val"))?.get::<i32>()?, Some(1), "{prim}");
+    }
+    Ok(())
+}
+
+/// A prim whose arc target is relocated away still depends on that target: what
+/// a prim above it specializes comes through, and goes with that arc (C++
+/// 26.08).
+#[test]
+fn prohibited_target_follows_edits() -> Result<()> {
+    for arc in ["references", "payload", "inherits", "specializes"] {
+        let dir = tempfile::tempdir()?;
+        let body = format!(
+            r#"
+def "B" (specializes = </G>) {{}}
+class "G" {{
+    def "S" {{
+        int v = 7
+        def "K" {{}}
+    }}
+}}
+def "View" ({arc} = </B/S>) {{}}
+"#
+        );
+        let stage = open_text(&dir, &format!("{}{body}", relocates("</B/S>: </B/T>")))?;
+        let read = || -> Result<(Option<i32>, Vec<String>)> {
+            Ok((stage.attribute("/View.v")?.get::<i32>()?, child_names(&stage, "/View")?))
+        };
+        let there = (Some(7), vec!["K".to_owned()]);
+        assert_eq!(read()?, there, "{arc}");
+        let (notices, _sink) = capture_notices(&stage);
+        for (target, expected) in [(None, (None, Vec::new())), (Some("/G"), there)] {
+            stage.root_layer().edit(|edit| {
+                let mut prim = edit.prim_mut("/B")?.expect("a spec at /B");
+                let targets: Vec<sdf::Path> = target.into_iter().map(sdf::path).collect::<Result<_, _>>()?;
+                prim.set(sdf::FieldKey::Specializes, sdf::PathListOp::explicit(targets));
+                Ok(())
+            })?;
+            assert_eq!(read()?, expected, "{arc}: {target:?}");
+            let resynced = notices.borrow().resynced.clone();
+            assert!(resynced.contains(&sdf::path("/View")?), "{arc}: {resynced:?}");
+        }
+    }
+    Ok(())
+}
+
+/// A reference or payload to a relocated-away prim that composes nothing is
+/// reported as prohibited and as unresolved (C++ 26.08).
+#[test]
+fn prohibited_target_unresolved() -> Result<()> {
+    for arc in ["references", "payload"] {
+        let dir = tempfile::tempdir()?;
+        let body = format!("\ndef \"B\" {{}}\ndef \"View\" ({arc} = </B/S>) {{}}\n");
+        let stage = open_text(&dir, &format!("{}{body}", relocates("</B/S>: </B/T>")))?;
+        assert!(child_names(&stage, "/View")?.is_empty());
+        let errors = stage.composition_errors();
+        assert_eq!((prohibited_sources(&stage), errors.len()), (1, 2), "{arc}: {errors:?}");
+        let unresolved =
+            |e: &pcp::CompositionDiagnostic| matches!(e, pcp::CompositionDiagnostic::UnresolvedPrimPath { .. });
+        assert!(errors.iter().any(unresolved), "{arc}: {errors:?}");
+    }
+    Ok(())
+}
+
+/// A relocation from a prim that is itself relocated away is reported, and
+/// still brings in what a variant above it holds there (C++ 26.08).
+#[test]
+fn prohibited_source_keeps_variant() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let asset = format!("{}\ndef \"P2\" {{}}\n", relocates("</P2/T>: </P2/S/C>"));
+    fs::write(dir.path().join("a_b.usda"), asset)?;
+    let body = r#"
+def "P0" (
+    payload = @./a_b.usda@</P2>
+    variants = { string v = "x" }
+    prepend variantSets = "v"
+) {
+    variantSet "v" = {
+        "x" {
+            def "T" {
+                int val = 7
+            }
+        }
+    }
+}
+"#;
+    let stage = open_text(&dir, &format!("{}{body}", relocates("</P0/T>: </P0/C>")))?;
+    assert_eq!(stage.attribute("/P0/C.val")?.get::<i32>()?, Some(7));
+    assert_eq!(prohibited_sources(&stage), 1);
+    Ok(())
+}
+
+/// A relocation source that an instance above keeps out of the target does not
+/// prohibit the relocation (C++ 26.08).
+#[test]
+fn unshared_source_not_prohibited() -> Result<()> {
+    for (instanceable, value, count) in [(true, Some(7), 0), (false, None, 1)] {
+        let dir = tempfile::tempdir()?;
+        let body = format!(
+            r#"
+def "Lib" {{
+    def "S" {{
+        int v = 7
+        def "K" {{}}
+    }}
+}}
+def "Nested" {{
+    def "A" {{}}
+}}
+def "Parent" (references = </Nested>) {{
+    def "A" (
+        instanceable = {instanceable}
+        references = </Lib>
+    ) {{}}
+}}
+def "Dst" {{
+    def "T" {{}}
+}}
+"#
+        );
+        let pairs = relocates("</Nested/A/S>: </Nested/A/X>, </Parent/A/S>: </Dst/T>");
+        let stage = open_text(&dir, &format!("{pairs}{body}"))?;
+        assert_eq!(stage.attribute("/Dst/T.v")?.get::<i32>()?, value, "{instanceable}");
+        assert_eq!(prohibited_sources(&stage), count, "{instanceable}");
+    }
+    Ok(())
+}
+
+/// A prim that reads a relocation's source keeps what a variant above the
+/// source holds there (C++ `_ElidePrimIndexIfProhibited`).
+#[test]
+fn relocated_source_keeps_variant() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let body = r#"
+def "Reader" (
+    inherits = </Host/C>
+) {}
+def "Host" (
+    prepend variantSets = "v"
+    variants = {
+        string v = "x"
+    }
+)
+{
+    variantSet "v" = {
+        "x" {
+            def "C"
+            {
+                int val = 1
+            }
+        }
+    }
+}
+"#;
+    let stage = open_text(&dir, &format!("{}{body}", relocates("</Host/C>: </Host/S>")))?;
+    assert_eq!(stage.attribute("/Reader.val")?.get::<i32>()?, Some(1));
+    Ok(())
+}
+
+/// A prim that reads a relocation's source keeps what a prim above it
+/// specializes there.
+#[test]
+fn relocated_source_keeps_specialize() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let body = r#"
+def "Reader"
+{
+    def "T" (
+        references = </Mid>
+    ) {}
+}
+over "Mid" (
+    inherits = </Gone/T>
+    specializes = </Weak>
+) {}
+over "Weak"
+{
+    over "S" {}
+}
+"#;
+    let pairs = "</Mid/C/S>: </Mid/S/C>, </Gone/T>: </Gone/S/C>";
+    let stage = open_text(&dir, &format!("{}{body}", relocates(pairs)))?;
+    assert_eq!(child_names(&stage, "/Reader/T/S")?, ["C"]);
+    Ok(())
+}
+
+/// The selection a relocated prim's descendant authors for its own set is found
+/// where an instance in a variant above it reads the same set's path.
+#[test]
+fn relocated_ancestor_selection() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("asset.usda"),
+        r#"#usda 1.0
+def "Asset" (
+    prepend variantSets = "v"
+    variants = {
+        string v = "x"
+    }
+)
+{
+    def "S"
+    {
+        over "T" (
+            prepend variantSets = "v"
+            variants = {
+                string v = "x"
+            }
+        )
+        {
+            variantSet "v" = {
+                "x" {
+                    int val = 1
+                }
+            }
+        }
+    }
+    variantSet "v" = {
+        "x" (
+            references = </Shared/S>
+        ) {}
+    }
+}
+def "Shared"
+{
+    def "S" (
+        instanceable = true
+    ) {}
+}
+"#,
+    )?;
+    let body = "def \"Prim\" (payload = @./asset.usda@</Asset>) {}\n";
+    let stage = open_text(&dir, &format!("{}{body}", relocates("</Prim/C/S>: </Prim/S>")))?;
+    assert_eq!(stage.attribute("/Prim/S/T.val")?.get::<i32>()?, Some(1));
+    Ok(())
+}
+
+/// A variant selection is searched only at the paths that stand for the prim
+/// across each arc (C++ `PcpMapFunction::MapTargetToSource`): a path another
+/// part of an arc's map claims leads to no selection.
+#[test]
+fn selection_skips_owned_path() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let selects = r#"variants = { string v = "x" }"#;
+    for (at_prim, at_class) in [(selects, ""), ("", selects)] {
+        let stage = open_text(
+            &dir,
+            &format!(
+                r#"#usda 1.0
+def "P1" (
+    prepend variantSets = "v"
+    variants = {{ string v = "x" }}
+)
+{{
+    variantSet "v" = {{
+        "x" {{
+            def "T" (
+                specializes = </P3/C>
+                {at_prim}
+            ) {{}}
+        }}
+    }}
+}}
+over "P3" (
+    prepend variantSets = "v"
+    variants = {{ string v = "x" }}
+)
+{{
+    over "S"
+    {{
+        def "T" (
+            prepend variantSets = "v"
+            variants = {{ string v = "x" }}
+        )
+        {{
+            variantSet "v" = {{
+                "x" (
+                    inherits = </P3/C/T>
+                ) {{}}
+            }}
+        }}
+    }}
+    def "T" (
+        prepend variantSets = "v"
+    )
+    {{
+        variantSet "v" = {{
+            "x" {{
+                def "T" (
+                    specializes = </P3/S>
+                ) {{}}
+            }}
+        }}
+    }}
+    variantSet "v" = {{
+        "x" {{
+            over "C" (
+                prepend variantSets = "v"
+                {at_class}
+            )
+            {{
+                variantSet "v" = {{
+                    "x" (
+                        inherits = </P3/T>
+                    ) {{}}
+                }}
+            }}
+        }}
+    }}
+}}
+"#
+            ),
+        )?;
+        assert!(child_names(&stage, "/P1/T/T/T")?.is_empty(), "{at_prim:?} {at_class:?}");
+    }
+    Ok(())
+}
+
+/// An edit of what a relocation's source brings in through a variant above it
+/// reaches the prims that read the source by an arc of their own, as well as
+/// the relocated prim.
+#[test]
+fn relocated_source_edit() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let body = r#"
+def "Host" (
+    prepend variantSets = "v"
+    variants = {
+        string v = "x"
+    }
+)
+{
+    def "T" (
+        inherits = </Host/S>
+    ) {}
+    variantSet "v" = {
+        "x" {
+            def "S" (
+                references = </Lib>
+            ) {}
+        }
+    }
+}
+def "Reader" (
+    references = </Host/S>
+) {}
+def "Lib"
+{
+    def "K"
+    {
+        int val = 1
+    }
+    def "Q" {}
+}
+"#;
+    for (nested, moved) in [
+        ("", "/Host/C/K"),
+        (", </Host/C/K>: </Host/C/J>", "/Host/C/J"),
+        (", </Host/C/K>: </Host/J>", "/Host/J"),
+        (", </Host/C/K>: </Host/C/R>, </Host/C/Q>: </Host/C/J>", "/Host/C/R"),
+    ] {
+        let pairs = format!("</Host/S>: </Host/C>{nested}");
+        let stage = open_text(&dir, &format!("{}{body}", relocates(&pairs)))?;
+        let prims = ["/Reader/K", "/Host/T/K", moved];
+        for prim in prims {
+            assert_eq!(
+                stage.attribute(format!("{prim}.val"))?.get::<i32>()?,
+                Some(1),
+                "{prim} {nested}"
+            );
+        }
+        let (notices, _sink) = capture_notices(&stage);
+        stage.remove_prim("/Lib/K")?;
+        let resynced = notices.borrow().resynced.clone();
+        assert_eq!(
+            resynced,
+            paths(&[moved, "/Host/T/K", "/Lib/K", "/Reader/K"]),
+            "{nested}"
+        );
+        for prim in prims {
+            assert!(stage.prim(prim)?.prim_stack()?.is_empty(), "{prim} {nested}");
+        }
+    }
+    Ok(())
+}
+
+/// An edit of what a prim above a relocation's source brings to it reaches the
+/// prim that reads the source by an arc of its own.
+#[test]
+fn relocated_source_ancestor_edit() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let variant = r#"def "Host" (
+    prepend variantSets = "v"
+    variants = {
+        string v = "x"
+    }
+)
+{
+    variantSet "v" = {
+        "x" (
+            references = </Lib>
+        ) {}
+    }
+}
+"#;
+    let scenes = [variant, "def \"Host\" (specializes = </Lib>) {}\n"];
+    for host in scenes {
+        let body = format!(
+            r#"
+{host}
+def "Reader" (
+    references = </Host/S>
+) {{}}
+def "Lib"
+{{
+    def "S"
+    {{
+        def "K"
+        {{
+            int val = 1
+        }}
+    }}
+}}
+"#
+        );
+        let stage = open_text(&dir, &format!("{}{body}", relocates("</Host/S>: </Host/C>")))?;
+        let prims = ["/Host/C/K", "/Reader/K"];
+        for prim in prims {
+            assert_eq!(
+                stage.attribute(format!("{prim}.val"))?.get::<i32>()?,
+                Some(1),
+                "{prim} {host}"
+            );
+        }
+        let (notices, _sink) = capture_notices(&stage);
+        stage.remove_prim("/Lib/S/K")?;
+        let resynced = notices.borrow().resynced.clone();
+        assert_eq!(resynced, paths(&["/Host/C/K", "/Lib/S/K", "/Reader/K"]), "{host}");
+        for prim in prims {
+            assert!(stage.prim(prim)?.prim_stack()?.is_empty(), "{prim} {host}");
+        }
+    }
+    Ok(())
+}
+
+/// A child added to a class reaches the prim that specializes it through other
+/// prims, whatever the relocations of those do with the child's name.
+#[test]
+fn relocated_class_child_edit() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for (pairs, arc) in [
+        ("</Host/S>: </Host/N>, </Lib/S/C>: </Lib/T>", "specializes = </Host/S>"),
+        ("</Lib/S/T>: </Lib/S/C>", "references = </Lib/S>"),
+    ] {
+        let body = format!(
+            r#"
+def "Reader" (
+    {arc}
+) {{}}
+def "Host" (
+    references = </Lib>
+) {{}}
+def "Lib" (
+    specializes = </Class>
+) {{}}
+class "Class"
+{{
+    def "S" {{}}
+}}
+"#
+        );
+        let stage = open_text(&dir, &format!("{}{body}", relocates(pairs)))?;
+        assert!(child_names(&stage, "/Reader")?.is_empty(), "{pairs}");
+        let (notices, _sink) = capture_notices(&stage);
+        stage.define_prim("/Class/S/C")?;
+        assert_eq!(child_names(&stage, "/Reader")?, ["C"], "{pairs}");
+        let resynced = notices.borrow().resynced.clone();
+        assert!(resynced.contains(&sdf::path("/Reader/C")?), "{pairs}: {resynced:?}");
+    }
+    Ok(())
+}
+
+/// An instance's relocations move nothing that an arc in its variant brings, so
+/// an edit there reaches the child at its own name.
+#[test]
+fn instance_variant_relocation_edit() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for arc in ["references", "inherits", "specializes"] {
+        let scene = format!(
+            r#"{}def "Inst" (
+    instanceable = true
+    prepend variantSets = "v"
+    variants = {{
+        string v = "x"
+    }}
+)
+{{
+    variantSet "v" = {{
+        "x" (
+            {arc} = </Lib>
+        ) {{
+        }}
+    }}
+}}
+def "Lib"
+{{
+    def "S"
+    {{
+    }}
+    def "T"
+    {{
+    }}
+}}
+"#,
+            relocates("</Inst/S>: </Inst/N>")
+        );
+        let stage = open_text(&dir, &scene)?;
+        assert_eq!(child_names(&stage, "/Inst")?, ["S", "T"], "{arc}");
+        assert!(child_names(&stage, "/Inst/S")?.is_empty(), "{arc}");
+        stage.override_prim("/Lib/S/C")?;
+        assert_eq!(child_names(&stage, "/Inst/S")?, ["C"], "{arc}");
+        stage.remove_prim("/Lib/S")?;
+        assert_eq!(child_names(&stage, "/Inst")?, ["T"], "{arc}");
+        assert!(stage.prim("/Inst/S")?.prim_stack()?.is_empty(), "{arc}");
+    }
+    Ok(())
+}
+
+/// A prim that takes a class which specializes another, in a variant or through
+/// another arc, depends on the first class's site even where the graph holds
+/// only inert nodes there. C++ 26.08 keeps the value.
+#[test]
+fn inert_specialize_source_removed() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let in_variant = |name: &str| {
+        format!(
+            r#"def "{name}" (
+    prepend variantSets = "v"
+    variants = {{
+        string v = "x"
+    }}
+)
+{{
+    variantSet "v" = {{
+        "x" (
+            specializes = </Mid/T>
+        ) {{
+        }}
+    }}
+}}
+"#
+        )
+    };
+    let host = r#"def "Host" (
+    specializes = </Mid/T>
+) {}
+"#;
+    let through = |arc: &str, host: &str| format!("def \"Reader\" (\n    {arc} = </Host>\n) {{}}\n{host}");
+    let readers = [
+        in_variant("Reader"),
+        through("references", host),
+        through("inherits", host),
+        through("specializes", host),
+        through("references", &in_variant("Host")),
+    ];
+    for reader in readers {
+        let scene = format!(
+            r#"{}{reader}over "Mid" (
+    specializes = </Lib>
+)
+{{
+}}
+def "Lib"
+{{
+    def "T"
+    {{
+        int val = 4
+    }}
+}}
+"#,
+            relocates("</Mid/T>: </Mid/S>")
+        );
+        let stage = open_text(&dir, &scene)?;
+        assert_eq!(stage.attribute("/Reader.val")?.get::<i32>()?, Some(4), "{reader}");
+        let (notices, _sink) = capture_notices(&stage);
+        stage.remove_prim("/Mid")?;
+        assert!(notices.borrow().resynced.contains(&sdf::path("/Reader")?), "{reader}");
+        assert_eq!(stage.attribute("/Reader.val")?.get::<i32>()?, None, "{reader}");
+    }
+    Ok(())
+}
+
+/// An instance of `/Host/S`, which holds no spec and takes its content, the
+/// `instanceable` opinion included, from `/Lib/S`.
+const INSTANCE_OF_HOST: &str = r#"
+def "Inst" (
+    references = </Host/S>
+) {}
+over "Host" (
+    references = </Lib>
+) {}
+over "Lib"
+{
+    over "S" (
+        instanceable = true
+    )
+    {
+        def "C"
+        {
+            int val = 1
+        }
+    }
+}
+"#;
+
+/// The relocations of a prim that brings an instance nothing to share do not
+/// apply to the instance's children, and an edit reaches those where they
+/// stand.
+#[test]
+fn instance_relocation_edit() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for pairs in [
+        "</Host/A/B>: </Host/S/C>",
+        "</Host/S/C>: </Host/S/D>",
+        "</Host/S/C>: </Host/D>",
+        "</Inst/A>: </Inst/C>",
+        "</Inst/C>: </Inst/D>",
+    ] {
+        let stage = open_text(&dir, &format!("{}{INSTANCE_OF_HOST}", relocates(pairs)))?;
+        assert!(stage.prim("/Inst")?.is_instance()?, "{pairs}");
+        assert_eq!(stage.attribute("/Inst/C.val")?.get::<i32>()?, Some(1), "{pairs}");
+        stage.remove_prim("/Lib/S/C")?;
+        assert_eq!(stage.attribute("/Inst/C.val")?.get::<i32>()?, None, "{pairs}");
+        assert!(child_names(&stage, "/Inst")?.is_empty(), "{pairs}");
+    }
+    Ok(())
+}
+
+/// A spec added at the prim an instance references, or one that makes the prim
+/// no instance, makes the relocations apply to its children, and a later edit
+/// reaches those where they moved.
+#[test]
+fn instance_relocation_takes_effect() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for (pairs, instanceable) in [
+        ("</Host/S/C>: </Host/S/D>", true),
+        ("</Host/S/C>: </Host/S/D>", false),
+        ("</Inst/C>: </Inst/D>", false),
+    ] {
+        let stage = open_text(&dir, &format!("{}{INSTANCE_OF_HOST}", relocates(pairs)))?;
+        assert_eq!(child_names(&stage, "/Inst")?, ["C"], "{pairs}");
+        stage.root_layer().edit(|e| {
+            sdf::PrimSpec::new(e.data_mut(), "/Host/S", sdf::Specifier::Over, "")?;
+            Ok(())
+        })?;
+        if !instanceable {
+            stage.prim("/Host/S")?.set_instanceable(false)?;
+        }
+        assert_eq!(child_names(&stage, "/Inst")?, ["D"], "{pairs} {instanceable}");
+        assert_eq!(
+            stage.attribute("/Inst/D.val")?.get::<i32>()?,
+            Some(1),
+            "{pairs} {instanceable}"
+        );
+        stage.remove_prim("/Lib/S/C")?;
+        assert_eq!(
+            stage.attribute("/Inst/D.val")?.get::<i32>()?,
+            None,
+            "{pairs} {instanceable}"
+        );
+        assert!(child_names(&stage, "/Inst")?.is_empty(), "{pairs} {instanceable}");
+    }
+    Ok(())
+}
+
+/// An inert node, or one an instance silences, evaluates no relocation for the
+/// prim's children. An edit reaches a child those would move at its own name.
+#[test]
+fn silenced_relocation_edit() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let instance = r#"
+over "Reader" (
+    specializes = </Class>
+) {}
+def "Class" (
+    instanceable = true
+) {}
+"#;
+    let inert = r#"
+over "Reader" (
+    inherits = </Mid>
+    instanceable = true
+) {}
+over "Mid" (
+    instanceable = true
+)
+{
+    over "S" (
+        specializes = </Class>
+    ) {}
+}
+over "Class"
+{
+    over "C" {}
+}
+"#;
+    let moved = r#"
+def "World" (
+    references = </Asset>
+) {}
+def "Asset"
+{
+    def "X" (
+        instanceable = true
+    )
+    {
+        def "C" {}
+    }
+}
+"#;
+    for (body, pairs, class, reader, resynced) in [
+        (instance, "</Reader/S>: </Reader/C>", "/Class", "/Reader", "/Reader/C"),
+        (
+            inert,
+            "</Reader/S/C>: </Reader/S/T>",
+            "/Class/C",
+            "/Reader/S/C",
+            "/__Prototype_1/S/C/C",
+        ),
+        (
+            moved,
+            "</World/X>: </World/Y>, </World/Y/C>: </World/Y/T>",
+            "/Asset/X/C",
+            "/World/Y/C",
+            "/__Prototype_1/C/C",
+        ),
+    ] {
+        let stage = open_text(&dir, &format!("{}{body}", relocates(pairs)))?;
+        assert!(child_names(&stage, reader)?.is_empty(), "{pairs}");
+        let (notices, _sink) = capture_notices(&stage);
+        stage.override_prim(format!("{class}/C"))?;
+        assert!(notices.borrow().resynced.contains(&sdf::path(resynced)?), "{pairs}");
+        assert_eq!(child_names(&stage, reader)?, ["C"], "{pairs}");
+    }
+    Ok(())
+}
+
+/// An edit reaches a prim an arc within an instance brings, at the path a
+/// relocation of what the instance shares moved it to.
+#[test]
+fn shared_relocation_edit() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let body = r#"
+def "Reader" (
+    references = </Mid>
+    instanceable = true
+) {}
+def "Mid" (
+    references = </Class>
+) {}
+def "Class"
+{
+    def "S" (
+        references = </Other>
+    ) {}
+}
+def "Other" {}
+"#;
+    let stage = open_text(&dir, &format!("{}{body}", relocates("</Mid/S/C>: </Mid/S/L>")))?;
+    assert!(child_names(&stage, "/Reader/S")?.is_empty());
+    let (notices, _sink) = capture_notices(&stage);
+    stage.define_prim("/Other/C")?;
+    assert!(notices.borrow().resynced.contains(&sdf::path("/__Prototype_1/S/L")?));
+    assert_eq!(child_names(&stage, "/Reader/S")?, ["L"]);
+    Ok(())
+}
+
+/// An edit reaches a prim that reads the target of a relocation through an
+/// implied class.
+#[test]
+fn implied_relocation_edit() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let body = r#"
+def "Reader" (
+    specializes = </Class>
+) {}
+over "Class"
+{
+    over "S" (
+        inherits = </Class/C>
+    ) {}
+    over "T" (
+        references = </Class/S>
+    ) {}
+}
+"#;
+    let stage = open_text(&dir, &format!("{}{body}", relocates("</Reader/T>: </Reader/C/S>")))?;
+    assert!(child_names(&stage, "/Reader/S/S")?.is_empty());
+    let (notices, _sink) = capture_notices(&stage);
+    stage.override_prim("/Class/S/N")?;
+    assert!(notices.borrow().resynced.contains(&sdf::path("/Reader/S/S/N")?));
+    assert_eq!(child_names(&stage, "/Reader/S/S")?, ["N"]);
+    Ok(())
+}
+
+/// An edit reaches a prim that reads a path between two relocations, moved
+/// there by the first and away by the second.
+#[test]
+fn relocated_middle_edit() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let body = r#"
+def "Host" (
+    specializes = </Lib>
+) {}
+def "Reader" (
+    references = </Host/C/K>
+) {}
+def "Lib"
+{
+    def "S"
+    {
+        def "K"
+        {
+            def "X"
+            {
+                int val = 1
+            }
+        }
+    }
+}
+"#;
+    let pairs = "</Host/S>: </Host/C>, </Host/C/K>: </Host/C/J>";
+    let stage = open_text(&dir, &format!("{}{body}", relocates(pairs)))?;
+    let prims = ["/Host/C/J/X", "/Reader/X"];
+    for prim in prims {
+        assert_eq!(stage.attribute(format!("{prim}.val"))?.get::<i32>()?, Some(1), "{prim}");
+    }
+    let (notices, _sink) = capture_notices(&stage);
+    stage.remove_prim("/Lib/S/K/X")?;
+    let resynced = notices.borrow().resynced.clone();
+    assert_eq!(resynced, paths(&["/Host/C/J/X", "/Lib/S/K/X", "/Reader/X"]));
+    for prim in prims {
+        assert!(stage.prim(prim)?.prim_stack()?.is_empty(), "{prim}");
+    }
     Ok(())
 }
