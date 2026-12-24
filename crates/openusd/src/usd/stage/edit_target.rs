@@ -694,13 +694,13 @@ impl Stage {
     /// [`StageAuthoringError::NoArcNode`] when `prim_path` has no such arc (an
     /// unloaded payload contributes no node).
     ///
-    /// When `prim_path` is an instance proxy, the target addresses the shared
-    /// prototype: its mapping is expressed in the `/__Prototype_N` namespace
-    /// (not the proxy's), so authoring goes through prototype-namespace paths and
-    /// affects every instance. A proxy-namespace path does not reach the arc
-    /// source — it falls outside the mapping's explicit domain — so author
-    /// through the prototype path obtained from
-    /// [`Prim::prototype`](crate::usd::Prim::prototype).
+    /// When `prim_path` is an instance proxy or lies in a prototype, the target
+    /// addresses the content the instances share, and its mapping is expressed
+    /// in the namespace of the instance the prototype composes as, as in C++.
+    /// Authoring through a path beneath that instance reaches the arc source
+    /// and affects every instance. A path beneath another instance, or in the
+    /// prototype, falls outside the mapping's explicit domain: it is refused,
+    /// or for an internal arc kept as it is.
     ///
     /// The captured mapping carries the arc's composed time offset, so a time
     /// sample authored through the target is retimed into the source layer by

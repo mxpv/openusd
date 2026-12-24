@@ -351,7 +351,9 @@ impl ResolveNode {
         &self.path
     }
 
-    /// The node's namespace mapping into the root namespace.
+    /// The node's namespace mapping into the root namespace (C++
+    /// `PcpNodeRef::GetMapToRoot`), which for a prim in a prototype is that of
+    /// the instance the prototype composes as.
     pub fn map_to_root(&self) -> &MapFunction {
         &self.map_to_root
     }

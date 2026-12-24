@@ -26,7 +26,8 @@ impl IndexCache {
     /// is tied to the cache, so callers reach it through the borrowing
     /// [`PrimIndexRef`](crate::usd::PrimIndexRef) view.
     pub fn index(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<&PrimIndex, QueryError> {
-        let prim = self.composing_prim(graph, &path.prim_path())?;
+        let owner = path.prim_path();
+        let prim = self.composing_prim(graph, &owner)?;
         Ok(self.cached(prim.path()))
     }
 
@@ -37,8 +38,7 @@ impl IndexCache {
     /// still author a spec, so the structural introspection lists them, unlike
     /// value resolution.
     pub fn prim_stack(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<Vec<SpecSiteRecord>, QueryError> {
-        let prim = self.composing_prim(graph, &path.prim_path())?;
-        let index = self.cached(prim.path());
+        let index = self.index(graph, path)?;
         let stack = index
             .live_spec_sites()
             .map(|(site, node)| SpecSiteRecord::in_graph(graph, site.layer, node.path().clone(), site.offset))
@@ -104,7 +104,7 @@ impl IndexCache {
     pub(crate) fn property_outline(
         &mut self,
         graph: &LayerView<'_>,
-        prim: &IndexedPrim,
+        prim: &IndexedPrim<'_>,
         suffix: &str,
         folds: OutlinedFields,
     ) -> Result<PropertyOutline, QueryError> {
@@ -277,7 +277,7 @@ impl IndexCache {
             let canonical = built
                 .get(&canonical_path)
                 .expect("the canonical instance was just composed");
-            let (index, context, _) = crate::pcp::instancing::prototype_root_index(canonical, &canonical_path, &root);
+            let (index, context) = crate::pcp::instancing::prototype_root_index(canonical, &canonical_path);
             built.insert(root.clone(), unculled_entry(index, context));
             chain.retain(|path| path.has_prefix(&root) && *path != root);
         }
@@ -320,22 +320,19 @@ impl IndexCache {
         graph: &LayerView<'_>,
         path: &Path,
     ) -> Result<Vec<(String, String)>, QueryError> {
-        let prim = self.composing_prim(graph, &path.prim_path())?;
-        Ok(self.cached(prim.path()).variant_selections())
+        Ok(self.index(graph, path)?.variant_selections())
     }
 
     /// The variant sets the prim at `path` declares, in composed order (C++
     /// `UsdVariantSets::GetNames`).
     pub fn variant_set_names(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<Vec<String>, QueryError> {
-        let prim = self.composing_prim(graph, &path.prim_path())?;
-        self.cached(prim.path()).variant_set_names(graph.shared())
+        self.index(graph, path)?.variant_set_names(graph.shared())
     }
 
     /// The variants variant set `set` of the prim at `path` holds, sorted
     /// (C++ `UsdVariantSet::GetVariantNames`).
     pub fn variant_names(&mut self, graph: &LayerView<'_>, path: &Path, set: &str) -> Result<Vec<String>, QueryError> {
-        let prim = self.composing_prim(graph, &path.prim_path())?;
-        self.cached(prim.path()).variant_names(graph.shared(), set)
+        self.index(graph, path)?.variant_names(graph.shared(), set)
     }
 
     /// The variant of `set` composition selects for the prim at `path` (C++
@@ -346,8 +343,7 @@ impl IndexCache {
         path: &Path,
         set: &str,
     ) -> Result<Option<String>, QueryError> {
-        let prim = self.composing_prim(graph, &path.prim_path())?;
-        Ok(self.cached(prim.path()).variant_selection(set))
+        Ok(self.index(graph, path)?.variant_selection(set))
     }
 }
 
@@ -510,7 +506,7 @@ impl OutlinedFields {
 /// included, as a field read reads every site that authors a spec.
 struct OutlineResolver<'a> {
     graph: &'a LayerView<'a>,
-    prim: &'a IndexedPrim,
+    prim: &'a IndexedPrim<'a>,
     suffix: &'a str,
     spec_type: Option<SpecType>,
     specs: Vec<OutlinedFields>,
@@ -924,7 +920,8 @@ mod tests {
     fn outline_declaration_composed() -> Result<()> {
         let (graph, mut cache) = two_layer_stack(CONFLICT_ROOT, "#usda 1.0\ndef \"R\" {\n    custom rel x\n}\n");
         let view = graph.read_view();
-        let prim = cache.composing_prim(&view, &sdf::path("/P")?)?;
+        let owner = sdf::path("/P")?;
+        let prim = cache.composing_prim(&view, &owner)?;
         let folds = [
             sdf::FieldKey::TypeName,
             sdf::FieldKey::Variability,

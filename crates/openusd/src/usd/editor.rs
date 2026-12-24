@@ -1005,7 +1005,7 @@ impl<'a> NamespaceProjection<'a> {
         let index = Prim::new(self.stage, origin.prim_path())
             .prim_index()
             .graph_composed()?;
-        let facts = classify_source_nodes(&index, &origin, None);
+        let facts = classify_source_nodes(&index, None);
         Ok((facts.realized, facts.masks))
     }
 
@@ -1197,7 +1197,7 @@ impl<'a> NamespaceProjection<'a> {
                 ..TargetFacts::default()
             });
         }
-        let facts = classify_source_nodes(&index, &prim, Some(target_node));
+        let facts = classify_source_nodes(&index, Some(target_node));
         Ok(TargetFacts {
             below_target: facts.below_target,
             outside: facts.outside,
@@ -1282,8 +1282,9 @@ struct SourceNodeFacts {
     outside: bool,
 }
 
-/// Walk the spec-bearing nodes of `origin`'s composition index once and classify
-/// them. `origin` is the composed prim path the introduced-away test keys on.
+/// Walk the spec-bearing nodes of `index` once and classify them. A node is
+/// introduced away when its arc is rooted off the path the index composes at
+/// ([`PrimIndex::source_path`](pcp::PrimIndex::source_path)).
 /// When `target_node` is given (the mapped edit-target node N and its layer
 /// stack), nodes are also classified relative to N's subtree
 /// ([`below_target`](SourceNodeFacts::below_target) /
@@ -1294,11 +1295,8 @@ struct SourceNodeFacts {
 // (`node_under_relocate` and `node_in_subtree`), making this O(nodes × depth)
 // per call; a single pass precomputing each node's depth and relocate-ancestor
 // flag would make it linear.
-fn classify_source_nodes(
-    index: &pcp::PrimIndex,
-    origin: &sdf::Path,
-    target_node: Option<pcp::NodeId>,
-) -> SourceNodeFacts {
+fn classify_source_nodes(index: &pcp::PrimIndex, target_node: Option<pcp::NodeId>) -> SourceNodeFacts {
+    let origin = index.source_path();
     let mut realized = false;
     let mut via_relocate = false;
     let mut direct_ancestral = false;
@@ -1320,7 +1318,7 @@ fn classify_source_nodes(
         let introduced_away = node
             .map_to_root()
             .map_source_to_target(&intro_path)
-            .is_some_and(|intro| &intro != origin);
+            .is_some_and(|intro| Some(&intro) != origin);
         if node.arc() != pcp::ArcType::Root && introduced_away {
             realized = true;
         }

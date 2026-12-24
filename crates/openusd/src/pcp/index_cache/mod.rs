@@ -598,17 +598,25 @@ pub struct Tally {
 /// It holds for the query pass that made it: settling is what drops an
 /// index or a redirect, and no read of a pass settles.
 #[derive(Debug, Clone)]
-pub(crate) struct IndexedPrim(Path);
+pub(crate) struct IndexedPrim<'a> {
+    /// The path the read was asked for, on the prim or a property of it. The
+    /// paths in an answer are named where it is.
+    requested: &'a Path,
+    /// The path the index is cached at, a prototype's for an instance proxy.
+    /// What it composes is in the namespace of the prototype's canonical
+    /// instance.
+    composed: Path,
+}
 
-impl IndexedPrim {
+impl IndexedPrim<'_> {
     /// The path of the prim whose index composes the prim.
     pub(crate) fn path(&self) -> &Path {
-        &self.0
+        &self.composed
     }
 
     /// The property `suffix` names on the prim, at the composing path.
     fn property(&self, suffix: &str) -> Path {
-        Path::from_string_unchecked([self.0.as_str(), suffix].concat())
+        Path::from_string_unchecked([self.composed.as_str(), suffix].concat())
     }
 }
 

@@ -294,32 +294,7 @@ impl MapFunction {
             true => self.map_target_to_source(&path.strip_variant_selections()),
             false => self.translate_to_target(path),
         };
-        expr.map_atoms(
-            |mut pattern| {
-                if pattern.has_leading_stretch() {
-                    return sdf::PathExpression::make_atom_pattern(pattern);
-                }
-                match map(pattern.prefix()) {
-                    Some(mapped) => {
-                        pattern.set_prefix(mapped);
-                        sdf::PathExpression::make_atom_pattern(pattern)
-                    }
-                    None => sdf::PathExpression::nothing(),
-                }
-            },
-            |mut reference| {
-                if reference.path.is_empty() {
-                    return sdf::PathExpression::make_atom_reference(reference);
-                }
-                match map(&reference.path) {
-                    Some(mapped) => {
-                        reference.path = mapped;
-                        sdf::PathExpression::make_atom_reference(reference)
-                    }
-                    None => sdf::PathExpression::nothing(),
-                }
-            },
-        )
+        map_expression_paths(expr, map)
     }
 
     /// Translates a path a value holds, a relationship or connection target or
@@ -517,42 +492,6 @@ impl MapFunction {
         m
     }
 
-    /// Returns this mapping with every target-side path re-anchored from `from`
-    /// to `to` (prefix replacement); pairs whose target is outside `from` and
-    /// the root identity are left untouched.
-    ///
-    /// Used when a composed prototype graph is re-rooted from the canonical
-    /// instance's namespace onto its `/__Prototype_N` root (spec 11.3.3), so a
-    /// node's namespace map translates targets into the prototype namespace.
-    ///
-    /// A map can also reach `from` through a pair targeting an ancestor of it,
-    /// or through the root identity: a variant on the instance prim inherits
-    /// the map of the arc above it, or is identity all the way to the root.
-    /// The source that map sends to `from`, when it maps back there, gains
-    /// the explicit pair `source → to`. A site under it then translates into
-    /// the prototype namespace. A pair targeting `from` itself already
-    /// rebases to `to` and gains nothing.
-    pub(crate) fn rebase_target(&self, from: &Path, to: &Path) -> MapFunction {
-        let pairs = self.path_map.as_slice();
-        let covering = match pairs.iter().any(|(_, t)| t == from) {
-            true => None,
-            false => self
-                .map_target_to_source(from)
-                .filter(|source| self.map_source_to_target(source).as_ref() == Some(from)),
-        };
-        // The common case reaches nothing under `from` (an unrelated map); skip
-        // the rebuild and clone then.
-        if covering.is_none() && !pairs.iter().any(|(_, t)| t.has_prefix(from)) {
-            return self.clone();
-        }
-        let rebased: Vec<(Path, Path)> = pairs
-            .iter()
-            .map(|(s, t)| (s.clone(), t.replace_prefix(from, to).unwrap_or_else(|| t.clone())))
-            .chain(covering.map(|source| (source, to.clone())))
-            .collect();
-        Self::from_parts(rebased, self.has_root_identity, self.time_offset)
-    }
-
     /// Returns this class-arc map deepened so its non-identity pairs apply at
     /// `node_path` rather than at the shallower site where the arc was
     /// introduced (used by the ancestor-seed implied-class conjugation).
@@ -597,36 +536,47 @@ impl MapFunction {
     }
 }
 
+/// Maps the path of each atom of `expr` through `map`, an atom it drops
+/// becoming [`nothing`](sdf::PathExpression::nothing). A pattern opening with
+/// `//` and a reference by name alone hold no path to map.
+pub(super) fn map_expression_paths(
+    expr: sdf::PathExpression,
+    map: impl Fn(&Path) -> Option<Path>,
+) -> sdf::PathExpression {
+    expr.map_atoms(
+        |mut pattern| {
+            if pattern.has_leading_stretch() {
+                return sdf::PathExpression::make_atom_pattern(pattern);
+            }
+            match map(pattern.prefix()) {
+                Some(mapped) => {
+                    pattern.set_prefix(mapped);
+                    sdf::PathExpression::make_atom_pattern(pattern)
+                }
+                None => sdf::PathExpression::nothing(),
+            }
+        },
+        |mut reference| {
+            if reference.path.is_empty() {
+                return sdf::PathExpression::make_atom_reference(reference);
+            }
+            match map(&reference.path) {
+                Some(mapped) => {
+                    reference.path = mapped;
+                    sdf::PathExpression::make_atom_reference(reference)
+                }
+                None => sdf::PathExpression::nothing(),
+            }
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn p(s: &str) -> Path {
         Path::new(s).unwrap()
-    }
-
-    /// Rebasing `/World/I` onto `/P` re-anchors a pair targeting it or below
-    /// it, and the part of a pair above it or of the root identity that
-    /// covers it.
-    #[test]
-    fn rebase_target_cases() {
-        let (from, to) = (p("/World/I"), p("/P"));
-        let above = MapFunction::from_pair(p("/Asset"), p("/World")).rebase_target(&from, &to);
-        assert_eq!(above.map_source_to_target(&p("/Asset/I/K")), Some(p("/P/K")));
-        assert_eq!(above.map_source_to_target(&p("/Asset/J")), Some(p("/World/J")));
-
-        let at = MapFunction::from_pair(p("/Base"), from.clone()).rebase_target(&from, &to);
-        assert_eq!(at.path_pairs(), [(p("/Base"), p("/P"))]);
-
-        let identity = MapFunction::identity().rebase_target(&from, &to);
-        assert_eq!(identity, MapFunction::from_pair_identity(from.clone(), to.clone()));
-
-        let unrelated = MapFunction::from_pair(p("/Base"), p("/Other"));
-        assert_eq!(unrelated.rebase_target(&from, &to), unrelated);
-
-        // `/Asset/I` maps to `/Else`: no source maps to `/World/I`.
-        let elsewhere = MapFunction::new(vec![(p("/Asset"), p("/World")), (p("/Asset/I"), p("/Else"))]);
-        assert_eq!(elsewhere.rebase_target(&from, &to), elsewhere);
     }
 
     #[test]

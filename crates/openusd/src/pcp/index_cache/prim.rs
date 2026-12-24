@@ -109,7 +109,7 @@ impl IndexCache {
         // documented default).
         let ruled = !self.load_rules().is_empty();
         let own = OwnStatus::read(prototype, ruled, &mut |field| {
-            self.resolve_field_at(graph, at, field, AssetMode::Resolve)
+            self.resolve_field_at(graph, at, at, field, AssetMode::Resolve)
         })?;
         Ok(Some(own))
     }
@@ -131,7 +131,7 @@ impl IndexCache {
     pub(in crate::pcp) fn active_at(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<bool, QueryError> {
         let prototype = self.is_prototype(path);
         read_active(prototype, &mut |field| {
-            self.resolve_field_at(graph, path, field, AssetMode::Resolve)
+            self.resolve_field_at(graph, path, path, field, AssetMode::Resolve)
         })
     }
 
@@ -233,8 +233,9 @@ impl IndexCache {
     /// An instance-proxy path redirects to its shared prototype (the same
     /// [`effective_path`](Self::effective_path) redirection value resolution
     /// uses), so the arc captured is the prototype's, not an instance-local
-    /// opinion that composition discards. The returned mapping is therefore
-    /// oriented in the prototype's namespace, not the proxy's.
+    /// opinion that composition discards. The returned mapping is oriented in
+    /// the namespace of the prototype's canonical instance, where the prototype
+    /// composes.
     pub(crate) fn edit_target_node_info(
         &mut self,
         graph: &LayerView<'_>,
@@ -306,16 +307,16 @@ impl IndexCache {
         field: &str,
         assets: AssetMode,
     ) -> Result<Option<Value>, QueryError> {
-        let path = &self.effective_path(graph, path)?;
-        self.resolve_field_at(graph, path, field, assets)
+        let at = &self.effective_path(graph, path)?;
+        self.resolve_field_at(graph, path, at, field, assets)
     }
 
-    /// [`resolve_field_with`](Self::resolve_field_with) for a path already
-    /// redirected onto the index that composes it — the half a caller holding
-    /// that redirection reuses rather than resolving it again.
+    /// [`resolve_field_with`](Self::resolve_field_with) of `requested`, for a
+    /// caller holding `path`, its redirection onto the index that composes it.
     fn resolve_field_at(
         &mut self,
         graph: &LayerView<'_>,
+        requested: &Path,
         path: &Path,
         field: &str,
         assets: AssetMode,
@@ -338,7 +339,11 @@ impl IndexCache {
             false => (path.clone(), None),
         };
         self.ensure_index(graph, &prim_path)?;
-        self.field_in(graph, &IndexedPrim(prim_path), prop_suffix, field, assets)
+        let prim = IndexedPrim {
+            requested,
+            composed: prim_path,
+        };
+        self.field_in(graph, &prim, prop_suffix, field, assets)
     }
 
     /// [`resolve_field_with`](Self::resolve_field_with) of `field` on `prim`,
@@ -347,16 +352,17 @@ impl IndexCache {
     pub(crate) fn field_in(
         &mut self,
         graph: &LayerView<'_>,
-        prim: &IndexedPrim,
+        prim: &IndexedPrim<'_>,
         prop_suffix: Option<&str>,
         field: &str,
         assets: AssetMode,
     ) -> Result<Option<Value>, QueryError> {
         let mut errors = Diagnostics::default();
-        let value = self
+        let mut value = self
             .cached(prim.path())
             .resolve_field(field, graph, prop_suffix, assets, &mut errors)?;
         self.query_diagnostics.extend(errors);
+        self.name_expressions(prim.requested, prim.path(), &mut value);
         Ok(value)
     }
 
@@ -366,7 +372,7 @@ impl IndexCache {
     pub(crate) fn required_in(
         &self,
         graph: &LayerView<'_>,
-        prim: &IndexedPrim,
+        prim: &IndexedPrim<'_>,
         suffix: &str,
         field: &str,
         rule: RequiredRule,
@@ -452,8 +458,7 @@ impl IndexCache {
     /// Returns the composed `apiSchemas` list for a prim: the items of the
     /// generic list-op fold over the field.
     pub fn api_schemas(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<Vec<Token>, QueryError> {
-        let prim = self.composing_prim(graph, &path.prim_path())?;
-        match self.cached(prim.path()).resolve_field(
+        match self.index(graph, path)?.resolve_field(
             FieldKey::ApiSchemas.as_str(),
             graph,
             None,
@@ -474,8 +479,7 @@ impl IndexCache {
         graph: &LayerView<'_>,
         path: &Path,
     ) -> Result<Option<sdf::StringListOp>, QueryError> {
-        let prim = self.composing_prim(graph, &path.prim_path())?;
-        self.cached(prim.path()).clip_sets_list_op(graph)
+        self.index(graph, path)?.clip_sets_list_op(graph)
     }
 
     /// Returns the composed list of child names for a prim path (C++

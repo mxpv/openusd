@@ -25,7 +25,7 @@ use crate::vt;
 
 use super::dependencies::{Dependencies, Registration};
 use super::diagnostics::Diagnostics;
-use super::instancing::{RetiredPrototype, is_prototype_root};
+use super::instancing::{RetiredPrototype, is_prototype_root, project_cached_paths};
 use super::layer_graph::{GraphState, LayerRead, LayerView};
 use super::layer_stack::{LayerStackId, StackMarks};
 use super::prim_index::{
@@ -1048,14 +1048,9 @@ impl IndexStore {
         self.dependencies()
             .sites_on(graph, layer_id, site_path, |stack, site, deps, changed, direct| {
                 for dep in deps {
-                    self.dependent_index(dep).project_dependency(
-                        stack,
-                        site,
-                        direct,
-                        changed,
-                        DependencyMask::NonRoot,
-                        &mut out,
-                    );
+                    self.project_dependent(dep, &mut out, |index, out| {
+                        index.project_dependency(stack, site, direct, changed, DependencyMask::NonRoot, out);
+                    });
                 }
             });
         dedup_owned(out)
@@ -1077,14 +1072,9 @@ impl IndexStore {
         let mut out = Vec::new();
         for (site, deps, direct) in self.dependencies().stack_sites(stack) {
             for dep in deps {
-                self.dependent_index(dep).project_dependency(
-                    stack,
-                    site,
-                    direct,
-                    site,
-                    DependencyMask::NonVirtual,
-                    &mut out,
-                );
+                self.project_dependent(dep, &mut out, |index, out| {
+                    index.project_dependency(stack, site, direct, site, DependencyMask::NonVirtual, out);
+                });
             }
         }
         dedup_owned(out)
@@ -1105,6 +1095,16 @@ impl IndexStore {
             .get(dep)
             .unwrap_or_else(|| panic!("dependency on {dep} has no cached index"))
             .index
+    }
+
+    /// Appends to `out` the paths `translate` gives for the index cached at
+    /// `dep`, each named in the namespace of `dep`
+    /// ([`project_cached_paths`]).
+    fn project_dependent(&self, dep: &Path, out: &mut Vec<Path>, translate: impl FnOnce(&PrimIndex, &mut Vec<Path>)) {
+        let index = self.dependent_index(dep);
+        let start = out.len();
+        translate(index, out);
+        project_cached_paths(dep, index, &mut out[start..]);
     }
 
     /// The composed paths reached through a graph site *above* `site_path`,
@@ -1141,18 +1141,19 @@ impl IndexStore {
                 if reach == Ancestry::StrictlyAbove && site == site_path {
                     return;
                 }
-                let index = self.dependent_index(dep);
-                index.dependency_nodes_at(dep, layer_id, site, graph, &mut nodes);
-                out.extend(
-                    nodes
-                        .iter()
-                        .filter_map(|&node| index.translate_dependency_path(node, site_path)),
-                );
-                // A culled node the index erased registered its site too, and
-                // translates through what it recorded.
-                out.extend(index.translate_culled(site_path, |culled| {
-                    culled.site == *site && graph.stack_contains(culled.layer_stack, layer_id)
-                }));
+                self.project_dependent(dep, &mut out, |index, out| {
+                    index.dependency_nodes_at(dep, layer_id, site, graph, &mut nodes);
+                    out.extend(
+                        nodes
+                            .iter()
+                            .filter_map(|&node| index.translate_dependency_path(node, site_path)),
+                    );
+                    // A culled node the index erased registered its site too,
+                    // and translates through what it recorded.
+                    out.extend(index.translate_culled(site_path, |culled| {
+                        culled.site == *site && graph.stack_contains(culled.layer_stack, layer_id)
+                    }));
+                });
             });
         out
     }

@@ -2322,6 +2322,169 @@ def "O" {
     Ok(())
 }
 
+/// An edit read through a relocation in a nested prototype is named in that
+/// prototype, at the relocated path. The rows are C++ 26.08's.
+#[test]
+fn nested_prototype_relocated_notice() -> Result<()> {
+    let value: Edit = |e| {
+        let mut v = e.attribute_mut("/Src/Old.v")?.expect("authored");
+        v.set_default(vt::Value::Double(2.0))
+    };
+    let below_source: Edit = |e| sdf::PrimSpec::new(e.data_mut(), "/Src/Old/E", sdf::Specifier::Over, "").map(drop);
+    let at_target: Edit = |e| sdf::PrimSpec::new(e.data_mut(), "/B/New", sdf::Specifier::Over, "").map(drop);
+    let below_target: Edit = |e| sdf::PrimSpec::new(e.data_mut(), "/B/New/F", sdf::Specifier::Over, "").map(drop);
+    let removed: Edit = |e| e.remove_spec(&sdf::path("/Src/Old/K")?).map(drop);
+    let rows: [(&str, Edit, &[&str], &[&str]); 5] = [
+        ("a value", value, &[], &["/New.v"]),
+        ("a prim beneath the source", below_source, &["/New/E"], &[]),
+        ("a prim at the target", at_target, &[], &["/New"]),
+        ("a prim beneath the target", below_target, &["/New/F"], &["/New"]),
+        ("a removed prim", removed, &["/New/K"], &[]),
+    ];
+    for (name, edit, resynced, info) in rows {
+        let dir = tempfile::tempdir()?;
+        fs::write(
+            dir.path().join("asset.usda"),
+            r#"#usda 1.0
+(
+    relocates = {
+        </B/Old>: </B/New>
+    }
+)
+def "A" {
+    def "N" (
+        instanceable = true
+        references = </B>
+    ) {
+    }
+}
+def "B" (
+    references = </Src>
+) {
+}
+def "Src" {
+    def "Old" {
+        double v = 1
+        def "K" {
+        }
+    }
+}
+"#,
+        )?;
+        let stage = open_text(
+            &dir,
+            r#"#usda 1.0
+def "I" (
+    instanceable = true
+    references = @./asset.usda@</A>
+) {
+}
+def "J" (
+    instanceable = true
+    references = @./asset.usda@</A>
+) {
+}
+"#,
+        )?;
+        let inner = stage.prim("/I/N")?.prototype()?.expect("an instance");
+        assert_eq!(stage.attribute("/I/N/New.v")?.get::<f64>()?, Some(1.0));
+        assert!(stage.prim("/I/N/New/K")?.is_valid()?);
+
+        let (notices, _sink) = capture_notices(&stage);
+        let asset = stage.layer(&identifier_by_leaf(&stage, "asset.usda"))?.expect("loaded");
+        asset.edit(edit)?;
+
+        let sorted = |found: &[sdf::Path]| {
+            let mut found: Vec<_> = found.iter().map(ToString::to_string).collect();
+            found.sort();
+            found
+        };
+        let named = |tails: &[&str]| tails.iter().map(|tail| format!("{inner}{tail}")).collect::<Vec<_>>();
+        let notices = notices.borrow();
+        assert_eq!(sorted(&notices.resynced), named(resynced), "{name}: resynced");
+        assert_eq!(sorted(&notices.changed_info_only), named(info), "{name}: info");
+    }
+    Ok(())
+}
+
+/// Prims of a prototype whose assets may re-resolve are named in the
+/// prototype, a nested one included, and not in the instance it composes from.
+/// The rows are C++ 26.08's.
+#[test]
+fn prototype_asset_notice() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("vars.usda"),
+        r#"#usda 1.0
+(
+    expressionVariables = {
+        string V = "a"
+    }
+)
+def "Tex" {
+    asset a = @`"${V}.png"`@
+}
+"#,
+    )?;
+    fs::write(
+        dir.path().join("asset.usda"),
+        r#"#usda 1.0
+def "B" {
+    def "Direct" (
+        references = @./vars.usda@</Tex>
+    ) {
+    }
+    def "Nested" (
+        instanceable = true
+        references = </Inner>
+    ) {
+    }
+}
+def "Inner" {
+    def "Tex" (
+        references = @./vars.usda@</Tex>
+    ) {
+    }
+}
+"#,
+    )?;
+    let stage = open_text(
+        &dir,
+        r#"#usda 1.0
+def "I" (
+    instanceable = true
+    references = @./asset.usda@</B>
+) {
+}
+def "J" (
+    instanceable = true
+    references = @./asset.usda@</B>
+) {
+}
+"#,
+    )?;
+    let outer = stage.prim("/I")?.prototype()?.expect("an instance");
+    let inner = stage.prim("/I/Nested")?.prototype()?.expect("an instance");
+    assert!(stage.attribute("/I/Direct.a")?.get::<vt::Value>()?.is_some());
+    assert!(stage.attribute("/I/Nested/Tex.a")?.get::<vt::Value>()?.is_some());
+
+    let (notices, _sink) = capture_notices(&stage);
+    let vars = stage.layer(&identifier_by_leaf(&stage, "vars.usda"))?.expect("loaded");
+    vars.edit(|e| e.set_expression_variables(HashMap::from([("V".to_string(), vt::Value::String("b".to_string()))])))?;
+
+    let mut read: Vec<_> = notices
+        .borrow()
+        .asset_paths_resynced
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    read.sort();
+    let mut expected = vec![format!("{outer}/Direct"), format!("{inner}/Tex")];
+    expected.sort();
+    assert_eq!(read, expected);
+    Ok(())
+}
+
 /// A failed `${VAR}` evaluation records the undefined name as a dependency, so
 /// later defining the variable resyncs the prim and the repaired arc composes
 /// — without the definition, the failure would pin forever.

@@ -931,6 +931,17 @@ impl Path {
         Some(self.prefix(parent))
     }
 
+    /// The path `n` [`parent`](Self::parent) steps up, this path for 0, or
+    /// `None` past the root. No path between the two is built.
+    pub(crate) fn nth_parent(&self, n: usize) -> Option<Path> {
+        let mut len = self.path.len();
+        for _ in 0..n {
+            let text = &self.path[..len];
+            len = split_prim_name(text).or_else(|| split_text(text))?.parent?;
+        }
+        Some(self.prefix(len))
+    }
+
     /// The number of [`parent`](Self::parent) steps from this path to the
     /// absolute root, or to a relative path's first element: 0 for the
     /// pseudo-root, 1 for `/A`, 2 for `/A{v=s}` and `/A.x`, 3 for
@@ -2663,7 +2674,8 @@ pub(crate) mod tests {
         assert_eq!(last("/{x=y}"), None);
     }
 
-    /// `depth` counts the parent steps to the absolute root.
+    /// `depth` counts the parent steps to the absolute root, and `nth_parent`
+    /// takes any number of them.
     #[test]
     fn depth_counts_parents() -> Result<()> {
         for (path, depth) in [
@@ -2679,6 +2691,11 @@ pub(crate) mod tests {
             let parents = Path::new(path)?.ancestors().count() - 1;
             assert_eq!(Path::new(path)?.depth(), depth, "{path}");
             assert_eq!(parents, depth, "{path}");
+            let path = Path::new(path)?;
+            for (n, ancestor) in path.ancestors().enumerate() {
+                assert_eq!(path.nth_parent(n), Some(ancestor), "{path} {n}");
+            }
+            assert_eq!(path.nth_parent(depth + 1), None, "{path}");
         }
         Ok(())
     }

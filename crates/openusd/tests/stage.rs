@@ -200,6 +200,12 @@ fn rel_targets(stage: &Stage, rel: &sdf::Path) -> Result<Vec<sdf::Path>> {
     stage.relationship(rel)?.targets()
 }
 
+/// The targets of the relationship at `rel`, as text.
+fn target_names(stage: &Stage, rel: &str) -> Result<Vec<String>> {
+    let targets = stage.relationship(rel)?.targets()?;
+    Ok(targets.iter().map(ToString::to_string).collect())
+}
+
 fn fwd_targets(stage: &Stage, rel: &sdf::Path) -> Result<Vec<sdf::Path>> {
     stage.relationship(rel)?.forwarded_targets()
 }
@@ -8804,9 +8810,8 @@ fn prototype_root_keeps_variant_opinions() -> Result<()> {
 
 /// A relationship/connection target authored at a prototype's root resolves
 /// into each instance's namespace on the instances (spec 11.3.3 + 12.4). The
-/// prototype root reads no opinions, so it has no targets; the root rebase
-/// (`rebase_root`) that translates them into the prototype namespace is
-/// checked at the cache (`root_target_remap`).
+/// prototype root reads no opinions, so it has no targets; how a target is
+/// named in the prototype is checked at the cache (`root_target_remap`).
 #[test]
 fn prototype_root_target_remap() -> Result<()> {
     let stage = Stage::open(fixture_path("instancing_root_target.usda"))?;
@@ -13068,9 +13073,8 @@ fn time_sample_times_masked() -> Result<()> {
 }
 
 /// An arc target on an instance-proxy path redirects to the shared prototype:
-/// it finds the arc authored inside the prototype and maps in the prototype's
-/// namespace, so a prototype path remaps to the arc source while the proxy
-/// path does not reach it.
+/// it finds the arc authored inside the prototype and maps in the namespace of
+/// the instance the prototype composes as.
 #[test]
 fn edit_target_for_instance_proxy() -> Result<()> {
     let stage = Stage::open(fixture_path("instancing_nested_reference.usda"))?;
@@ -13078,16 +13082,15 @@ fn edit_target_for_instance_proxy() -> Result<()> {
     let target = stage.edit_target_for_node(&proxy, EditTargetArc::Reference)?;
     assert!(target.layer_identifier().ends_with("instancing_nested_reference.usda"));
 
-    // The prototype-namespace path remaps to the shared arc source; the proxy
-    // path falls outside the mapping's domain, so it does not reach that source.
+    // The prototype composes as the instance, whose paths alone reach the arc's
+    // source, as in C++.
     let proto = stage
         .prim("/World/Inst")?
         .prototype()?
         .expect("instance has a prototype");
     let proto_child = proto.append_path(sdf::path("OtherChild")?)?;
-    let source = target.map_to_spec_path(&proto_child).expect("prototype path maps");
-    assert_ne!(source, proto_child, "prototype path remaps to the arc source");
-    assert_ne!(target.map_to_spec_path(&proxy), Some(source));
+    assert_eq!(target.map_to_spec_path(&proxy), Some(sdf::path("/Other/OtherChild")?));
+    assert_eq!(target.map_to_spec_path(&proto_child), Some(proto_child));
     Ok(())
 }
 
@@ -20542,6 +20545,527 @@ def "OutC" (references = </I/C>) {}
     assert_eq!(stack_and_v(&stage, "/OutC")?.1, Some(1));
     stage.prim("/I")?.references().clear()?;
     assert_eq!(stack_and_v(&stage, "/OutC")?.1, Some(100));
+    Ok(())
+}
+
+/// A prim of an instance's asset selects a variant of the class it specializes,
+/// in a prototype too.
+#[test]
+fn prototype_child_specialize() -> Result<()> {
+    const LIB: &str = r#"#usda 1.0
+def "Base" (
+    prepend variantSets = "v"
+    variants = { string v = "y" }
+) {
+    variantSet "v" = {
+        "x" {
+            def "X" {}
+        }
+        "y" {
+            def "Y" {}
+        }
+    }
+}
+def "Asset" {
+    def "Child" (
+        specializes = </Base>
+        variants = { string v = "x" }
+    ) {}
+}
+"#;
+    const ROOT: &str = r#"#usda 1.0
+def "Inst" (
+    instanceable = true
+    references = @./lib.usda@</Asset>
+) {}
+"#;
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("lib.usda"), LIB)?;
+    let stage = open_text(&dir, ROOT)?;
+    assert_eq!(child_names(&stage, "/Inst/Child")?, ["X"]);
+    Ok(())
+}
+
+/// A target reads the same beneath an instance as beneath a plain prim: one an
+/// arc's namespace does not reach is dropped, one under the instance's own path
+/// included.
+#[test]
+fn prototype_child_targets() -> Result<()> {
+    const TEXT: &str = r#"#usda 1.0
+class "Base" {
+    rel r = [</I/Child>, </I>, </I/Other>, </A/Other>, </Base/K>, </Far>]
+}
+def "Far" {}
+def "A" {
+    def "Child" (ARC = </Base>) {
+        rel own = [</I/Child>, </I/Other>, </A/Other>, </Far>]
+    }
+    def "Other" {}
+}
+def "I" (
+    instanceable = true
+    references = </A>
+) {}
+"#;
+    for arc in ["inherits", "specializes", "references"] {
+        let dir = tempfile::tempdir()?;
+        let stage = open_text(&dir, &TEXT.replace("ARC", arc))?;
+        let targets = |rel: &str| target_names(&stage, rel);
+        assert_eq!(targets("/I/Child.own")?, ["/I/Other", "/Far"], "{arc}");
+        assert_eq!(targets("/I/Child.r")?, ["/I/Other", "/I/Child/K", "/Far"], "{arc}");
+        let prototype = stage.prim("/I")?.prototype()?.expect("an instance has a prototype");
+        let own = targets(&format!("{prototype}/Child.own"))?;
+        assert_eq!(own, [format!("{prototype}/Other"), "/Far".to_owned()], "{arc}");
+    }
+    Ok(())
+}
+
+/// The time offsets above a class a prototype's child specializes add up as
+/// they do outside a prototype, to the last bit.
+#[test]
+fn prototype_specialize_offset() -> Result<()> {
+    const INNER: &str = r#"#usda 1.0
+class "Base" {
+    int p.timeSamples = { -1: 1, 0: 2 }
+}
+def "Asset" {
+    def "Child" (specializes = </Base>) {}
+}
+"#;
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("c.usda"), INNER)?;
+    let refer = |file: &str, offset: &str, meta: &str| {
+        format!("#usda 1.0\ndef \"Asset\" (\n{meta}    references = @./{file}@</Asset> (offset = {offset})\n) {{}}\n")
+    };
+    fs::write(dir.path().join("b.usda"), refer("c.usda", "-1", ""))?;
+    fs::write(dir.path().join("a.usda"), refer("b.usda", "0.8", ""))?;
+    let stage = open_text(&dir, &refer("a.usda", "0.2", "    instanceable = true\n"))?;
+    let value = stage
+        .attribute("/Asset/Child.p")?
+        .get_at::<i32>(usd::TimeCode::new(0.0))?;
+    assert_eq!(value, Some(2));
+    Ok(())
+}
+
+/// A class a prim of an instance's asset inherits takes the opinions of the
+/// instance's own layers, in a prototype too.
+#[test]
+fn prototype_child_class() -> Result<()> {
+    const LIB: &str = r#"#usda 1.0
+class "Class" {
+    int p = 1
+}
+def "Asset" {
+    def "Child" (inherits = </Class>) {}
+}
+"#;
+    const ROOT: &str = r#"#usda 1.0
+class "Class" {
+    int p = 2
+    def "Extra" {}
+}
+def "Inst" (
+    instanceable = true
+    references = @./lib.usda@</Asset>
+) {}
+"#;
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("lib.usda"), LIB)?;
+    let stage = open_text(&dir, ROOT)?;
+    let prototype = stage.prim("/Inst")?.prototype()?.expect("an instance has a prototype");
+    for prim in [format!("{prototype}/Child"), "/Inst/Child".to_owned()] {
+        assert_eq!(
+            stage.attribute(format!("{prim}.p").as_str())?.get::<i32>()?,
+            Some(2),
+            "{prim}"
+        );
+        assert_eq!(child_names(&stage, prim.as_str())?, ["Extra"], "{prim}");
+    }
+    Ok(())
+}
+
+/// A path composed beneath an instance is named where the prim is read: the
+/// longest canonical instance it lies beneath is replaced, once, and two
+/// targets that become equal both stay. The inner prototype composes as
+/// `/A/N` and the outer as `/I`. The rows are what C++ 26.08 reads for those
+/// sources, whatever the order of the reads.
+#[test]
+fn nested_prototype_paths() -> Result<()> {
+    const TEXT: &str = r#"#usda 1.0
+def "Leaf" {
+    def "C" {
+        rel r = [</Leaf/T>, </I/S>, </J/S>, </A/S>, </A/N/T>, </Other>]
+        int v = 1
+        int v.connect = [</Leaf/T.o>, </I/S.o>, </A/N/T.o>]
+        pathExpression e = "/Leaf/T /I/S /J/S /A/S /A/N/T //x"
+        pathExpression e.timeSamples = {
+            1: "/Leaf/T /I/S /J/S",
+        }
+        pathExpression held = "/Leaf/T /I/S" (
+            customData = {
+                pathExpression p = "/Leaf/T"
+            }
+        )
+    }
+    def "T" {}
+}
+def "A" {
+    def "S" {}
+    def "N" (
+        instanceable = true
+        references = </Leaf>
+    ) {}
+}
+def "I" (
+    instanceable = true
+    references = </A>
+) {}
+def "J" (
+    instanceable = true
+    references = </A>
+) {}
+"#;
+    for reversed in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let stage = open_text(&dir, TEXT)?;
+        let prototype =
+            |path: &str| -> Result<String> { Ok(stage.prim(path)?.prototype()?.expect("an instance").to_string()) };
+        let (inner, outer) = (prototype("/A/N")?, prototype("/I")?);
+        let mut rows = [
+            ("/I/N".to_owned(), ["/I/N/T", "/I/S", "/J/S", "/A/S"].map(str::to_owned)),
+            ("/J/N".to_owned(), ["/J/N/T", "/J/S", "/J/S", "/A/S"].map(str::to_owned)),
+            (
+                format!("{outer}/N"),
+                [
+                    format!("{outer}/N/T"),
+                    format!("{outer}/S"),
+                    "/J/S".to_owned(),
+                    "/A/S".to_owned(),
+                ],
+            ),
+            (
+                inner.clone(),
+                [
+                    format!("{inner}/T"),
+                    "/I/S".to_owned(),
+                    "/J/S".to_owned(),
+                    "/A/S".to_owned(),
+                ],
+            ),
+            ("/A/N".to_owned(), ["/A/N/T", "/I/S", "/J/S", "/A/S"].map(str::to_owned)),
+        ];
+        if reversed {
+            rows.reverse();
+        }
+        for (prim, [t, i, j, a]) in rows.iter().chain(rows.iter().rev()) {
+            let targets = target_names(&stage, &format!("{prim}/C.r"))?;
+            assert_eq!(targets, [t, i, j, a, "/Other"], "{prim}");
+
+            let connections = stage.attribute(format!("{prim}/C.v").as_str())?.connections()?;
+            let connections: Vec<_> = connections.iter().map(ToString::to_string).collect();
+            assert_eq!(connections, [format!("{t}.o"), format!("{i}.o")], "{prim}");
+
+            let held = stage.attribute(format!("{prim}/C.held").as_str())?;
+            let queried = usd::AttributeQuery::new(&held).get_at::<sdf::PathExpression>(usd::TimeCode::from(1.0))?;
+            assert_eq!(queried.expect("a default").to_string(), format!("{t} {i}"), "{prim}");
+            let data = held.metadata::<vt::Value>("customData")?;
+            let data = data.and_then(vt::Value::try_as_dictionary).expect("a dictionary");
+            let entry = data["p"].clone().try_as_path_expression().expect("an expression");
+            assert_eq!(entry.to_string(), *t, "{prim}");
+
+            let e = stage.attribute(format!("{prim}/C.e").as_str())?;
+            let default = e.get::<sdf::PathExpression>()?.expect("a default");
+            assert_eq!(default.to_string(), format!("{t} {i} {j} {a} //x"), "{prim}");
+            let sampled = format!("{t} {i} {j}");
+            let read = e
+                .get_at::<sdf::PathExpression>(usd::TimeCode::new(1.0))?
+                .expect("a sample");
+            assert_eq!(read.to_string(), sampled, "{prim}");
+            let metadata = e.metadata::<sdf::TimeSampleMap>("timeSamples")?.expect("samples");
+            for samples in [e.time_samples()?.expect("samples"), metadata] {
+                let sample = samples[0].1.clone().try_as_path_expression().expect("an expression");
+                assert_eq!(sample.to_string(), sampled, "{prim}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The implied class of a prim beneath an instance reaches no override authored
+/// beneath the instance: each prim composes its two referenced specs alone (the
+/// `ImpliedArcsAndInstancing` museum case).
+#[test]
+fn prototype_implied_arcs() -> Result<()> {
+    let (mut library, mut root) = ("#usda 1.0\n".to_owned(), "#usda 1.0\n".to_owned());
+    for arc in ["inherits", "specializes", "references"] {
+        library += &format!(
+            "def \"Ref_{arc}\" {{\n    class \"class_widget\" {{ double radius = 1 }}\n    \
+             def \"widget\" ({arc} = </Ref_{arc}/class_widget>) {{ double radius = 5 }}\n}}\n"
+        );
+        let local = match arc {
+            "references" => "(append references = </references/class_widget>) ",
+            _ => "",
+        };
+        root += &format!(
+            "def \"{arc}\" (\n    instanceable = true\n    references = @./ref.usda@</Ref_{arc}>\n) {{\n    \
+             over \"class_widget\" {{ double radius = 100 }}\n    \
+             over \"widget\" {local}{{ double radius = 10 }}\n}}\n"
+        );
+    }
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("ref.usda"), library)?;
+    let stage = open_text(&dir, &root)?;
+    for arc in ["inherits", "specializes", "references"] {
+        let widget = format!("/{arc}/widget");
+        let radius = stage.attribute(format!("{widget}.radius").as_str())?.get::<f64>()?;
+        assert_eq!(radius, Some(5.0), "{arc}");
+        let stack = stage.prim(widget.as_str())?.prim_stack()?;
+        let stack: Vec<_> = stack.iter().map(|spec| spec.path.to_string()).collect();
+        assert_eq!(
+            stack,
+            [format!("/Ref_{arc}/widget"), format!("/Ref_{arc}/class_widget")]
+        );
+    }
+    Ok(())
+}
+
+/// A class target that names the class's own image beneath the source instance
+/// does not translate, whether it is read there, through another instance or in
+/// the prototype.
+#[test]
+fn nested_class_target() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = open_text(
+        &dir,
+        r#"#usda 1.0
+class "Base" {
+    rel r = </A/N/Child>
+}
+def "B" {
+    def "Child" (specializes = </Base>) {}
+}
+def "A" {
+    def "N" (
+        instanceable = true
+        references = </B>
+    ) {}
+}
+def "I" (
+    instanceable = true
+    references = </A>
+) {}
+"#,
+    )?;
+    let prototype = stage.prim("/A/N")?.prototype()?.expect("an instance");
+    for prim in ["/A/N".to_owned(), "/I/N".to_owned(), prototype.to_string()] {
+        let targets = stage.relationship(format!("{prim}/Child.r").as_str())?.targets()?;
+        assert!(targets.is_empty(), "{prim}: {targets:?}");
+    }
+    Ok(())
+}
+
+/// A prototype composes as its first instance. An edit target made in it, and a
+/// target that names an instance, map by that instance alone. Deactivating it
+/// hands the prototype to the next one, whose paths then map. An edit target
+/// made before keeps its map.
+#[test]
+fn prototype_source_change() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = open_text(
+        &dir,
+        r#"#usda 1.0
+def "A" {
+    def "C" {
+        rel r = [</A/D>, </I/D>, </J/D>]
+        pathExpression e = "/A/D /I/D /J/D"
+    }
+    def "D" {}
+}
+def "I" (
+    instanceable = true
+    references = </A>
+) {}
+def "J" (
+    instanceable = true
+    references = </A>
+) {}
+"#,
+    )?;
+    let prototype = stage.prim("/I")?.prototype()?.expect("an instance");
+    let child = prototype.append_child("C")?;
+    let map = |target: &EditTarget| -> Result<Vec<String>> {
+        let paths = [sdf::path("/I/C")?, sdf::path("/J/C")?, child.clone()];
+        let mapped = paths.iter().map(|path| target.map_to_spec_path(path));
+        Ok(mapped.map(|path| path.expect("a spec path").to_string()).collect())
+    };
+    // The targets and the expression of `prim`, which name the same paths.
+    let read = |prim: &str| -> Result<Vec<String>> {
+        let targets = target_names(&stage, &format!("{prim}/C.r"))?;
+        let e = stage.attribute(format!("{prim}/C.e").as_str())?;
+        assert_eq!(
+            e.get::<sdf::PathExpression>()?.expect("a value").to_string(),
+            targets.join(" ")
+        );
+        Ok(targets)
+    };
+    let root = prototype.to_string();
+
+    let before = stage.edit_target_for_node(&sdf::path("/J/C")?, EditTargetArc::Reference)?;
+    assert_eq!(map(&before)?, ["/A/C", "/J/C", child.as_str()]);
+    assert_eq!(read("/I")?, ["/I/D", "/J/D"]);
+    assert_eq!(read("/J")?, ["/J/D", "/J/D"]);
+    assert_eq!(read(&root)?, [format!("{root}/D"), "/J/D".to_owned()]);
+
+    stage.prim("/I")?.set_active(false)?;
+    assert_eq!(stage.prim("/J")?.prototype()?, Some(prototype.clone()));
+    let after = stage.edit_target_for_node(&sdf::path("/J/C")?, EditTargetArc::Reference)?;
+    assert_eq!(map(&after)?, ["/I/C", "/A/C", child.as_str()]);
+    assert_eq!(read("/J")?, ["/J/D", "/I/D"]);
+    assert_eq!(read(&root)?, [format!("{root}/D"), "/I/D".to_owned()]);
+    assert_eq!(map(&before)?, ["/A/C", "/J/C", child.as_str()]);
+    Ok(())
+}
+
+/// An edit of a spec a nested prototype composes is reported at the spec's
+/// own path and in the prototype, as C++ 26.08 reports it, and the reads made
+/// before it follow.
+#[test]
+fn nested_prototype_notices() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = open_text(
+        &dir,
+        r#"#usda 1.0
+def "Leaf" {
+    def "C" {
+        int v = 1
+        rel r = </Leaf/T>
+    }
+    def "T" {}
+}
+def "A" {
+    def "N" (
+        instanceable = true
+        references = </Leaf>
+    ) {}
+}
+def "I" (
+    instanceable = true
+    references = </A>
+) {}
+def "J" (
+    instanceable = true
+    references = </A>
+) {}
+"#,
+    )?;
+    let inner = stage.prim("/A/N")?.prototype()?.expect("an instance");
+    let outer = stage.prim("/I")?.prototype()?.expect("an instance");
+    let readers = [
+        inner.to_string(),
+        format!("{outer}/N"),
+        "/I/N".to_owned(),
+        "/J/N".to_owned(),
+    ];
+    for reader in &readers {
+        assert_eq!(target_names(&stage, &format!("{reader}/C.r"))?, [format!("{reader}/T")]);
+        assert_eq!(
+            stage.attribute(format!("{reader}/C.v").as_str())?.get::<i32>()?,
+            Some(1)
+        );
+    }
+
+    let (notices, _sink) = capture_notices(&stage);
+    let paths = |paths: &[sdf::Path]| {
+        let mut paths: Vec<_> = paths.iter().map(ToString::to_string).collect();
+        paths.sort();
+        paths
+    };
+    let at = |tail: &str| {
+        let mut paths = vec![format!("/Leaf/{tail}"), format!("{inner}/{tail}")];
+        paths.sort();
+        paths
+    };
+
+    stage.attribute("/Leaf/C.v")?.set(2)?;
+    let seen = notices.take();
+    assert_eq!(
+        (paths(&seen.resynced), paths(&seen.changed_info_only)),
+        (vec![], at("C.v"))
+    );
+
+    stage.relationship("/Leaf/C.r")?.set_targets(["/Leaf/C"])?;
+    let seen = notices.take();
+    assert_eq!(
+        (paths(&seen.resynced), paths(&seen.changed_info_only)),
+        (vec![], at("C.r"))
+    );
+
+    stage.define_prim("/Leaf/C/E")?;
+    let seen = notices.take();
+    assert_eq!(
+        (paths(&seen.resynced), paths(&seen.changed_info_only)),
+        (at("C/E"), vec![])
+    );
+
+    for reader in &readers {
+        assert_eq!(target_names(&stage, &format!("{reader}/C.r"))?, [format!("{reader}/C")]);
+        assert_eq!(
+            stage.attribute(format!("{reader}/C.v").as_str())?.get::<i32>()?,
+            Some(2)
+        );
+        assert!(stage.prim(format!("{reader}/C/E").as_str())?.is_valid()?, "{reader}");
+    }
+    Ok(())
+}
+
+/// A flattened prototype keeps the live prototype's name in its expressions,
+/// where its targets take the flattened one's, as C++ 26.08 writes them.
+#[test]
+fn flatten_prototype_expressions() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = open_text(
+        &dir,
+        r#"#usda 1.0
+def "A" {
+    def "C" {
+        rel r = [</A/T>, </S>]
+        pathExpression e = "/A/T /S"
+        pathExpression e.timeSamples = {
+            1: "/A/T",
+        }
+        int m = 1 (
+            customData = {
+                pathExpression p = "/A/T"
+            }
+        )
+    }
+    def "T" {}
+}
+def "S" {}
+def "I" (
+    instanceable = true
+    references = </A>
+) {}
+"#,
+    )?;
+    let live = stage.prim("/I")?.prototype()?.expect("an instance");
+    let flattened = stage.flatten()?;
+    let field = |path: &str, field: &str| -> Result<vt::Value> {
+        let attribute = flattened.attribute(path)?.expect("the flattened attribute");
+        Ok(attribute.get::<vt::Value>(field).expect("the field"))
+    };
+    let text = |value: vt::Value| value.try_as_path_expression().expect("an expression").to_string();
+
+    assert_eq!(
+        text(field("/Flattened_Prototype_1/C.e", "default")?),
+        format!("{live}/T /S")
+    );
+    let samples = field("/Flattened_Prototype_1/C.e", "timeSamples")?;
+    let samples = samples.try_as_time_samples().expect("samples");
+    assert_eq!(text(samples[0].1.clone()), format!("{live}/T"));
+    let data = field("/Flattened_Prototype_1/C.m", "customData")?;
+    let data = data.try_as_dictionary().expect("a dictionary");
+    assert_eq!(text(data["p"].clone()), format!("{live}/T"));
     Ok(())
 }
 

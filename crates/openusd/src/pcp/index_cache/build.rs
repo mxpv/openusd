@@ -69,10 +69,17 @@ impl IndexCache {
     /// The prim at `prim`, at the path whose index composes it
     /// ([`effective_prim`](Self::effective_prim)), with that index made
     /// ready ([`ensure_index`](Self::ensure_index)).
-    pub(crate) fn composing_prim(&mut self, graph: &LayerView<'_>, prim: &Path) -> Result<IndexedPrim, QueryError> {
-        let path = self.effective_prim(graph, prim)?;
-        self.ensure_index(graph, &path)?;
-        Ok(IndexedPrim(path))
+    pub(crate) fn composing_prim<'p>(
+        &mut self,
+        graph: &LayerView<'_>,
+        prim: &'p Path,
+    ) -> Result<IndexedPrim<'p>, QueryError> {
+        let composed = self.effective_prim(graph, prim)?;
+        self.ensure_index(graph, &composed)?;
+        Ok(IndexedPrim {
+            requested: prim,
+            composed,
+        })
     }
 
     /// Whether a build would compose `path`: no index is cached there, and
@@ -1154,10 +1161,9 @@ mod tests {
         Ok(())
     }
 
-    /// The same placeholder reached inside a materialized prototype still
-    /// translates as a placeholder. Its kind is recorded on the node, so it
-    /// survives the map rewriting `rebase_root` performs — which is why the
-    /// kind is stored rather than read back off the map.
+    /// The same placeholder inside a prototype registers the site under the
+    /// instance the prototype composes as, and a change there is reported in
+    /// the prototype.
     #[test]
     fn prototype_relocate_translates() -> Result<()> {
         let (graph, mut cache) = instanced_relocate_stack();
@@ -1177,12 +1183,79 @@ mod tests {
 
         let scope = sdf::path("/__Prototype_1/Scope")?;
         let index = cache.cached(&scope);
-        let rig = sdf::path("/__Prototype_1/Rig")?;
+        let rig = sdf::path("/Inst/Rig")?;
         let node = *nodes_at_site(index, &scope, graph.root_id().unwrap(), &rig, &graph.read_view())
             .first()
-            .expect("the placeholder is rebased into the prototype namespace");
+            .expect("the placeholder registers its source site");
         assert_eq!(index.node(node).relocate_kind(), Some(RelocateKind::Propagated));
-        assert_eq!(index.translate_dependency_path(node, &rig), Some(scope.clone()));
+        assert_eq!(
+            index.translate_dependency_path(node, &rig),
+            Some(sdf::path("/Inst/Scope")?)
+        );
+        let affected = cache.store.affected_paths(&graph, graph.root_id().unwrap(), &rig);
+        assert!(affected.contains(&scope), "{affected:?}");
+        Ok(())
+    }
+
+    /// The dependents of a layer stack read in a prototype are named in the
+    /// prototype, a nested one included, and not beneath the instance it
+    /// composes as.
+    #[test]
+    fn prototype_stack_dependents() -> Result<()> {
+        let (graph, mut cache) = two_layer_stack(
+            "#usda 1.0\n\
+             def \"I\" (\n    instanceable = true\n    references = </B>\n) {}\n\
+             def \"B\" {\n\
+             def \"Direct\" (\n    references = @model.usd@</Tex>\n) {}\n\
+             def \"Nested\" (\n    instanceable = true\n    references = </Inner>\n) {}\n\
+             }\n\
+             def \"Inner\" {\n\
+             def \"Deep\" (\n    references = @model.usd@</Tex>\n) {}\n\
+             }\n",
+            "#usda 1.0\ndef \"Tex\" { custom double x = 1 }\n",
+        );
+        let view = graph.read_view();
+        let mut expected = Vec::new();
+        for proxy in ["/I/Direct", "/I/Nested/Deep"] {
+            let shared = cache.effective_path(&view, &sdf::path(proxy)?)?;
+            assert!(is_prototype_namespace(&shared), "{shared}");
+            cache.ensure_index(&view, &shared)?;
+            expected.push(shared);
+        }
+        let model = graph.id_of("model.usd").expect("loaded");
+        let node = cache.cached(&expected[0]).nodes().find(|node| node.layer_id() == model);
+        let stack = node.expect("the reference").layer_stack_id();
+
+        let mut affected = cache.store.stack_affected_paths(stack);
+        affected.sort();
+        expected.sort();
+        assert_eq!(affected, expected);
+        Ok(())
+    }
+
+    /// A culled node erased from a prim in a prototype keeps its site, which
+    /// translates beneath the source instance and is reported in the prototype.
+    #[test]
+    fn prototype_erased_translates() -> Result<()> {
+        let (graph, mut cache) = in_memory_stack(
+            "#usda 1.0\n\
+             def \"Ref\" {}\n\
+             def \"Other\" { def \"Child\" {} }\n\
+             def \"Inst\" (\n    instanceable = true\n    references = [</Ref>, </Other>]\n) {}\n",
+        );
+        let view = graph.read_view();
+        cache.ensure_index(&view, &sdf::path("/Inst")?)?;
+        let child = cache.effective_path(&view, &sdf::path("/Inst/Child")?)?;
+        assert_eq!(child, sdf::path("/__Prototype_1/Child")?);
+        cache.ensure_index(&view, &child)?;
+
+        let site = sdf::path("/Ref/Child")?;
+        let index = cache.cached(&child);
+        let erased = index.culled_dependencies().iter().find(|culled| culled.site == site);
+        let erased = erased.expect("the reference without a child is erased");
+        assert_eq!(erased.translate(&site), Some(sdf::path("/Inst/Child")?));
+        let affected = cache.store.affected_paths(&graph, graph.root_id().unwrap(), &site);
+        assert!(affected.contains(&child), "{affected:?}");
         Ok(())
     }
 
@@ -1829,6 +1902,16 @@ mod tests {
             shared_below_prototype,
             "a prototype's child holds the prototype's node data"
         );
+        let shared_with_source = cache.prototypes().iter().any(|prototype| {
+            cache.instances_of(prototype).first().is_some_and(|source| {
+                cache.is_indexed(source)
+                    && cache
+                        .cached(source)
+                        .graph()
+                        .shares_data_with(cache.cached(prototype).graph())
+            })
+        });
+        assert!(shared_with_source, "a prototype holds its source instance's node data");
 
         let stats = cache.graph_stats();
         assert!(stats.shared < stats.graphs, "{stats:?}");
@@ -2106,8 +2189,8 @@ mod tests {
     }
 
     /// A variant selected on an instance defines its prototype, so the
-    /// prototype's index keeps the opinion authored inside it: rebasing the
-    /// root must not move the spec lookup off `/A{v=x}` (spec 11.3.3).
+    /// prototype's index reads the opinion authored inside it, at `/A{v=x}`
+    /// (spec 11.3.3).
     #[test]
     fn root_keeps_variant_opinions() -> Result<()> {
         let (graph, mut cache, proto) = prototype_of_a("instancing_variant_root.usda")?;

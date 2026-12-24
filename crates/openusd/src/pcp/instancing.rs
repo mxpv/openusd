@@ -22,6 +22,7 @@ use std::mem;
 use crate::sdf;
 use crate::sdf::Path;
 use crate::tf::Token;
+use crate::vt::Value;
 
 use super::dependencies::Registration;
 use super::diagnostics::Diagnostics;
@@ -29,6 +30,7 @@ use super::index_cache::{IndexCache, OwnStatus};
 use super::index_store::{Cacheable, Owner};
 use super::layer_graph::{LayerGraph, LayerView};
 use super::load_rules::LoadRules;
+use super::mapping::map_expression_paths;
 use super::population_mask::PopulationMask;
 use super::prim_graph::{NodeId, extend_reversed};
 use super::prim_index::{CompositionContext, PrimEntry, PrimIndex};
@@ -110,10 +112,11 @@ pub(crate) struct Minted {
 /// the arcs introduced at the instance and everything below them — with the
 /// instance-local opinions (the local root override and the ancestral arcs the
 /// instance is nested under) inerted (see
-/// [`PrimIndex::mark_instance_local_inert`]) and the namespace re-anchored onto
-/// the prototype root (see [`PrimIndex::rebase_root`]). Its descendants compose
-/// in place by deepening that graph, and every sharing instance's proxies
-/// redirect onto the prototype namespace through
+/// [`PrimIndex::mark_instance_local_inert`]). The index composes in the
+/// canonical instance's namespace ([`PrimIndex::source_path`]), and what is
+/// read from it is named in the reader's ([`InstancePathMap`]). Its descendants
+/// compose in place by deepening that graph, and every sharing instance's
+/// proxies redirect onto the prototype namespace through
 /// [`IndexCache::redirect_anchor`], so identical instances compose once.
 /// Materializing the root is what keeps a query on `/__Prototype_N` itself free
 /// of the seeding instance's root-level overrides (spec 11.3.3 permits
@@ -497,23 +500,16 @@ pub(crate) fn is_prototype_root(path: &Path) -> bool {
     is_prototype_namespace(path) && path.is_root_prim() && path.is_prim()
 }
 
-/// The index a prototype root at `prototype` composes from the cached entry of
+/// The index a prototype root composes from the cached entry of
 /// `canonical_path`, the instance that minted it, with the child context the
-/// root hands its descendants and the number of nodes the copy made. The
-/// instance-local nodes are inerted at the instance root's own depth, so only
-/// the arcs introduced at the instance and their subtrees contribute.
-pub(super) fn prototype_root_index(
-    canonical: &PrimEntry,
-    canonical_path: &Path,
-    prototype: &Path,
-) -> (PrimIndex, CompositionContext, usize) {
+/// root hands its descendants. The instance-local nodes are inerted at the
+/// instance root's own depth, so only the arcs introduced at the instance and
+/// their subtrees contribute. The index stays in the canonical instance's
+/// namespace, as C++ composes a prototype through its source prim index.
+pub(super) fn prototype_root_index(canonical: &PrimEntry, canonical_path: &Path) -> (PrimIndex, CompositionContext) {
     let mut index = canonical.index.clone();
     let depth = canonical_path.prim_element_count() as u16;
     index.mark_instance_local_inert(depth, depth);
-    // Re-anchor the seeding instance's composed namespace onto the prototype
-    // root so the root's own target translation lands in the prototype
-    // namespace, not the canonical instance's.
-    let nodes_copied = index.rebase_root(canonical_path, prototype);
     // Seeded from a namespace root, so the prototype inherits nothing from
     // where its instance sits: its clip presence comes from the arcs the
     // instanceable prim brings in (spec 11.3.3). It still composes beneath the
@@ -525,7 +521,65 @@ pub(super) fn prototype_root_index(
     let context = index
         .context_for_children(&above)
         .beneath(index.source_path().expect("an instance composes a root"));
-    (index, context, nodes_copied)
+    (index, context)
+}
+
+/// Renames `paths`, which `index` translated into the namespace it composes in
+/// ([`PrimIndex::source_path`]), into the namespace of `owner`, the prim it is
+/// cached at. Only the index of a prim in a prototype composes elsewhere: under
+/// the prototype's canonical instance.
+pub(super) fn project_cached_paths(owner: &Path, index: &PrimIndex, paths: &mut [Path]) {
+    if paths.is_empty() || !is_prototype_namespace(owner) {
+        return;
+    }
+    let Some((source, root)) = index.source_path().zip(owner.root_prim()) else {
+        return;
+    };
+    let below = owner.prim_element_count() - 1;
+    let from = source
+        .nth_parent(below)
+        .expect("a prototype prim lies as deep in its source");
+    debug_assert_eq!(owner.replace_prefix(&root, &from).as_ref(), Some(source));
+    for path in paths {
+        if let Some(renamed) = path.replace_prefix(&from, &root) {
+            *path = renamed;
+        }
+    }
+}
+
+/// The prefixes that name a path composed for a prim in a prototype in the
+/// namespace the prim is read in (C++ `_ProtoToInstancePathMap` of
+/// `UsdPrim`): for each prototype the prim is read through, the prototype's
+/// canonical instance and the prim standing for it where the read is made.
+#[derive(Default)]
+pub(super) struct InstancePathMap {
+    pairs: Vec<(Path, Path)>,
+}
+
+impl InstancePathMap {
+    /// `path` with the longest of the canonical instances it lies at or beneath
+    /// replaced, once, or `None` beneath none.
+    fn map(&self, path: &Path) -> Option<Path> {
+        self.pairs
+            .iter()
+            .filter(|(source, _)| path.has_prefix(source))
+            .max_by_key(|(source, _)| source.prim_element_count())
+            .and_then(|(source, target)| path.replace_prefix(source, target))
+    }
+
+    /// Maps each of `paths`. Two that become equal both stay, as in C++.
+    pub(super) fn map_paths(&self, paths: &mut [Path]) {
+        for path in paths {
+            if let Some(mapped) = self.map(path) {
+                *path = mapped;
+            }
+        }
+    }
+
+    /// Maps each path `expr` names.
+    fn map_expression(&self, expr: sdf::PathExpression) -> sdf::PathExpression {
+        map_expression_paths(expr, |path| Some(self.map(path).unwrap_or_else(|| path.clone())))
+    }
 }
 
 /// Computes the instancing key for an already-built instance index (C++
@@ -965,8 +1019,7 @@ impl IndexCache {
     /// 11.3.3). The clone of the canonical index has its instance-local nodes
     /// inerted at the instance root's own depth, so only the arcs introduced at
     /// the instance and their subtrees contribute — the local root override and
-    /// the ancestral arcs the instance is nested under drop out — and its
-    /// namespace is re-anchored onto the prototype root.
+    /// the ancestral arcs the instance is nested under drop out.
     ///
     /// The prototype root's child context is seeded as a namespace root, with
     /// no instance depth — a prototype root is not an instance (see
@@ -976,8 +1029,7 @@ impl IndexCache {
     /// the one place a set of identical instances' descendants compose.
     fn materialize_prototype(&mut self, graph: &LayerGraph, canonical: &Path, prototype: &Path) {
         let entry = self.store.entries().get(canonical).expect("an instance is cached");
-        let (index, context, nodes_copied) = prototype_root_index(entry, canonical, prototype);
-        self.count_copy(nodes_copied);
+        let (index, context) = prototype_root_index(entry, canonical);
         let registration = Registration::of(prototype, &index, graph, ExprVarDeps::default());
         let prim = Cacheable::new(index, Diagnostics::default(), Diagnostics::default());
         self.cache_index(prototype, prim, context, registration);
@@ -1130,7 +1182,7 @@ impl IndexCache {
     /// its coordinate space.
     ///
     /// Load rules and the population mask are both authored against stage
-    /// paths, while a `/__Prototype_N` descendant composes at a synthetic path
+    /// paths, while a `/__Prototype_N` descendant is cached at a synthetic path
     /// no author could have written — so each prototype stores its canonical
     /// instance's table, and a path inside one resolves against that with the
     /// synthetic root replaced by the absolute root. Outside a prototype
@@ -1264,6 +1316,68 @@ impl IndexCache {
         Some(path)
     }
 
+    /// The map from the namespace the index cached at `composed` composes in to
+    /// that of `requested`, the prim it serves or a property of it. Each
+    /// prototype around `composed`, outermost first, maps its canonical
+    /// instance to the prim that stands for it above `requested`. Empty where
+    /// `composed` lies in no prototype.
+    ///
+    /// It follows the registrations that redirect `requested` onto `composed`,
+    /// one for each instance around it, and composes nothing.
+    pub(super) fn instance_path_map(&self, requested: &Path, composed: &Path) -> InstancePathMap {
+        let mut map = InstancePathMap::default();
+        if !is_prototype_namespace(composed) {
+            return map;
+        }
+        let requested = requested.prim_path();
+        let mut read_through = |root: &Path, prim: &Path| {
+            let below = prim.prim_element_count() - 1;
+            if let Some(source) = self.outside_prototypes(root)
+                && let Some(target) = requested.nth_parent(below)
+            {
+                map.pairs.push((source, target));
+            }
+        };
+        let mut prim = requested.clone();
+        if is_prototype_namespace(&prim)
+            && let Some(root) = prim.root_prim()
+        {
+            read_through(&root, &prim);
+        }
+        while let Some((instance, root)) = self.prototypes.instance_above(&prim)
+            && let Some(inner) = prim.replace_prefix(instance, root)
+        {
+            read_through(root, &inner);
+            prim = inner;
+        }
+        map
+    }
+
+    /// Names the path expressions `values` hold, composed by the index at
+    /// `composed`, where the prim `requested` names or lies on is read
+    /// ([`instance_path_map`](Self::instance_path_map)). Any other value is
+    /// left alone.
+    pub(super) fn name_expressions<'a>(
+        &self,
+        requested: &Path,
+        composed: &Path,
+        values: impl IntoIterator<Item = &'a mut Value>,
+    ) {
+        if !is_prototype_namespace(composed) {
+            return;
+        }
+        let mut map = None;
+        for value in values {
+            let named = value.map_path_expressions(|expr| {
+                map.get_or_insert_with(|| self.instance_path_map(requested, composed))
+                    .map_expression(expr)
+            });
+            if let Some(named) = named {
+                *value = named;
+            }
+        }
+    }
+
     /// Returns the prim in the shared prototype an instance proxy stands in
     /// for: a proxy `instance/tail` maps to `/__Prototype_N/tail` (spec
     /// 11.3.3). `None` when `path` is not an instance proxy (including a path
@@ -1346,11 +1460,7 @@ impl IndexCache {
     /// enclosing one; see [`Self::is_instance`] — the shared subtree lives
     /// there, composed by deepening the materialized index), and every
     /// non-instanced prim.
-    pub(super) fn redirect_anchor(
-        &mut self,
-        graph: &LayerView<'_>,
-        prim: &Path,
-    ) -> Result<Option<(Path, Path)>, QueryError> {
+    fn redirect_anchor(&mut self, graph: &LayerView<'_>, prim: &Path) -> Result<Option<(Path, Path)>, QueryError> {
         if let Some(instance) = self.enclosing_instance(graph, prim)? {
             let prototype = self.register_prototype(graph, &instance)?;
             return Ok(Some((instance, prototype)));
@@ -1422,6 +1532,26 @@ mod tests {
             load_rules: LoadRules::default(),
             mask: PopulationMask::all(),
         }
+    }
+
+    /// A path is named by the longest canonical instance it lies at or beneath,
+    /// once, and one beneath none is left as it is.
+    #[test]
+    fn instance_path_map_longest() {
+        let map = InstancePathMap {
+            pairs: vec![
+                (path("/J"), path("/I")),
+                (path("/A/N"), path("/I/N")),
+                (path("/I"), path("/K")),
+                (path("/A"), path("/P")),
+            ],
+        };
+        let mut paths = ["/J/C", "/A/N", "/A/N/T.x", "/A/S", "/JJ", "/I/C"].map(path);
+        map.map_paths(&mut paths);
+        assert_eq!(paths, ["/I/C", "/I/N", "/I/N/T.x", "/P/S", "/JJ", "/K/C"].map(path));
+
+        let expr = map.map_expression(sdf::PathExpression::parse("/J/C// //x %/A/N:set + /A/S"));
+        assert_eq!(expr.to_string(), "/I/C// //x %/I/N:set + /P/S");
     }
 
     /// `remove_affected` drops only the prototypes whose instances or root the

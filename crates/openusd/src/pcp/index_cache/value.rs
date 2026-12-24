@@ -345,7 +345,7 @@ impl IndexCache {
     pub(crate) fn value_in(
         &mut self,
         graph: &LayerView<'_>,
-        prim: &IndexedPrim,
+        prim: &IndexedPrim<'_>,
         suffix: &str,
         time: Option<f64>,
         interp: &dyn Interp,
@@ -369,7 +369,9 @@ impl IndexCache {
             ..
         } = resolver;
         self.query_diagnostics.extend(errors);
-        Ok(match composing.into_open() {
+        let mut value = composing.into_open();
+        self.name_expressions(prim.requested, prim.path(), &mut value);
+        Ok(match value {
             Some(value) => TimedValue::Value(value),
             None if withheld => TimedValue::NoValue,
             None => TimedValue::Fallback,
@@ -404,7 +406,7 @@ impl IndexCache {
             composing: Composing::new(),
         };
         self.resolve_property(graph, &prim, &suffix, ResolveMode::Proximal, &mut resolver)?;
-        let source = match resolver.source {
+        let mut source = match resolver.source {
             Some(source) => source,
             // A winning `default` composes across the nodes; with none nothing
             // was authored, which is the same static `None`.
@@ -413,6 +415,9 @@ impl IndexCache {
                 false => AttributeValueSource::Static(None),
             },
         };
+        if let AttributeValueSource::Static(value) = &mut source {
+            self.name_expressions(attr_path, &prim, value);
+        }
         Ok(Gated::Answer(self.stamp_source(source, attr_path, Some(prim))))
     }
 
@@ -583,6 +588,8 @@ impl IndexCache {
         };
         let mut resolver = resolver();
         self.resolve_property(graph, &prim, &suffix, ResolveMode::Proximal, &mut resolver)?;
+        let samples = resolver.map.iter_mut().flatten().map(|(_, sample)| sample);
+        self.name_expressions(attr_path, &prim, samples);
         Ok(Gated::Answer(resolver))
     }
 

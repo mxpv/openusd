@@ -993,10 +993,8 @@ impl PrimIndex {
     /// inert nodes, and run only while `authors_clips` is still false: one site
     /// answering yes settles the prim, and the rest of the walk asks no more.
     ///
-    /// The folded offset is stable across the spec-tier refresh and across
-    /// [`rebase_root`](Self::rebase_root): the spec tier never edits
-    /// subLayers/offsets (those drop the index), and a rebase re-anchors only
-    /// the path side of each map, leaving `map_to_root().time_offset()` intact.
+    /// The folded offset is stable across the spec-tier refresh, which never
+    /// edits subLayers or offsets (those drop the index).
     ///
     /// A node's members are probed from its [`spec_from`](Node::spec_from):
     /// the indexer already found the stronger ones to author no spec.
@@ -1215,35 +1213,6 @@ impl PrimIndex {
         }
     }
 
-    /// Re-anchors this index's composed (root) namespace from `from` to `to`,
-    /// used when a prototype is materialized from a canonical instance's
-    /// subtree onto its `/__Prototype_N` root (spec 11.3.3): every node's
-    /// `map_to_root` / `map_to_parent` has its composed-namespace target side
-    /// moved from `from` to `to`, so target translation lands in the prototype
-    /// namespace rather than the seeding instance's. Each
-    /// [`culled_dependencies`](Self::culled_dependencies) entry's map moves
-    /// with them.
-    ///
-    /// `node.path` is deliberately left untouched — it is the site path in the
-    /// node's own *layer* namespace, where value resolution reads specs (see
-    /// [`PrimIndex::opinions`]). A contributing node whose spec lives beneath
-    /// the instance's path (e.g. a selected variant at `/A{v=x}`) must keep
-    /// that path so the lookup hits the real spec; rewriting it to
-    /// `/__Prototype_N{v=x}` would query a layer location that does not exist.
-    ///
-    /// Only map targets change; node paths, arc types, namespace depths,
-    /// origins, and sibling numbers are untouched, so the strength-order
-    /// projection stays valid without re-finalizing.
-    ///
-    /// Returns how many nodes of shared data the rewrite copied
-    /// ([`PrimIndexGraph::rebase_maps`]).
-    pub(crate) fn rebase_root(&mut self, from: &Path, to: &Path) -> usize {
-        for culled in &mut self.culled {
-            culled.map_to_root = culled.map_to_root.rebase_target(from, to);
-        }
-        self.graph.rebase_maps(|map| map.rebase_target(from, to))
-    }
-
     /// Returns the node behind a handle.
     pub fn node(&self, id: NodeId) -> Node<'_> {
         self.graph.node(id)
@@ -1443,9 +1412,8 @@ impl PrimIndex {
         // composed index passes through, so value resolution and the spec-tier
         // refresh read it without a separate finalize step. The later
         // permission / instance-local inerting only flips flags (which
-        // consumers filter live) and `rebase_root` retargets maps without
-        // moving node paths, so the stack stays valid; a materialized prototype
-        // clones an index that already carries it.
+        // consumers filter live), so the stack stays valid; a materialized
+        // prototype clones an index that already carries it.
         index.finalize_spec_stack(stack);
         Ok((index, errors, pending_loads, expr_var_deps, nodes_copied))
     }
@@ -3581,80 +3549,6 @@ def "Model"
         let times: Vec<f64> = samples.iter().map(|(t, _)| *t).collect();
         assert_eq!(times, vec![12.0, 20.0]);
         Ok(())
-    }
-
-    /// `rebase_root` re-anchors only the path side of each map, so the spec
-    /// stack's node ids and folded time offsets survive a prototype
-    /// materialization. Value resolution over a materialized prototype reads
-    /// those offsets, so this locks the invariant the instancing clone relies
-    /// on.
-    #[test]
-    fn spec_stack_offsets_survive_rebase() -> Result<()> {
-        let root = parse_usda(
-            r#"#usda 1.0
-def "Root" (
-    references = @model.usd@</Model> (offset = 10; scale = 2)
-)
-{
-}
-"#,
-        );
-        let model = parse_usda("#usda 1.0\ndef \"Model\" { custom double radius = 1.0 }\n");
-        let layers = vec![sdf::Layer::new("root.usda", root), sdf::Layer::new("model.usd", model)];
-        let stack = LayerGraph::from_layers(layers, 0, sdf::LayerRegistry::default());
-        let index = PrimIndex::build_with_context(
-            &Path::new("/Root").unwrap(),
-            stack.read_view().shared(),
-            &CompositionContext::default(),
-        )?;
-
-        let sites = |index: &PrimIndex| -> Vec<(NodeId, f64, f64)> {
-            index
-                .live_spec_sites()
-                .map(|(s, _)| (s.node, s.offset.offset, s.offset.scale))
-                .collect()
-        };
-        let before = sites(&index);
-        assert!(
-            before.iter().any(|&(_, off, scale)| off == 10.0 && scale == 2.0),
-            "the referenced Model site carries the arc's (offset=10, scale=2): {before:?}"
-        );
-
-        let mut rebased = index.clone();
-        rebased.rebase_root(&Path::new("/Root").unwrap(), &Path::new("/__Prototype_2").unwrap());
-        assert_eq!(
-            before,
-            sites(&rebased),
-            "rebase_root must preserve spec-stack node ids and folded offsets"
-        );
-        Ok(())
-    }
-
-    /// `rebase_root` moves an erased node's recorded map with the graph's, so a
-    /// change at its site lands in the prototype namespace.
-    #[test]
-    fn culled_deps_survive_rebase() {
-        let root = parse_usda(
-            "#usda 1.0
-def \"Ref\" {
-}
-def \"Root\" ( references = </Ref> ) {
-  def \"Child\" {}
-}
-",
-        );
-        let mut index = build(&mut one_layer_stack(root), "/Root/Child");
-        let site = Path::new("/Ref/Child").unwrap();
-        let culled = |index: &PrimIndex| {
-            index
-                .culled_dependencies()
-                .iter()
-                .find(|c| c.site == site)
-                .and_then(|c| c.translate(&site))
-        };
-        assert_eq!(culled(&index), Some(Path::new("/Root/Child").unwrap()));
-        index.rebase_root(&Path::new("/Root").unwrap(), &Path::new("/__Prototype_2").unwrap());
-        assert_eq!(culled(&index), Some(Path::new("/__Prototype_2/Child").unwrap()));
     }
 
     // Spec §10.3.2.1.2 / §10.3.2.2.2 / §10.3.1.1: a layer offset with

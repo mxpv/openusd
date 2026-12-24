@@ -105,9 +105,8 @@ impl IndexCache {
     /// Composes a path-list-op property field into stage namespace. With
     /// `deleted` it returns the field's deleted entries (the `delete`-op
     /// paths); otherwise the resolved targets/connections. On an instance proxy
-    /// both resolve against the shared prototype's subtree and map the
-    /// prototype-namespace results back to the queried instance (spec 11.3.4
-    /// under 11.3.3).
+    /// both resolve against the shared prototype's subtree and name the results
+    /// beneath the queried instance (spec 11.3.4 under 11.3.3).
     fn compose_property_paths(
         &mut self,
         graph: &LayerView<'_>,
@@ -120,12 +119,7 @@ impl IndexCache {
         }
         let prim = path.prim_path();
         let prop_suffix = path.property_suffix().to_owned();
-        let anchor = self.redirect_anchor(graph, &prim)?;
-
-        let resolved_prim = match &anchor {
-            Some((origin, canonical)) => prim.replace_prefix(origin, canonical).unwrap_or_else(|| prim.clone()),
-            None => prim.clone(),
-        };
+        let resolved_prim = self.effective_prim(graph, &prim)?;
         self.ensure_index(graph, &resolved_prim)?;
 
         // A property whose prim composes in place (no instance redirect), read
@@ -136,7 +130,7 @@ impl IndexCache {
         // it not reading cross-prim instance state, decided once
         // `compute_instance_targets` runs.
         let is_connection = matches!(field, FieldKey::ConnectionPaths);
-        let memo_candidate = !deleted && anchor.is_none();
+        let memo_candidate = !deleted && resolved_prim == prim;
         let memo_key = memo_candidate.then(|| TargetMemoKey {
             kind: if is_connection {
                 PropertyTargetKind::Connection
@@ -204,14 +198,10 @@ impl IndexCache {
             });
         }
 
-        // Targets resolved in the shared prototype's namespace map back to the
-        // queried instance (spec 11.3.4 under 11.3.3).
-        if let Some((origin, target_prefix)) = &anchor {
-            for target in &mut targets {
-                if let Some(remapped) = target.replace_prefix(target_prefix, origin) {
-                    *target = remapped;
-                }
-            }
+        // Targets composed in a prototype are named where the prim is read
+        // (spec 11.3.4 under 11.3.3).
+        if !targets.is_empty() {
+            self.instance_path_map(&prim, &resolved_prim).map_paths(&mut targets);
         }
         // Cache the in-place result for repeat queries, the errors travelling
         // with it so a later cache hit can re-surface them. A resolution that
@@ -738,9 +728,8 @@ def "K" (
         Ok(())
     }
 
-    /// Targets authored at a prototype's source root translate into the
-    /// prototype namespace through the root rebase (`rebase_root`), not into
-    /// the canonical instance's (spec 11.3.3 + 12.4).
+    /// Targets authored at a prototype's source root are named in the prototype
+    /// where the prototype root is read (spec 11.3.3 + 12.4).
     #[test]
     fn root_target_remap() -> Result<()> {
         let (graph, mut cache, proto) = prototype_of_a("instancing_root_target.usda")?;

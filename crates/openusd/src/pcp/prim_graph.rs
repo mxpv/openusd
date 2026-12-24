@@ -212,7 +212,8 @@ impl<'a> Node<'a> {
     }
 
     /// Maps paths from this node's namespace directly to the root namespace
-    /// (C++ `GetMapToRoot`).
+    /// (C++ `GetMapToRoot`), which for a prim in a prototype is that of the
+    /// instance the prototype composes as.
     pub fn map_to_root(self) -> &'a MapFunction {
         &self.data().map_to_root
     }
@@ -367,8 +368,7 @@ impl<'a> Node<'a> {
     ///
     /// The kind is recorded when the node is built rather than inferred here,
     /// because every property that would betray it — the map, inertness, the
-    /// parent link — is rewritten by grafting, propagation, or prototype
-    /// rebasing.
+    /// parent link — is rewritten by grafting or propagation.
     pub(crate) fn relocate_kind(self) -> Option<RelocateKind> {
         let data = self.data();
         let propagated = data.flags.contains(NodeFlags::PROPAGATED_RELOCATE);
@@ -901,38 +901,6 @@ impl PrimIndexGraph {
     /// Records the depth the node's spec contribution is restricted at.
     pub(crate) fn set_restriction_depth(&mut self, id: NodeId, depth: u16) {
         self.sites[id.idx()].restriction_depth = depth;
-    }
-
-    /// Rewrites the maps into the stage namespace through `rebase`: every
-    /// node's `map_to_root`, and the `map_to_parent` of a node whose parent
-    /// sits in the stage namespace (its `map_to_root` is the identity). A
-    /// deeper node's parent map targets its parent's layer namespace, which
-    /// the rebase leaves alone. The shared half becomes this graph's own.
-    /// Returns how many nodes that copied: the arena when another graph held
-    /// it, 0 otherwise.
-    pub(crate) fn rebase_maps(&mut self, rebase: impl Fn(&MapFunction) -> MapFunction) -> usize {
-        let copied = if Arc::strong_count(&self.shared) > 1 {
-            self.len()
-        } else {
-            0
-        };
-        let nodes = &mut self.data_mut().nodes;
-        // A node follows its parent in the arena. Walking from the back reads
-        // each parent's map before it is rebased.
-        for at in (0..nodes.len()).rev() {
-            let parent = nodes[at].parent;
-            debug_assert!(
-                !parent.is_valid() || parent.idx() < at,
-                "a node follows its parent in the arena"
-            );
-            let staged = parent.is_valid() && nodes[parent.idx()].map_to_root.is_identity();
-            let node = &mut nodes[at];
-            node.map_to_root = rebase(&node.map_to_root);
-            if staged {
-                node.map_to_parent = rebase(&node.map_to_parent);
-            }
-        }
-        copied
     }
 
     /// Whether this graph and `other` hold one [`GraphData`].
@@ -2261,42 +2229,6 @@ mod tests {
         assert_eq!(child.compare_sibling_node_strength(near, far), Ordering::Less);
         assert!(child.shares_data_with(&parent));
         assert_eq!(structure(&child), before);
-    }
-
-    /// Rewriting maps gives a graph its own data and leaves the maps of the
-    /// graph it was taken from alone, as a prototype needs of its canonical
-    /// instance. The copy keeps the sibling order and the strength order.
-    #[test]
-    fn rebase_detaches() {
-        let stack = LayerStackId::from_raw(1);
-        let layer = LayerId::from_raw(0);
-        let path = |s: &str| Path::new(s).unwrap();
-        let mut canonical = PrimIndexGraph::default();
-        canonical.init_root(stack, layer, path("/Inst"));
-        let local = canonical.add_child(
-            NodeId::INVALID,
-            NodeDesc::new(stack, layer, path("/Inst"), ArcType::Root, MapFunction::identity()),
-        );
-        let map = MapFunction::from_pair_identity(path("/Ref"), path("/Inst"));
-        let reference = canonical.add_child(
-            local,
-            NodeDesc::new(stack, layer, path("/Ref"), ArcType::Reference, map.clone()),
-        );
-        // An inherit sorts in front of the reference inserted before it.
-        let class = canonical.add_child(local, desc("/Class", ArcType::Inherit));
-        canonical.finalize_strength_order();
-        let before = structure(&canonical);
-        assert_eq!(canonical.children(local).collect::<Vec<_>>(), [class, reference]);
-
-        let mut prototype = canonical.clone();
-        prototype.rebase_maps(|map| map.rebase_target(&path("/Inst"), &path("/__Prototype_2")));
-
-        assert!(!prototype.shares_data_with(&canonical));
-        assert_eq!(structure(&prototype), before);
-        assert_eq!(structure(&canonical), before);
-        assert_eq!(canonical.node(reference).map_to_root(), &map);
-        assert_ne!(prototype.node(reference).map_to_root(), &map);
-        assert!(prototype.finalized, "the links are the canonical instance's");
     }
 
     #[test]

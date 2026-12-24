@@ -447,7 +447,7 @@ fn read_properties(
 fn read_property(
     g: &pcp::LayerView<'_>,
     c: &mut pcp::IndexCache,
-    prim: &pcp::IndexedPrim,
+    prim: &pcp::IndexedPrim<'_>,
     schema: &PrimTypeInfo,
     name: &tf::Token,
     source: &sdf::Path,
