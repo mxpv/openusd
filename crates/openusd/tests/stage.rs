@@ -19800,6 +19800,51 @@ def "Other" {
     Ok(())
 }
 
+/// Composition ends where a specializes implied to the root replaces the one a
+/// weaker origin implied there. C++ 26.08 does not finish this scene: it adds
+/// nodes until the stack overflows. Without the inner variant it finishes, and
+/// `/P0/C/S/S` holds no value there either.
+#[test]
+fn implied_specializes_replacement_ends() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let body = r#"#usda 1.0
+(
+    relocates = { </P2/S>: </P2/C> }
+)
+def "P0" (
+    variants = { string v = "x" }
+    prepend variantSets = "v"
+) {
+    variantSet "v" = {
+        "x" (specializes = </P2>) {
+            over "C" (
+                variants = { string v = "x" }
+                prepend variantSets = "v"
+            ) {
+                variantSet "v" = {
+                    "x" (specializes = </P1/C>) {}
+                }
+            }
+        }
+    }
+}
+def "P2" (specializes = </P3/C/S>) {
+    over "C" {
+        over "S" (specializes = </P3>) {}
+    }
+}
+def "P3" {
+    def "S" (inherits = </P3/T>) {
+        int val = 7
+    }
+}
+"#;
+    let stage = open_text(&dir, body)?;
+    assert_eq!(stage.attribute("/P0/C/S/S.val")?.get::<i32>()?, None);
+    assert_eq!(stage.attribute("/P3/S.val")?.get::<i32>()?, Some(7));
+    Ok(())
+}
+
 /// A class reached through two arcs of a prim composes under the arc read first:
 /// the stronger one for `/Main/C`, whose parent index is cached, and the one
 /// added first for `/View`, which builds the parent again (values of C++ 26.08).

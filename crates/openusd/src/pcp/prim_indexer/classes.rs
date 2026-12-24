@@ -148,6 +148,16 @@ impl<'a, 'f> Indexer<'a, 'f> {
                 return Ok(Some(existing));
             }
             self.inert_subtree(existing);
+            // An arc at its origin's own site reads as a propagated copy, which
+            // `find_implied_child` passes over, so the arc is implied again
+            // each time. Keep the child already implied from `origin` here.
+            let added = self.node(parent).children().find(|&c| {
+                let c = self.node(c);
+                c.origin() == Some(origin) && c.layer_id() == rep && *c.path() == inherit_path
+            });
+            if added.is_some() {
+                return Ok(added);
+            }
         }
 
         // Specializes need the inert-placeholder / copy-to-root structure (C++
