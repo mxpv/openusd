@@ -4,10 +4,9 @@
 //! [`NamespaceEditor`] renames, reparents, and deletes prims and properties on
 //! a composed [`Stage`], fixing up everything that points at the moved or
 //! deleted objects — relationship targets, attribute connections, and internal
-//! references / inherits / specializes — and authoring relocates when a
-//! prim's opinions arrive across a reference or payload arc. A relocate moves
-//! prims alone, so a property with an opinion across an arc below the edit
-//! target is refused
+//! references / inherits / specializes — and authoring relocates for content an
+//! arc of the prim's ancestor brings. A relocate moves prims alone, so a
+//! property with an opinion across an arc below the edit target is refused
 //! ([`PropertyAcrossArc`](NamespaceEditError::PropertyAcrossArc)).
 //!
 //! Unlike C++, which applies one edit at a time, edits batch: each staging call
@@ -21,23 +20,23 @@
 //! The current edit target selects one of two authoring shapes. An identity
 //! target on the local root layer stack authors across the stack's layers, as
 //! C++ does: it moves local specs directly and synthesizes `layerRelocates` for
-//! content that arrives across a reference or payload arc. A variant or
-//! cross-arc edit target authors into the layer stack it writes to — the
-//! referenced asset's stack for an arc target, the root stack for a variant —
-//! in that target's namespace, with each edit path mapped through the target: a
-//! variant move lands at the `{set=sel}` paths, a cross-arc move edits the
-//! shared source layer.
+//! content an arc of the prim's ancestor brings. A variant or cross-arc edit
+//! target authors into the layer stack it writes to — the referenced asset's
+//! stack for an arc target, the root stack for a variant — in that target's
+//! namespace, with each edit path mapped through the target: a variant move
+//! lands at the `{set=sel}` paths, a cross-arc move edits the shared source
+//! layer.
 //!
 //! A mapped target edits whatever its own layer stack can reach. Content with a
-//! spec in that stack moves or deletes directly across the stack's layers;
-//! content arriving across an arc nested below the target has no spec to move,
-//! so the editor synthesizes a `layerRelocates` pair into the target's stack (in
-//! the target's namespace) — the only stack where, per spec §10.3.2.6, that
-//! relocate takes effect. Two sources cannot be expressed that way and are
-//! rejected ([`RequiresRelocate`](NamespaceEditError::RequiresRelocate)): one
-//! that also composes from a layer stack the target does not own — a stronger
-//! override above a reference target, or a sibling arc — and one arriving
-//! across an arc inside a variant, which no relocate can name. A move onto a
+//! spec in that stack moves or deletes directly across the stack's layers. For
+//! content an arc of the prim's ancestor brings, the editor synthesizes a
+//! `layerRelocates` pair into the target's stack (in the target's namespace),
+//! the only stack where, per spec §10.3.2.6, that relocate takes effect. Two
+//! sources cannot be expressed that way and are rejected
+//! ([`RequiresRelocate`](NamespaceEditError::RequiresRelocate)): one that also
+//! composes from a layer stack the target does not own — a stronger override
+//! above a reference target, or a sibling arc — and one an ancestor's arc
+//! brings inside a variant, which no relocate can name. A move onto a
 //! destination already occupied on the composed stage collides
 //! ([`DestinationExists`](NamespaceEditError::DestinationExists)) rather than
 //! silently merging.
@@ -176,7 +175,7 @@ pub enum NamespaceEditError {
     /// a layer stack the target does not own — a stronger override above a
     /// reference target, or a sibling arc — so a direct edit would leave it
     /// composed and no relocate the target's stack can carry would suppress it.
-    /// Content arriving across an arc nested below the target is realized by a
+    /// Content an arc of the prim's ancestor brings is realized by a
     /// synthesized relocate, except inside a variant, where this is raised: a
     /// relocate path cannot hold a variant selection.
     #[error("the edit at {0} would need a relocate the current edit target cannot author")]
@@ -341,19 +340,19 @@ impl NamespaceEditor {
         Ok(())
     }
 
-    /// Stage the batch onto the local layer stack as one atomic multi-layer edit.
-    /// Runs in two phases. First a [`NamespaceProjection`] replays the batch over
-    /// the composed pre-batch namespace to settle the cross-arc facts the staged
-    /// overlays cannot see — whether each source/destination resolves to content
-    /// realized by a relocate — and to build the relocate plan; this must finish
-    /// before the layer graph is borrowed mutably, since composition queries and
-    /// layer mutation cannot borrow the stage at once. Then each edit stages in
-    /// order against every affected layer, combining its projected facts with the
-    /// staged overlays (which reflect the prior edits), embedded paths are
-    /// remapped, and the relocates authored. The layers either commit together
-    /// (driving one composition-invalidation cycle) or — when `commit` is false —
-    /// roll back for a dry run. The shared path behind
-    /// [`can_apply`](Self::can_apply) and [`apply`](Self::apply).
+    /// Stage the batch onto the local layer stack as one atomic multi-layer
+    /// edit. Runs in two phases. First a [`NamespaceProjection`] replays the
+    /// batch over the composed pre-batch namespace to settle the cross-arc
+    /// facts the staged overlays cannot see — whether each source needs a
+    /// relocate and each destination is occupied — and to build the relocate
+    /// plan; this must finish before the layer graph is borrowed mutably, since
+    /// composition queries and layer mutation cannot borrow the stage at once.
+    /// Then each edit stages in order against every affected layer, combining
+    /// its projected facts with the staged overlays (which reflect the prior
+    /// edits), embedded paths are remapped, and the relocates authored. The
+    /// layers either commit together (driving one composition-invalidation
+    /// cycle) or — when `commit` is false — roll back for a dry run. The shared
+    /// path behind [`can_apply`](Self::can_apply) and [`apply`](Self::apply).
     ///
     /// Any failure — an invalid edit or an authoring error — rolls every layer
     /// back, so a failed batch leaves the stage untouched and the cache valid. A
@@ -385,7 +384,7 @@ impl NamespaceEditor {
     /// Stage the batch into the local root layer stack: direct structural moves
     /// and deletes at the composed (stage == spec) paths across the local
     /// layers it writes, embedded-path fixup, and synthesized relocates for
-    /// content that arrives across an arc. The identity-target authoring shape
+    /// content an ancestor's arc brings. The identity-target authoring shape
     /// behind [`execute`](Self::execute).
     fn execute_local_stack(
         &self,
@@ -430,8 +429,8 @@ impl NamespaceEditor {
     /// to, in that target's namespace, across the target's own layer stack. Each
     /// edit's paths are mapped through the target ([`MappedEdit`]); a directly
     /// reachable source moves or deletes as a spec edit in the target layer, and
-    /// a source arriving across an arc nested below the target is realized by a
-    /// relocate synthesized into the target's layer stack
+    /// a source an arc of its ancestor brings is realized by a relocate
+    /// synthesized into the target's layer stack
     /// ([`RelocateStackPlan`], resolved per stack layer). Embedded paths are
     /// fixed up through the lift-then-map chain on the stack layers. The mapped
     /// authoring shape behind [`execute`](Self::execute).
@@ -567,7 +566,7 @@ impl NamespaceEditor {
 
     /// Plan the identity local-stack authoring shape: seed every local-stack
     /// layer's relocates and evolve them through the edits, deciding per edit
-    /// whether its source and destination resolve to cross-arc content.
+    /// whether it needs a relocate and whether its destination is occupied.
     fn plan_local_stack(
         &self,
         layer_ids: Vec<pcp::LayerId>,
@@ -590,29 +589,23 @@ impl NamespaceEditor {
             if projection.property_across_arc(edit.source(), earlier)? {
                 return Err(NamespaceEditError::PropertyAcrossArc(edit.source().clone()));
             }
-            let entry = match edit {
+            let facts = projection.cross_arc_facts(edit.source(), earlier)?;
+            if facts.masks {
+                return Err(NamespaceEditError::UnrepresentableRelocateBatch(edit.source().clone()));
+            }
+            let present = facts.carried;
+            let occupied = match edit {
                 NamespaceEdit::Move { src, dst, .. } => {
                     let occupied = projection.occupied(dst, earlier)?;
-                    let (present, masks) = projection.cross_arc_facts(src, earlier)?;
-                    if present && masks {
-                        return Err(NamespaceEditError::UnrepresentableRelocateBatch(src.clone()));
-                    }
                     relocates.record_move(src, dst, present)?;
-                    EditPlan { present, occupied }
+                    occupied
                 }
                 NamespaceEdit::Delete { path, .. } => {
-                    let (present, masks) = projection.cross_arc_facts(path, earlier)?;
-                    if present && masks {
-                        return Err(NamespaceEditError::UnrepresentableRelocateBatch(path.clone()));
-                    }
                     relocates.record_delete(path, present)?;
-                    EditPlan {
-                        present,
-                        occupied: false,
-                    }
+                    false
                 }
             };
-            per_edit.push(entry);
+            per_edit.push(EditPlan { present, occupied });
         }
         Ok(BatchPlan::LocalStack {
             layer_ids,
@@ -629,11 +622,11 @@ impl NamespaceEditor {
     /// the edit-target node's subtree, and evolve a [`RelocateStackPlan`] over the
     /// target's own layer stack for the sources that need a relocate.
     ///
-    /// The target writes into one layer stack — its own. A source's contributing
-    /// opinions are reachable through that stack when they sit at or below the
-    /// edit-target node ([`NamespaceProjection::target_facts`]): a spec in the
-    /// target's own stack moves directly, and content arriving across an arc
-    /// nested below the target is realized by a relocate synthesized into the
+    /// The target writes into one layer stack — its own. A source's
+    /// contributing opinions are reachable through that stack when they sit at
+    /// or below the edit-target node ([`NamespaceProjection::target_facts`]): a
+    /// spec in the target's own stack moves directly, and content an arc of the
+    /// source's ancestor brings is realized by a relocate synthesized into the
     /// target's stack (in target namespace). A source that also composes from a
     /// layer stack the target does not own — a stronger override above a
     /// reference target, or a sibling arc — cannot be expressed through the
@@ -693,10 +686,8 @@ impl NamespaceEditor {
             if facts.property_below {
                 return Err(NamespaceEditError::PropertyAcrossArc(stage_src));
             }
-            // A prim arriving across an arc below the target needs a relocate,
-            // whose paths hold no variant selection; a property is moved or
-            // deleted directly.
-            let relocated = facts.below_target;
+            // A relocate's paths hold no variant selection.
+            let relocated = facts.carried;
             if relocated && src.has_variant_selection() {
                 return Err(NamespaceEditError::RequiresRelocate(stage_src));
             }
@@ -903,12 +894,12 @@ enum BatchPlan<'a> {
     },
     /// A variant or cross-arc target: the layer it writes to, that target
     /// (carrying the namespace mapping), the batch edits translated into the
-    /// target layer's namespace, and — for content arriving across an arc nested
-    /// below the target — the relocate plan over the target's own layer stack
-    /// (its member layer ids and their seed relocates) that realizes those
-    /// edits. A pure direct move authors no relocates, leaving the plan a no-op.
-    /// `pin` keeps the target's stack from the stack sweep until the batch's
-    /// reads are done.
+    /// target layer's namespace, and — for a source that needs a relocate
+    /// ([`TargetFacts::carried`]) — the relocate plan over the target's own
+    /// layer stack (its member layer ids and their seed relocates) that
+    /// realizes those edits. A pure direct move authors no relocates, leaving
+    /// the plan a no-op. `pin` keeps the target's stack from the stack sweep
+    /// until the batch's reads are done.
     Mapped {
         pin: StackPin<'a>,
         target: EditTarget,
@@ -920,11 +911,10 @@ enum BatchPlan<'a> {
 }
 
 /// One batch edit translated into a mapped target layer's namespace. A move
-/// moves the source spec subtree to the destination; a delete (`dst` is
-/// `None`) removes the source spec. When `relocated`, the source's content
-/// arrives across an arc nested below the edit target, so a synthesized
-/// relocate (authored separately into the target's layer stack) realizes
-/// the edit and the structural op authors nothing for it.
+/// moves the source spec subtree to the destination; a delete (`dst` is `None`)
+/// removes the source spec. When `relocated`, a relocate in the target's layer
+/// stack, authored separately, moves or deletes the content that an ancestor's
+/// arc or a relocate brings.
 struct MappedEdit {
     /// The edit's source path in composed stage namespace, for error reporting.
     stage_src: sdf::Path,
@@ -934,18 +924,17 @@ struct MappedEdit {
     /// The destination spec path for a move, `None` for a delete.
     dst: Option<sdf::Path>,
     /// Whether the source composes on the stage before the batch, separating a
-    /// source that arrives across a deeper arc (and would need a relocate) from
-    /// one that is simply absent.
+    /// source that only a layer stack the target cannot author brings from one
+    /// that is absent.
     composed: bool,
     /// Whether a composed object already occupies the move destination on the
     /// stage (a referenced or otherwise cross-arc occupant the target layer's
     /// overlay alone cannot see), or a target-stack layer the batch does not
     /// write holds a spec there. Always `false` for a delete.
     occupied: bool,
-    /// Whether the edit is realized by a relocate synthesized into the target's
-    /// own layer stack — content arriving across an arc nested below the edit
-    /// target, which has no spec in the target's stack to move directly. The
-    /// structural op may author nothing yet the source still counts as present.
+    /// Whether the edit needs a relocate in the target's own layer stack
+    /// ([`TargetFacts::carried`]). The structural op may author nothing yet the
+    /// source still counts as present.
     relocated: bool,
 }
 
@@ -981,32 +970,22 @@ impl<'a> NamespaceProjection<'a> {
         Self { stage }
     }
 
-    /// The cross-arc facts for a move or delete of `path` after the `earlier`
-    /// edits, read from one composed-index build.
-    ///
-    /// `realized` is whether the edit must be realized by a relocate: its opinion
-    /// arrives across an arc rooted away from `path`, so it has no local spec of
-    /// its own to move. `masks` is whether `path` is a relocate target that also
-    /// masks its own direct ancestral content — content composed directly at
-    /// `path` (through a plain arc) that a relocate happens to shadow. Moving or
-    /// deleting such a path would reveal the masked content, leaving `path` still
-    /// composed, so the edit cannot be expressed as a single relocate and the
-    /// batch is rejected. In the composed index the relocated-in content sits
-    /// under a `Relocate` arc while the masked content reaches `path` through a
-    /// plain arc; both kinds present means a masking relocate target. Property
-    /// paths are never realized by a relocate.
-    fn cross_arc_facts(&self, path: &sdf::Path, earlier: &[NamespaceEdit]) -> Result<(bool, bool), NamespaceEditError> {
+    /// How `path`, after the `earlier` edits, composes relative to the local
+    /// root. The default for a property, which a relocate never moves.
+    fn cross_arc_facts(&self, path: &sdf::Path, earlier: &[NamespaceEdit]) -> Result<TargetFacts, NamespaceEditError> {
         if path.is_property() {
-            return Ok((false, false));
+            return Ok(TargetFacts::default());
         }
         let Some(origin) = projected_origin(path, earlier) else {
-            return Ok((false, false));
+            return Ok(TargetFacts::default());
         };
         let index = Prim::new(self.stage, origin.prim_path())
             .prim_index()
             .graph_composed()?;
-        let facts = classify_source_nodes(&index, None);
-        Ok((facts.realized, facts.masks))
+        let Some(root) = index.local_root() else {
+            return Ok(TargetFacts::default());
+        };
+        Ok(classify_source_nodes(&index, root))
     }
 
     /// Whether the property at `path`, after the `earlier` edits, composes an
@@ -1138,7 +1117,7 @@ impl<'a> NamespaceProjection<'a> {
     /// the nodes on the target's own layer stack `stack`. The facts decide how a
     /// mapped edit can be authored: a contributor at or below N is reachable
     /// through the target's stack (a direct spec move for N's own content, a
-    /// relocate for content arriving across an arc below N), while a contributor
+    /// relocate for content an arc of its ancestor brings), while a contributor
     /// outside N's subtree cannot be expressed through that stack.
     ///
     /// Keying N on the mapped path, not merely the stack, separates N from a
@@ -1147,15 +1126,15 @@ impl<'a> NamespaceProjection<'a> {
     /// mapped path (`/Prim{set=sel}child` vs `/Prim/child`) tells them apart — so
     /// the direct opinion is correctly flagged outside the variant N's reach.
     ///
-    /// A spec node below N counts as cross-arc content
-    /// ([`below_target`](TargetFacts::below_target)) only when it sits in a
-    /// different layer stack than N: a local class or variant arc within N's own
-    /// stack moves with N's specs and needs no relocate.
+    /// Content below N needs a relocate only where an arc an ancestor holds, or
+    /// a relocate, brings it ([`carried`](TargetFacts::carried)): an arc the
+    /// prim itself holds, a class or a variant in N's own stack included, moves
+    /// with N's specs.
     ///
     /// A property is classified by the nodes holding a spec for it
     /// ([`property_sites`](Self::property_sites)), read after `mapped_earlier`,
-    /// the `earlier` edits in the target's namespace. It is never a relocate
-    /// target, so it neither masks nor counts as content below the target.
+    /// the `earlier` edits in the target's namespace. A relocate never moves a
+    /// property, so `carried` and `masks` stay false for it.
     fn target_facts(
         &self,
         path: &sdf::Path,
@@ -1197,35 +1176,33 @@ impl<'a> NamespaceProjection<'a> {
                 ..TargetFacts::default()
             });
         }
-        let facts = classify_source_nodes(&index, Some(target_node));
-        Ok(TargetFacts {
-            below_target: facts.below_target,
-            outside: facts.outside,
-            property_below: false,
-            masks: facts.masks,
-        })
+        Ok(classify_source_nodes(&index, target_node))
     }
 }
 
-/// How a mapped edit's source composes relative to the edit-target node N (see
-/// [`NamespaceProjection::target_facts`]). The default — no contributor below or
-/// outside N — is a source reached directly through the target's own stack.
+/// How an edit's source composes relative to the node N the edit writes at: the
+/// local root, or the edit-target node of a mapped target (see
+/// [`NamespaceProjection::target_facts`]). The default is a source with nothing
+/// for a relocate to move.
 #[derive(Default)]
 struct TargetFacts {
-    /// A spec-bearing node in N's subtree is brought in by an arc rooted above
-    /// the prim (due to an ancestor): content nested below the target with no
-    /// spec at the mapped path to move, realized by a relocate synthesized into
-    /// the target's stack.
-    below_target: bool,
-    /// A spec-bearing node sits outside N's subtree — a stronger override in an
-    /// ancestor stack, or a sibling arc — so the source composes from a layer
-    /// stack the target does not own and cannot be expressed through it.
+    /// A spec reaches N across an arc an ancestor of the prim holds, or across
+    /// a relocate onto the prim. A move or delete of N's own specs leaves it
+    /// where that arc maps it, so the edit needs a relocate in N's stack (C++
+    /// `_ProcessPrimEditRequiresRelocates`). A relocate onto the prim that
+    /// brings no spec is updated with the edit all the same
+    /// ([`RelocateStackPlan`]).
+    carried: bool,
+    /// A spec-bearing node sits outside N's subtree, such as a stronger
+    /// override in an ancestor stack or a sibling arc, so the source composes
+    /// from a layer stack the target does not own and cannot be expressed
+    /// through it.
     outside: bool,
-    /// The source is a relocate target that also masks plain ancestral content
-    /// reached through an arc. Moving or deleting it would retarget or drop the
-    /// relocate and reveal the masked content at the old path, leaving the prim
-    /// composed, so no single relocate can express the edit (mirrors the
-    /// local-stack `masks` rejection in `cross_arc_facts`).
+    /// A relocate onto the source brings content, and an ancestor's arc,
+    /// crossing no relocate, brings content to the same path. Moving or
+    /// deleting the prim would give that relocate another target, or none, and
+    /// reveal this content at the old path, leaving the prim composed. No
+    /// single relocate can express the edit.
     masks: bool,
     /// The source is a property with a spec in a node of N's subtree below N.
     property_below: bool,
@@ -1256,127 +1233,43 @@ fn seed_relocates(layers: &pcp::LayerView<'_>, layer_ids: &[pcp::LayerId]) -> Ha
     seeds
 }
 
-/// The composed-namespace classification of a source prim's spec-bearing nodes,
-/// shared by the local-stack and mapped planners (see
-/// [`classify_source_nodes`]). Each planner reads the subset it needs:
-/// `cross_arc_facts` uses `realized` and `masks`, `target_facts` uses
-/// `below_target`, `outside`, and `masks`.
-struct SourceNodeFacts {
-    /// A non-root node's opinion arrives across an arc rooted away from the prim,
-    /// so the edit has no local spec to move and must be realized by a relocate
-    /// (the local-stack cross-arc signal).
-    realized: bool,
-    /// The prim is a relocate target that also masks plain ancestral content: a
-    /// node reached via a relocate coexists with one introduced away by a
-    /// non-relocate arc, so moving or deleting it would reveal the masked content.
-    masks: bool,
-    /// A spec node in N's subtree is brought in by an arc rooted above the prim
-    /// (due to an ancestor), so it has no spec at the mapped path to move
-    /// directly: cross-arc content the mapped target realizes with a synthesized
-    /// relocate. Covers content from another layer stack and content from an
-    /// internal reference within N's own stack alike. Always `false` when no
-    /// target node is given.
-    below_target: bool,
-    /// A spec node sits outside N's subtree — a contributor the mapped target's
-    /// own layer stack cannot reach. Always `false` when no target node is given.
-    outside: bool,
-}
-
-/// Walk the spec-bearing nodes of `index` once and classify them. A node is
-/// introduced away when its arc is rooted off the path the index composes at
-/// ([`PrimIndex::source_path`](pcp::PrimIndex::source_path)).
-/// When `target_node` is given (the mapped edit-target node N and its layer
-/// stack), nodes are also classified relative to N's subtree
-/// ([`below_target`](SourceNodeFacts::below_target) /
-/// [`outside`](SourceNodeFacts::outside)); without it those stay `false` and only
-/// the local-stack signals are computed. The single source of the cross-arc and
-/// masking classification both planners enforce.
-// TODO(perf): each spec node walks parent links to the root twice
-// (`node_under_relocate` and `node_in_subtree`), making this O(nodes × depth)
-// per call; a single pass precomputing each node's depth and relocate-ancestor
-// flag would make it linear.
-fn classify_source_nodes(index: &pcp::PrimIndex, target_node: Option<pcp::NodeId>) -> SourceNodeFacts {
-    let origin = index.source_path();
-    let mut realized = false;
-    let mut via_relocate = false;
-    let mut direct_ancestral = false;
-    let mut below_target = false;
-    let mut outside = false;
-    for node in index.all_nodes() {
-        let id = node.id();
-        if !node.has_specs() {
-            continue;
-        }
-        // The introduction path of a node inside a variant carries `{set=sel}`,
-        // which map functions never do; strip before mapping (C++
-        // `PcpTranslatePathFromNodeToRoot`), so the comparison against the
-        // selection-free `origin` stays like-for-like.
-        let mut intro_path = index.graph().path_at_introduction(id);
-        if intro_path.has_variant_selection() {
-            intro_path = intro_path.strip_variant_selections();
-        }
-        let introduced_away = node
-            .map_to_root()
-            .map_source_to_target(&intro_path)
-            .is_some_and(|intro| Some(&intro) != origin);
-        if node.arc() != pcp::ArcType::Root && introduced_away {
-            realized = true;
-        }
-        if node_under_relocate(index, id) {
-            via_relocate = true;
-        } else if introduced_away {
-            direct_ancestral = true;
-        }
-        match target_node {
-            Some(target) if id != target => {
-                if node_in_subtree(index, id, target) {
-                    // Content brought into N's subtree by an arc rooted above the
-                    // prim (due to an ancestor) has no spec at the mapped path to
-                    // move directly, so it needs a relocate — whether it arrives
-                    // from another layer stack or from an internal reference
-                    // within N's own stack. A direct arc on the prim itself (an
-                    // inherit, a same-prim reference) moves with the spec.
-                    below_target |= index.graph().is_due_to_ancestor(id);
-                } else {
-                    outside = true;
-                }
+/// Classifies the spec-bearing nodes of a source prim's `index` relative to
+/// `base`, the node the edit writes at. The arc directly below `base` decides
+/// for every node beneath it: one the prim itself holds moves with the prim,
+/// whatever arcs lie beneath, and one an ancestor holds, or a relocate, stays.
+fn classify_source_nodes(index: &pcp::PrimIndex, base: pcp::NodeId) -> TargetFacts {
+    let is_relocate = |id| index.node(id).arc() == pcp::ArcType::Relocate;
+    let holds_specs = |node: &pcp::Node<'_>| node.has_specs() && !node.is_inert();
+    let composed = index.all_nodes().filter(holds_specs).count();
+    // How many of them the subtree of `base` holds. The walk carries the node
+    // directly below `base` that leads to each, and whether a relocate does.
+    let mut inside = 0;
+    let mut carried = false;
+    let mut moved_in = false;
+    let mut shadowed = false;
+    let mut pending = vec![(base, base, false)];
+    while let Some((id, lead, relocated)) = pending.pop() {
+        if holds_specs(&index.node(id)) {
+            inside += 1;
+            if lead != base {
+                let above = index.graph().is_due_to_ancestor(lead);
+                carried |= above || is_relocate(lead);
+                moved_in |= !above && is_relocate(lead);
+                shadowed |= above && !relocated;
             }
-            _ => {}
         }
+        let below = index.children(id);
+        pending.extend(below.map(|child| {
+            let lead = if id == base { child } else { lead };
+            (child, lead, relocated || is_relocate(child))
+        }));
     }
-    SourceNodeFacts {
-        realized,
-        masks: via_relocate && direct_ancestral,
-        below_target,
-        outside,
+    TargetFacts {
+        carried,
+        outside: composed > inside,
+        masks: moved_in && shadowed,
+        ..TargetFacts::default()
     }
-}
-
-/// Whether `node` is `ancestor` or one of its descendants in the composition
-/// tree, walking parent links from `node` up to the root.
-fn node_in_subtree(index: &pcp::PrimIndex, node: pcp::NodeId, ancestor: pcp::NodeId) -> bool {
-    let mut current = Some(node);
-    while let Some(id) = current {
-        if id == ancestor {
-            return true;
-        }
-        current = index.parent(id);
-    }
-    false
-}
-
-/// Whether `node` (or any ancestor in the composed index) was introduced by a
-/// `Relocate` arc, so its content reaches the prim through a relocate rather
-/// than directly.
-fn node_under_relocate(index: &pcp::PrimIndex, node: pcp::NodeId) -> bool {
-    let mut current = Some(node);
-    while let Some(id) = current {
-        if index.node(id).arc() == pcp::ArcType::Relocate {
-            return true;
-        }
-        current = index.parent(id);
-    }
-    false
 }
 
 /// One relocate pair as the batch evolves it, tagged with the layer that owns
@@ -1763,12 +1656,12 @@ impl ResolvedRelocates {
 }
 
 /// The facts found for one edit before staging, read during it: whether the
-/// source resolves to composed content realized by a relocate (so it has no
-/// local spec yet counts as present), and whether the destination is
-/// occupied, by any composed object (from [`NamespaceProjection`]) or by a spec
-/// in a stack layer the batch does not write (once its layers are known). The
-/// composed check accounts for the earlier edits; the outside-layer check holds
-/// whatever they did, as the batch leaves such a layer as it is.
+/// edit needs a relocate (so the source counts as present even with no local
+/// spec), and whether the destination is occupied, by any composed object (from
+/// [`NamespaceProjection`]) or by a spec in a stack layer the batch does not
+/// write (once its layers are known). The composed check accounts for the
+/// earlier edits; the outside-layer check holds whatever they did, as the batch
+/// leaves such a layer as it is.
 struct EditPlan {
     present: bool,
     occupied: bool,

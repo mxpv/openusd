@@ -195,6 +195,12 @@ fn open_text(dir: &tempfile::TempDir, text: &str) -> Result<Stage> {
     Stage::open(root.to_str().unwrap())
 }
 
+/// The relocates the root layer of `stage` authors, as `source: target`.
+fn authored_relocates(stage: &Stage) -> Vec<String> {
+    let pairs = stage.root_layer().relocates().expect("a live read");
+    pairs.iter().map(|(from, to)| format!("{from}: {to}")).collect()
+}
+
 /// How many composition errors of `stage` report a prohibited relocation
 /// source.
 fn prohibited_sources(stage: &Stage) -> usize {
@@ -23595,5 +23601,239 @@ over "P4" (
         let stage = open_text(&dir, root)?;
         assert_eq!(stage.attribute(format!("{prim}.val"))?.get::<i32>()?, Some(2), "{prim}");
     }
+    Ok(())
+}
+
+/// A child an arc brings to a path that a relocation owns is deleted by a
+/// relocate, as C++ 26.08 deletes it, whether or not the relocation brings the
+/// child too. The arc's layer keeps its spec.
+#[test]
+fn relocation_owned_delete() -> Result<()> {
+    let body = r#"
+def "View" (
+    prepend variantSets = "w"
+    variants = { string w = "y" }
+) {
+    variantSet "w" = {
+        "y" (references = </A>) {}
+    }
+}
+def "A" {
+    SPARE
+    def "New" (references = @./lib.usda@</Lib>) {}
+}
+"#;
+    for spare in ["", r#"def "Spare" { def "K" {} }"#] {
+        let dir = tempfile::tempdir()?;
+        let lib = dir.path().join("lib.usda");
+        fs::write(&lib, "#usda 1.0\ndef \"Lib\" {\n    def \"K\" {}\n}\n")?;
+        let text = format!("{}{body}", relocates("</View/Spare>: </View/New>"));
+        let stage = open_text(&dir, &text.replace("SPARE", spare))?;
+        assert_eq!(child_names(&stage, "/View/New")?, ["K"], "{spare}");
+        let mut editor = usd::NamespaceEditor::new(&stage);
+        editor.delete_prim("/View/New/K")?;
+        editor.apply()?;
+        assert!(child_names(&stage, "/View/New")?.is_empty(), "{spare}");
+        assert_eq!(authored_relocates(&stage), ["/View/Spare: /View/New", "/View/New/K: "]);
+        let lib = Stage::open(lib.to_str().unwrap())?;
+        assert_eq!(child_names(&lib, "/Lib")?, ["K"]);
+    }
+    Ok(())
+}
+
+/// A prim that holds an arc to a child of another prim, or to a prim another
+/// layer relocates, is renamed and deleted by its own specs, with no relocate,
+/// as in C++ 26.08. The arcs above that child bring content too.
+#[test]
+fn subroot_arc_edits() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let write = |name: &str, text: &str| fs::write(dir.path().join(name), format!("#usda 1.0\n{text}\n"));
+    write("model.usda", r#"def "Model" (references = @./base.usda@</Base>) {}"#)?;
+    write("base.usda", r#"def "Base" { def "Geom" { def "M" {} } }"#)?;
+    write(
+        "moved.usda",
+        r#"(relocates = { </Model/Old>: </Model/Geom> })
+def "Model" (references = </Base>) {}
+def "Base" { def "Old" { def "M" {} } }"#,
+    )?;
+    for lib in ["model.usda", "moved.usda"] {
+        let arc = format!("(references = @./{lib}@</Model/Geom>) {{}}");
+        let stage = open_text(
+            &dir,
+            &format!("#usda 1.0\ndef \"Ref\" {arc}\ndef \"W\" {{ def \"Ref\" {arc} }}\n"),
+        )?;
+        assert_eq!(child_names(&stage, "/W/Ref")?, ["M"], "{lib}");
+        let mut editor = usd::NamespaceEditor::new(&stage);
+        editor.move_prim("/Ref", "/Ref2")?;
+        editor.delete_prim("/W/Ref")?;
+        editor.apply()?;
+        assert_eq!(child_names(&stage, "/Ref2")?, ["M"], "{lib}");
+        assert!(!stage.prim("/Ref")?.is_valid()?, "{lib}");
+        assert!(child_names(&stage, "/W")?.is_empty(), "{lib}");
+        assert!(authored_relocates(&stage).is_empty(), "{lib}");
+    }
+    Ok(())
+}
+
+/// An edit through a reference renames a prim of the referenced layer that
+/// holds an arc to a child of another prim by moving its spec there, with no
+/// relocate. C++ 26.08 takes no such edit target.
+#[test]
+fn subroot_arc_mapped() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let write = |name: &str, text: &str| fs::write(dir.path().join(name), format!("#usda 1.0\n{text}\n"));
+    write(
+        "asset.usda",
+        r#"def "A" { def "Ref" (references = @./model.usda@</Model/Geom>) {} }"#,
+    )?;
+    write("model.usda", r#"def "Model" (references = @./base.usda@</Base>) {}"#)?;
+    write("base.usda", r#"def "Base" { def "Geom" { def "M" {} } }"#)?;
+    let stage = open_text(&dir, "#usda 1.0\ndef \"W\" (references = @./asset.usda@</A>) {}\n")?;
+    stage.set_edit_target(stage.edit_target_for_node(&sdf::path("/W")?, usd::EditTargetArc::Reference)?)?;
+    let mut editor = usd::NamespaceEditor::new(&stage);
+    editor.move_prim("/W/Ref", "/W/Ref2")?;
+    editor.apply()?;
+    assert_eq!(child_names(&stage, "/W")?, ["Ref2"]);
+    assert_eq!(child_names(&stage, "/W/Ref2")?, ["M"]);
+    let asset = Stage::open(dir.path().join("asset.usda").to_str().unwrap())?;
+    assert!(authored_relocates(&asset).is_empty());
+    Ok(())
+}
+
+/// A batch that moves a relocated prim back to its first path drops the
+/// relocate. A later edit of the prim authors another only where an arc brings
+/// content to that path, as C++ 26.08 applies the edits in turn.
+#[test]
+fn relocate_back_then_edit() -> Result<()> {
+    let cases = [
+        ("", None, vec![]),
+        ("", Some("/P/X"), vec![]),
+        (r#"def "Old" { def "M" {} }"#, None, vec!["/P/Old: "]),
+        (r#"def "Old" { def "M" {} }"#, Some("/P/X"), vec!["/P/Old: /P/X"]),
+    ];
+    for (source, dst, expected) in cases {
+        let dir = tempfile::tempdir()?;
+        let head = relocates("</P/Old>: </P/New>");
+        let text = format!("{head}\ndef \"P\" (references = </S>) {{ def \"New\" {{}} }}\ndef \"S\" {{ {source} }}\n");
+        let stage = open_text(&dir, &text)?;
+        let mut editor = usd::NamespaceEditor::new(&stage);
+        editor.move_prim("/P/New", "/P/Old")?;
+        match dst {
+            Some(dst) => editor.move_prim("/P/Old", dst)?,
+            None => editor.delete_prim("/P/Old")?,
+        };
+        editor.apply()?;
+        assert_eq!(authored_relocates(&stage), expected, "{source} {dst:?}");
+        let names: &[&str] = if dst.is_some() { &["X"] } else { &[] };
+        assert_eq!(child_names(&stage, "/P")?, names, "{source} {dst:?}");
+    }
+    Ok(())
+}
+
+/// A relocate's target is moved, as in C++ 26.08, where an ancestor's arc
+/// brings content to the same path but the relocate brings none, or where that
+/// content crosses another relocate. The content stays at the old path.
+#[test]
+fn shadowed_relocate_target_moves() -> Result<()> {
+    let cases = [
+        (
+            relocates("</P/Old>: </P/New>"),
+            r#"over "New" {}"#,
+            r#"def "New" {}"#,
+            ("/P/New", "/P/X"),
+            vec!["/P/Old: /P/X"],
+            ("/P", ["New", "X"]),
+        ),
+        (
+            relocates("</P/Old>: </P/New>, </P/New/A>: </P/New/B>"),
+            "",
+            r#"def "Old" { def "A" {} def "B" {} }"#,
+            ("/P/New/B", "/P/New/X"),
+            vec!["/P/Old: /P/New", "/P/New/A: /P/New/X"],
+            ("/P/New", ["B", "X"]),
+        ),
+    ];
+    for (head, local, source, (src, dst), expected, (parent, names)) in cases {
+        let dir = tempfile::tempdir()?;
+        let text = format!("{head}\ndef \"P\" (references = </S>) {{ {local} }}\ndef \"S\" {{ {source} }}\n");
+        let stage = open_text(&dir, &text)?;
+        let mut editor = usd::NamespaceEditor::new(&stage);
+        editor.move_prim(src, dst)?;
+        editor.apply()?;
+        assert_eq!(authored_relocates(&stage), expected, "{src}");
+        let mut found = child_names(&stage, parent)?;
+        found.sort();
+        assert_eq!(found, names, "{src}");
+    }
+    Ok(())
+}
+
+/// A batch deletes a prim whose relocate an earlier move of its parent folded
+/// away, by a relocate of its own.
+#[test]
+fn relocate_folded_by_parent() -> Result<()> {
+    let head = relocates("</P/Old/K>: </P/New/K>");
+    let text = format!(
+        r#"{head}
+def "P" (references = </S>) {{ def "New" (references = </R>) {{}} }}
+def "S" {{}}
+def "R" {{ def "K" {{}} }}
+"#
+    );
+    let dir = tempfile::tempdir()?;
+    let stage = open_text(&dir, &text)?;
+    let mut editor = usd::NamespaceEditor::new(&stage);
+    editor.move_prim("/P/New", "/P/Old")?;
+    editor.delete_prim("/P/Old/K")?;
+    editor.apply()?;
+    assert_eq!(authored_relocates(&stage), ["/P/Old/K: "]);
+    assert_eq!(child_names(&stage, "/P")?, ["Old"]);
+    assert!(child_names(&stage, "/P/Old")?.is_empty());
+    Ok(())
+}
+
+/// A relocate's target that holds only specs of its own is moved and deleted by
+/// changing the relocate with them, as in C++ 26.08. One that holds nothing is
+/// no prim to delete.
+#[test]
+fn empty_relocate_target_edits() -> Result<()> {
+    let text = |new: &str| {
+        let head = relocates("</P/Old>: </P/New>");
+        format!("{head}\ndef \"P\" (references = </S>) {{ {new} }}\ndef \"S\" {{}}\n")
+    };
+    let dir = tempfile::tempdir()?;
+    let stage = open_text(&dir, &text(r#"def "New" {}"#))?;
+    let mut editor = usd::NamespaceEditor::new(&stage);
+    editor.move_prim("/P/New", "/P/Other")?;
+    editor.apply()?;
+    assert_eq!(child_names(&stage, "/P")?, ["Other"]);
+    assert_eq!(authored_relocates(&stage), ["/P/Old: /P/Other"]);
+    let mut editor = usd::NamespaceEditor::new(&stage);
+    editor.delete_prim("/P/Other")?;
+    editor.apply()?;
+    assert!(child_names(&stage, "/P")?.is_empty());
+    assert_eq!(authored_relocates(&stage), ["/P/Old: "]);
+
+    let stage = open_text(&dir, &text(""))?;
+    let mut editor = usd::NamespaceEditor::new(&stage);
+    editor.delete_prim("/P/New")?;
+    assert!(matches!(
+        editor.apply(),
+        Err(usd::NamespaceEditError::SourceNotFound(_))
+    ));
+
+    // The first edit takes the only prim beneath the `over`, which goes too.
+    let head = relocates("</P/Old>: </P/New>");
+    let stage = open_text(
+        &dir,
+        &format!("{head}\ndef \"P\" {{ over \"New\" {{ def \"C\" {{}} }} }}\n"),
+    )?;
+    let mut editor = usd::NamespaceEditor::new(&stage);
+    editor.move_prim("/P/New/C", "/P/C")?;
+    editor.delete_prim("/P/New")?;
+    assert!(matches!(
+        editor.apply(),
+        Err(usd::NamespaceEditError::SourceNotFound(_))
+    ));
     Ok(())
 }
