@@ -258,13 +258,6 @@ impl<'a, 'f> Indexer<'a, 'f> {
             desc.flags |= NodeFlags::INERT;
         }
         let new_node = self.add_arc(parent, desc);
-        // A target authoring no spec is culled as a reference's is, so a later
-        // inert spec at the site rebuilds the index. The node still drives
-        // implied-class propagation through the tasks below.
-        if first_spec.is_none() {
-            self.cull_empty(new_node);
-        }
-
         self.add_tasks_for_node(new_node);
         Ok(Some(new_node))
     }
@@ -570,11 +563,6 @@ impl<'a, 'f> Indexer<'a, 'f> {
         desc.flags
             .set(NodeFlags::TRANSITIVE_DIRECT, self.node(src).is_transitive_direct());
         let new_node = self.output.add_child(root, desc);
-        // A target authoring no spec is culled as a reference's is, so a later
-        // inert spec at the site rebuilds the index.
-        if first_spec.is_none() {
-            self.cull_empty(new_node);
-        }
         self.add_tasks_for_node(new_node);
         Ok(Some(new_node))
     }

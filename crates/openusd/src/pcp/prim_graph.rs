@@ -294,8 +294,9 @@ impl<'a> Node<'a> {
 
     /// True when this node is retained for composition structure (so an editor
     /// or change tracking can see its arc) but contributes no opinions to value
-    /// resolution. Set on an arc whose target site authors no spec (C++
-    /// `PcpPrimIndex` culling).
+    /// resolution. Set on a subtree a relocation elides, and on a subtree
+    /// without specs that an ancestor's arc brought (C++
+    /// `PcpNodeRef::IsCulled`).
     pub fn is_culled(self) -> bool {
         self.site().flags.contains(NodeFlags::CULLED)
     }
@@ -314,11 +315,9 @@ impl<'a> Node<'a> {
     }
 
     /// Whether this node brings a prototype of the prim content to share, or
-    /// may with a spec at its site. A direct node that is not inert and has no
-    /// spec counts even when culled, since the indexer can cull an empty arc
-    /// target as it adds it.
+    /// may with a spec at its site.
     fn may_share_content(self) -> bool {
-        self.is_transitive_direct() && !self.is_inert() && (!self.is_culled() || !self.has_specs())
+        self.is_transitive_direct() && self.can_contribute_specs()
     }
 
     /// Whether this node stands for a dependency of the prim on its site (C++
@@ -528,8 +527,8 @@ struct NodeSite {
     /// has no opinion there. Such a node is kept for structure (it may still
     /// introduce arcs at the deepened path) but contributes nothing to value
     /// resolution and is not counted by
-    /// [`is_empty`](crate::pcp::PrimIndex::is_empty). A culled node standing in
-    /// for an empty arc target likewise carries `false`.
+    /// [`is_empty`](crate::pcp::PrimIndex::is_empty). The node of an empty arc
+    /// target likewise carries `false`.
     has_specs: bool,
     /// How many of the stack's strongest layers are known to author no spec
     /// at [`path`](Self::path), where [`has_specs`](Self::has_specs) was
@@ -1657,6 +1656,13 @@ impl PrimIndexGraph {
             .saturating_sub(self.shared.nodes[id.idx()].namespace_depth)
     }
 
+    /// The nodes the composed prim's own arcs introduced among `id` and the
+    /// nodes above it, innermost first.
+    pub(crate) fn own_arcs(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        iter::successors(Some(id), |&id| self.node(id).parent())
+            .filter(|&id| self.arc_of(id) != ArcType::Root && self.depth_below_introduction(id) == 0)
+    }
+
     /// Whether a node's arc was introduced above the prim this graph composes
     /// (C++ `PcpNodeRef::IsDueToAncestor`), rather than authored on the prim
     /// itself: its [`depth_below_introduction`](Self::depth_below_introduction)
@@ -1873,9 +1879,6 @@ impl PrimIndexGraph {
     /// The nodes that bring a prototype of this prim nothing to share: those
     /// outside the subtree of a node that does (C++
     /// `Pcp_TraverseInstanceableStrongToWeak`).
-    ///
-    /// The walk goes through culled nodes: the indexer culls an empty arc target
-    /// as it adds it, and can compose live nodes beneath one.
     pub(crate) fn unshared_nodes(&self) -> Vec<NodeId> {
         let mut local = Vec::new();
         let mut open: Vec<NodeId> = self.root().valid().into_iter().collect();
@@ -1955,6 +1958,13 @@ impl PrimIndexGraph {
         !site.has_specs || site.flags.contains(NodeFlags::INERT)
     }
 
+    /// Whether `id` is live and could be culled with its children as they are
+    /// flagged now.
+    pub(crate) fn is_cullable(&self, id: NodeId) -> bool {
+        let local = self.local_root();
+        local.is_valid() && !self.node(id).is_culled() && self.can_cull(id, self.node(local).layer_stack_id())
+    }
+
     /// Whether a spec stands at the site of `id` or of any descendant, an inert
     /// one included. A reference or payload whose target has none names an
     /// unresolved prim path.
@@ -1974,12 +1984,9 @@ impl PrimIndexGraph {
     ///   is elided, and the namespace editor reads it to tell a masking
     ///   relocate target. The specs of an inert node count for nothing, and
     ///   keep only a relocation's source;
-    /// - one that introduces its arc at this prim: the indexer culls an empty
-    ///   arc target as it adds it, where C++ never culls such a node, so the
-    ///   arc stays discoverable (an absent payload still counts for the
-    ///   instance key);
-    /// - the parent of any node that stays: the indexer can compose a node
-    ///   under a culled one, where C++ culls only whole subtrees.
+    /// - one that introduces its arc at this prim, so an arc a relocation
+    ///   elides stays discoverable;
+    /// - the parent of any node that stays.
     ///
     /// A [`DEFAULT_PLACEHOLDER`](NodeFlags::DEFAULT_PLACEHOLDER) is erased
     /// wherever it sits and whatever specs its site holds: it composes

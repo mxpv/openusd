@@ -819,7 +819,7 @@ impl Prim {
             .contains(PrimStatus::ABSTRACT))
     }
 
-    /// `true` if the prim index contains at least one composition arc.
+    /// `true` if a composition arc brings the prim a spec.
     pub fn has_composition_arc(&self) -> Result<bool> {
         Ok(self
             .stage

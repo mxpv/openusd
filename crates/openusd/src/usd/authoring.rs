@@ -55,8 +55,8 @@ use super::{
 /// - [`PlannedTypeChanged`](StageAuthoringError::PlannedTypeChanged): a prim
 ///   operation would change the schema a queued property was planned against;
 /// - [`PlannedEffectUnknown`](StageAuthoringError::PlannedEffectUnknown): a
-///   queued spec would revive a culled arc target, an index only a rebuild
-///   composes, in a prim the batch has planned against or reads afterwards;
+///   queued spec stands at a culled node, which only a rebuild of the index
+///   reads, in a prim the batch has planned against or reads afterwards;
 /// - [`PlanStale`](StageAuthoringError::PlanStale): a change made outside the
 ///   batch while it was open — a commit, a muting or load-rule change —
 ///   moved a prim it read. Any such change that moves the population or a
@@ -796,7 +796,7 @@ impl PlanStamp {
 /// `with_type` asks for it.
 ///
 /// [`PlannedEffectUnknown`](StageAuthoringError::PlannedEffectUnknown) where a
-/// spec `overlay` creates revives an arc only a rebuild composes.
+/// spec `overlay` creates stands at a culled node, which only a rebuild reads.
 fn planned_prim(
     stage: &Stage,
     path: &sdf::Path,

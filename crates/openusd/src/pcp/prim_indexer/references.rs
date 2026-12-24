@@ -306,8 +306,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
             return Ok(());
         }
 
-        // An arc target authoring no spec contributes no opinions, so it is
-        // culled unless a relocation reads or empties its namespace. The
+        // An arc target authoring no spec contributes no opinions. The
         // unresolved-prim-path task reports one that composes nothing.
         let first_spec = first_spec_layer(self.inputs.stack, target_stack, &source);
         let mut desc = NodeDesc::new(target_stack, rep, source, arc, map);
@@ -315,9 +314,6 @@ impl<'a, 'f> Indexer<'a, 'f> {
         desc.sibling_num_at_origin = arc_num;
         let new_node = self.add_arc(parent, desc);
         self.enqueue_unresolved_check(new_node);
-        if first_spec.is_none() {
-            self.cull_empty(new_node);
-        }
 
         // The new node may itself author references, payloads, and inherits.
         self.add_tasks_for_node(new_node);

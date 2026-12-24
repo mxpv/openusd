@@ -105,7 +105,7 @@ use super::layer_stack::LayerStackId;
 use super::mapping::MapFunction;
 use super::prim_graph::{ArcType, Node, NodeDesc, NodeFlags, NodeId, PrimIndexGraph, is_class_based_arc};
 use super::prim_index::{CompositionContext, Demand, Seeds, first_spec_layer};
-use super::{CompositionDiagnostic, LayerId, LayerRead, QueryError, VariantFallbackMap};
+use super::{LayerId, LayerRead, QueryError, VariantFallbackMap};
 
 mod checks;
 mod classes;
@@ -509,13 +509,6 @@ pub(crate) struct Indexer<'a, 'f> {
     /// by arena index. Empty where the two orders agree, or no two tasks need
     /// it.
     seed_ranks: Vec<usize>,
-    /// Invalid-opinion-at-relocation-source errors deferred until the build
-    /// finishes, paired with the relocate node they were detected on. A
-    /// relocate composed under a culled branch (an empty ancestral reference at
-    /// the relocation target) reports no error, so only entries whose node
-    /// survives (is not culled) are kept — matching C++'s per-contributing-arc
-    /// reporting.
-    pending_relocation_diagnostics: Vec<(NodeId, CompositionDiagnostic)>,
 }
 
 impl<'a, 'f> Indexer<'a, 'f> {
@@ -554,7 +547,6 @@ impl<'a, 'f> Indexer<'a, 'f> {
             expr_var_deps: ExprVarDeps::default(),
             seed: None,
             seed_ranks: Vec::new(),
-            pending_relocation_diagnostics: Vec::new(),
         }
     }
 
@@ -713,15 +705,6 @@ impl<'a, 'f> Indexer<'a, 'f> {
                 // do.
                 TaskKind::EvalNodeVariantNoneFound | TaskKind::EvalNodeAncestralVariantNoneFound => {}
                 TaskKind::EvalUnresolvedPrimPath => self.eval_unresolved_prim_path(task.node),
-            }
-        }
-
-        // Keep only the relocation-source-opinion errors whose relocate node
-        // survived composition; one composed under a culled branch (an empty
-        // ancestral reference at the relocation target) reports nothing.
-        for (node, error) in mem::take(&mut self.pending_relocation_diagnostics) {
-            if !self.node(node).is_culled() {
-                self.errors.report(error);
             }
         }
 
@@ -1629,23 +1612,6 @@ impl<'a, 'f> Indexer<'a, 'f> {
         Ok(())
     }
 
-    /// Marks `node`, an arc target authoring no spec, as culled, unless a
-    /// relocation reads or empties its namespace. A culled node contributes no
-    /// opinions to value resolution. A stage prim's index records its site
-    /// ([`PrimIndex::culled_dependencies`](super::PrimIndex)) where it erases
-    /// the node, so a later spec there rebuilds the prim, which grafts the
-    /// target's subtree.
-    ///
-    /// C++ `_NodeCanBeCulled` keeps every newly added arc. Here one is kept
-    /// where a relocation brings a prim to its site or beneath it, or takes
-    /// away the name of a child there.
-    fn cull_empty(&mut self, node: NodeId) {
-        let n = self.node(node);
-        if !self.inputs.stack.has_relocates_at(n.layer_stack_id(), n.path()) {
-            self.output.mark(node, NodeFlags::CULLED);
-        }
-    }
-
     /// Unions a node's named children (a `TokenVec` field) at `path` across its
     /// layer stack, keeping declaration order and dropping duplicates. Used to
     /// gather a set's variant options.
@@ -1684,6 +1650,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
 mod tests {
     use super::super::{LayerGraph, VariantFallbackMap};
     use super::*;
+    use crate::pcp::CompositionDiagnostic;
     use crate::sdf;
 
     pub(super) fn stack(text: &str) -> LayerGraph {

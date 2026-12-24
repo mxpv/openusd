@@ -347,21 +347,20 @@ fn unloaded_prims_included() {
     assert!(with_unloaded.children(&p("/world/elem")).is_empty());
 }
 
-/// An inert spec that fills the empty target of a held prim's reference
-/// rebuilds its index alone: the target appears, and the prim is
-/// repopulated with its descendants, as UsdImaging repopulates every prim
-/// the stage resyncs.
+/// An inert spec that gives a held prim its first opinion through its parent's
+/// reference rebuilds its index alone: the prim is repopulated with its
+/// descendants, as UsdImaging repopulates every prim the stage resyncs.
 #[test]
 fn inert_spec_resyncs() {
     let (_dir, usd) = stage(
-        "#usda 1.0\ndef Xform \"holder\" (\n    references = </Target>\n)\n{\n    def Mesh \"child\"\n    {\n    }\n}\n",
+        "#usda 1.0\ndef \"Lib\"\n{\n}\ndef \"world\" (\n    references = </Lib>\n)\n{\n    def Xform \"holder\"\n    {\n        def Mesh \"child\"\n        {\n        }\n    }\n}\n",
     );
     let index = StageSceneIndex::new();
     index.set_stage(usd.clone());
     let recorder = RecordingObserver::on(index.as_ref());
     usd.root_layer()
         .edit(|e| {
-            sdf::PrimSpec::new(e.data_mut(), "/Target", sdf::Specifier::Over, "")?;
+            sdf::PrimSpec::new(e.data_mut(), "/Lib/holder", sdf::Specifier::Over, "")?;
             Ok(())
         })
         .unwrap();
@@ -369,12 +368,12 @@ fn inert_spec_resyncs() {
     assert_eq!(
         recorder.take(),
         [
-            added("/Target", ""),
-            added("/holder", ""),
-            added("/holder/child", "mesh")
+            added("/Lib/holder", ""),
+            added("/world/holder", ""),
+            added("/world/holder/child", "mesh")
         ]
     );
-    assert_eq!(index.children(&p("/holder")), [p("/holder/child")]);
+    assert_eq!(index.children(&p("/world/holder")), [p("/world/holder/child")]);
 }
 
 /// An adapter that stands for its prim's descendants, as a material's does.
@@ -415,7 +414,7 @@ impl Adapter for Shading {
 #[test]
 fn inert_spec_dirties_material() {
     let (_dir, usd) = stage(
-        "#usda 1.0\ndef Material \"mat\"\n{\n    def Shader \"sh\" (\n        references = </Target>\n    )\n    {\n    }\n}\n",
+        "#usda 1.0\ndef \"Lib\"\n{\n    over \"mat\"\n    {\n    }\n}\ndef \"world\" (\n    references = </Lib>\n)\n{\n    def Material \"mat\"\n    {\n        def Shader \"sh\"\n        {\n        }\n    }\n}\n",
     );
     let mut registry = AdapterRegistry::standard();
     registry.set_type("Material", Rc::new(Shading));
@@ -424,7 +423,7 @@ fn inert_spec_dirties_material() {
     let recorder = RecordingObserver::on(index.as_ref());
     usd.root_layer()
         .edit(|e| {
-            sdf::PrimSpec::new(e.data_mut(), "/Target", sdf::Specifier::Over, "")?;
+            sdf::PrimSpec::new(e.data_mut(), "/Lib/mat/sh", sdf::Specifier::Over, "")?;
             Ok(())
         })
         .unwrap();
@@ -432,9 +431,9 @@ fn inert_spec_dirties_material() {
     assert_eq!(
         recorder.take(),
         [
-            added("/Target", ""),
+            added("/Lib/mat/sh", ""),
             Notice::Dirtied(Dirtied {
-                path: p("/mat"),
+                path: p("/world/mat"),
                 locators: LocatorSet::from(Locator::parse("material")),
             })
         ]

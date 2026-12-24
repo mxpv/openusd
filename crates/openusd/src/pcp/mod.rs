@@ -780,8 +780,8 @@ pub enum CompositionDiagnostic {
     },
 
     /// A reference/payload resolved its target layer, but the named prim path
-    /// authors no spec there (C++ `PcpErrorUnresolvedPrimPath`). The arc is
-    /// dropped while the rest of the prim still composes.
+    /// authors no spec there (C++ `PcpErrorUnresolvedPrimPath`). The arc brings
+    /// the prim no opinion, and the rest of the prim still composes.
     #[error("unresolved {arc:?} prim path @{target_layer}@<{prim_path}> at {site_path}")]
     UnresolvedPrimPath {
         /// The composition arc type.

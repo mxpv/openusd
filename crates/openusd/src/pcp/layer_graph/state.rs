@@ -280,16 +280,6 @@ impl GraphState {
         Some(relocate.source.clone())
     }
 
-    /// Whether a layer in `ambient` relocates a prim to or from `path` or a
-    /// path beneath it.
-    pub(crate) fn has_relocates_at(&self, ambient: LayerStackId, path: &Path) -> bool {
-        self.relocates(ambient).is_some_and(|relocates| {
-            relocates
-                .beneath(path)
-                .any(|relocate| relocate.source.has_prefix(path) || relocate.target.has_prefix(path))
-        })
-    }
-
     /// The relocation [`MapFunction`] applying at `path` in the layer stack
     /// `ambient` (C++ `PcpLayerStack::GetExpressionForRelocatesAtPath`): every
     /// relocate whose source lies at or below `path`, plus the `(/, /)`

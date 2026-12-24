@@ -64,8 +64,7 @@ pub(crate) struct StackRelocates {
     /// The entries that move a child of the prim at each path, or move a prim
     /// to be its child.
     by_parent: sdf::PathMap<Vec<usize>>,
-    /// Each entry's source and origin, and its target if it has one, in path
-    /// order.
+    /// Each entry's source and origin, in path order.
     sorted: Vec<(Path, usize)>,
 }
 
@@ -124,9 +123,8 @@ impl StackRelocates {
             trace_origin(index, &mut entries, &held.by_target, &mut traced);
         }
         for (index, entry) in entries.iter().enumerate() {
-            let paths = [&entry.source, &entry.origin, &entry.target].into_iter();
-            held.sorted
-                .extend(paths.filter(|path| !path.is_empty()).map(|path| (path.clone(), index)));
+            let paths = [&entry.source, &entry.origin].into_iter();
+            held.sorted.extend(paths.map(|path| (path.clone(), index)));
         }
         held.sorted.sort_unstable();
         held.entries = entries;
@@ -152,8 +150,8 @@ impl StackRelocates {
             .map(|&index| &self.entries[index])
     }
 
-    /// The relocates whose source, origin or target lies at or beneath `path`,
-    /// those of the strongest layer first.
+    /// The relocates whose source or origin lies at or beneath `path`, those of
+    /// the strongest layer first.
     pub(crate) fn beneath(&self, path: &Path) -> impl Iterator<Item = &StackRelocate> {
         let from = &self.sorted[self.sorted.partition_point(|(at, _)| at < path)..];
         let end = from.partition_point(|(at, _)| at.has_prefix(path));
@@ -853,7 +851,7 @@ mod tests {
 
     /// A stack holds the relocates in force alone, each found by its source and
     /// the source's parent, by its target and the target's parent unless it
-    /// deletes the prim, and by each path above them.
+    /// deletes the prim, and by each path above its source or origin.
     #[test]
     fn stack_relocates_lookup() {
         let p = |s: &str| match s {
@@ -893,7 +891,7 @@ mod tests {
             relocates.map(|relocate| relocate.source.clone()).collect()
         };
         assert_eq!(beneath("/W/A"), [p("/W/A"), p("/W/B/K")]);
-        assert_eq!(beneath("/V"), [p("/W/B/K")]);
+        assert!(beneath("/V").is_empty());
         assert!(beneath("/W/G").is_empty());
     }
 

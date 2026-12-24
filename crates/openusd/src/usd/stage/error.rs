@@ -151,8 +151,8 @@ pub enum StageAuthoringError {
     },
 
     /// A [`StageEdit`](crate::usd::StageEdit) cannot tell what the prim at
-    /// `path` composes to: a spec the batch queued revives a culled arc target
-    /// its composition reads, which only rebuilding the prim's index answers.
+    /// `path` composes to: a spec the batch queued stands at a culled node,
+    /// which only rebuilding the prim's index reads.
     #[error("the effect of the batch's queued specs on {path} cannot be planned")]
     PlannedEffectUnknown {
         /// The prim the batch cannot plan against.

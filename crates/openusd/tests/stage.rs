@@ -3686,10 +3686,10 @@ fn culled_vars_not_named() -> Result<()> {
     Ok(())
 }
 
-/// An index a spec rebuilds still names what it reads: an `over` filling in
-/// the culled `/Q` drops `/Ref` for rebuild, which composes it again before
-/// the edit returns, with its registrations, so a variable edit on `t.usda`
-/// then names `/Ref` (C++ 26.08).
+/// An index a spec rebuilds still names what it reads: the first `over` at
+/// the empty target `/Q` drops `/Ref` for rebuild, which composes it again
+/// before the edit returns, with its registrations, so a variable edit on
+/// `t.usda` then names `/Ref` (C++ 26.08).
 #[test]
 fn vars_after_rebuild_named() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -23373,6 +23373,227 @@ def "Lib"
     assert_eq!(resynced, paths(&["/Host/C/J/X", "/Lib/S/K/X", "/Reader/X"]));
     for prim in prims {
         assert!(stage.prim(prim)?.prim_stack()?.is_empty(), "{prim}");
+    }
+    Ok(())
+}
+
+/// The last spec a reference resolves through can belong to an arc beneath its
+/// target. Its removal reports the reference as unresolved, and its return
+/// clears the error.
+#[test]
+fn nested_loss_unresolves() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for arc in ["references", "payload"] {
+        let stage = open_text(
+            &dir,
+            &format!(
+                "#usda 1.0\ndef \"A\" ({arc} = </B/C>) {{}}\ndef \"B\" (inherits = </M>) {{}}\n\
+                 class \"M\" {{\n    over \"C\" {{}}\n}}\n"
+            ),
+        )?;
+        let errors = || -> Result<usize> {
+            stage.prim("/A")?.has_composition_arc()?;
+            Ok(stage.composition_errors().len())
+        };
+        assert_eq!(errors()?, 0, "{arc}");
+        stage.remove_prim("/M/C")?;
+        assert_eq!(errors()?, 1, "{arc}: {:?}", stage.composition_errors());
+        stage.override_prim("/M/C")?;
+        assert_eq!(errors()?, 0, "{arc}");
+    }
+    Ok(())
+}
+
+/// A prim first read after an edit empties a node of its cached parent composes
+/// as on a stage opened on the edited layers. C++ 26.08 reads nothing there on
+/// the stage the edit reached.
+#[test]
+fn ancestral_loss_reaches_children() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("asset.usda"),
+        r#"#usda 1.0
+def "B"
+{
+    over "X" {}
+}
+def "A" (
+    references = </B>
+)
+{
+    def "X"
+    {
+        def "P" (
+            inherits = </B/X/P>
+        ) {}
+    }
+}
+"#,
+    )?;
+    let stage = open_text(
+        &dir,
+        r#"#usda 1.0
+def "View" (
+    references = @./asset.usda@</A>
+) {}
+class "B"
+{
+    class "X"
+    {
+        class "P"
+        {
+            int v = 7
+        }
+    }
+}
+"#,
+    )?;
+    assert!(stage.prim("/View/X")?.has_composition_arc()?);
+    stage.edit_layer(&identifier_by_leaf(&stage, "asset.usda"), |e| {
+        e.remove_spec(&sdf::path("/B/X")?)?;
+        Ok(())
+    })?;
+    let v = stage.prim("/View/X/P")?.attribute("v").get::<i32>()?;
+    assert_eq!(v, Some(7));
+    Ok(())
+}
+
+/// An arc target that holds no spec still keeps a second arc to its site out
+/// (C++ 26.08).
+#[test]
+fn empty_target_duplicate() -> Result<()> {
+    let scenes = [
+        (
+            r#"#usda 1.0
+(
+    relocates = {
+        </P1/C>: </P1/S>
+    }
+)
+def "P1" (
+    payload = @./a_b.usda@</P2>
+)
+{
+}
+class "G"
+{
+    def "T"
+    {
+        int val = 1
+    }
+}
+"#,
+            r#"#usda 1.0
+def "P2" (
+    specializes = </P3>
+)
+{
+    over "S"
+    {
+        def "C" (
+            payload = </P3>
+        )
+        {
+        }
+    }
+    def "T"
+    {
+        def "C" (
+            variants = {
+                string v = "x"
+            }
+            prepend variantSets = "v"
+        )
+        {
+            variantSet "v" = {
+                "x" (
+                    inherits = </G>
+                ) {
+                }
+            }
+        }
+    }
+}
+def "P3" (
+    specializes = </G>
+)
+{
+    def "T" (
+        inherits = </P3/S>
+    )
+    {
+        int val = 2
+    }
+}
+"#,
+            "/P1/T/C/T",
+        ),
+        (
+            r#"#usda 1.0
+def "P0"
+{
+    over "T" (
+        references = @./a_b.usda@</P3/C>
+    )
+    {
+    }
+}
+class "G"
+{
+    int val = 7
+    def "K"
+    {
+    }
+}
+"#,
+            r#"#usda 1.0
+over "P3" (
+    variants = {
+        string v = "x"
+    }
+    prepend variantSets = "v"
+)
+{
+    over "C"
+    {
+        def "C" (
+            payload = </P4>
+        )
+        {
+        }
+    }
+    variantSet "v" = {
+        "x" {
+            int val = 13
+            def "C" (
+                instanceable = true
+                references = </P4>
+            )
+            {
+            }
+        }
+    }
+}
+over "P4" (
+    inherits = </G>
+)
+{
+    def "S" (
+        inherits = </P4/C>
+    )
+    {
+        int val = 2
+    }
+}
+"#,
+            "/P0/T/S",
+        ),
+    ];
+    for (root, other, prim) in scenes {
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join("a_b.usda"), other)?;
+        let stage = open_text(&dir, root)?;
+        assert_eq!(stage.attribute(format!("{prim}.val"))?.get::<i32>()?, Some(2), "{prim}");
     }
     Ok(())
 }

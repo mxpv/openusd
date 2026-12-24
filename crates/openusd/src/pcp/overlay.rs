@@ -12,11 +12,10 @@
 //! populated ancestors.
 //!
 //! The overlay substitutes opinions. It does not rebuild an index. A first
-//! spec at a culled node with no arcs below it only adds that node's opinions,
-//! which the walk reads at the node's place; a first spec at a culled node
-//! that has arcs below it, or at one the index erased, un-culls an arc whose
-//! subtree only a rebuild composes (C++ `PcpChanges::DidChangeSpecs`), and the
-//! query reports the result unknown.
+//! spec at an empty arc target adds that node's opinions, which the walk reads
+//! at the node's place. A spec at a culled node, or at one the index erased, is
+//! read only once the index is rebuilt (C++ `PcpChanges::DidChangeSpecs`), and
+//! the query reports the result unknown.
 
 use std::collections::HashMap;
 
@@ -25,7 +24,7 @@ use crate::sdf::{self, Path, Specifier};
 use crate::tf;
 use crate::vt::Value;
 
-use super::prim_graph::{ArcType, Node};
+use super::prim_graph::ArcType;
 use super::prim_index::PrimIndex;
 use super::prim_resolve::compose_specifier;
 use super::{GraphState, IndexCache, LayerId, LayerView, QueryError};
@@ -75,8 +74,8 @@ pub(crate) enum Planned {
     Reached(PrimFields),
     /// The population mask hides the path, or an ancestor is not populated.
     Unreached,
-    /// A spec the overlay creates un-culls an arc whose subtree only a
-    /// rebuild composes, in an index the answer reads.
+    /// The overlay creates a spec at a node culled from an index the answer
+    /// reads, which only a rebuild composes.
     Unknown,
 }
 
@@ -117,9 +116,8 @@ impl Overlay {
 }
 
 impl PrimIndex {
-    /// Whether a spec `overlay` creates un-culls an arc of this index whose
-    /// subtree only a rebuild composes: one at a culled node that is not
-    /// [`revivable`], or at a culled node the index erased.
+    /// Whether `overlay` creates a spec at a culled node of this index, one the
+    /// index erased included, which only a rebuild composes.
     fn revived_by(&self, graph: &GraphState, overlay: &Overlay) -> bool {
         let created = |stack, path: &Path| {
             graph
@@ -128,7 +126,7 @@ impl PrimIndex {
                 .any(|&(layer, _)| overlay.creates_spec(layer, path))
         };
         self.all_nodes()
-            .any(|node| node.is_culled() && !revivable(node) && created(node.layer_stack_id(), node.path()))
+            .any(|node| node.is_culled() && created(node.layer_stack_id(), node.path()))
             || self
                 .erased_nodes()
                 .any(|culled| created(culled.layer_stack, &culled.site))
@@ -141,10 +139,9 @@ impl PrimIndex {
     ///
     /// Walks the retained nodes in strength order and each node's layer stack
     /// in order: the walk of the spec stack, extended to the layers that hold
-    /// no spec yet but will, a culled node among them once the overlay gives
-    /// it its first spec. A `specifier` block stops the specifier's opinions,
-    /// as [`resolve_field`](PrimIndex::resolve_field) does, and a `typeName`
-    /// block withholds every weaker `typeName`.
+    /// no spec yet but will. A `specifier` block stops the specifier's
+    /// opinions, as [`resolve_field`](PrimIndex::resolve_field) does, and a
+    /// `typeName` block withholds every weaker `typeName`.
     // TODO(perf): every layer of every node is probed; the spec stack already
     // lists the ones holding a spec, so only the overlay's own sites need
     // inserting into it.
@@ -159,13 +156,7 @@ impl PrimIndex {
         };
         let mut specifier_blocked = false;
         let mut type_name_settled = false;
-        for node in self.all_nodes() {
-            // A culled node contributes only as an empty arc target the
-            // overlay gives its first spec. One a relocation elided keeps its
-            // opinions masked, as the committed walk has it.
-            if node.is_culled() && !revivable(node) {
-                continue;
-            }
+        for node in self.nodes() {
             let path = node.path();
             for &(layer, _) in graph.layer_stack(node.layer_stack_id()).iter() {
                 if !overlay.holds_spec(graph, layer, path) {
@@ -298,13 +289,6 @@ impl IndexCache {
             active: self.active_at(graph, &path)?,
         }))
     }
-}
-
-/// Whether a culled `node` is an empty arc target whose first spec only adds
-/// that spec's opinions at the node's place: it holds no spec, no relocation
-/// restricted it, and no node sits below it for a rebuild to graft.
-fn revivable(node: Node<'_>) -> bool {
-    !node.has_specs() && node.restriction_depth() == 0 && node.children().next().is_none()
 }
 
 #[cfg(test)]
@@ -445,12 +429,12 @@ mod tests {
     }
 
     /// A first spec at an empty reference target adds the target's opinions
-    /// where the culled node sits, as the committed spec then composes. A
+    /// where its node sits, as the committed spec then composes. A
     /// first spec at a site the index erased, the selected variant's site of a
     /// prim no layer holds yet, has no place in the index to read it at: only a
     /// rebuild composes it, for the prim and everything below it.
     #[test]
-    fn culled_target_revival() -> Result<()> {
+    fn first_spec_at_target() -> Result<()> {
         let root = "def \"Instance\" (\n    references = </Target>\n)\n{\n}\n";
         let (_dir, stage) = scene(&[("root.usda", root)])?;
         let overlay = written(

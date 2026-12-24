@@ -431,12 +431,6 @@ impl<'a, 'f> Indexer<'a, 'f> {
         desc.sibling_num_at_origin = vt.vset_num;
         desc.set_first_spec(first_spec);
         let new_node = self.add_arc(node, desc);
-        // A selected variant whose `{vset=vsel}` site authors no spec is culled
-        // like an empty reference/payload target so a later inert spec at the
-        // site rebuilds the index.
-        if first_spec.is_none() {
-            self.cull_empty(new_node);
-        }
         self.add_tasks_for_node(new_node);
         self.retry_variant_tasks(stack_id, &var_path);
         Ok(())

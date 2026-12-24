@@ -138,23 +138,18 @@ impl<'a, 'f> Indexer<'a, 'f> {
         // A direct opinion authored at the source path (in the node's own layer
         // stack, not the content the relocation moves in) is invalid and
         // ignored, and each layer that authors one is reported (C++
-        // `PcpErrorOpinionAtRelocationSource`). The errors are deferred until
-        // the build finishes and kept only if the relocate node survives, so a
-        // relocate composed under a culled branch reports nothing; `composing`
-        // is stamped by the cache.
+        // `PcpErrorOpinionAtRelocationSource`). `composing` is stamped by the
+        // cache.
         if self.node(grafted).has_specs() {
             let stack = self.inputs.stack;
             for &(li, _) in stack.layer_stack(node_ambient) {
                 let layer = stack.layer(li);
                 if layer.data().has_spec(&source) {
-                    self.pending_relocation_diagnostics.push((
-                        grafted,
-                        CompositionDiagnostic::OpinionAtRelocationSource {
-                            source_path: source.clone(),
-                            layer: layer.identifier().to_owned(),
-                            composing: self.site.path.clone(),
-                        },
-                    ));
+                    self.errors.report(CompositionDiagnostic::OpinionAtRelocationSource {
+                        source_path: source.clone(),
+                        layer: layer.identifier().to_owned(),
+                        composing: self.site.path.clone(),
+                    });
                 }
             }
         }

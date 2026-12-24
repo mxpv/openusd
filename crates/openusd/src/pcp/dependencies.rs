@@ -1048,7 +1048,7 @@ struct SiteRead<'a> {
 /// Every site `index` reads as the index of `prim_index_path`, in graph
 /// order, then its erased culled nodes. The culled nodes the graph keeps and
 /// inert relocation-source nodes count: authoring a spec at such a site must
-/// invalidate the prim so the node un-culls or re-relocates on
+/// invalidate the prim so the node contributes or re-relocates on
 /// recomposition. A culled node the graph erased still read its site: a spec
 /// authored there can bring it back (C++ `PcpCulledDependency`).
 fn site_reads<'a>(prim_index_path: &'a Path, index: &'a PrimIndex) -> impl Iterator<Item = SiteRead<'a>> {

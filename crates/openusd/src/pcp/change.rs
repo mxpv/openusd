@@ -229,12 +229,12 @@ pub struct CacheChanges {
     /// Deliberately never populated, kept (with its [`Changes::apply`]
     /// consumer) as the named third tier so the model stays aligned with C++
     /// `PcpChanges`. The C++ tier this mirrors (`didChangePrims`) holds one
-    /// case: an inert prim spec add that may un-cull a node, where C++
+    /// case: an inert prim spec add at a site a culled node reads, where C++
     /// unconditionally rebuilds that single prim index. The memoized spec stack
     /// handles that case here, and more precisely —
     /// [`did_change_specs`](Self::did_change_specs) refreshes `has_specs` in
-    /// place and rebuilds the single index (no subtree) only when a node
-    /// actually un-culls or loses its last spec (see
+    /// place and rebuilds the single index (no subtree) only where that cannot
+    /// make it current, as when a culled node gains a spec (see
     /// [`IndexCache::rescan_specs`](super::IndexCache::rescan_specs)). Every
     /// other prim-index-affecting field — C++
     /// `Pcp_EntryRequiresPrimIndexChange`: references / payload / inherits /

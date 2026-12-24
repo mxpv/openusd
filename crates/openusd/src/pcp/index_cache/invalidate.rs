@@ -1606,10 +1606,8 @@ mod tests {
         Ok(())
     }
 
-    /// A node that loses its last spec keeps its place in the graph but
-    /// contributes nothing, so the splice must empty its run rather than leave
-    /// the removed site standing. The local root never culls, so this refreshes
-    /// in place instead of rebuilding.
+    /// A node that loses its last spec keeps its place in the graph and
+    /// contributes nothing, so the splice empties its run.
     #[test]
     fn splice_empties_run() -> Result<()> {
         let (mut graph, mut cache) = in_memory_stack("#usda 1.0\nover \"A\"\n{\n}\n");
@@ -1827,14 +1825,13 @@ mod tests {
         Ok(())
     }
 
-    /// Authoring a spec at a previously-empty arc target recomposes a dependent
-    /// that had culled the arc: the spec-tier rescan drops the dependent so its
-    /// rebuild un-culls the reference, which an in-place `has_specs` flip
-    /// cannot.
+    /// The first spec at the empty target of a reference composes the reference
+    /// in the prim that reads it. The prim is composed again, which clears its
+    /// unresolved prim path.
     #[test]
-    fn inert_add_unculls_dependent() -> Result<()> {
+    fn inert_add_resolves_reference() -> Result<()> {
         // /A references a prim the base layer does not define, so the reference
-        // is culled until the target is authored.
+        // brings it nothing until the target is authored.
         let root = parse_named_layer(
             "root.usd",
             "#usda 1.0\ndef \"A\" ( references = @base.usd@</Empty> ) {}\n",
@@ -1845,7 +1842,7 @@ mod tests {
         let mut cache = fresh_cache();
         let a = sdf::path("/A")?;
 
-        // The empty target makes /A's reference culled — no composition arc.
+        // The empty target gives /A nothing to compose.
         assert!(!cache.has_composition_arc(&graph.read_view(), &a)?);
 
         // Author `over "Empty"` into the base layer so the target now exists.
@@ -1862,8 +1859,7 @@ mod tests {
         .unwrap();
         let mut changes = Changes::new();
         changes.did_change(&cache, &graph, &[LayerChanges::plain(base_id, &cl)]);
-        // The inert add routes through the spec tier (not a significant
-        // fanout), so the rescan's un-cull path is what recomposes /A.
+        // The inert add routes through the spec tier.
         assert!(
             changes
                 .cache
@@ -1872,15 +1868,18 @@ mod tests {
         );
         changes.apply(&mut cache, &mut graph);
 
-        // The reference un-culled: /A now composes the arc.
+        assert!(!cache.store().is_indexed(&a));
+
+        // /A now composes the reference.
         assert!(cache.has_composition_arc(&graph.read_view(), &a)?);
         Ok(())
     }
 
-    /// An inert `over` at an empty class target restores the culled arc.
-    /// For `specializes`, the copy at the root carries the dependency.
+    /// An inert `over` at an empty class target composes in the prim that
+    /// reads it, whose index stays cached as in C++ 26.08. For `specializes`,
+    /// the copy at the root carries the dependency.
     #[test]
-    fn inert_add_unculls_class() -> Result<()> {
+    fn inert_add_composes_class() -> Result<()> {
         for arc in ["inherits", "specializes"] {
             let text = format!("#usda 1.0\ndef \"A\" ( {arc} = </_class_Foo> ) {{}}\n");
             let root = parse_named_layer("root.usd", &text);
@@ -1902,15 +1901,15 @@ mod tests {
             assert!(changes.cache.did_change_specs.contains(&(root_id, class)), "{arc}");
             changes.apply(&mut cache, &mut graph);
 
+            assert!(cache.store().is_indexed(&a), "{arc}");
             assert!(cache.has_composition_arc(&graph.read_view(), &a)?, "{arc}");
         }
         Ok(())
     }
 
     /// A descendant under an empty ancestral variant selection carries no
-    /// variant node and reports no live composition arc. The parent's local
-    /// variant arc is culled when its `{set=sel}` site authors nothing and
-    /// erased from the parent's graph, which the descendant seeds from.
+    /// variant node and reports no live composition arc: the node it is seeded
+    /// with has no spec at its depth either, so it is culled and erased.
     #[test]
     fn empty_ancestral_variant_culled() -> Result<()> {
         // /A selects a variant its set never authors; /A/Child is authored
@@ -1930,14 +1929,10 @@ mod tests {
         Ok(())
     }
 
-    /// Removing the final spec at an inherit target re-culls it. The
-    /// contributing node loses its last spec, so the spec-tier rescan rebuilds
-    /// and the now-empty target is culled and erased, its site recorded — the
-    /// same representation as an always-empty target, which keeps a later
-    /// re-add on the rebuild path rather than an in-place flip that would skip
-    /// grafting.
+    /// Removing the last spec at an inherit target leaves the prim that reads
+    /// it nothing to compose there, and keeps its index cached as in C++ 26.08.
     #[test]
-    fn inert_remove_reculls_inherit() -> Result<()> {
+    fn inert_remove_empties_inherit() -> Result<()> {
         // /A inherits a class that exists only as an inert `over`, so the
         // inherit node contributes a spec.
         let (mut graph, mut cache) =
@@ -1964,22 +1959,19 @@ mod tests {
         );
         changes.apply(&mut cache, &mut graph);
 
-        // The emptied inherit composes as a culled node, just like an
-        // always-empty target — the rescan rebuilt rather than flipping
-        // `has_specs` in place.
+        // The index stays, with the inherit's node emptied in place.
+        assert!(cache.store().is_indexed(&a));
         assert!(!cache.has_composition_arc(&graph.read_view(), &a)?);
-        let index = cache.store.index_at(&a).expect("index rebuilt on query");
+        let index = cache.store.index_at(&a).expect("the index is cached");
         assert!(
-            index.all_nodes().any(|n| n.arc() == ArcType::Inherit && n.is_culled()),
-            "the emptied inherit target re-culled"
+            index.nodes().any(|n| n.arc() == ArcType::Inherit && !n.has_specs()),
+            "the node of the emptied inherit target stays live"
         );
         Ok(())
     }
 
-    /// A reference to a *nested* missing target also recomposes when the target
-    /// is authored. A sub-root target is grafted as a non-culled spec-less node
-    /// (not the root case's culled node), so the spec-tier rescan refreshes its
-    /// `has_specs` in place — no separate empty-target cull is needed.
+    /// A reference to a missing target beneath another prim also composes once
+    /// the target is authored.
     #[test]
     fn inert_add_recomposes_subroot_target() -> Result<()> {
         let root = parse_named_layer(
@@ -1997,7 +1989,7 @@ mod tests {
 
         // Author the nested target through the recording proxy.
         let cl = edit_layer(graph.handle(base_id), |l| {
-            sdf::PrimSpec::new(l.data_mut(), "/Parent/Empty", sdf::Specifier::Def, "")?;
+            sdf::PrimSpec::new(l.data_mut(), "/Parent/Empty", sdf::Specifier::Over, "")?;
             Ok(())
         })
         .unwrap();

@@ -312,11 +312,12 @@ pub(super) struct SpecRescan {
     pub(super) refreshed: sdf::PathMap<NodeRuns>,
     /// The indices an in-place refresh cannot make current, to drop.
     pub(super) rebuild: sdf::PathSet,
-    /// The indices dropped though the prim composes as it did, none of them in
-    /// [`rebuild`](Self::rebuild): for an arc target that lost its last spec
-    /// or gained the first in its subtree
+    /// The indices dropped without a resync, none of them in
+    /// [`rebuild`](Self::rebuild): for a reference or payload target that
+    /// started or stopped resolving, or a node the edit left to be culled
     /// ([`SpecRefresh::recompose`](crate::pcp::prim_index::SpecRefresh::recompose)),
-    /// or for a site the prim is only spelled like.
+    /// or for a site the prim is only spelled like. The prim composes as it
+    /// did, unless its index gained its first opinion or lost its last.
     pub(super) dropped: sdf::PathSet,
     /// The indices in which a node an arc introduced gained or lost its specs
     /// ([`SpecRefresh::arc_specs_changed`](crate::pcp::prim_index::SpecRefresh::arc_specs_changed)),
@@ -838,9 +839,8 @@ impl IndexStore {
     ///
     /// An index needs a rebuild when the local prim holds no contributing node
     /// at the site (a prior "no spec here" result), when no node of a dependent
-    /// provides an added spec, or when a dependent had *culled* the site as an
-    /// empty arc target that the spec now fills in, which must un-cull and graft
-    /// the target's subtree. A prototype root is kept instead while its key
+    /// provides an added spec, or when a dependent had *culled* the site that
+    /// the spec now fills in. A prototype root is kept instead while its key
     /// stands ([`kept`](SpecRescan::kept)).
     ///
     /// The memoized spec stack is left stale: the refresh keeps each touched
@@ -895,8 +895,7 @@ impl IndexStore {
             // the index its revision stamp and its report.
             let mut runs = rescan.refreshed.remove(&prim).unwrap_or_default();
             let was_empty = index.is_empty();
-            let depth = prim.prim_element_count() as u16;
-            let refresh = index.refresh_has_specs_at(layer, path, graph.shared(), &mut runs, depth);
+            let refresh = index.refresh_has_specs_at(layer, path, graph.shared(), &mut runs);
             if refresh.arc_specs_changed {
                 rescan.rekeyed.insert(prim.clone());
             }
@@ -913,7 +912,7 @@ impl IndexStore {
             // The node holds specs, or did, so the index is one, or was, where
             // its composed `instanceable` is true, which an inert spec leaves
             // as it was.
-            let rekeys = refresh.flipped
+            let rekeys = !refresh.needs_rebuild
                 && refresh.arc_specs_changed
                 && matches!(
                     index.resolve_plain(sdf::FieldKey::Instanceable.as_str(), graph.shared()),

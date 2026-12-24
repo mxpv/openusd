@@ -256,19 +256,17 @@ pub(crate) struct SpecRefresh {
     /// A contributing (non-culled) node at the site was refreshed in place.
     pub contributing: bool,
     /// The index must be rebuilt rather than refreshed in place: a culled node
-    /// at the site gained a spec (un-cull and graft the target's subtree, C++
-    /// `didChangePrims`).
+    /// at the site gained a spec (C++ `didChangePrims`).
     pub needs_rebuild: bool,
-    /// A contributing arc target lost its last spec, or gained its first where
-    /// none stood at it or beneath, so the index is composed again. The one
-    /// culls like an always-empty target. The other, for a reference or
-    /// payload, is no unresolved prim path any more. The prim composes as it
-    /// did, so C++ reports the change as one to its spec stack
-    /// (`didChangeSpecs`).
+    /// A reference or payload target gained the first spec at it or beneath,
+    /// or lost the last, so the index is composed again to drop or report its
+    /// unresolved prim path. The sites of a change round are judged one by one:
+    /// a target that loses its only spec at one and gains another at the next
+    /// counts. A node an ancestor's arc brought that lost what kept it from
+    /// being culled composes the index again too, since the prims beneath
+    /// that have no index yet start from its nodes. C++ reports the change as
+    /// one to the prim's spec stack (`didChangeSpecs`).
     pub recompose: bool,
-    /// A contributing arc target lost its last spec, or a direct one gained its
-    /// first, which can change what an instance shares.
-    pub flipped: bool,
     /// A node a direct arc introduced, or one in such a node's subtree, gained
     /// its first spec or lost its last. Such a node enters or leaves an
     /// instance's key (C++ `Pcp_ChildNodeInstanceableChanged`).
@@ -363,8 +361,8 @@ impl PrimIndex {
     /// Returns `true` if any node that contributes opinions was introduced by a
     /// composition arc. Inert placeholders (the synthetic root, class
     /// placeholders, and the inert relocation-source / implied-relocate nodes),
-    /// culled arc nodes (empty targets), and spec-less full-stack nodes do not
-    /// count: they add no shared content, so a prim that only references an
+    /// culled nodes, and nodes without specs (empty arc targets among them) do
+    /// not count: they add no shared content, so a prim that only references an
     /// empty target — or only carries an inert relocate placeholder — is not
     /// treated as composed for instancing.
     pub(crate) fn has_composition_arc(&self) -> bool {
@@ -435,9 +433,7 @@ impl PrimIndex {
                 rank: rank[node.id().idx()],
                 direct: direct[node.id().idx()],
                 inert: node.is_inert() && node.arc() != ArcType::Relocate,
-                shared: iter::successors(Some(node.id()), |&id| self.graph.node(id).parent()).any(|id| {
-                    self.graph.node(id).arc() != ArcType::Root && self.graph.depth_below_introduction(id) == 0
-                }),
+                shared: self.graph.own_arcs(node.id()).next().is_some(),
             });
         }
         self.graph.erase(&erasable)
@@ -797,15 +793,13 @@ impl PrimIndex {
     /// with the stack's depth. `runs` accumulates across a change round's
     /// sites for one index, and a node already in it is left alone — its run
     /// is final, since every edit in the round is committed before
-    /// classification runs. `depth` is the namespace depth of the prim the
-    /// index composes.
+    /// classification runs.
     ///
-    /// Two transitions are the exception, both handled by rebuilding rather
-    /// than flipping in place: a *culled* node that gains a spec (un-culling it
-    /// must graft the target's subtree, [`SpecRefresh::needs_rebuild`]), and a
-    /// contributing arc target that loses its last spec (it must cull to match
-    /// an always-empty target, so a later re-add takes the un-cull path), or
-    /// gains the first in its subtree ([`SpecRefresh::recompose`]).
+    /// Some transitions are the exception, handled by composing the index
+    /// again: a *culled* node that gains a spec
+    /// ([`SpecRefresh::needs_rebuild`]), and a reference or payload whose
+    /// target starts or stops resolving or a node that is now to be culled
+    /// ([`SpecRefresh::recompose`]).
     //
     // Each node's `layer_stack` handle is resolved against the live `graph`,
     // which is sound because this rescan runs only on the spec-tier
@@ -819,11 +813,8 @@ impl PrimIndex {
         path: &Path,
         graph: LayerRead<'_>,
         runs: &mut NodeRuns,
-        depth: u16,
     ) -> SpecRefresh {
         let mut refresh = SpecRefresh::default();
-        // The nodes no instance key holds, computed once a node flips.
-        let mut local: Option<Vec<bool>> = None;
         // Collected first, releasing the graph borrow so the loop can write
         // it in place.
         for id in self.nodes_at(path).collect::<Vec<_>>() {
@@ -845,27 +836,19 @@ impl PrimIndex {
                 continue;
             };
             let has_specs = !run.is_empty();
-            let live_arc = node.arc() != ArcType::Root && !node.is_inert();
-            let lost = live_arc && node.has_specs() && !has_specs;
-            let gained = live_arc && !node.has_specs() && has_specs;
-            if node.is_culled() {
-                // An empty arc target the spec just filled in: rebuild so the
-                // arc un-culls and grafts the target's subtree.
-                refresh.needs_rebuild |= has_specs && !node.has_specs();
-            } else {
-                // An arc target that just lost its last spec must re-cull to
-                // match an always-empty target, so a later re-add takes the
-                // un-cull rebuild path. The local root and inert placeholders
-                // never cull. A reference or payload target kept though its
-                // subtree held no spec is reported as unresolved until it is
-                // composed again.
-                let gained = gained && node.is_transitive_direct();
-                refresh.flipped |= lost || gained;
-                refresh.recompose |= lost || (gained && !self.graph.subtree_has_specs(id));
-            }
-            if lost || gained {
-                let local = local.get_or_insert_with(|| self.instance_local_nodes(depth, depth));
-                refresh.arc_specs_changed |= !local[id.idx()];
+            if node.has_specs() != has_specs {
+                refresh.needs_rebuild |= has_specs && node.is_culled();
+                refresh.arc_specs_changed |= !node.is_inert() && self.graph.own_arcs(id).next().is_some();
+                // A target resolves through `id` alone where no other node
+                // beneath it holds a spec. The innermost target decides for
+                // those around it.
+                let target = self
+                    .graph
+                    .own_arcs(id)
+                    .find(|&id| matches!(self.graph.node(id).arc(), ArcType::Reference | ArcType::Payload));
+                self.graph.set_has_specs(id, false);
+                refresh.recompose |= target.is_some_and(|target| !self.graph.subtree_has_specs(target))
+                    || (!has_specs && self.graph.is_cullable(id));
             }
             self.graph.set_has_specs(id, has_specs);
         }
@@ -2042,106 +2025,29 @@ def \"B\" { custom double y = 2 }
         Ok(())
     }
 
+    /// The node of an arc whose target holds no spec stays live and gives the
+    /// prim nothing.
     #[test]
-    fn empty_reference_target_culled() -> Result<()> {
-        // /A references a prim the target layer never defines.
-        let root = parse_usda("#usda 1.0\ndef \"A\" ( references = @base.usd@</Empty> ) {\n  custom double x = 1\n}\n");
-        let base = parse_usda("#usda 1.0\ndef \"Other\" {}\n");
-        let layers = vec![sdf::Layer::new("root.usd", root), sdf::Layer::new("base.usd", base)];
-        let mut stack = LayerGraph::from_layers(layers, 0, sdf::LayerRegistry::default());
-        let index = build(&mut stack, "/A");
-
-        // The empty target is retained as a culled node so an editor sees the
-        // arc, but value resolution skips it and the prim is not composed.
-        assert!(
-            index
-                .all_nodes()
-                .any(|n| n.arc() == ArcType::Reference && n.is_culled()),
-            "empty reference target kept as a culled node"
-        );
-        assert!(
-            index.nodes().all(|n| n.arc() != ArcType::Reference),
-            "culled reference contributes no opinion to resolution"
-        );
-        assert!(
-            !index.has_composition_arc(),
-            "an empty reference does not compose the prim"
-        );
-        assert!(!index.is_empty(), "the prim's own opinions remain");
-        Ok(())
-    }
-
-    #[test]
-    fn empty_inherit_target_culled() -> Result<()> {
-        // /A inherits a class the layer never defines.
-        let root = parse_usda("#usda 1.0\ndef \"A\" ( inherits = </_class_Missing> ) {\n  custom double x = 1\n}\n");
-        let index = build(&mut one_layer_stack(root), "/A");
-
-        // The empty class is retained as a culled node so an editor sees the
-        // arc, but value resolution skips it and the prim is not composed.
-        assert!(
-            index.all_nodes().any(|n| n.arc() == ArcType::Inherit && n.is_culled()),
-            "empty inherit target kept as a culled node"
-        );
-        assert!(
-            index.nodes().all(|n| n.arc() != ArcType::Inherit),
-            "culled inherit contributes no opinion to resolution"
-        );
-        assert!(
-            !index.has_composition_arc(),
-            "an empty inherit does not compose the prim"
-        );
-        assert!(!index.is_empty(), "the prim's own opinions remain");
-        Ok(())
-    }
-
-    #[test]
-    fn empty_specialize_target_culled() -> Result<()> {
-        // /A specializes a class the layer never defines.
-        let root = parse_usda("#usda 1.0\ndef \"A\" ( specializes = </_class_Missing> ) {\n  custom double x = 1\n}\n");
-        let index = build(&mut one_layer_stack(root), "/A");
-
-        assert!(
-            index
-                .all_nodes()
-                .any(|n| n.arc() == ArcType::Specialize && n.is_culled()),
-            "empty specialize target kept as a culled node"
-        );
-        assert!(
-            index.nodes().all(|n| n.arc() != ArcType::Specialize),
-            "culled specialize contributes no opinion to resolution"
-        );
-        assert!(
-            !index.has_composition_arc(),
-            "an empty specialize does not compose the prim"
-        );
-        assert!(!index.is_empty(), "the prim's own opinions remain");
-        Ok(())
-    }
-
-    #[test]
-    fn empty_variant_target_culled() -> Result<()> {
-        // /A selects a variant its set never authors, so the `{v=missing}` site
-        // has no spec.
-        let root = parse_usda(
-            "#usda 1.0\ndef \"A\" (\n    variantSets = \"v\"\n    variants = { string v = \"missing\" }\n) {\n  custom double own = 1\n  variantSet \"v\" = {\n    \"present\" { custom double x = 1 }\n  }\n}\n",
-        );
-        let index = build(&mut one_layer_stack(root), "/A");
-
-        assert!(
-            index.all_nodes().any(|n| n.arc() == ArcType::Variant && n.is_culled()),
-            "empty variant target kept as a culled node"
-        );
-        assert!(
-            index.nodes().all(|n| n.arc() != ArcType::Variant),
-            "culled variant contributes no opinion to resolution"
-        );
-        assert!(
-            !index.has_composition_arc(),
-            "an empty variant does not compose the prim"
-        );
-        assert!(!index.is_empty(), "the prim's own opinions remain");
-        Ok(())
+    fn empty_target_kept() {
+        for (arc, metadata, variants) in [
+            (ArcType::Reference, "references = </Missing>", ""),
+            (ArcType::Payload, "payload = </Missing>", ""),
+            (ArcType::Inherit, "inherits = </Missing>", ""),
+            (ArcType::Specialize, "specializes = </Missing>", ""),
+            (
+                ArcType::Variant,
+                "variantSets = \"v\"\n    variants = { string v = \"missing\" }",
+                "  variantSet \"v\" = {\n    \"present\" { custom double x = 1 }\n  }\n",
+            ),
+        ] {
+            let root = parse_usda(&format!(
+                "#usda 1.0\ndef \"A\" (\n    {metadata}\n) {{\n  custom double own = 1\n{variants}}}\n"
+            ));
+            let index = build(&mut one_layer_stack(root), "/A");
+            assert!(index.nodes().any(|n| n.arc() == arc && !n.has_specs()), "{arc:?}");
+            assert!(!index.has_composition_arc(), "{arc:?}");
+            assert!(!index.is_empty(), "{arc:?}: the prim's own opinions remain");
+        }
     }
 
     /// An inherit that remaps through a reference ancestor arc into the
