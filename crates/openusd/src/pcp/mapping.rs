@@ -98,9 +98,6 @@ impl MapFunction {
     /// Builds a mapping from raw pairs, an initial root-identity flag, and a
     /// time offset: extracts any explicit `(/, /)` pair into the flag, then
     /// drops redundant pairs (C++ `_Canonicalize`).
-    // The empty and single-pair arms sit either side of a guarded arm whose
-    // order decides the result, so they stay spelled out separately.
-    #[allow(clippy::match_same_arms)]
     fn from_parts(mut pairs: Vec<(Path, Path)>, mut has_root_identity: bool, time_offset: sdf::LayerOffset) -> Self {
         pairs.retain(|(s, t)| {
             if s.is_abs_root() && t.is_abs_root() {
@@ -110,12 +107,15 @@ impl MapFunction {
                 true
             }
         });
-        // A lone pair needs no canonicalization scan: it is redundant only when
-        // the root identity already maps it to itself (`source == target`).
+        // A lone pair is redundant only beside the root identity that maps it
+        // to itself, or as a block of what maps nowhere.
+        let lone = |(source, target): &(Path, Path)| match has_root_identity {
+            true => source == target,
+            false => target.is_empty(),
+        };
         let pairs = match pairs.as_slice() {
-            [] => pairs,
-            [(s, t)] if has_root_identity && s == t => Vec::new(),
-            [_] => pairs,
+            [pair] if lone(pair) => Vec::new(),
+            [] | [_] => pairs,
             _ => Self::canonicalize(pairs, has_root_identity),
         };
         Self {
@@ -125,39 +125,84 @@ impl MapFunction {
         }
     }
 
-    /// Drops redundant pairs — those the remaining (more general) pairs plus
-    /// the root identity already imply (C++ `PcpMapFunction::Create` /
-    /// `_Canonicalize`). For example `(/A, /A)` is redundant once the root
-    /// identity is present, and an entry equal to what a shorter-prefix entry
-    /// maps it to carries no information. Removing them keeps
-    /// [`map_target_to_source`](Self::map_target_to_source) unambiguous.
-    fn canonicalize(mut pairs: Vec<(Path, Path)>, has_root_identity: bool) -> Vec<(Path, Path)> {
-        // Process shorter sources first so each pair is tested against the more
-        // general pairs already kept.
-        // TODO(perf): `map_via` rescans `kept` per candidate, so this is O(n²);
-        // fine for the 2-3 pair maps composition produces today.
-        pairs.sort_by_key(|(s, _)| s.element_count());
-        let mut kept: Vec<(Path, Path)> = Vec::new();
-        for (source, target) in pairs {
-            if Self::map_via(&kept, has_root_identity, &source).as_ref() != Some(&target) {
-                kept.push((source, target));
-            }
+    /// Builds a mapping that keeps each of `pairs`. A block that
+    /// [`translate_to_target`](Self::translate_to_target) can do without still
+    /// stops [`map_source_to_target`](Self::map_source_to_target).
+    fn from_exact(pairs: Vec<(Path, Path)>, has_root_identity: bool, time_offset: sdf::LayerOffset) -> Self {
+        Self {
+            path_map: PathMap::from_vec(pairs),
+            has_root_identity,
+            time_offset,
         }
-        kept
     }
 
-    /// Maps `path` through `pairs` (plus the root identity) by longest
-    /// source-prefix match, ignoring the invertibility check. Used by
-    /// canonicalization to test whether a pair is already implied.
-    fn map_via(pairs: &[(Path, Path)], has_root_identity: bool, path: &Path) -> Option<Path> {
-        match Self::best_prefix(path, pairs, false, 0) {
-            // A block (empty target) maps its subtree to the empty path, so a
-            // block under it is implied (C++ `_IsRedundant`).
-            Some(i) if pairs[i].1.is_empty() => Some(Path::default()),
-            Some(i) => path.replace_prefix(&pairs[i].0, &pairs[i].1),
-            None if has_root_identity => Some(path.clone()),
-            None => None,
+    /// Drops the pairs that change nothing beside the others and the root
+    /// identity (C++ `_Canonicalize`). `(/A, /A)` is redundant beside the root
+    /// identity, and so is `(/A/X/C, /B/X/C)` beside `(/A, /B)`, unless another
+    /// pair has the target `/B/X`.
+    ///
+    /// Each pair is weighed against all that remain, shorter sources first and
+    /// then in path order, so the pairs give one map in whichever order they
+    /// come. C++ orders sources of one length by where they are in memory
+    /// (`_PathPairOrder`), so where two pairs each make the other redundant it
+    /// can keep either.
+    fn canonicalize(mut pairs: Vec<(Path, Path)>, has_root_identity: bool) -> Vec<(Path, Path)> {
+        let depth = |(source, _): &(Path, Path)| source.element_count();
+        pairs.sort_by(|a, b| depth(a).cmp(&depth(b)).then_with(|| a.cmp(b)));
+        pairs.dedup();
+        if has_root_identity {
+            pairs.insert(0, (Path::abs_root(), Path::abs_root()));
         }
+        // TODO(perf): each pair is weighed by scans of all the others. A map
+        // with relocations folded in has a pair for each one at or beneath its
+        // site.
+        let mut at = 0;
+        while at < pairs.len() {
+            if Self::is_redundant(&pairs, at) {
+                pairs.remove(at);
+            } else {
+                at += 1;
+            }
+        }
+        if has_root_identity {
+            pairs.remove(0);
+        }
+        pairs
+    }
+
+    /// Whether the pair `at` adds nothing to the other `pairs`, the root
+    /// identity among them (C++ `_IsRedundant`): the one above it maps its
+    /// source to its target, or a path its source would map to belongs to
+    /// another pair.
+    fn is_redundant(pairs: &[(Path, Path)], at: usize) -> bool {
+        let (source, target) = &pairs[at];
+        // The pair above maps the source to a path of the same name.
+        if !target.is_empty() && source.name() != target.name() {
+            return false;
+        }
+        // The pair that maps the parent would map the source without this one.
+        let above = source
+            .parent()
+            .and_then(|parent| Self::best_prefix(&parent, pairs, false, 0))
+            .filter(|&above| !pairs[above].1.is_empty());
+        let Some(above) = above else {
+            return target.is_empty();
+        };
+        let (from, to) = &pairs[above];
+        let Some(image) = source.replace_prefix(from, to) else {
+            return false;
+        };
+        if target.is_empty() {
+            return Self::has_better_target_match(pairs, &image, Some(above), false);
+        }
+        if image != *target {
+            return false;
+        }
+        // The root identity maps a path to itself whichever pair owns it.
+        from.is_abs_root() && to.is_abs_root()
+            || !target
+                .parent()
+                .is_some_and(|parent| Self::has_better_target_match(pairs, &parent, Some(above), false))
     }
 
     /// Creates a single-pair mapping without the root identity.
@@ -338,7 +383,7 @@ impl MapFunction {
             None if self.has_root_identity => Some(path.clone()),
             None => None,
         }?;
-        if check_bijection && self.has_better_target_match(&result, best, invert) {
+        if check_bijection && Self::has_better_target_match(pairs, &result, best, invert) {
             return None;
         }
         Some(result)
@@ -368,13 +413,16 @@ impl MapFunction {
         best
     }
 
-    /// Whether another entry maps `result` back more closely than `best` did,
-    /// so the forward mapping is not one-to-one bidirectional (C++
-    /// `_HasBetterTargetMatch`). The root identity is never counted here (it is
-    /// not an explicit pair), so a path mapped only via the identity is dropped
-    /// when any pair's target shadows it.
-    fn has_better_target_match(&self, result: &Path, best: Option<usize>, invert: bool) -> bool {
-        let pairs = self.path_map.as_slice();
+    /// Whether another entry of `pairs` maps `result` back more closely than
+    /// `best` did, so the forward mapping is not one-to-one bidirectional (C++
+    /// `_HasBetterTargetMatch`). A map's `pairs` leave its root identity out,
+    /// so a path mapped only via the identity is dropped when any pair's target
+    /// shadows it.
+    fn has_better_target_match(pairs: &[(Path, Path)], result: &Path, best: Option<usize>, invert: bool) -> bool {
+        // The pair that maps the path is the only one, so no other owns it.
+        if best.is_some() && pairs.len() == 1 {
+            return false;
+        }
         let min_elems = match best {
             None => 0,
             Some(i) => {
@@ -419,17 +467,12 @@ impl MapFunction {
 
         // Half 1: inner's output range carried through self (C++ `Compose`'s
         // `scratchPair.second = MapSourceToTarget(pair.second)`). An inner
-        // target that does not map through `self` — it escaped `self`'s domain,
-        // e.g. a relocate to a prim outside an outer reference — becomes a
-        // *block* (empty target) rather than being dropped, so the inner source
-        // stays unmappable instead of falling back to a shorter pair. An inner
-        // block stays a block.
+        // target that does not map through `self`, one outside its domain or
+        // whose image another pair of `self` owns, becomes a *block* (empty
+        // target), so the inner source stays unmappable. An inner block stays a
+        // block.
         for (inner_src, inner_tgt) in inner.path_map.as_slice() {
-            let composed_tgt = if inner_tgt.is_empty() {
-                inner_tgt.clone()
-            } else {
-                self.map_source_to_target(inner_tgt).unwrap_or_default()
-            };
+            let composed_tgt = self.map_impl(inner_tgt, false, true).unwrap_or_default();
             pairs.push((inner_src.clone(), composed_tgt));
         }
 
@@ -454,21 +497,6 @@ impl MapFunction {
         self.path_map.as_slice().is_empty() && self.has_root_identity
     }
 
-    /// Returns the inverse mapping (swaps source and target in each pair).
-    ///
-    /// The root identity is preserved (C++ `GetInverse`); the time offset is
-    /// left as identity because the inverse is unused in time-offset-sensitive
-    /// contexts and inverting a `scale = 0` offset is undefined.
-    pub fn inverse(&self) -> MapFunction {
-        let pairs: Vec<_> = self
-            .path_map
-            .as_slice()
-            .iter()
-            .map(|(s, t)| (t.clone(), s.clone()))
-            .collect();
-        Self::from_parts(pairs, self.has_root_identity, sdf::LayerOffset::IDENTITY)
-    }
-
     /// Returns this mapping with the root identity added (C++
     /// `PcpMapFunction::AddRootIdentity`).
     ///
@@ -488,11 +516,13 @@ impl MapFunction {
     ///
     /// A map can also reach `from` through a pair targeting an ancestor of it,
     /// or through the root identity. The source that map sends to `from`, when
-    /// it maps back there, gains the explicit pair `source → to`.
+    /// it maps back there, gains the explicit pair `source → to` unless it has
+    /// a pair of its own.
     pub(crate) fn rebase_target(&self, from: &Path, to: &Path) -> MapFunction {
-        let covering = self
-            .map_target_to_source(from)
-            .filter(|source| self.map_source_to_target(source).as_ref() == Some(from));
+        let covering = self.map_target_to_source(from).filter(|source| {
+            self.path_map.as_slice().iter().all(|(own, _)| own != source)
+                && self.map_source_to_target(source).as_ref() == Some(from)
+        });
         let rebased: Vec<(Path, Path)> = self
             .path_map
             .as_slice()
@@ -500,7 +530,7 @@ impl MapFunction {
             .map(|(s, t)| (s.clone(), t.replace_prefix(from, to).unwrap_or_else(|| t.clone())))
             .chain(covering.map(|source| (source, to.clone())))
             .collect();
-        Self::from_parts(rebased, self.has_root_identity, self.time_offset)
+        Self::from_exact(rebased, self.has_root_identity, self.time_offset)
     }
 
     /// Applies `inner`, then this map, to the paths beneath the sources `inner`
@@ -520,7 +550,7 @@ impl MapFunction {
                 (Self::best_prefix(&source, pairs, false, 0) == Some(at)).then_some((source, image))
             }));
         }
-        Self::from_parts(composed, false, self.time_offset.concatenate(&inner.time_offset))
+        Self::from_exact(composed, false, self.time_offset.concatenate(&inner.time_offset))
     }
 
     /// The pairs of this map over `site` and what is beneath it alone, or
@@ -563,47 +593,37 @@ impl MapFunction {
         Some(over)
     }
 
-    /// Returns this class-arc map deepened so its non-identity pairs apply at
-    /// `node_path` rather than at the shallower site where the arc was
-    /// introduced (used by the ancestor-seed implied-class conjugation).
-    pub(crate) fn deepen_to(&self, node_path: &Path) -> MapFunction {
-        let node = node_path.strip_variant_selections();
-        let pairs = self.path_map.as_slice();
-        if pairs.iter().any(|(s, _)| *s == node) {
-            return self.clone();
-        }
-        let class = pairs
-            .iter()
-            .filter(|(s, _)| node.has_prefix(s))
-            .max_by_key(|(s, _)| s.element_count());
-        let Some((class_src, class_tgt)) = class else {
-            return self.clone();
-        };
-        let Some(deepened_target) = node.replace_prefix(class_src, class_tgt) else {
-            return self.clone();
-        };
-        let deepened: Vec<(Path, Path)> = pairs
-            .iter()
-            .map(|(s, t)| {
-                if s == class_src {
-                    (node.clone(), deepened_target.clone())
-                } else {
-                    (s.clone(), t.clone())
-                }
-            })
-            .collect();
-        Self::from_parts(deepened, self.has_root_identity, self.time_offset)
-    }
-
-    /// Builds the implied-class map for propagating a class arc across this
-    /// transfer arc (C++ `PcpMapFunction::ImpliedClass`): the conjugation
-    /// `T ∘ C ∘ T⁻¹`, with the root identity added so a class rooted outside
-    /// the arc's restricted domain still maps.
+    /// The map of `class_arc` as this map, the transfer function of another
+    /// arc, implies it on the arc's target side (C++
+    /// `PcpMapFunction::ImpliedClass`). It keeps the time offset of `class_arc`
+    /// and has the root identity, since a class can stand anywhere.
+    ///
+    /// Each pair of `class_arc` goes across the transfer at both ends. The
+    /// transfer can map a path beneath the inheriting prim by a pair of its
+    /// own. The path that stands for it beneath the class then gets the same
+    /// target (C++ `_ComposeImpliedClassPathPairs`).
     pub fn implied_class(&self, class_arc: &MapFunction) -> MapFunction {
-        if self.is_identity() {
+        if self.is_identity() || class_arc.is_identity() {
             return class_arc.clone();
         }
-        self.compose(&class_arc.compose(&self.inverse())).with_root_identity()
+        let across = |path: &Path| self.map_impl(path, false, true);
+        let arcs = class_arc.path_map.as_slice();
+        let moved = arcs
+            .iter()
+            .filter_map(|(class, prim)| Some((across(class)?, across(prim).unwrap_or_default())));
+        let beneath = self.path_map.as_slice().iter().flat_map(|(from, to)| {
+            arcs.iter().filter_map(move |(class, prim)| {
+                if from == prim || !from.has_prefix(prim) {
+                    return None;
+                }
+                let source = from.replace_prefix(prim, class)?;
+                if class_arc.map_impl(&source, false, true).as_ref() != Some(from) {
+                    return None;
+                }
+                Some((across(&source)?, to.clone()))
+            })
+        });
+        Self::from_parts(moved.chain(beneath).collect(), true, class_arc.time_offset)
     }
 }
 
@@ -654,14 +674,16 @@ mod tests {
     /// deeper pair owns.
     #[test]
     fn over_site_cases() {
+        let over =
+            |map: &MapFunction, site: &str, hides| map.compose_exact(&MapFunction::from_pair(p(site), p(site)), hides);
         let map = MapFunction::new([(p("/L"), p("/M")), (p("/L/C"), p("/M/D")), (p("/L/Other"), p("/M/D/G"))]);
         // `/L/C` owns `/M/D`, so `/L/D` has no image.
         assert_eq!(map.over_site(&p("/L/D"), true), None);
-        let kept = MapFunction::new(map.over_site(&p("/L/D"), false).unwrap());
+        let kept = over(&map, "/L/D", false);
         assert_eq!(kept.map_source_to_target(&p("/L/D/G.p")), Some(p("/M/D/G.p")));
         assert_eq!(map.over_site(&p("/X"), false), None);
         // `/L/Other` owns `/M/D/G`, beneath the image of `/L/C`.
-        let at = MapFunction::new(map.over_site(&p("/L/C"), true).unwrap());
+        let at = over(&map, "/L/C", true);
         assert_eq!(at.map_source_to_target(&p("/L/C.p")), Some(p("/M/D.p")));
         assert_eq!(at.map_source_to_target(&p("/L/C/G")), None);
         assert_eq!(at.map_source_to_target(&p("/L/Other")), None);
@@ -671,7 +693,7 @@ mod tests {
             (p("/L/C/X"), p("/M/D/Y")),
             (p("/L/Other"), p("/M/D/Y/G")),
         ]);
-        let at = MapFunction::new(map.over_site(&p("/L/C"), true).unwrap());
+        let at = over(&map, "/L/C", true);
         assert_eq!(at.map_source_to_target(&p("/L/C/X.p")), Some(p("/M/D/Y.p")));
         for hidden in ["/L/C/Y", "/L/C/X/G", "/L/C/Y/G"] {
             assert_eq!(at.map_source_to_target(&p(hidden)), None, "{hidden}");
@@ -679,13 +701,13 @@ mod tests {
 
         // `/A/X` sends `/A/X/G` elsewhere, off the path `/A/Other` owns.
         let map = MapFunction::new([(p("/A"), p("/R")), (p("/A/X"), p("/R/Y")), (p("/A/Other"), p("/R/X/G"))]);
-        let at = MapFunction::new(map.over_site(&p("/A"), true).unwrap());
+        let at = over(&map, "/A", true);
         assert_eq!(at.map_source_to_target(&p("/A/X/G.p")), Some(p("/R/Y/G.p")));
 
         // Two sources of one target each keep it.
         let map = MapFunction::new([(p("/B/Old/Orig"), p("/A/Child")), (p("/B/N/New/Orig"), p("/A/Child"))]);
         for site in ["/B/Old/Orig", "/B/N/New/Orig"] {
-            let at = MapFunction::new(map.over_site(&p(site), true).unwrap());
+            let at = over(&map, site, true);
             assert_eq!(at.translate_to_target(&p(site)), Some(p("/A/Child")), "{site}");
         }
     }
@@ -769,16 +791,6 @@ mod tests {
     }
 
     #[test]
-    fn inverse_roundtrip() {
-        let m = MapFunction::new(vec![(p("/Src"), p("/Tgt"))]);
-        let inv = m.inverse();
-        assert_eq!(inv.map_source_to_target(&p("/Tgt")), Some(p("/Src")));
-        assert_eq!(inv.map_source_to_target(&p("/Tgt/Child")), Some(p("/Src/Child")));
-        let m2 = inv.inverse();
-        assert_eq!(m2.map_source_to_target(&p("/Src")), Some(p("/Tgt")));
-    }
-
-    #[test]
     fn compose_chain() {
         let f1 = MapFunction::new(vec![(p("/A"), p("/B"))]);
         let f2 = MapFunction::new(vec![(p("/B"), p("/C"))]);
@@ -853,6 +865,46 @@ mod tests {
         assert_eq!(composed.map_source_to_target(&p("/R/D")), Some(p("/Z/D")));
     }
 
+    /// Pairs leave the same map in whichever order they come, also where the
+    /// one weighed first decides whether another stays.
+    #[test]
+    fn canonicalize_any_order() {
+        let pairs = [
+            (Path::abs_root(), Path::abs_root()),
+            (p("/A"), p("/B")),
+            (p("/A/K"), Path::default()),
+            (p("/B/K"), p("/B/K")),
+        ];
+        let map = MapFunction::new(pairs.to_vec());
+        for turn in 0..pairs.len() {
+            let mut turned = pairs.to_vec();
+            turned.rotate_left(turn);
+            assert_eq!(MapFunction::new(turned.clone()), map, "{turn}");
+            turned.reverse();
+            assert_eq!(MapFunction::new(turned), map, "{turn} reversed");
+        }
+
+        let inner = |swap: bool| {
+            let mut pairs = vec![
+                (Path::abs_root(), Path::abs_root()),
+                (p("/A"), p("/X")),
+                (p("/A/K"), p("/Q")),
+                (p("/B/K"), p("/Y")),
+            ];
+            if swap {
+                pairs.swap(2, 3);
+            }
+            MapFunction::new(pairs)
+        };
+        let outer = MapFunction::new([
+            (Path::abs_root(), Path::abs_root()),
+            (p("/X"), p("/B")),
+            (p("/Q"), Path::default()),
+            (p("/Y"), p("/B/K")),
+        ]);
+        assert_eq!(outer.compose(&inner(false)), outer.compose(&inner(true)));
+    }
+
     #[test]
     fn canonicalize_drops_redundant_identity_pair() {
         // The spurious `/B → /B` pair is implied by the root identity and is
@@ -883,15 +935,6 @@ mod tests {
         assert_eq!(composed.map_source_to_target(&p("/B")), Some(p("/C")));
         assert_eq!(composed.map_source_to_target(&p("/B/X")), Some(p("/C/X")));
         assert_eq!(composed.map_source_to_target(&p("/Other")), Some(p("/Other")));
-    }
-
-    #[test]
-    fn inverse_preserves_identity_pair() {
-        let m = MapFunction::from_pair_identity(p("/Src"), p("/Tgt"));
-        let inv = m.inverse();
-        assert_eq!(inv.map_source_to_target(&p("/Tgt")), Some(p("/Src")));
-        assert_eq!(inv.map_source_to_target(&p("/Tgt/Child")), Some(p("/Src/Child")));
-        assert_eq!(inv.map_source_to_target(&p("/Other")), Some(p("/Other")));
     }
 
     #[test]
@@ -1022,5 +1065,28 @@ mod tests {
             assert_eq!(map.map_target_to_source(&empty), None);
             assert_eq!(map.translate_to_target(&empty), None);
         }
+    }
+
+    #[test]
+    fn redundant_pairs() {
+        let map = |pairs: &[(&str, &str)]| {
+            let path = |text: &str| match text {
+                "" => Path::default(),
+                text => p(text),
+            };
+            MapFunction::new(pairs.iter().map(|(s, t)| (path(s), path(t))).collect::<Vec<_>>())
+        };
+        // `/C/Z` owns what lies beneath `/V/B`, so `/C/B/K` keeps its pair.
+        let owned = map(&[("/", "/"), ("/C", "/V"), ("/C/Z", "/V/B"), ("/C/B/K", "/V/B/K")]);
+        assert_eq!(owned.path_pairs().len(), 3);
+        assert_eq!(owned.translate_to_target(&p("/C/B/K")), Some(p("/V/B/K")));
+        // Nothing else owns it here.
+        assert_eq!(map(&[("/C", "/V"), ("/C/B/K", "/V/B/K")]).path_pairs().len(), 1);
+        // A block of a path that maps nowhere is redundant, one of a path that
+        // maps is not, and one of a path another pair owns is.
+        assert!(map(&[("/L", "")]).is_null());
+        assert_eq!(map(&[("/", "/"), ("/L", "")]).path_pairs().len(), 1);
+        assert_eq!(map(&[("/A", "/B"), ("/L", "")]).path_pairs().len(), 1);
+        assert_eq!(map(&[("/A", "/B"), ("/C", "/B/K"), ("/A/K", "")]).path_pairs().len(), 2);
     }
 }

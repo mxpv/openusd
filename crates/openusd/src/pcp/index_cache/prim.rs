@@ -2,6 +2,7 @@
 //! the names of its children and properties.
 
 use std::collections::{HashMap, HashSet};
+use std::iter;
 
 use crate::sdf::schema::{ChildrenKey, FieldKey};
 use crate::sdf::{self, Path, SpecType};
@@ -221,14 +222,15 @@ impl IndexCache {
     /// strongest node on `prim_path` whose arc satisfies `matches`, for
     /// building an arc-based edit target (C++ `UsdEditTarget(UsdPrim, ...)`).
     ///
-    /// Considers only nodes that author a spec and are not permission-denied,
-    /// in strength order. Returns `None` when none match. The mapping is the
-    /// node's `map_to_root`, and for a node whose site sits inside a variant it
-    /// is composed over the node-path qualifier pair `{site → stripped site}`
-    /// (C++ `_ComposeMappingForNode`) — map functions never carry variant
-    /// selections, so the qualifier must be re-attached for the edit target to
-    /// author at the variant-qualified spec path. Oriented spec → scene,
-    /// queried in reverse for authoring.
+    /// Considers only nodes that author a spec, in strength order. A variant
+    /// node counts as the arc whose target selects it, since the variant holds
+    /// opinions of that target prim. Returns `None` when none match. The
+    /// mapping is the node's `map_to_root`, and for a node whose site sits
+    /// inside a variant it is composed over the node-path qualifier pair
+    /// `{site → stripped site}` (C++ `_ComposeMappingForNode`) — map functions
+    /// never carry variant selections, so the qualifier must be re-attached for
+    /// the edit target to author at the variant-qualified spec path. Oriented
+    /// spec → scene, queried in reverse for authoring.
     ///
     /// An instance-proxy path redirects to its shared prototype (the same
     /// [`effective_path`](Self::effective_path) redirection value resolution
@@ -248,7 +250,13 @@ impl IndexCache {
             return Ok(None);
         };
         Ok(index.nodes().find_map(|node| {
-            (matches(node.arc()) && node.has_specs()).then(|| {
+            if !node.has_specs() {
+                return None;
+            }
+            // The arc that brings in the prim, past the variants it selects.
+            let mut up = iter::successors(Some(node), |node| node.parent().map(|parent| index.node(parent)));
+            let introducing = up.find(|node| node.arc() != ArcType::Variant)?;
+            matches(introducing.arc()).then(|| {
                 // A node inside a variant stores its specs at the qualified
                 // site path; compose the qualifier onto the map so the edit
                 // target reaches it (C++ `_ComposeMappingForNode`). The

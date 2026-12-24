@@ -7,9 +7,9 @@ use std::iter;
 use crate::sdf::Path;
 
 use crate::pcp::layer_stack::LayerStackId;
-use crate::pcp::prim_graph::{ArcType, NodeId, PrimIndexGraph};
+use crate::pcp::prim_graph::{ArcType, Node, NodeId, PrimIndexGraph};
 use crate::pcp::prim_index::stack_has_spec;
-use crate::pcp::{CycleChain, CycleHop, LayerId};
+use crate::pcp::{CompositionDiagnostic, CycleChain, CycleHop, LayerId};
 
 use super::{Indexer, MAX_DEPTH};
 
@@ -18,9 +18,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
     /// of C++ `_CheckForCycle`): the site of each node above `parent`, up
     /// through the builds in progress around this one to the composing prim,
     /// then the arc to `(closing_layer, closing_path)` that closes the cycle.
-    ///
-    /// [`CompositionDiagnostic::ArcCycle`]: crate::pcp::CompositionDiagnostic::ArcCycle
-    pub(super) fn cycle_error(
+    fn cycle_error(
         &self,
         parent: NodeId,
         closing_arc: ArcType,
@@ -28,39 +26,47 @@ impl<'a, 'f> Indexer<'a, 'f> {
         closing_path: Path,
     ) -> CycleChain {
         let identifier = |layer| self.inputs.stack.layer(layer).identifier().to_owned();
-        let mut hops = vec![CycleHop {
-            arc: closing_arc,
-            layer: identifier(closing_layer),
-            path: closing_path,
-        }];
-        let (mut graph, mut id, mut frame) = (&self.output, parent, self.frame);
-        loop {
-            let node = graph.node(id);
-            let site = (identifier(node.layer_id()), node.path().clone());
-            // The arc a build's root is reached by is the one its frame adds.
-            let above = node.parent().filter(|_| node.arc() != ArcType::Root);
-            let arc = match (above, frame) {
-                (Some(above), _) => {
-                    id = above;
-                    node.arc()
-                }
-                (None, Some(outer)) => {
-                    (graph, id, frame) = (outer.graph, outer.parent, outer.previous);
-                    outer.arc
-                }
-                (None, None) => {
-                    hops.reverse();
-                    let (root_layer, composing) = site;
-                    return CycleChain {
-                        composing,
-                        root_layer,
-                        hops,
-                    };
-                }
-            };
-            let (layer, path) = site;
-            hops.push(CycleHop { arc, layer, path });
+        let mut chain = CycleChain {
+            composing: Path::default(),
+            root_layer: String::new(),
+            hops: vec![CycleHop {
+                arc: closing_arc,
+                layer: identifier(closing_layer),
+                path: closing_path,
+            }],
+        };
+        for (node, arc) in self.above(parent) {
+            let (layer, path) = (identifier(node.layer_id()), node.path().clone());
+            if let Some(arc) = arc {
+                chain.hops.push(CycleHop { arc, layer, path });
+            } else {
+                (chain.root_layer, chain.composing) = (layer, path);
+            }
         }
+        chain.hops.reverse();
+        chain
+    }
+
+    /// The nodes from `node` up, through the builds in progress around this one
+    /// to the composing prim, each with the arc it is reached by (C++
+    /// `PcpPrimIndex_StackFrameIterator`). The local root of a build is reached
+    /// by the arc that build is for, and that of the composing prim by none.
+    pub(super) fn above(&self, node: NodeId) -> impl Iterator<Item = (Node<'_>, Option<ArcType>)> {
+        iter::successors(Some((&self.output, node, self.frame)), |&(graph, id, frame)| {
+            let node = graph.node(id);
+            match node.parent().filter(|_| node.arc() != ArcType::Root) {
+                Some(parent) => Some((graph, parent, frame)),
+                None => frame.map(|outer| (outer.graph, outer.parent, outer.previous)),
+            }
+        })
+        .map(|(graph, id, frame)| {
+            let node = graph.node(id);
+            let arc = match node.arc() {
+                ArcType::Root => frame.map(|outer| outer.arc),
+                arc => Some(arc),
+            };
+            (node, arc)
+        })
     }
 
     /// Whether an arc to `(layer_stack, path)` under `parent` is within the
@@ -86,6 +92,31 @@ impl<'a, 'f> Indexer<'a, 'f> {
         };
         nests(&self.output, parent, path)
             || self.any_frame(path, |frame, search| nests(frame.graph, frame.parent, search))
+    }
+
+    /// Whether an arc of type `arc` under `parent` to `path`, in the layer
+    /// stack `stack`, closes a cycle ([`closes_cycle`](Self::closes_cycle)),
+    /// which is then reported.
+    pub(super) fn refuse_cycle(
+        &mut self,
+        parent: NodeId,
+        arc: ArcType,
+        (stack, rep): (LayerStackId, LayerId),
+        path: &Path,
+    ) -> bool {
+        if !self.closes_cycle(parent, stack, path) {
+            return false;
+        }
+        self.report_cycle(parent, arc, rep, path.clone());
+        true
+    }
+
+    /// Reports the arc of type `arc` under `parent` to `path` as one that
+    /// closes a cycle.
+    pub(super) fn report_cycle(&mut self, parent: NodeId, arc: ArcType, rep: LayerId, path: Path) {
+        self.hit_cycle = true;
+        let error = self.cycle_error(parent, arc, rep, path);
+        self.errors.report(CompositionDiagnostic::ArcCycle(error));
     }
 
     /// Whether any layer in the stack `stack` authors a spec at `path`.

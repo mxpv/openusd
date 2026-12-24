@@ -861,6 +861,7 @@ impl PrimIndexGraph {
         if iter::successors(Some(id), |&id| above(id))
             .take_while(is_arc)
             .all(is_plain)
+            && own.map_source_to_target(&site).as_ref() == Some(self.node(self.local_root()).path())
         {
             return DependencyMap::of(own);
         }

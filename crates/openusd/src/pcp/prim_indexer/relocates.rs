@@ -64,6 +64,12 @@ impl<'a, 'f> Indexer<'a, 'f> {
             }
         }
 
+        // An arc of the source can lead to the prim the target stands beneath,
+        // whose children would then hold the target again, without end.
+        if self.refuse_cycle(node, ArcType::Relocate, self.node_site(node), &source) {
+            return Ok(());
+        }
+
         // Compose the source as a sub-index (the relocation moves its content
         // to the target). Its root is salted-earth inert.
         let out = self.compose_subindex(node, &source, node_ambient, self.frame_skip(), false, ArcType::Relocate)?;
@@ -217,10 +223,14 @@ impl<'a, 'f> Indexer<'a, 'f> {
             return Ok(());
         }
 
+        let (gp_stack, gp_rep) = self.node_site(gp);
+        if self.refuse_cycle(gp, ArcType::Relocate, (gp_stack, gp_rep), &gp_reloc_source) {
+            return Ok(());
+        }
+
         // Add the inert placeholder with an identity map and the relocate node
         // as its origin. Its site is exactly `(gp_layers, gp_reloc_source)`, so
         // its first spec is found from those before they move into the node.
-        let (gp_stack, gp_rep) = self.node_site(gp);
         let first_spec = first_spec_layer(self.inputs.stack, gp_stack, &gp_reloc_source);
         let mut desc = NodeDesc::new(
             gp_stack,

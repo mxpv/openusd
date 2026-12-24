@@ -13,7 +13,7 @@ use crate::pcp::prim_index::first_spec_layer;
 use crate::pcp::prim_resolve::absolute_target;
 use crate::pcp::{CompositionDiagnostic, LayerId};
 
-use super::{BuildResult, Indexer, determine_inherit_path};
+use super::{BuildResult, Indexer};
 
 impl<'a, 'f> Indexer<'a, 'f> {
     /// Composes the class-based arcs (inherits or specializes) authored at
@@ -31,13 +31,11 @@ impl<'a, 'f> Indexer<'a, 'f> {
         let arcs = compose_arc_list_in::<Path>(&[self.node(node)], field, self.inputs.stack)?;
         let node_path = self.node(node).path().clone();
         let node_ambient = self.node(node).layer_stack_id();
-        for (arc_num, class_path) in arcs.iter().enumerate() {
-            let resolved = absolute_target(&node_path, class_path);
+        for (arc_num, authored) in arcs.iter().enumerate() {
+            let resolved = absolute_target(&node_path, authored);
             // A class arc must target a prim, not a variant selection. A target
-            // that resolves to a variant-selection path is left uncomposed (the
-            // strip/re-add of selections is future work, see
-            // `add_class_based_arc`). One that climbs above the pseudo-root
-            // names no class.
+            // that resolves to a variant-selection path is left uncomposed. One
+            // that climbs above the pseudo-root names no class.
             if resolved.is_empty() || resolved.is_variant_selection() {
                 continue;
             }
@@ -60,75 +58,47 @@ impl<'a, 'f> Indexer<'a, 'f> {
             }
             // The class-arc map sends the class to the instance; every other
             // path (notably root classes) maps through the added root identity.
-            // Both endpoints strip variant selections — a relative inherit
-            // authored inside a variant resolves to a qualified class path —
-            // since selections never enter mapping functions (C++
-            // `_CreateMapExpressionForArc`); the class node's qualified storage
-            // site is re-derived from the map by `determine_inherit_path`.
+            // Selections never enter a mapping function (C++
+            // `_CreateMapExpressionForArc`).
+            let class_path = resolved.strip_variant_selections();
             let class_map = self
                 .fold_relocates_into(
-                    MapFunction::from_pair(
-                        resolved.strip_variant_selections(),
-                        node_path.strip_variant_selections(),
-                    ),
+                    MapFunction::from_pair(class_path.clone(), node_path.strip_variant_selections()),
                     node,
                 )
                 .with_root_identity();
-            self.add_class_based_arc(node, node, class_map, arc_num as u16, None, arc, false)?;
+            self.add_class_based_arc(class_path, node, node, class_map, arc_num as u16, arc)?;
         }
         Ok(())
     }
 
-    /// Adds a single class-based arc under `parent` (C++ `_AddClassBasedArc`),
-    /// returning the new or existing node. The arc may be a directly-authored
-    /// inherit or an implied class propagated from `origin` in another subtree.
+    /// Adds a single class-based arc from `parent` to the class at
+    /// `inherit_path`, in the parent's layer stack (C++ `_AddClassBasedArc`),
+    /// returning the new or existing node. An `origin` other than `parent` is
+    /// the class node in another subtree the arc is implied by (C++
+    /// `_IsImpliedClassBasedArc`).
     ///
     /// A sub-root class target is composed as its own ancestral sub-index
     /// (`includeAncestralOpinions`) and grafted under `parent`; a class reached
     /// both directly and through an ancestral reference grafts once thanks to
     /// duplicate-node skipping (C++ `skipDuplicateNodes`).
-    #[allow(clippy::too_many_arguments)]
     fn add_class_based_arc(
         &mut self,
+        inherit_path: Path,
         parent: NodeId,
         origin: NodeId,
         inherit_map: MapFunction,
         arc_num: u16,
-        ignore_if_same_as_site: Option<(LayerId, Path)>,
         arc: ArcType,
-        implied: bool,
     ) -> BuildResult<Option<NodeId>> {
-        let parent_path = self.node(parent).path().clone();
-        // Map the parent site back across the arc to find the site to inherit.
-        // An empty result means there is no appropriate site (the parent is
-        // outside the arc's co-domain); that is not an error, just no node.
-        let Some(inherit_path) = determine_inherit_path(&parent_path, &inherit_map) else {
-            return Ok(None);
-        };
-
+        let implied = origin != parent;
         let (parent_stack, rep) = self.node_site(parent);
 
-        // A class arc whose target is nested with an ancestor node's site — in
-        // the same layer stack, the target path being a prefix of, or prefixed
-        // by, that site — is a composition cycle: the inheriting prim would
-        // contain, or be contained by, what it inherits, so following the arc
-        // re-introduces the same prim forever (the self- and co-recursive
-        // inherits in `ErrorArcCycle`). Record the cycle and drop the arc; the
-        // rest of the prim still composes (C++ `_CheckForCycle` /
-        // `_HasAncestorCycle`). Only directly-authored arcs are checked: an
-        // implied class arc is a propagated copy of one already vetted where it
-        // was authored, and propagation deliberately lands it at nested
-        // namespace sites (the spooky / symmetric-rig inherits), which the
-        // cycle test would otherwise reject (C++ excludes implied class-based
-        // arcs under relocates from the check).
-        if !implied && self.closes_cycle(parent, parent_stack, &inherit_path) {
-            self.hit_cycle = true;
-            self.errors.report(CompositionDiagnostic::ArcCycle(self.cycle_error(
-                parent,
-                arc,
-                rep,
-                inherit_path,
-            )));
+        // A class nested with a prim above the arc would contain that prim, or
+        // be contained by it, without end. The arc is dropped and the rest of
+        // the prim still composes. An implied arc is a copy of one checked
+        // where it was authored, and can stand at a nested site.
+        if !implied && self.refuse_cycle(parent, arc, (parent_stack, rep), &inherit_path) {
             return Ok(None);
         }
 
@@ -165,60 +135,22 @@ impl<'a, 'f> Indexer<'a, 'f> {
         // below — add an inert placeholder where the arc is authored; at the
         // top level copy it under the root immediately (a sub-build defers that
         // to the `EvalImpliedSpecializes` task run after its graph is grafted).
-        if arc == ArcType::Specialize {
-            let add_placeholder = parent != self.output.local_root() || self.frame.is_some();
-            if add_placeholder {
-                let first_spec = first_spec_layer(self.inputs.stack, parent_stack, &inherit_path);
-                let mut desc = NodeDesc::new(parent_stack, rep, inherit_path, arc, inherit_map);
-                desc.origin = Some(origin);
-                desc.sibling_num_at_origin = arc_num;
-                desc.set_first_spec(first_spec);
-                desc.flags = NodeFlags::HAS_SPECIALIZES | NodeFlags::INERT;
-                if implied {
-                    desc.flags |= NodeFlags::IMPLIED_CLASS;
-                }
-                let placeholder = self.add_arc(parent, desc);
-                // An implied placeholder still seeds the
-                // implied-class/specializes propagation its own arc triggers,
-                // the same way the contributing path below does through
-                // `add_tasks_for_node`. Without it the chain stops here: a
-                // specializes authored in a variant under an outer
-                // `/A specializes /_class_` would never imply
-                // `/A/defaultImplementation` across that outer arc.
-                if implied {
-                    self.add_implied_tasks_for_node(placeholder);
-                }
-                if self.frame.is_none() && !self.is_relocates_placeholder_implied_arc(placeholder) {
-                    let propagated = self.propagate_node_to_root(placeholder)?;
-                    // A pre-existing propagated node (whose origin is not this
-                    // placeholder) still needs the placeholder's classes
-                    // implied upward, which its own propagation would otherwise
-                    // skip.
-                    if matches!(propagated, Some(p) if self.node(p).origin() != Some(placeholder)) {
-                        self.enqueue_implied(placeholder);
-                    }
-                    return Ok(propagated);
-                }
-                return Ok(Some(placeholder));
-            }
-        }
-
-        let same_as_ignore = ignore_if_same_as_site
-            .as_ref()
-            .is_some_and(|(li, p)| *li == rep && *p == inherit_path);
-        let direct_should = inherit_path != parent_path && !same_as_ignore;
+        let placeholder = arc == ArcType::Specialize && (parent != self.output.local_root() || self.frame.is_some());
+        let source = self.node(origin);
+        let same_as_origin = implied && source.layer_id() == rep && *source.path() == inherit_path;
+        let contributes = !placeholder && inherit_path != *self.node(parent).path() && !same_as_origin;
         // A contributing class arc skips a duplicate site; an inert placeholder
         // (mapping unchanged) is kept to keep propagating. The skip also
         // carries in from a parent frame (C++ `_AddArc`'s
-        // `|= previousFrame->skip`).
-        let skip = direct_should || self.frame_skip();
+        // `|= previousFrame->skipDuplicateNodes`).
+        let skip = contributes || self.frame_skip();
         if skip && self.find_duplicate(parent_stack, &inherit_path) {
             return Ok(None);
         }
 
         // A sub-root class needs the opinions above it: compose the target as
         // its own ancestral sub-index and graft it under the parent.
-        if direct_should && !inherit_path.is_root_prim() {
+        if contributes && !inherit_path.is_root_prim() {
             let grafted = self
                 .compose_and_graft(
                     &inherit_path,
@@ -252,12 +184,26 @@ impl<'a, 'f> Indexer<'a, 'f> {
         if implied {
             desc.flags |= NodeFlags::IMPLIED_CLASS;
         }
-        // A redundant arc (mapping the site unchanged, or onto the ignored
-        // site) is kept to propagate but contributes no opinions.
-        if !direct_should {
+        // A redundant arc (mapping the site unchanged, or onto its origin's) is
+        // kept to propagate but contributes no opinions.
+        if !contributes {
             desc.flags |= NodeFlags::INERT;
         }
         let new_node = self.add_arc(parent, desc);
+        if placeholder {
+            if self.frame.is_some() || self.is_relocates_placeholder_implied_arc(new_node) {
+                return Ok(Some(new_node));
+            }
+            let propagated = self.propagate_node_to_root(new_node)?;
+            // A node propagated earlier (whose origin is not this placeholder)
+            // leaves the placeholder's classes to be implied upward by its own
+            // tasks.
+            if matches!(propagated, Some(p) if self.node(p).origin() != Some(new_node)) {
+                let start = self.find_starting_node_for_implied_classes(new_node);
+                self.enqueue_implied(start);
+            }
+            return Ok(propagated);
+        }
         self.add_tasks_for_node(new_node);
         Ok(Some(new_node))
     }
@@ -311,21 +257,6 @@ impl<'a, 'f> Indexer<'a, 'f> {
 
         let src_is_class = is_class_based_arc(self.node(src).arc());
         let src_depth = self.output.depth_below_introduction(src);
-        // Crossing a sub-root arc (a reference/payload to a non-root prim)
-        // collapses depth: the transfer maps the deep target (`/Set/Model`) to
-        // the referencing prim, but a class the seed deepened keeps its map at
-        // the introduction level (`/Inherit → /Set`). For such an arc, align
-        // each class child's map to its node's true depth
-        // (`/Inherit/Model → /Set/Model`) so the conjugation lands the implied
-        // node at the deepened class site instead of the arc's own prim (see
-        // `MapFunction::deepen_to`). A depth-preserving root reference
-        // (`/CharRig → /Char`) needs no deepening — and deepening there would
-        // shrink the implied class map's domain and break ancestral
-        // variant-selection lookups. Only a reference/payload collapses depth
-        // this way; crossing an inherit or specialize keeps the class at its
-        // namespace level.
-        let crosses_subroot_ref = matches!(self.node(src).arc(), ArcType::Reference | ArcType::Payload)
-            && !self.node(src).path().is_root_prim();
         // A specializes node keeps its children on the copy under the root, so
         // iterate those (C++ `_EvalImpliedClassTree` reads the propagated
         // node's children when `srcNode` is a specializes node).
@@ -343,36 +274,21 @@ impl<'a, 'f> Indexer<'a, 'f> {
                 continue;
             }
 
-            let child_arc = c.arc();
-            let child_map = if crosses_subroot_ref {
-                c.map_to_parent().deepen_to(c.path())
-            } else {
-                c.map_to_parent().clone()
-            };
-            let child_site = (c.layer_id(), c.path().clone());
-            let sibling = c.sibling_num_at_origin();
-            let dest_class_func = transfer.implied_class(&child_map);
-
             // Reuse the implied node already propagated for this child, else
             // add it; either may be absent (no appropriate site to inherit).
-            let dest_child = match self.find_implied_child(dest, child) {
-                Some(existing) => Some(existing),
-                None => self.add_class_based_arc(
-                    dest,
-                    child,
-                    dest_class_func.clone(),
-                    sibling,
-                    Some(child_site),
-                    child_arc,
-                    true,
-                )?,
+            let dest_child = if let Some(existing) = self.find_implied_child(dest, child) {
+                Some(existing)
+            } else if let Some(path) = determine_inherit_path(self.node(dest).path(), c.path(), transfer) {
+                let map = transfer.implied_class(c.map_to_parent());
+                self.add_class_based_arc(path, dest, child, map, c.sibling_num_at_origin(), c.arc())?
+            } else {
+                None
             };
 
             // Recurse into nested classes under the child.
             if let Some(dest_child) = dest_child
                 && self.has_class_based_child(child)
             {
-                let child_transfer = dest_class_func.inverse().compose(&transfer.compose(&child_map));
                 // A specializes destination keeps its children on the copy
                 // under the root, so recurse there (C++ invariant: only
                 // propagated specializes nodes have children).
@@ -380,7 +296,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
                     .output
                     .get_propagated_specializes_node(dest_child)
                     .unwrap_or(dest_child);
-                self.eval_implied_class_tree(recurse_into, child, &child_transfer, false)?;
+                self.eval_implied_class_tree(recurse_into, child, transfer, false)?;
             }
         }
         Ok(())
@@ -416,10 +332,8 @@ impl<'a, 'f> Indexer<'a, 'f> {
     /// `findMatchingChild` relocate branch) — keeping two classes inherited by
     /// the same relocated prim from collapsing into one.
     ///
-    /// A relocate-source sub-index's own local root counts as a relocate
-    /// parent: once grafted it becomes the relocate node, and the relocation
-    /// folded into its arcs makes two distinct classes map to the same site
-    /// there.
+    /// The local root of a sub-index becomes the node of the arc the sub-index
+    /// is built for, so that arc decides for it.
     fn find_matching_child(
         &self,
         parent: NodeId,
@@ -429,8 +343,8 @@ impl<'a, 'f> Indexer<'a, 'f> {
         map: &MapFunction,
         origin: NodeId,
     ) -> Option<NodeId> {
-        let parent_is_relocate = self.node(parent).arc() == ArcType::Relocate
-            || (!self.root_contributes && parent == self.output.local_root());
+        let parent_arc = self.above(parent).next().and_then(|(_, arc)| arc);
+        let parent_is_relocate = parent_arc == Some(ArcType::Relocate);
         let origin_depth = self.output.depth_below_introduction(origin);
         self.node(parent).children().find(|&c| {
             let cn = self.node(c);
@@ -592,6 +506,35 @@ impl<'a, 'f> Indexer<'a, 'f> {
         }
         Ok(())
     }
+}
+
+/// The nearest namespace ancestor of `path` (inclusive) whose final component
+/// is a variant selection, or `None` if there is none (C++
+/// `_FindContainingVariantSelection`).
+fn find_containing_variant_selection(path: &Path) -> Option<Path> {
+    path.ancestors().find(Path::is_variant_selection)
+}
+
+/// Maps the class site `source` across `transfer` to the site an implied class
+/// arc from `dest_parent` inherits (C++ `_DetermineInheritPath`), returning
+/// `None` when `source` is outside the transfer's domain, or the transfer
+/// brings another path to the one it would map to.
+///
+/// Variant selections address opinion storage in a layer but are not part of
+/// composed namespace, so they must never appear in mapping-function paths. The
+/// class path is stripped of them before it maps. A mapped path beneath the
+/// prim of the nearest selection containing `dest_parent` takes that selection.
+fn determine_inherit_path(dest_parent: &Path, source: &Path, transfer: &MapFunction) -> Option<Path> {
+    let mapped = transfer.translate_to_target(source)?;
+    if !dest_parent.has_variant_selection() {
+        return Some(mapped);
+    }
+    let var_path = find_containing_variant_selection(dest_parent)?;
+    Some(
+        mapped
+            .replace_prefix(&var_path.strip_variant_selections(), &var_path)
+            .unwrap_or(mapped),
+    )
 }
 
 #[cfg(test)]

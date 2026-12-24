@@ -211,13 +211,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
         // `B → A`. The site that closes a cycle can already be in the graph,
         // so this comes ahead of the duplicate search.
         if !self.arc_target_in_bounds(parent, target_stack, &source) {
-            self.hit_cycle = true;
-            self.errors.report(CompositionDiagnostic::ArcCycle(self.cycle_error(
-                parent,
-                arc,
-                target_root,
-                source,
-            )));
+            self.report_cycle(parent, arc, target_root, source);
             return Ok(());
         }
         // A duplicate site reached inside a skip sub-build is skipped, keeping

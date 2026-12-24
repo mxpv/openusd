@@ -23341,6 +23341,53 @@ over "Class"
     Ok(())
 }
 
+/// An edit reaches a prim through a specialize implied to the source a
+/// relocation moved it from.
+#[test]
+fn relocated_specialize_edit() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let body = r#"
+def "Reader" (
+    references = </Mid>
+)
+{
+    over "T"
+    {
+        def "K" {}
+    }
+}
+def "Mid" (
+    specializes = </Base>
+) {}
+def "Base" (
+    inherits = </Class>
+) {}
+over "Class"
+{
+    def "C"
+    {
+        def "S" (
+            specializes = </Class/T>
+        ) {}
+    }
+}
+"#;
+    let stage = open_text(&dir, &format!("{}{body}", relocates("</Mid/S>: </Mid/C/S>")))?;
+    assert_eq!(child_names(&stage, "/Reader/C/S")?, ["K"]);
+    let (notices, _sink) = capture_notices(&stage);
+    stage.root_layer().edit(|e| {
+        sdf::PrimSpec::new(e.data_mut(), "/Reader/T/N", sdf::Specifier::Def, "")?;
+        Ok(())
+    })?;
+    assert!(notices.borrow().resynced.contains(&sdf::path("/Reader/C/S/N")?));
+    assert_eq!(child_names(&stage, "/Reader/C/S")?, ["K", "N"]);
+    stage.remove_prim("/Reader/T/K")?;
+    assert!(notices.borrow().resynced.contains(&sdf::path("/Reader/C/S/K")?));
+    assert_eq!(child_names(&stage, "/Reader/C/S")?, ["N"]);
+    assert!(stage.prim("/Reader/C/S/K")?.prim_stack()?.is_empty());
+    Ok(())
+}
+
 /// An edit reaches a prim that reads a path between two relocations, moved
 /// there by the first and away by the second.
 #[test]
@@ -23604,6 +23651,75 @@ over "P4" (
     Ok(())
 }
 
+/// A target or expression that lands on a path a relocation owns is dropped
+/// where the content itself, kept through a variant, composes there (C++
+/// 26.08). One authored through an arc beneath a relocation's source inside a
+/// variant keeps the source's path.
+#[test]
+fn relocation_owned_targets() -> Result<()> {
+    let lib = r#"
+def "Lib" {
+    int v = 8
+    rel r = </Lib/K>
+    pathExpression e = "/Lib/K"
+    def "K" {}
+}
+"#;
+    let owned = r#"
+def "View" (
+    prepend variantSets = "w"
+    variants = { string w = "y" }
+) {
+    variantSet "w" = {
+        "y" (references = </A>) {}
+    }
+}
+def "A" {
+    def "New" (references = ARC) {}
+}
+"#;
+    let beneath = r#"
+def "A" (
+    prepend variantSets = "v"
+    variants = { string v = "x" }
+) {
+    variantSet "v" = {
+        "x" {
+            def "Old" {
+                def "Mount" (references = </Lib>) {}
+            }
+        }
+    }
+}
+"#;
+    let spare = "</View/Spare>: </View/New>";
+    let cases = [
+        (spare, owned.replace("ARC", "</Lib>"), "/View/New", None),
+        (spare, owned.replace("ARC", "@./lib.usda@</Lib>"), "/View/New", None),
+        (
+            "</A/Old>: </A/New>",
+            beneath.to_owned(),
+            "/A/New/Mount",
+            Some("/A/Old/Mount/K"),
+        ),
+    ];
+    for (pairs, body, prim, target) in cases {
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join("lib.usda"), format!("#usda 1.0{lib}"))?;
+        let stage = open_text(&dir, &format!("{}{body}{lib}", relocates(pairs)))?;
+        assert_eq!(stage.attribute(format!("{prim}.v"))?.get::<i32>()?, Some(8), "{prim}");
+        assert_eq!(child_names(&stage, prim)?, ["K"], "{prim}");
+        assert_eq!(
+            target_names(&stage, &format!("{prim}.r"))?,
+            Vec::from_iter(target),
+            "{prim}"
+        );
+        let e = stage.attribute(format!("{prim}.e"))?.get::<sdf::PathExpression>()?;
+        assert_eq!(e.expect("a value").to_string(), target.unwrap_or_default(), "{prim}");
+    }
+    Ok(())
+}
+
 /// A child an arc brings to a path that a relocation owns is deleted by a
 /// relocate, as C++ 26.08 deletes it, whether or not the relocation brings the
 /// child too. The arc's layer keeps its spec.
@@ -23835,5 +23951,481 @@ fn empty_relocate_target_edits() -> Result<()> {
         editor.apply(),
         Err(usd::NamespaceEditError::SourceNotFound(_))
     ));
+    Ok(())
+}
+
+/// A class arc implied across a relocation, a payload or a variant targets the
+/// path its class maps to there (C++ `_DetermineInheritPath`). The names and
+/// values are those C++ 26.08 composes.
+#[test]
+fn implied_class_paths() -> Result<()> {
+    let scenes = [
+        (
+            "a specialize whose target inherits what it reaches",
+            "</P0/C>: </P0/T>",
+            r#"
+over "P0" (
+    references = </P4>
+    specializes = </P4>
+) {
+}
+def "P4" {
+    def "C" (
+        inherits = </P5>
+        instanceable = true
+        prepend variantSets = "v"
+        variants = { string v = "x" }
+    ) {
+        variantSet "v" = {
+            "x" {
+                def "T" (inherits = </P5>) {
+                }
+            }
+        }
+    }
+}
+over "P5" {
+    def "T" {
+        int val = 15
+    }
+}
+def "Ext2" (references = </P0/T/T/T>) {
+}"#,
+            "/Ext2",
+            &[] as &[&str],
+            Some(15),
+        ),
+        (
+            "a relocated prim specializes beneath a variant",
+            "</A/Old>: </A/New>",
+            r#"
+def "A" (
+    prepend variantSets = "v"
+    variants = { string v = "x" }
+) {
+    variantSet "v" = {
+        "x" {
+            over "Old" (specializes = </B>) {}
+        }
+    }
+}
+def "B" (
+    prepend variantSets = "v"
+    variants = { string v = "x" }
+) {
+    variantSet "v" = {
+        "x" {
+            int val = 6
+        }
+    }
+}
+"#,
+            "/A/New",
+            &[] as &[&str],
+            Some(6),
+        ),
+        (
+            "a class of a payload to a child",
+            "</A/S>: </A/C>, </Cls/C/S>: </Cls/S>",
+            r#"
+def "A" (
+    inherits = </B>
+    prepend variantSets = "v"
+    variants = { string v = "x" }
+) {
+    variantSet "v" = {
+        "x" (payload = </B/C>) {}
+    }
+}
+def "B" (
+    inherits = </Cls>
+    payload = </Cls/C>
+) {}
+over "Cls" {
+    def "C" {
+        def "C" {
+            int val = 5
+        }
+    }
+}
+"#,
+            "/A/C",
+            &[],
+            None,
+        ),
+        (
+            "a class beneath a specialized child",
+            "</Base/S>: </Base/C/S>",
+            r#"
+def "A" (specializes = </Base/C>) {}
+def "Base" (
+    prepend variantSets = "v"
+    variants = { string v = "x" }
+) {
+    variantSet "v" = {
+        "x" {
+            over "S" (inherits = </Cls>) {}
+        }
+    }
+}
+def "Cls" {
+    def "T" {}
+}
+"#,
+            "/A/S",
+            &["T"],
+            None,
+        ),
+        (
+            "a missing class beneath two relocations",
+            "</A/S/C>: </A/T>, </B/S/C>: </B/T>",
+            r#"
+def "A" (inherits = </B>) {}
+def "B" (payload = </Base>) {}
+def "Base" (specializes = </Missing>) {}
+"#,
+            "/A",
+            &["T"],
+            None,
+        ),
+    ];
+    for (name, pairs, body, path, children, value) in scenes {
+        let dir = tempfile::tempdir()?;
+        let stage = open_text(&dir, &format!("{}{body}", relocates(pairs)))?;
+        assert_eq!(sorted_child_names(&stage, path)?, children, "{name}");
+        let attribute = stage.attribute(sdf::path(path)?.append_property("val")?)?;
+        assert_eq!(attribute.get::<i32>()?, value, "{name}");
+    }
+    Ok(())
+}
+
+/// An arc whose selected variant alone defines the prim is the arc that brings
+/// the prim in, so an edit target through it lands in that variant.
+#[test]
+fn arc_target_variant_child() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = open_text(
+        &dir,
+        r#"#usda 1.0
+def "A" (references = </Base>) {}
+def "Base" (
+    prepend variantSets = "v"
+    variants = { string v = "x" }
+) {
+    variantSet "v" = {
+        "x" {
+            def "C" {}
+        }
+    }
+}
+"#,
+    )?;
+    let child = sdf::path("/A/C")?;
+    let target = stage.edit_target_for_node(&child, EditTargetArc::Reference)?;
+    assert_eq!(target.map_to_spec_path(&child), Some(sdf::path("/Base{v=x}C")?));
+    Ok(())
+}
+
+/// A prim a relocation brings from a variant keeps the class it is authored
+/// with there.
+#[test]
+fn class_at_relocated_variant() -> Result<()> {
+    for arc in ["inherits", "specializes"] {
+        let dir = tempfile::tempdir()?;
+        let body = format!(
+            r#"
+def "A" (
+    prepend variantSets = "v"
+    variants = {{ string v = "x" }}
+) {{
+    variantSet "v" = {{
+        "x" {{
+            def "Old" ({arc} = </Base>) {{}}
+        }}
+    }}
+}}
+def "Base" {{
+    int v = 8
+    def "K" {{}}
+}}
+"#
+        );
+        let stage = open_text(&dir, &format!("{}{body}", relocates("</A/Old>: </A/New>")))?;
+        assert_eq!(stage.attribute("/A/New.v")?.get::<i32>()?, Some(8), "{arc}");
+        assert_eq!(child_names(&stage, "/A/New")?, ["K"], "{arc}");
+    }
+    Ok(())
+}
+
+/// A class beneath the prim that references it back has no path of its own on
+/// the referencing side, so no arc is implied to the prim standing there (C++
+/// `MapSourceToTarget`).
+#[test]
+fn implied_class_owned_path() -> Result<()> {
+    for arc in ["inherits", "specializes"] {
+        let dir = tempfile::tempdir()?;
+        fs::write(
+            dir.path().join("asset.usda"),
+            format!(
+                r#"#usda 1.0
+def "A" {{
+    def "P" ({arc} = </View/C>) {{}}
+}}
+class "View" {{
+    class "C" {{
+        int v = 1
+    }}
+}}
+"#
+            ),
+        )?;
+        let stage = open_text(
+            &dir,
+            r#"#usda 1.0
+def "View" (references = @./asset.usda@</A>) {
+    def "C" {
+        int v = 9
+        def "K" {}
+    }
+}
+"#,
+        )?;
+        assert_eq!(stage.attribute("/View/P.v")?.get::<i32>()?, Some(1), "{arc}");
+        assert!(child_names(&stage, "/View/P")?.is_empty(), "{arc}");
+    }
+    Ok(())
+}
+
+/// What a class holds beneath the inheriting prim's namespace is named where a
+/// reference to a prim below that one puts it: values, targets, notices and
+/// edits (C++ 26.08).
+#[test]
+fn implied_class_subroot() -> Result<()> {
+    for reference in ["references", "payload"] {
+        for class in ["inherits", "specializes"] {
+            let case = format!("{reference} {class}");
+            let dir = tempfile::tempdir()?;
+            fs::write(
+                dir.path().join("asset.usda"),
+                format!(
+                    r#"#usda 1.0
+class "C" {{
+    def "P" {{}}
+}}
+def "A" ({class} = </C>) {{
+    def "P" {{}}
+}}
+"#
+                ),
+            )?;
+            let stage = open_text(
+                &dir,
+                &format!(
+                    r#"#usda 1.0
+def "View" ({reference} = @./asset.usda@</A/P>) {{}}
+over "C" {{
+    over "P" {{
+        int v = 9
+        rel r = </C/P/K>
+        int c.connect = </C/P/K.o>
+        pathExpression q = "/C/P/K"
+        def "K" {{}}
+    }}
+}}
+"#
+                ),
+            )?;
+            assert_eq!(stage.attribute("/View.v")?.get::<i32>()?, Some(9), "{case}");
+            assert_eq!(target_names(&stage, "/View.r")?, ["/View/K"], "{case}");
+            let connections = stage.attribute("/View.c")?.connections()?;
+            assert_eq!(connections, [sdf::path("/View/K.o")?], "{case}");
+            let q = stage.attribute("/View.q")?.get::<sdf::PathExpression>()?;
+            assert_eq!(q.expect("a value").to_string(), "/View/K", "{case}");
+
+            let (notices, _sink) = capture_notices(&stage);
+            stage.attribute("/C/P.v")?.set(11)?;
+            let info = notices.borrow().changed_info_only.clone();
+            assert!(info.contains(&sdf::path("/View.v")?), "{case}: {info:?}");
+        }
+    }
+    Ok(())
+}
+
+/// A class implied across a reference with a time offset is read at its own
+/// layer's times (C++ `PcpMapFunction::ImpliedClass` keeps the class arc's
+/// offset).
+#[test]
+fn implied_class_offset() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("asset.usda"),
+        "#usda 1.0\ndef \"A\" (inherits = </C>) {}\nclass \"C\" {}\n",
+    )?;
+    let stage = open_text(
+        &dir,
+        r#"#usda 1.0
+def "View" (references = @./asset.usda@</A> (offset = 10; scale = 2)) {}
+class "C" {
+    double v.timeSamples = { 1: 9, 2: 11 }
+}
+"#,
+    )?;
+    let samples = stage
+        .attribute("/View.v")?
+        .time_samples()?
+        .expect("the class's samples");
+    assert_eq!(samples.iter().map(|sample| sample.0).collect::<Vec<_>>(), [1.0, 2.0]);
+    Ok(())
+}
+
+/// A class's target beneath a relocated prim is named by the relocation that
+/// put the prim there, where another one owns the path above it (C++ 26.08).
+#[test]
+fn implied_class_crossed_relocates() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let asset = r#"
+class "C" {
+    def "Z" {}
+    def "B" {
+        def "K" {
+            int val = 1
+        }
+    }
+}
+def "A" (inherits = </C>) {}
+"#;
+    fs::write(
+        dir.path().join("asset.usda"),
+        format!("{}{asset}", relocates("</A/B/K>: </A/W>")),
+    )?;
+    let body = r#"
+def "View" (references = @./asset.usda@</A>) {}
+class "C" {
+    rel r = </C/B/K>
+    pathExpression e = "/C/B/K"
+}
+"#;
+    let pairs = "</View/Z>: </View/B>, </View/W>: </View/B/K>";
+    let stage = open_text(&dir, &format!("{}{body}", relocates(pairs)))?;
+    assert_eq!(stage.composition_errors().len(), 0);
+    assert_eq!(stage.attribute("/View/B/K.val")?.get::<i32>()?, Some(1));
+    assert_eq!(target_names(&stage, "/View.r")?, ["/View/B/K"]);
+    let e = stage.attribute("/View.e")?.get::<sdf::PathExpression>()?;
+    assert_eq!(e.expect("a value").to_string(), "/View/B/K");
+    Ok(())
+}
+
+/// A relocation into a prim its source inherits from is a cycle: the relocated
+/// prim holds the child it is, and that child nothing (C++ 26.08).
+#[test]
+fn relocation_cycle_ends() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let body = r#"
+def "P0" (references = </P2>) {
+    def "S" {}
+}
+def "P2" {
+    def "C" (inherits = </P2/S>) {}
+}
+"#;
+    let stage = open_text(&dir, &format!("{}{body}", relocates("</P0/C>: </P0/S/C>")))?;
+    assert_eq!(child_names(&stage, "/P0/S/C")?, ["C"]);
+    assert!(child_names(&stage, "/P0/S/C/C")?.is_empty());
+    let errors = stage.composition_errors();
+    assert!(
+        errors
+            .iter()
+            .any(|error| matches!(error, pcp::CompositionDiagnostic::ArcCycle(_))),
+        "{errors:?}"
+    );
+    Ok(())
+}
+
+/// A relocation in the namespace of a reference's target is implied to the
+/// namespace of the prim that authors the reference. There it moves `/P2/C/S`
+/// to `/P2/C`, the prim above it, which is a cycle (C++ 26.08).
+#[test]
+fn implied_relocation_cycle() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let body = r#"#usda 1.0
+(
+    relocates = {
+        </P2/S>: </P2/C/S>,
+        </P4/S>: </P4/C>
+    }
+)
+def "P2" (references = </P4>) {}
+"#;
+    let stage = open_text(&dir, body)?;
+    stage.prim("/P2/C")?.child_names()?;
+    let errors = stage.composition_errors();
+    let relocated = errors.iter().any(|error| match error {
+        pcp::CompositionDiagnostic::ArcCycle(cycle) => {
+            cycle.composing.as_str() == "/P2/C" && cycle.hops.last().is_some_and(|hop| hop.path.as_str() == "/P2/C/S")
+        }
+        _ => false,
+    });
+    assert!(relocated, "{errors:?}");
+    Ok(())
+}
+
+/// A specializes that a root-level arc already brings still implies the classes
+/// beneath it upward (C++ 26.08).
+#[test]
+fn placeholder_implies_classes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("b.usda"),
+        r#"#usda 1.0
+over "P1" (inherits = </P3>) {
+    over "T" (
+        variants = { string v = "x" }
+        prepend variantSets = "v"
+    ) {
+        over "C" (prepend variantSets = "v") {
+            variantSet "v" = {
+                "x" (specializes = </P1/C/T>) {}
+            }
+        }
+        def "S" (payload = </P2/S>) {}
+        variantSet "v" = {
+            "x" (payload = </P2>) {}
+        }
+    }
+}
+def "P2" {
+    def "S" (
+        variants = { string v = "x" }
+        prepend variantSets = "v"
+    ) {
+        variantSet "v" = {
+            "x" (specializes = </P2/C>) {}
+        }
+    }
+}
+def "P3" {
+    def "C" (inherits = </P3/T>) {}
+}
+"#,
+    )?;
+    let body = r#"#usda 1.0
+def "P0" {
+    over "S" {
+        def "C" (
+            inherits = </P0/T>
+            payload = @./b.usda@</P1/C>
+        ) {}
+    }
+    over "T" {
+        def "T" {
+            int val = 7
+            def "K" {}
+        }
+    }
+}
+"#;
+    let stage = open_text(&dir, body)?;
+    assert_eq!(child_names(&stage, "/P0/S/C/S")?, ["K"]);
+    assert_eq!(stage.attribute("/P0/S/C/S.val")?.get::<i32>()?, Some(7));
     Ok(())
 }

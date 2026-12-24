@@ -165,35 +165,6 @@ impl IntoIterator for ExprVarDeps {
     }
 }
 
-/// The nearest namespace ancestor of `path` (inclusive) whose final component
-/// is a variant selection, or `None` if there is none (C++
-/// `_FindContainingVariantSelection`).
-fn find_containing_variant_selection(path: &Path) -> Option<Path> {
-    path.ancestors().find(Path::is_variant_selection)
-}
-
-/// Maps a class-arc parent site back across the arc to the site to inherit (C++
-/// `_DetermineInheritPath`), returning `None` when the parent is outside the
-/// arc's co-domain.
-///
-/// Variant selections address opinion storage in a layer but are not part of
-/// composed namespace, so they must never appear in mapping-function paths. To
-/// add a class arc at a variant-selection site we strip the selections before
-/// mapping and re-add the nearest containing selection afterwards.
-fn determine_inherit_path(parent_path: &Path, inherit_map: &MapFunction) -> Option<Path> {
-    if !parent_path.has_variant_selection() {
-        return inherit_map.map_target_to_source(parent_path);
-    }
-    let var_path = find_containing_variant_selection(parent_path)?;
-    let stripped = parent_path.strip_variant_selections();
-    let mapped = inherit_map.map_target_to_source(&stripped)?;
-    Some(
-        mapped
-            .replace_prefix(&var_path.strip_variant_selections(), &var_path)
-            .unwrap_or(mapped),
-    )
-}
-
 /// A borrowed parent-frame in the recursive sub-index build chain (C++
 /// `PcpPrimIndex_StackFrame`).
 ///

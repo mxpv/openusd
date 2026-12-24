@@ -690,9 +690,10 @@ impl Stage {
     /// Builds (or reuses) the prim's composition index, finds the strongest node
     /// of the requested arc kind that authors a spec, and captures that node's
     /// target layer and namespace mapping, so authoring a composed path lands at
-    /// the corresponding spec path in the arc's source layer. Returns
-    /// [`StageAuthoringError::NoArcNode`] when `prim_path` has no such arc (an
-    /// unloaded payload contributes no node).
+    /// the corresponding spec path in the arc's source layer. A variant the
+    /// arc's target selects counts as that arc. Returns
+    /// [`NoArcNode`](StageAuthoringError::NoArcNode) when `prim_path` has no
+    /// such arc (an unloaded payload contributes no node).
     ///
     /// When `prim_path` is an instance proxy or lies in a prototype, the target
     /// addresses the content the instances share, and its mapping is expressed
