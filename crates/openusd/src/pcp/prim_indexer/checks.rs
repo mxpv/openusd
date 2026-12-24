@@ -7,7 +7,7 @@ use std::iter;
 use crate::sdf::Path;
 
 use crate::pcp::layer_stack::LayerStackId;
-use crate::pcp::prim_graph::{ArcType, Node, NodeId, PrimIndexGraph};
+use crate::pcp::prim_graph::{ArcType, Node, NodeId, PrimIndexGraph, is_class_based_arc};
 use crate::pcp::prim_index::stack_has_spec;
 use crate::pcp::{CompositionDiagnostic, CycleChain, CycleHop, LayerId};
 
@@ -117,6 +117,33 @@ impl<'a, 'f> Indexer<'a, 'f> {
         self.hit_cycle = true;
         let error = self.cycle_error(parent, arc, rep, path);
         self.errors.report(CompositionDiagnostic::ArcCycle(error));
+    }
+
+    /// Refuses a class arc that closes a cycle
+    /// ([`refuse_cycle`](Self::refuse_cycle)).
+    ///
+    /// An arc implied by another node, `origin`, is not checked under a
+    /// relocate (C++ `_CheckForCycle`): its path takes in the relocation, where
+    /// the relocate stands at the source.
+    pub(super) fn refuse_class_cycle(
+        &mut self,
+        parent: NodeId,
+        origin: NodeId,
+        arc: ArcType,
+        site: (LayerStackId, LayerId),
+        path: &Path,
+    ) -> bool {
+        (parent == origin || !self.is_under_relocate(parent)) && self.refuse_cycle(parent, arc, site, path)
+    }
+
+    /// Whether the first arc above `node` that is not class-based, its own
+    /// included, is a relocate. A graph being composed for an arc of another
+    /// goes on above its root with that arc.
+    fn is_under_relocate(&self, node: NodeId) -> bool {
+        let arc = self
+            .above(node)
+            .find_map(|(_, arc)| arc.filter(|&arc| !is_class_based_arc(arc)));
+        arc == Some(ArcType::Relocate)
     }
 
     /// Whether any layer in the stack `stack` authors a spec at `path`.

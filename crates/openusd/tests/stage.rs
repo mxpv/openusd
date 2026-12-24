@@ -24429,3 +24429,70 @@ def "P0" {
     assert_eq!(stage.attribute("/P0/S/C/S.val")?.get::<i32>()?, Some(7));
     Ok(())
 }
+
+/// A class an asset names like a prim above the reference to it is not implied
+/// to that prim, which would hold itself (C++ `_CheckForCycle`). The cycle is
+/// reported once, and goes when the arc is retargeted.
+#[test]
+fn implied_class_cycle() -> Result<()> {
+    for arc in ["inherits", "specializes"] {
+        let dir = tempfile::tempdir()?;
+        fs::write(
+            dir.path().join("asset.usda"),
+            format!(
+                r#"#usda 1.0
+def "A" {{
+    def "P" ({arc} = </World>) {{}}
+}}
+class "World" {{
+    int v = 1
+}}
+class "Alt" {{
+    int v = 7
+}}
+"#
+            ),
+        )?;
+        let stage = open_text(
+            &dir,
+            r#"#usda 1.0
+def "World" {
+    int v = 9
+    def "View" (references = @./asset.usda@</A>) {}
+}
+class "Alt" {
+    def "Restored" {}
+}
+"#,
+        )?;
+        let read = || -> Result<_> {
+            Ok((
+                stage.attribute("/World/View/P.v")?.get::<i32>()?,
+                child_names(&stage, "/World/View/P")?,
+                stage
+                    .composition_errors()
+                    .iter()
+                    .map(|error| matches!(error, pcp::CompositionDiagnostic::ArcCycle(_)))
+                    .collect::<Vec<_>>(),
+            ))
+        };
+        assert_eq!(read()?, (Some(1), vec![], vec![true]), "{arc}");
+        let asset = identifier_by_leaf(&stage, "asset.usda");
+        let field = match arc {
+            "inherits" => sdf::FieldKey::InheritPaths,
+            _ => sdf::FieldKey::Specializes,
+        };
+        for (target, expected) in [
+            ("/Alt", (Some(7), vec!["Restored".to_owned()], vec![])),
+            ("/World", (Some(1), vec![], vec![true])),
+        ] {
+            let list = vt::Value::PathListOp(sdf::PathListOp::explicit([sdf::path(target)?]));
+            stage.layer(&asset)?.expect("loaded").edit(|edit| {
+                edit.data_mut().set_field(&sdf::path("/A/P")?, field.as_str(), list);
+                Ok(())
+            })?;
+            assert_eq!(read()?, expected, "{arc} {target}");
+        }
+    }
+    Ok(())
+}

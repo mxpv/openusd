@@ -94,14 +94,6 @@ impl<'a, 'f> Indexer<'a, 'f> {
         let implied = origin != parent;
         let (parent_stack, rep) = self.node_site(parent);
 
-        // A class nested with a prim above the arc would contain that prim, or
-        // be contained by it, without end. The arc is dropped and the rest of
-        // the prim still composes. An implied arc is a copy of one checked
-        // where it was authored, and can stand at a nested site.
-        if !implied && self.refuse_cycle(parent, arc, (parent_stack, rep), &inherit_path) {
-            return Ok(None);
-        }
-
         // Dedup: a matching child already inherits this site.
         if let Some(existing) = self.find_matching_child(parent, rep, &inherit_path, arc, &inherit_map, origin) {
             // A specializes implied to the root keeps the arc of the stronger
@@ -127,6 +119,13 @@ impl<'a, 'f> Indexer<'a, 'f> {
             if added.is_some() {
                 return Ok(added);
             }
+        }
+
+        // A class nested with a prim above the arc would contain that prim, or
+        // be contained by it, without end. The arc is dropped and the rest of
+        // the prim still composes.
+        if self.refuse_class_cycle(parent, origin, arc, (parent_stack, rep), &inherit_path) {
+            return Ok(None);
         }
 
         // Specializes need the inert-placeholder / copy-to-root structure (C++
@@ -438,6 +437,9 @@ impl<'a, 'f> Indexer<'a, 'f> {
 
         if let Some(existing) = self.find_matching_child(root, rep, &src_path, ArcType::Specialize, &map, src) {
             return Ok(Some(existing));
+        }
+        if self.refuse_class_cycle(root, src, ArcType::Specialize, (src_stack, rep), &src_path) {
+            return Ok(None);
         }
         // C++ `_AddArc` with `skipDuplicateNodes`: a site already reached by
         // another path is not copied again (the inert placeholder at `src` is
