@@ -1,16 +1,16 @@
 //! Relocates: non-destructive namespace remapping.
 //!
-//! Stateless free functions covering all relocate logic: extracting
-//! `layerRelocates` from layer metadata ([`validate_layer_relocates`]), tracing
-//! nested relocates to where their content was authored ([`relocate_origins`])
-//! and folding relocated child names ([`apply_child_relocates`]). Layer
-//! authored pairs live on the [`LayerGraph`](super::LayerGraph);
-//! stack-effective queries apply duplicate-source and conflict rules for the
-//! layer stack being composed. The layer graph is passed in through
-//! parameters, and nothing references
+//! `layerRelocates` is extracted from layer metadata
+//! ([`validate_layer_relocates`]), and each layer's authored pairs live on the
+//! [`LayerGraph`](super::LayerGraph). [`StackRelocates`] holds those in force
+//! in one layer stack, after the duplicate-source and conflict rules, with
+//! nested relocates traced to where their content was authored.
+//! [`apply_child_relocates`] folds relocated child names. The layer graph is
+//! passed in through parameters, and nothing references
 //! [`IndexCache`](super::index_cache::IndexCache) directly.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::mem;
 
 use crate::sdf::{self, Path, RelocateList, element_cmp};
 use crate::tf::Token;
@@ -48,37 +48,147 @@ impl RelocateOccurrence {
     }
 }
 
-/// The path the content each of `relocates` moves has before any of them moves
-/// it (C++ `ProcessedRelocateInfo::computedSourceOrigin`).
-pub(crate) fn relocate_origins(relocates: &[(Path, Path, LayerId)]) -> Vec<Path> {
-    let mut origins = vec![None; relocates.len()];
-    for index in 0..relocates.len() {
-        find_origin(index, relocates, &mut origins);
+/// The relocates in force in one layer stack, which it holds as C++
+/// `PcpLayerStack` does.
+#[derive(Debug, Default)]
+pub(crate) struct StackRelocates {
+    /// Those of the strongest layer first, without the ones a duplicate source
+    /// or a conflict drops.
+    entries: Vec<StackRelocate>,
+    /// The entry that moves the prim at each path (C++
+    /// `GetIncrementalRelocatesSourceToTarget`).
+    by_source: sdf::PathMap<usize>,
+    /// The entry that moves a prim to each path (C++
+    /// `GetIncrementalRelocatesTargetToSource`).
+    by_target: sdf::PathMap<usize>,
+    /// The entries that move a child of the prim at each path, or move a prim
+    /// to be its child.
+    by_parent: sdf::PathMap<Vec<usize>>,
+    /// Each entry's source and origin, and its target if it has one, in path
+    /// order.
+    sorted: Vec<(Path, usize)>,
+}
+
+/// One relocate in force in a layer stack.
+#[derive(Debug)]
+pub(crate) struct StackRelocate {
+    /// The path the prim moves from, as authored.
+    pub(crate) source: Path,
+    /// The path it moves to, empty where the relocate deletes it.
+    pub(crate) target: Path,
+    /// The path the content moved has before any relocate moves it (C++
+    /// `ProcessedRelocateInfo::computedSourceOrigin`).
+    pub(crate) origin: Path,
+    /// The layer that authors the relocate.
+    pub(crate) layer: LayerId,
+}
+
+impl StackRelocates {
+    /// The relocates in force among `authored`, the structurally valid ones of
+    /// a stack's layers, strongest layer first, or `None` where there are none.
+    pub(crate) fn new(authored: Vec<(Path, Path, LayerId)>) -> Option<Self> {
+        let pairs: RelocateList = authored
+            .iter()
+            .map(|(source, target, _)| (source.clone(), target.clone()))
+            .collect();
+        let status = analyze_relocate_occurrences(&pairs);
+        let mut entries: Vec<StackRelocate> = authored
+            .into_iter()
+            .zip(status)
+            .filter(|(_, status)| status.is_active())
+            .map(|((source, target, layer), _)| StackRelocate {
+                origin: source.clone(),
+                source,
+                target,
+                layer,
+            })
+            .collect();
+        if entries.is_empty() {
+            return None;
+        }
+        let mut held = Self::default();
+        for (index, entry) in entries.iter().enumerate() {
+            held.by_source.insert(entry.source.clone(), index);
+            if !entry.target.is_empty() {
+                held.by_target.insert(entry.target.clone(), index);
+            }
+            let (from, to) = (entry.source.parent(), entry.target.parent());
+            let to = to.filter(|to| Some(to) != from.as_ref());
+            for parent in from.into_iter().chain(to) {
+                held.by_parent.entry(parent).or_default().push(index);
+            }
+        }
+
+        let mut traced = vec![false; entries.len()];
+        for index in 0..entries.len() {
+            trace_origin(index, &mut entries, &held.by_target, &mut traced);
+        }
+        for (index, entry) in entries.iter().enumerate() {
+            let paths = [&entry.source, &entry.origin, &entry.target].into_iter();
+            held.sorted
+                .extend(paths.filter(|path| !path.is_empty()).map(|path| (path.clone(), index)));
+        }
+        held.sorted.sort_unstable();
+        held.entries = entries;
+        Some(held)
     }
-    origins.into_iter().flatten().collect()
+
+    /// The relocate that moves the prim at `source`, a deletion included.
+    pub(crate) fn moving(&self, source: &Path) -> Option<&StackRelocate> {
+        self.by_source.get(source).map(|&index| &self.entries[index])
+    }
+
+    /// The relocate that moves a prim to `target`.
+    pub(crate) fn onto(&self, target: &Path) -> Option<&StackRelocate> {
+        self.by_target.get(target).map(|&index| &self.entries[index])
+    }
+
+    /// The relocates that move a child of `parent`, or move a prim to be one.
+    pub(crate) fn of_children(&self, parent: &Path) -> impl Iterator<Item = &StackRelocate> {
+        self.by_parent
+            .get(parent)
+            .into_iter()
+            .flatten()
+            .map(|&index| &self.entries[index])
+    }
+
+    /// The relocates whose source, origin or target lies at or beneath `path`,
+    /// those of the strongest layer first.
+    pub(crate) fn beneath(&self, path: &Path) -> impl Iterator<Item = &StackRelocate> {
+        let from = &self.sorted[self.sorted.partition_point(|(at, _)| at < path)..];
+        let end = from.partition_point(|(at, _)| at.has_prefix(path));
+        let mut found: Vec<usize> = from[..end].iter().map(|&(_, index)| index).collect();
+        found.sort_unstable();
+        found.dedup();
+        found.into_iter().map(|index| &self.entries[index])
+    }
 }
 
 /// Fills in the origin of the relocate at `index` (C++
-/// `_ComputeSourceOriginForTargetIfNeeded`). A source beneath the target of
-/// another relocate names content that one moved there, so it is moved back to
-/// the other's origin. The authored source stands in until then, and ends a
-/// cycle of relocates that meets it.
-fn find_origin(index: usize, relocates: &[(Path, Path, LayerId)], origins: &mut [Option<Path>]) {
-    if origins[index].is_some() {
-        return;
+/// `_ComputeSourceOriginForTargetIfNeeded`), and of each it depends on. A
+/// source beneath the target of another relocate names content that one moved
+/// there, so it is moved back to the other's origin. The authored source stands
+/// in until then, and ends a cycle of relocates that meets it.
+fn trace_origin(
+    mut index: usize,
+    relocates: &mut [StackRelocate],
+    by_target: &sdf::PathMap<usize>,
+    traced: &mut [bool],
+) {
+    let mut chain = Vec::new();
+    while !mem::replace(&mut traced[index], true) {
+        let source = &relocates[index].source;
+        let Some(outer) = source.ancestors().find_map(|path| by_target.get(&path).copied()) else {
+            break;
+        };
+        chain.push((index, outer));
+        index = outer;
     }
-    let source = &relocates[index].0;
-    origins[index] = Some(source.clone());
-    let enclosing = (relocates.iter().enumerate()).filter(|(_, (_, target, _))| source.has_prefix(target));
-    let Some((outer, (_, target, _))) = enclosing.max_by_key(|(_, (_, target, _))| target.as_str().len()) else {
-        return;
-    };
-    find_origin(outer, relocates, origins);
-    if let Some(origin) = origins[outer]
-        .as_ref()
-        .and_then(|origin| source.replace_prefix(target, origin))
-    {
-        origins[index] = Some(origin);
+    for (index, outer) in chain.into_iter().rev() {
+        let StackRelocate { target, origin, .. } = &relocates[outer];
+        if let Some(origin) = relocates[index].source.replace_prefix(target, origin) {
+            relocates[index].origin = origin;
+        }
     }
 }
 
@@ -89,9 +199,9 @@ fn find_origin(index: usize, relocates: &[(Path, Path, LayerId)], origins: &mut 
 /// cross-hierarchy targets are appended in the normative element order (spec
 /// 11.3.1's `path_element_sorted`, [`sdf::element_cmp`]).
 /// Every relocation source under `parent` is recorded in `prohibited`.
-pub(crate) fn apply_child_relocates(
+pub(crate) fn apply_child_relocates<'a>(
     parent: &Path,
-    pairs: impl IntoIterator<Item = (Path, Path)>,
+    pairs: impl IntoIterator<Item = (&'a Path, &'a Path)>,
     name_order: &mut Vec<Token>,
     name_set: &mut HashSet<Token>,
     prohibited: &mut HashSet<Token>,
@@ -542,6 +652,8 @@ fn relocate_invalid_reason(source: &Path, target: &Path) -> Option<InvalidReloca
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
+
     use super::*;
 
     /// Freshness is per occurrence, not per value: an occurrence the batch
@@ -739,13 +851,81 @@ mod tests {
         }
     }
 
+    /// A stack holds the relocates in force alone, each found by its source and
+    /// the source's parent, by its target and the target's parent unless it
+    /// deletes the prim, and by each path above them.
+    #[test]
+    fn stack_relocates_lookup() {
+        let p = |s: &str| match s {
+            "" => Path::default(),
+            s => Path::new(s).unwrap(),
+        };
+        let (strong, weak) = (LayerId::from_raw(0), LayerId::from_raw(1));
+        let relocates = StackRelocates::new(vec![
+            (p("/W/A"), p("/W/B"), strong),
+            (p("/W/Gone"), p(""), strong),
+            (p("/W/A"), p("/W/C"), weak),
+            (p("/W/B/K"), p("/V/K"), weak),
+        ])
+        .unwrap();
+        assert_eq!(relocates.beneath(&Path::abs_root()).count(), 3);
+        let moved = relocates.moving(&p("/W/A")).unwrap();
+        assert_eq!((&moved.target, moved.layer), (&p("/W/B"), strong));
+        assert!(relocates.moving(&p("/W/Gone")).unwrap().target.is_empty());
+        assert!(relocates.onto(&p("/W/C")).is_none());
+        assert!(relocates.onto(&p("")).is_none());
+        // `/W/B/K` names the child of the prim that came from `/W/A`.
+        assert_eq!(relocates.onto(&p("/V/K")).unwrap().origin, p("/W/A/K"));
+
+        let of = |parent: &str| -> Vec<Path> {
+            let parent = p(parent);
+            let relocates = relocates.of_children(&parent);
+            relocates.map(|relocate| relocate.source.clone()).collect()
+        };
+        assert_eq!(of("/W"), [p("/W/A"), p("/W/Gone")]);
+        assert_eq!(of("/W/B"), [p("/W/B/K")]);
+        assert_eq!(of("/V"), [p("/W/B/K")]);
+        assert!(of("/V/K").is_empty());
+
+        let beneath = |path: &str| -> Vec<Path> {
+            let path = p(path);
+            let relocates = relocates.beneath(&path);
+            relocates.map(|relocate| relocate.source.clone()).collect()
+        };
+        assert_eq!(beneath("/W/A"), [p("/W/A"), p("/W/B/K")]);
+        assert_eq!(beneath("/V"), [p("/W/B/K")]);
+        assert!(beneath("/W/G").is_empty());
+    }
+
+    /// Each relocate takes a child of the prim the next one moves, so the
+    /// origin of the first depends on every other. A chain of any length
+    /// resolves on a small thread stack.
+    #[test]
+    fn deep_origin_chain() {
+        let resolve = || {
+            let p = |s: &str| Path::new(s).unwrap();
+            let chain = (0..2000).map(|i| {
+                let target = match i {
+                    0 => "/W/End".to_string(),
+                    i => format!("/W/P{}", i - 1),
+                };
+                (p(&format!("/W/P{i}/K")), p(&target), LayerId::from_raw(0))
+            });
+            let relocates = StackRelocates::new(chain.collect()).unwrap();
+            let origin = &relocates.onto(&p("/W/End")).unwrap().origin;
+            assert_eq!(origin.as_str(), format!("/W/P1999{}", "/K".repeat(2000)));
+        };
+        let thread = thread::Builder::new().stack_size(256 * 1024).spawn(resolve);
+        thread.unwrap().join().unwrap();
+    }
+
     /// Children relocated in from a different parent are appended in the
     /// normative element order (spec 11.3.1's `path_element_sorted`), not the
     /// authored or byte-lexicographic order: `B9` precedes `B10` because the
     /// digit runs compare numerically, even though `"B10" < "B9"` byte-wise.
     #[test]
     fn relocated_in_children_element_ordered() {
-        let pairs = vec![
+        let pairs = [
             (Path::new("/Src/B10").unwrap(), Path::new("/Dst/B10").unwrap()),
             (Path::new("/Src/B9").unwrap(), Path::new("/Dst/B9").unwrap()),
         ];
@@ -754,7 +934,7 @@ mod tests {
         let mut prohibited = HashSet::new();
         apply_child_relocates(
             &Path::new("/Dst").unwrap(),
-            pairs,
+            pairs.iter().map(|(source, target)| (source, target)),
             &mut name_order,
             &mut name_set,
             &mut prohibited,

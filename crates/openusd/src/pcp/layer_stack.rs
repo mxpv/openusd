@@ -29,6 +29,7 @@ use crate::sdf::LayerOffset;
 use crate::vt::Value;
 
 use super::layer_graph::LayerId;
+use super::relocates::StackRelocates;
 
 /// An opaque handle to a composed layer stack within one
 /// [`LayerGraph`](super::layer_graph::LayerGraph) — a key into its
@@ -289,6 +290,10 @@ struct LayerStackInstance {
     /// one of these names can swap the stack's membership, so change processing
     /// treats it as significant for every prim using the stack.
     sublayer_var_deps: HashSet<String>,
+    /// The relocates in force in the stack, which the graph derives from the
+    /// members' own (`GraphState::refresh_relocates`), or `None` where it has
+    /// none.
+    relocates: Option<Box<StackRelocates>>,
 }
 
 /// The minimum number of instances that must mint since the last sweep before
@@ -375,6 +380,9 @@ pub(crate) struct LayerStackRegistry {
     /// [`ripe_for_sweep`](Self::ripe_for_sweep) trigger, together with the
     /// interner's fresh-context count.
     minted_since_sweep: usize,
+    /// The stacks whose members were resolved again since their relocates in
+    /// force were last derived.
+    stale_relocates: BTreeSet<LayerStackId>,
 }
 
 impl LayerStackRegistry {
@@ -458,6 +466,7 @@ impl LayerStackRegistry {
                 expr_id,
                 vars_source,
                 sublayer_var_deps: HashSet::new(),
+                relocates: None,
             },
         );
         self.by_key.insert(key, id);
@@ -582,6 +591,7 @@ impl LayerStackRegistry {
         instance.expr_vars = expr_vars;
         instance.expr_id = expr_id;
         instance.vars_source = vars_source;
+        self.stale_relocates.insert(id);
         delta
     }
 
@@ -620,6 +630,26 @@ impl LayerStackRegistry {
             .get_mut(&id)
             .expect("a recomposed stack is interned")
             .sublayer_var_deps = deps;
+    }
+
+    /// The relocates in force in a stack, or `None` where it has none or the
+    /// registry does not hold the handle.
+    pub(crate) fn relocates(&self, id: LayerStackId) -> Option<&StackRelocates> {
+        self.instances.get(&id)?.relocates.as_deref()
+    }
+
+    /// Replaces the relocates in force in a stack.
+    pub(crate) fn set_relocates(&mut self, id: LayerStackId, relocates: Option<StackRelocates>) {
+        self.instances.get_mut(&id).expect("the stack is interned").relocates = relocates.map(Box::new);
+        self.stale_relocates.remove(&id);
+    }
+
+    /// The stacks whose relocates in force are to be derived again once the
+    /// layers in `changed` have new relocates: those holding one, and those
+    /// whose members were resolved again since.
+    pub(crate) fn to_relocate(&self, changed: &HashSet<LayerId>) -> BTreeSet<LayerStackId> {
+        let holding = changed.iter().flat_map(|&layer| self.stacks_using(layer));
+        self.stale_relocates.iter().copied().chain(holding).collect()
     }
 
     /// The variable names whose value differs between the interned contexts
@@ -670,6 +700,7 @@ impl LayerStackRegistry {
         for &id in &removed {
             let instance = self.instances.remove(&id).expect("removal ids were just enumerated");
             self.by_key.remove(&instance.key);
+            self.stale_relocates.remove(&id);
             for layer in instance.member_set {
                 unuse(&mut self.using, layer, id);
             }

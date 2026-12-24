@@ -755,7 +755,6 @@ pub(super) fn compose_child_names(
     layers: LayerRead<'_>,
     shared: bool,
 ) -> (Vec<Token>, HashSet<Token>) {
-    let has_relocates = layers.has_relocates();
     let mut name_order: Vec<Token> = Vec::new();
     let mut name_set: HashSet<Token> = HashSet::new();
     let mut prohibited: HashSet<Token> = HashSet::new();
@@ -781,13 +780,10 @@ pub(super) fn compose_child_names(
         // The pairs are the authored ones (C++
         // `GetIncrementalRelocatesSourceToTarget`): one whose source is
         // another's target is a conflict and takes no part.
-        // TODO(perf): each contributing node here, and each arc map the indexer
-        // folds relocates into, analyzes its layer stack's relocates again.
-        // Computed once per layer stack, as C++ `PcpLayerStack` holds them,
-        // this becomes a lookup.
-        if has_relocates {
-            let relocates = layers.incremental_relocate_entries(node.layer_stack_id());
-            let pairs = relocates.into_iter().map(|(source, target, _)| (source, target));
+        if let Some(relocates) = layers.relocates(node.layer_stack_id()) {
+            let pairs = relocates
+                .of_children(node.path())
+                .map(|relocate| (&relocate.source, &relocate.target));
             apply_child_relocates(node.path(), pairs, &mut name_order, &mut name_set, &mut prohibited);
         }
         // The layers that author the prim fold weakest-first; the run is

@@ -335,9 +335,10 @@ impl<'a, 'f> Indexer<'a, 'f> {
     /// relocation. `None` when neither `path` nor any ancestor is a relocation
     /// source.
     pub(super) fn prohibiting_relocation_source(&self, ambient: LayerStackId, path: &Path) -> Option<(Path, String)> {
+        let relocates = self.inputs.stack.relocates(ambient)?;
         path.ancestors().find_map(|cur| {
-            let layer = self.inputs.stack.relocation_source_layer(ambient, &cur)?.to_string();
-            Some((cur, layer))
+            let layer = relocates.moving(&cur)?.layer;
+            Some((cur, self.inputs.stack.identifier(layer).to_string()))
         })
     }
 

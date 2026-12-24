@@ -894,5 +894,23 @@ mod tests {
             Some(Path::new("/W/B").unwrap()),
             "s2's own stack keeps its authored relocate active"
         );
+
+        // Muting s1 alone ends the conflict within combo's stack, and
+        // unmuting it brings the conflict back.
+        graph
+            .unmute_layer("combo.usda")
+            .expect("unmuting combo changed the set");
+        for (muted, source) in [(true, Some("/W/B")), (false, None)] {
+            match muted {
+                true => graph.mute_layer("s1.usda".to_string()),
+                false => graph.unmute_layer("s1.usda"),
+            }
+            .expect("toggling s1 changed the set");
+            assert_eq!(
+                graph.relocation_source(combo_stack, &Path::new("/W/C").unwrap()),
+                source.map(|source| Path::new(source).unwrap()),
+                "s1 muted: {muted}"
+            );
+        }
     }
 }

@@ -2844,6 +2844,42 @@ fn relocated_info_notice() -> Result<()> {
     Ok(())
 }
 
+/// Of two sublayers that relocate one source, the stronger decides where it
+/// goes, whichever that is after an edit of `subLayers`.
+#[test]
+fn sublayer_order_relocates() -> Result<()> {
+    let dir = relocated_reference()?;
+    let to =
+        |target: &str| format!("#usda 1.0\n(\n    relocates = {{\n        </Ref/Inner>: </Ref/{target}>\n    }}\n)\n");
+    fs::write(dir.path().join("a.usda"), to("A"))?;
+    fs::write(dir.path().join("b.usda"), to("B"))?;
+    let root = "#usda 1.0\n(\n    subLayers = [@./a.usda@, @./b.usda@]\n)\n\
+        def \"Ref\" (\n    references = @./source.usda@</Source>\n)\n{\n}\n";
+    fs::write(dir.path().join("root.usda"), root)?;
+    let stage = usd::Stage::open(dir.path().join("root.usda").to_str().unwrap())?;
+    let children = || -> Result<Vec<String>> {
+        let names = stage.prim("/Ref")?.child_names()?;
+        Ok(names.iter().map(ToString::to_string).collect())
+    };
+    assert_eq!(children()?, ["A"]);
+
+    let edits: [(&[&str], &str); 4] = [
+        (&["./b.usda", "./a.usda"], "B"),
+        (&["./a.usda"], "A"),
+        (&["./b.usda", "./a.usda"], "B"),
+        (&[], "Inner"),
+    ];
+    for (sublayers, child) in edits {
+        stage.root_layer().edit(|edit| {
+            edit.pseudo_root_mut()?.set_sublayers(sublayers.iter().copied());
+            Ok(())
+        })?;
+        assert_eq!(children()?, [child], "{sublayers:?}");
+        assert!(stage.prim(format!("/Ref/{child}").as_str())?.is_valid()?);
+    }
+    Ok(())
+}
+
 /// A reference whose target relocates `/Source/Inner` to `/Source/Moved`, so
 /// the referrer composes it at `/Ref/Moved` — a rename *below* the arc's own
 /// site, which is what an identity translation cannot reconstruct.

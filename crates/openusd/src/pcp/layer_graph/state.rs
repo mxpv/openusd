@@ -6,14 +6,14 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use crate::ar::{self, ResolvedPath};
-use crate::sdf::{self, LayerOffset, Path, RelocateList};
+use crate::sdf::{self, LayerOffset, Path};
 use crate::vt::Value;
 
 use crate::pcp::CompositionDiagnostic;
 use crate::pcp::diagnostics::Diagnostics;
 use crate::pcp::layer_stack::{LayerStackId, LayerStackRegistry, VarsSource};
 use crate::pcp::mapping::MapFunction;
-use crate::pcp::relocates::{analyze_relocate_occurrences, relocate_origins};
+use crate::pcp::relocates::StackRelocates;
 
 use super::sublayers::SublayerState;
 use super::{ExternalStack, LayerGraph, LayerId, LayerNode, LoadFailure, StackIdentity};
@@ -239,9 +239,8 @@ impl GraphState {
     /// Identifier of the strongest layer in `ambient` that authors a relocate
     /// whose SOURCE is `source`, or `None`.
     pub(crate) fn relocation_source_layer(&self, ambient: LayerStackId, source: &Path) -> Option<&str> {
-        self.incremental_relocate_entries(ambient)
-            .into_iter()
-            .find_map(|(relocate_source, _, layer)| (relocate_source == *source).then(|| self.identifier(layer)))
+        let relocate = self.relocates(ambient)?.moving(source)?;
+        Some(self.identifier(relocate.layer))
     }
 
     /// The identifier of the layer with the given id. Panics if unknown.
@@ -275,35 +274,20 @@ impl GraphState {
     }
 
     /// The relocation source for `target` if a layer in `ambient` relocates a
-    /// prim onto it (C++ `GetIncrementalRelocatesTargetToSource`). The
-    /// strongest layer wins a collision; a deletion relocate has no target and
-    /// is skipped.
+    /// prim onto it (C++ `GetIncrementalRelocatesTargetToSource`).
     pub(crate) fn relocation_source(&self, ambient: LayerStackId, target: &Path) -> Option<Path> {
-        self.incremental_relocate_entries(ambient)
-            .into_iter()
-            .find_map(|(source, relocate_target, _)| {
-                (!relocate_target.is_empty() && relocate_target == *target).then_some(source)
-            })
+        let relocate = self.relocates(ambient)?.onto(target)?;
+        Some(relocate.source.clone())
     }
 
     /// Whether a layer in `ambient` relocates a prim to or from `path` or a
     /// path beneath it.
     pub(crate) fn has_relocates_at(&self, ambient: LayerStackId, path: &Path) -> bool {
-        let near = |relocated: &Path| relocated.has_prefix(path);
-        // The relocates in force are among those authored, which are cheaper to
-        // read.
-        let authored = self.has_relocates
-            && self
-                .layer_stack(ambient)
-                .iter()
-                .filter_map(|(layer, _)| self.nodes.get(layer))
-                .flat_map(|node| &node.relocates)
-                .any(|(source, target)| near(source) || near(target));
-        authored
-            && self
-                .incremental_relocate_entries(ambient)
-                .iter()
-                .any(|(source, target, _)| near(source) || near(target))
+        self.relocates(ambient).is_some_and(|relocates| {
+            relocates
+                .beneath(path)
+                .any(|relocate| relocate.source.has_prefix(path) || relocate.target.has_prefix(path))
+        })
     }
 
     /// The relocation [`MapFunction`] applying at `path` in the layer stack
@@ -312,18 +296,18 @@ impl GraphState {
     /// identity catch-all. `None` when no relocate affects `path`.
     ///
     /// Each target has one source, so that the map inverts: the
-    /// [origin](relocate_origins) of the relocate, or its authored source where
-    /// the origin lies outside `path` (C++ `_FilterRelocationsForPath`).
+    /// [origin](crate::pcp::relocates::StackRelocate::origin) of the relocate,
+    /// or its authored source where the origin lies outside `path` (C++
+    /// `_FilterRelocationsForPath`).
     pub(crate) fn relocates_expression_at(&self, ambient: LayerStackId, path: &Path) -> Option<MapFunction> {
-        let mut relocates = self.incremental_relocate_entries(ambient);
-        relocates.retain(|(_, target, _)| !target.is_empty());
-        let origins = relocate_origins(&relocates);
-        let mut pairs: Vec<(Path, Path)> = relocates
-            .into_iter()
-            .zip(origins)
-            .filter_map(|((source, target, _), origin)| {
-                let source = [origin, source].into_iter().find(|source| source.has_prefix(path))?;
-                Some((source, target))
+        let mut pairs: Vec<(Path, Path)> = self
+            .relocates(ambient)?
+            .beneath(path)
+            .filter(|relocate| !relocate.target.is_empty())
+            .filter_map(|relocate| {
+                let mut sources = [&relocate.origin, &relocate.source].into_iter();
+                let source = sources.find(|source| source.has_prefix(path))?;
+                Some((source.clone(), relocate.target.clone()))
             })
             .collect();
         if pairs.is_empty() {
@@ -444,31 +428,29 @@ impl GraphState {
         !self.muted.is_empty() || !self.pending_mutes.is_empty()
     }
 
-    /// The stack-effective relocates of `ambient`, strongest layer first, after
-    /// duplicate-source and conflict dropping (C++ `GetIncrementalRelocates*`).
-    pub(crate) fn incremental_relocate_entries(&self, ambient: LayerStackId) -> Vec<(Path, Path, LayerId)> {
+    /// The relocates in force in the layer stack `ambient`, or `None` where it
+    /// has none or the graph does not hold the stack.
+    pub(crate) fn relocates(&self, ambient: LayerStackId) -> Option<&StackRelocates> {
         if !self.has_relocates {
-            return Vec::new();
+            return None;
         }
-        let mut entries: Vec<(Path, Path, LayerId)> = Vec::new();
-        for &(layer, _) in self.layer_stack(ambient).iter() {
-            let Some(node) = self.nodes.get(&layer) else {
-                continue;
-            };
-            for (source, target) in &node.relocates {
-                entries.push((source.clone(), target.clone(), layer));
-            }
-        }
-        let pairs: RelocateList = entries
+        self.stacks.relocates(ambient)
+    }
+
+    /// Derives the relocates in force in the stack `id` from those of its
+    /// members and holds them on the stack.
+    pub(super) fn refresh_relocates(&mut self, id: LayerStackId) {
+        let authored = self
+            .layer_stack(id)
             .iter()
-            .map(|(source, target, _)| (source.clone(), target.clone()))
+            .filter_map(|(layer, _)| Some((*layer, &self.nodes.get(layer)?.relocates)))
+            .flat_map(|(layer, pairs)| {
+                pairs
+                    .iter()
+                    .map(move |(source, target)| (source.clone(), target.clone(), layer))
+            })
             .collect();
-        let status = analyze_relocate_occurrences(&pairs);
-        entries
-            .into_iter()
-            .zip(status)
-            .filter_map(|(entry, status)| status.is_active().then_some(entry))
-            .collect()
+        self.stacks.set_relocates(id, StackRelocates::new(authored));
     }
 
     /// The key under which the layer with canonical identifier `canonical`

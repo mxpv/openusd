@@ -993,6 +993,7 @@ impl LayerGraph {
         let mut sink = EdgeSink::contextual();
         let (members, expr_vars) = self.build_stack_members(root, &seed_vars, Some(&mut sink));
         let id = self.state.stacks.intern_target(root, source, members, expr_vars);
+        self.state.refresh_relocates(id);
         self.file_stack_discoveries(id, sink);
         (id, true)
     }
@@ -1152,6 +1153,10 @@ impl LayerGraph {
     /// at construction and again whenever a `subLayers`/`layerRelocates` edit
     /// lands.
     ///
+    /// Each layer stack whose members or their relocates changed then takes the
+    /// relocates in force in it. Every rebuild of a stack's members ends here,
+    /// unless no layer holds a relocate before or after it.
+    ///
     /// Returns the layers whose cached relocate pairs changed, so a mute toggle
     /// can fan out to the prims reading them (see
     /// [`recompose_for_mute_with_fanout`](Self::recompose_for_mute_with_fanout))
@@ -1172,7 +1177,10 @@ impl LayerGraph {
             }
             node.relocates = pairs;
         }
-        self.state.diagnostics.relocates = errors;
+        for id in state.stacks.to_relocate(&changed) {
+            state.refresh_relocates(id);
+        }
+        state.diagnostics.relocates = errors;
         changed
     }
 
