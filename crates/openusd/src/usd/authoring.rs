@@ -587,16 +587,16 @@ impl PlanState {
         };
         match op {
             PrimOp::Define { type_name } => decision.define(stage, path, type_name)?,
-            // The stage holds a prim where one composes there with a spec
-            // (C++ `GetPrimAtPath`), and then nothing is authored.
+            // Nothing is authored where the stage holds a prim (C++
+            // `GetPrimAtPath`).
             PrimOp::Override => {
-                if !decision.read(stage, path, false)?.is_some_and(|fields| fields.has_spec) {
+                if !decision.read(stage, path, false)?.is_some_and(|fields| fields.exists) {
                     decision.write(stage, path, SpecWrite::default())?;
                 }
             }
             // A prim-handle write: the prim must be one the stage holds.
             PrimOp::SetType { type_name } => {
-                if !decision.read(stage, path, false)?.is_some_and(|fields| fields.has_spec) {
+                if !decision.read(stage, path, false)?.is_some_and(|fields| fields.exists) {
                     return Err(StageAuthoringError::PrimNotValid { path: path.clone() });
                 }
                 let spec = SpecWrite {
@@ -812,10 +812,10 @@ fn planned_prim(
 }
 
 /// Whether the stage holds a prim at `path` with `overlay` written: one its
-/// population reaches and that composes a spec (C++ `GetPrimAtPath`, the
+/// population reaches and that exists there (C++ `GetPrimAtPath`, the
 /// validity a prim handle requires).
 fn held(stage: &Stage, path: &sdf::Path, overlay: &pcp::Overlay) -> Result<bool, StageAuthoringError> {
-    Ok(planned_prim(stage, path, overlay, false)?.is_some_and(|fields| fields.has_spec))
+    Ok(planned_prim(stage, path, overlay, false)?.is_some_and(|fields| fields.exists))
 }
 
 /// The schema the prim at `prim` resolves to with `overlay` composed in: its
@@ -2337,6 +2337,27 @@ mod tests {
         })?;
         let specifier: Option<sdf::Specifier> = authored(&stage.root_layer(), "/Defined", sdf::FieldKey::Specifier);
         assert_eq!(specifier, Some(sdf::Specifier::Def));
+        Ok(())
+    }
+
+    /// A batch holds a prim a relocation alone names, whatever it queued
+    /// before: a type is set on it, and `override_prim` authors nothing.
+    #[test]
+    fn relocation_named_queued() -> Result<()> {
+        let root = "(\n    relocates = {\n        </A/X>: </B/K>\n    }\n)\ndef \"A\"\n{\n}\ndef \"B\"\n{\n}\n";
+        let (_dir, stage) = scene(&[("root.usda", root)])?;
+        stage.override_prim("/B/K")?;
+        stage.edit(|edit| {
+            edit.define_prim("/C")?;
+            edit.override_prim("/B/K").map(|_| ())
+        })?;
+        assert!(stage.root_layer().prim("/B/K")?.is_none());
+
+        stage.edit(|edit| {
+            edit.define_prim("/D")?;
+            edit.prim("/B/K")?.set_type_name("DistantLight").map(|_| ())
+        })?;
+        assert_eq!(stage.prim("/B/K")?.type_name()?, Some(tf::Token::new("DistantLight")));
         Ok(())
     }
 

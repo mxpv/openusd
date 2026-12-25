@@ -128,7 +128,8 @@ impl IndexCache {
     ///
     /// Called by each operation that can change population, before it drops
     /// anything: `Changes::apply` for a pass that touches any tier but the
-    /// property one, [`Self::invalidate_layers`], [`Self::invalidate_muting`],
+    /// property one or changes a `primChildren` list,
+    /// [`Self::invalidate_layers`], [`Self::invalidate_muting`],
     /// `set_load_rules`, and [`Self::drop_load_failed_indices`], where a
     /// repaired target can reveal scene the failed one hid. Deliberately not
     /// hung off the invalidation's victim set, which can be empty for an edit
@@ -139,13 +140,14 @@ impl IndexCache {
         self.clear_population_memos();
     }
 
-    /// Retires the memos that record where a prim composes and whether the
-    /// population admits it. Separate from the epoch because dropping a
-    /// prototype invalidates exactly these — every redirection into the
-    /// namespace it owned — without saying anything about the stage's
-    /// population having moved.
+    /// Retires the memos that record where a prim composes, whether the
+    /// population admits it, and the names its parent gives its children.
+    /// Separate from the epoch because dropping a prototype invalidates the
+    /// answers that depend on the namespace it owned, without saying anything
+    /// about the stage's population having moved.
     pub(in crate::pcp) fn clear_population_memos(&mut self) {
         self.records.clear();
+        self.child_sets.clear();
         self.registered.clear();
     }
 

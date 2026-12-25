@@ -115,6 +115,10 @@ pub struct IndexCache {
     /// with the population ([`Self::invalidate_population`]) and whenever
     /// prototypes are invalidated ([`Self::invalidate_prototypes`]).
     pub(super) records: sdf::PathMap<PrimRecord>,
+    /// The composed child names of each prim asked whether it names a child
+    /// no layer has a spec for ([`Self::is_named`]). Cleared with
+    /// [`records`](Self::records).
+    pub(super) child_sets: sdf::PathMap<HashSet<tf::Token>>,
     /// The prototype each instance registered under
     /// ([`register_prototype`](Self::register_prototype)), by the path the
     /// instance composes at. The registry's reverse index holds an
@@ -209,6 +213,7 @@ impl IndexCache {
             tally: Tally::default(),
             prototypes: PrototypeRegistry::default(),
             records: sdf::PathMap::default(),
+            child_sets: sdf::PathMap::default(),
             registered: sdf::PathMap::default(),
             population_epoch: 0,
             type_opinion_epoch: 0,

@@ -55,8 +55,9 @@ pub(crate) struct SiteFields {
 /// an authoring decision about the prim reads.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PrimFields {
-    /// Whether a contributing site holds a spec for the prim.
-    pub(crate) has_spec: bool,
+    /// Whether the prim exists: a contributing site holds a spec for it, or
+    /// a relocation names it ([`IndexCache::has_object`]).
+    pub(crate) exists: bool,
     /// Whether the composed specifier is `def` or `class`.
     pub(crate) defining: bool,
     /// The composed `typeName`, `None` where no site authors one or the
@@ -70,7 +71,7 @@ pub(crate) struct PrimFields {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Planned {
     /// The population reaches the path, and the prim there composes to these
-    /// fields; `has_spec` is `false` where nothing composes there.
+    /// fields; `exists` is `false` where nothing composes there.
     Reached(PrimFields),
     /// The population mask hides the path, or an ancestor is not populated.
     Unreached,
@@ -225,7 +226,7 @@ impl IndexCache {
                 false => None,
             };
             return Ok(Planned::Reached(PrimFields {
-                has_spec: own.is_some(),
+                exists: own.is_some(),
                 defining: own.is_some_and(|own| own.defining),
                 type_name,
                 active: own.is_none_or(|own| own.active),
@@ -243,7 +244,7 @@ impl IndexCache {
         for ancestor in &ancestors {
             match self.compose_prim_fields(graph, ancestor, overlay)? {
                 None => return Ok(Planned::Unknown),
-                Some(fields) if !(fields.has_spec && fields.active) => return Ok(Planned::Unreached),
+                Some(fields) if !(fields.exists && fields.active) => return Ok(Planned::Unreached),
                 Some(_) => {}
             }
         }
@@ -283,7 +284,7 @@ impl IndexCache {
                 Some(Specifier::Def | Specifier::Class)
             );
         Ok(Some(PrimFields {
-            has_spec: found.has_spec,
+            exists: found.has_spec || self.is_named(graph, &path)?,
             defining,
             type_name: found.type_name,
             active: self.active_at(graph, &path)?,
@@ -342,11 +343,70 @@ mod tests {
             );
         }
         let a = reached(&stage, "/A", &empty)?;
-        assert!(a.has_spec && a.defining && a.active);
+        assert!(a.exists && a.defining && a.active);
         assert_eq!(a.type_name, token("Xform"));
         assert!(!reached(&stage, "/B", &empty)?.defining);
-        assert!(!reached(&stage, "/Missing", &empty)?.has_spec);
+        assert!(!reached(&stage, "/Missing", &empty)?.exists);
         assert_eq!(planned(&stage, "/Off/Child", &empty)?, Planned::Unreached);
+        Ok(())
+    }
+
+    /// A prim a relocation alone names exists under an overlay too, and one
+    /// named beneath a missing prim does once the overlay creates that prim.
+    #[test]
+    fn relocation_named() -> Result<()> {
+        let root = "(\n    relocates = {\n        </A/X>: </B/K>,\n        </A/Y>: </Missing/Gone>\n    }\n)\ndef \"A\"\n{\n}\ndef \"B\"\n{\n}\n";
+        let (_dir, stage) = scene(&[("root.usda", root)])?;
+        let empty = Overlay::default();
+        let elsewhere = written(&stage, "/Elsewhere", SiteFields::default())?;
+        for path in ["/B/K", "/B/Other", "/A/X", "/Missing/Gone"] {
+            assert_eq!(
+                planned(&stage, path, &empty)?,
+                planned(&stage, path, &elsewhere)?,
+                "{path}"
+            );
+        }
+        let named = reached(&stage, "/B/K", &elsewhere)?;
+        assert!(named.exists && named.active && !named.defining);
+        assert_eq!(planned(&stage, "/Missing/Gone", &empty)?, Planned::Unreached);
+
+        let created = SiteFields {
+            creates_spec: true,
+            specifier: Some(Specifier::Def),
+            ..SiteFields::default()
+        };
+        let overlay = written(&stage, "/Missing", created)?;
+        let planned = reached(&stage, "/Missing/Gone", &overlay)?;
+        stage.define_prim("/Missing")?;
+        assert_eq!(reached(&stage, "/Missing/Gone", &empty)?, planned);
+        assert!(planned.exists);
+        Ok(())
+    }
+
+    /// A spec the overlay creates across a reference, at a relocation's source
+    /// or its target, gives the target the prim the committed spec gives it, or
+    /// an unknown answer.
+    #[test]
+    fn relocated_across_reference() -> Result<()> {
+        let root = "(\n    relocates = {\n        </Shadow/X>: </Shadow/Y>\n    }\n)\ndef \"Base\"\n{\n}\ndef \"Shadow\" (\n    references = </Base>\n)\n{\n}\n";
+        for path in ["/Base/X", "/Base/Y"] {
+            let (_dir, stage) = scene(&[("root.usda", root)])?;
+            assert!(!reached(&stage, "/Shadow/Y", &Overlay::default())?.exists);
+            let created = SiteFields {
+                creates_spec: true,
+                specifier: Some(Specifier::Def),
+                ..SiteFields::default()
+            };
+            let overlay = written(&stage, path, created)?;
+            let planned = planned(&stage, "/Shadow/Y", &overlay)?;
+            stage.define_prim(path)?;
+            let committed = reached(&stage, "/Shadow/Y", &Overlay::default())?;
+            assert!(committed.exists, "{path}");
+            assert!(
+                planned == Planned::Unknown || planned == Planned::Reached(committed),
+                "{path}: {planned:?}"
+            );
+        }
         Ok(())
     }
 
@@ -385,7 +445,7 @@ mod tests {
         )?;
 
         let created = reached(&stage, "/New", &overlay)?;
-        assert!(created.has_spec && created.defining);
+        assert!(created.exists && created.defining);
         assert_eq!(created.type_name, token("Scope"));
         Ok(())
     }

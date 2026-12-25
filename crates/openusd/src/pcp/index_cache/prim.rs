@@ -36,8 +36,8 @@ impl IndexCache {
 
     /// Whether `path` and every ancestor below the pseudo-root resolve active
     /// (C++ `UsdPrim::IsActive`). An unauthored `active` defaults to `true`, so
-    /// an ancestor blocks only by authoring `false`; a prim with no composed
-    /// spec is inactive, since nothing exists to be active.
+    /// an ancestor blocks only by authoring `false`; a path with no prim is
+    /// inactive, since nothing exists to be active.
     ///
     /// Mask-independent — the population mask is the stage's policy, applied by
     /// the query gate before this is ever reached — and existence-aware, which
@@ -46,7 +46,7 @@ impl IndexCache {
         if path.is_abs_root() {
             return Ok(true);
         }
-        if !self.has_spec(graph, path)? {
+        if !self.has_object(graph, path)? {
             return Ok(false);
         }
         for ancestor in path.ancestors_below_root() {
@@ -102,7 +102,7 @@ impl IndexCache {
     /// [`OwnStatus::read`] of the prim at `at`, a path already redirected
     /// onto the index that composes it, or `None` where nothing composes.
     fn read_own_status(&mut self, graph: &LayerView<'_>, at: &Path) -> Result<Option<OwnStatus>, QueryError> {
-        if !self.has_spec_at(graph, at)? {
+        if !self.has_object_at(graph, at)? {
             return Ok(None);
         }
         let prototype = self.is_prototype(at);
@@ -188,6 +188,64 @@ impl IndexCache {
         }
         self.ensure_index(graph, path)?;
         Ok(self.store.index_at(path).is_some_and(|idx| !idx.is_empty()))
+    }
+
+    /// Whether an object composes at `path`: for a property, a spec
+    /// ([`Self::has_spec`]); for a prim, a spec or a name among its parent's
+    /// composed children. C++ `UsdStage::_ComposeChildren` makes a prim of
+    /// each name `PcpPrimIndex::ComputePrimChildNames` gives, so a prim that
+    /// a relocation alone names is one with no opinions.
+    ///
+    /// Reads neither the population mask nor any `active` opinion, as
+    /// [`Self::has_spec`] does not.
+    pub(crate) fn has_object(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<bool, QueryError> {
+        let path = &self.effective_path(graph, path)?;
+        self.has_object_at(graph, path)
+    }
+
+    /// [`has_object`](Self::has_object) for a path already redirected onto
+    /// the index that composes it.
+    pub(in crate::pcp) fn has_object_at(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<bool, QueryError> {
+        if self.has_spec_at(graph, path)? {
+            return Ok(true);
+        }
+        if !self.is_named(graph, path)? {
+            return Ok(false);
+        }
+        // An absent parent's index can still name the target of a relocation,
+        // and gives no prim there.
+        match path.parent() {
+            Some(parent) if !parent.is_abs_root() => self.has_object_at(graph, &parent),
+            _ => Ok(true),
+        }
+    }
+
+    /// For a prim no layer has a spec for, at a `path` already redirected onto
+    /// the index that composes it: whether its parent's composed children hold
+    /// its name, on a stage with relocations, which alone can name a prim
+    /// without a spec in a well-formed layer. The parent itself may be absent.
+    pub(in crate::pcp) fn is_named(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<bool, QueryError> {
+        // A prim with no index waits on a layer, or lies in a prototype no
+        // instance has registered, and its parent's names are no answer yet.
+        if !graph.has_relocates() || !path.is_prim() || self.is_prototype(path) || !self.is_indexed(path) {
+            return Ok(false);
+        }
+        let (Some(parent), Some(name)) = (path.parent(), path.name()) else {
+            return Ok(false);
+        };
+        if let Some(names) = self.child_sets.get(&parent) {
+            return Ok(names.contains(name));
+        }
+        let pending_before = self.pending_loads.len();
+        let names: HashSet<Token> = match self.store.child_names(&parent) {
+            Some(names) => names.iter().cloned().collect(),
+            None => self.child_names_at(graph, &parent)?.0.into_iter().collect(),
+        };
+        let named = names.contains(name);
+        if !self.provisional(&parent, pending_before) {
+            self.child_sets.insert(parent, names);
+        }
+        Ok(named)
     }
 
     /// Returns the spec type at a composed path from the strongest site of the
@@ -879,7 +937,8 @@ mod tests {
 
     use super::*;
     use crate::pcp::index_cache::tests::{
-        collected_stack, fresh_cache, manifest_dir, parse_named_layer, prototype_of_a, single_layer_stack,
+        collected_stack, fresh_cache, in_memory_stack, manifest_dir, parse_named_layer, prototype_of_a,
+        single_layer_stack,
     };
 
     /// A child reachable only through a chain of local-class inherits composes
@@ -945,6 +1004,22 @@ mod tests {
                 .own_status(&graph.read_view(), &mid)?
                 .is_some_and(|own| own.active)
         );
+        Ok(())
+    }
+
+    /// A relocation's name makes a prim beneath a parent that exists, and
+    /// none beneath one that does not.
+    #[test]
+    fn relocation_named_parent() -> Result<()> {
+        let (graph, mut cache) = in_memory_stack(
+            "#usda 1.0\n(\n    relocates = { </A/X>: </B/K>, </A/Y>: </Missing/Gone> }\n)\ndef \"A\" {}\ndef \"B\" {}\n",
+        );
+        for (path, exists) in [("/B/K", true), ("/Missing", false), ("/Missing/Gone", false)] {
+            let path = sdf::path(path)?;
+            assert_eq!(cache.has_object(&graph.read_view(), &path)?, exists, "{path}");
+            assert_eq!(cache.is_active(&graph.read_view(), &path)?, exists, "{path}");
+            assert!(!cache.has_spec(&graph.read_view(), &path)?, "{path}");
+        }
         Ok(())
     }
 

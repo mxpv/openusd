@@ -22199,6 +22199,76 @@ def "View" ({arc} = </Moved>) {{}}
     Ok(())
 }
 
+/// A prim that a relocation names and no layer has a spec for is a prim of the
+/// stage with no opinions, by direct lookup and by traversal, and gives an arc
+/// to its parent the same child (C++ 26.08).
+#[test]
+fn relocation_named_prims() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let body = r#"
+def "A" {}
+def "B" {}
+def "View" (references = </B>) {}
+def "Base" {
+    def "Y" {
+        int v = 1
+    }
+}
+def "Shadow" (references = </Base>) {}
+"#;
+    let pairs = [
+        "</A/X>: </B/K>",
+        "</A/Y>: </A/W>",
+        "</A/Q>: </B/Deep/Q>",
+        "</Shadow/X>: </Shadow/Y>",
+    ];
+    let text = format!("{}{body}", relocates(&pairs.join(", ")));
+
+    let looked_up = open_text(&dir, &text)?;
+    for path in ["/B/K", "/View/K", "/Shadow/Y"] {
+        let prim = looked_up.prim(path)?;
+        assert!(prim.is_valid()?, "{path}");
+        assert!(prim.is_active()?, "{path}");
+        assert!(prim.is_loaded()?, "{path}");
+        assert!(!prim.is_defined()?, "{path}");
+        assert_eq!(prim.specifier()?, Some(sdf::Specifier::Over), "{path}");
+        assert!(prim.prim_stack()?.is_empty(), "{path}");
+        assert!(prim.child_names()?.is_empty(), "{path}");
+    }
+    assert_eq!(looked_up.attribute("/Shadow/Y.v")?.get::<i32>()?, None);
+    for path in ["/A/X", "/A/W", "/B/Deep", "/B/Deep/Q", "/Shadow/X", "/B/K/None"] {
+        let prim = looked_up.prim(path)?;
+        assert!(!prim.is_valid()?, "{path}");
+        assert_eq!(prim.specifier()?, None, "{path}");
+    }
+
+    let traversed = open_text(&dir, &text)?;
+    let mut all = Vec::new();
+    traversed.traverse(PrimPredicate::ALL, |path| all.push(path.to_string()))?;
+    let expected = [
+        "/A",
+        "/B",
+        "/B/K",
+        "/View",
+        "/View/K",
+        "/Base",
+        "/Base/Y",
+        "/Shadow",
+        "/Shadow/Y",
+    ];
+    assert_eq!(all, expected);
+    let mut defined = Vec::new();
+    traversed.traverse(PrimPredicate::DEFAULT, |path| defined.push(path.to_string()))?;
+    assert_eq!(defined, ["/A", "/B", "/View", "/Base", "/Base/Y", "/Shadow"]);
+
+    let mask = StagePopulationMask::new(["/View/K"])?;
+    let root = dir.path().join("root.usda");
+    let masked = Stage::builder().mask(mask).open(root.to_str().unwrap())?;
+    assert!(masked.prim("/View/K")?.is_valid()?);
+    assert!(!masked.prim("/B/K")?.is_valid()?);
+    Ok(())
+}
+
 /// A relocation beneath an arc target that holds no spec makes the prim beneath
 /// it an instance, before a spec stands at the target and after (C++ 26.08).
 #[test]

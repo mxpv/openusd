@@ -382,8 +382,9 @@ impl Stage {
 
     // `has_spec` / `spec_type` below are low-level composed-spec infrastructure
     // (the post-composition analog of `SdfAbstractData::HasSpec` /
-    // `GetSpecType`), shared by the composed handles and the stage's own status
-    // queries. The public, C++-shaped scene queries live on the handles:
+    // `GetSpecType`), shared by the composed handles. Whether the stage holds a
+    // prim is `has_object`'s answer. The public, C++-shaped scene queries live
+    // on the handles:
     // children / property names on `Prim` (`GetChildren` / `GetPropertyNames`),
     // targets / connections on `Relationship` / `Attribute` (`GetTargets` /
     // `GetConnections`). The handles reach the cache through [`Self::cache`]
@@ -397,6 +398,14 @@ impl Stage {
     /// A property is one of the prim's opinions, so a prototype root has none.
     pub(crate) fn has_spec(&self, path: &sdf::Path) -> Result<bool, pcp::QueryError> {
         self.query_at(path, true, Reads::spec_of(path), |g, c| c.has_spec(g, path))
+    }
+
+    /// Whether the stage holds an object at `path` (C++
+    /// `UsdStage::GetObjectAtPath`): a property some layer has a spec for, or
+    /// a prim, which its parent's composed children can name with no spec
+    /// ([`pcp::IndexCache::has_object`]).
+    pub(crate) fn has_object(&self, path: &sdf::Path) -> Result<bool, pcp::QueryError> {
+        self.query_at(path, true, Reads::spec_of(path), |g, c| c.has_object(g, path))
     }
 
     /// The composed properties on the stage beside the one at each `path` of

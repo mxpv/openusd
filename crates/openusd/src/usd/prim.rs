@@ -205,7 +205,7 @@ impl Prim {
         let checked = registry.check_applied_name(&name)?;
         // The `IsValid()` gate of C++ `_CanApplySingleApplyAPI` /
         // `_CanApplyMultipleApplyAPI`, reported as the `whyNot` it is.
-        if !self.stage.has_spec(&self.path)? {
+        if !self.stage.has_object(&self.path)? {
             return Err(ApplyApiError::PrimNotValid {
                 path: self.path.clone(),
             });
@@ -482,11 +482,16 @@ impl Prim {
             .and_then(|v| v.try_as_token()))
     }
 
-    /// Composed specifier, if one resolves. Mirrors C++ `UsdPrim::GetSpecifier`.
+    /// Composed specifier: `over` for a prim with no opinions, and `None`
+    /// where the stage holds no prim. Mirrors C++ `UsdPrim::GetSpecifier`.
     pub fn specifier(&self) -> Result<Option<sdf::Specifier>> {
-        Ok(self
+        let composed = self
             .stage
-            .field::<sdf::Specifier>(&self.path, sdf::FieldKey::Specifier)?)
+            .field::<sdf::Specifier>(&self.path, sdf::FieldKey::Specifier)?;
+        Ok(match composed {
+            None if self.path.is_prim() && self.is_valid()? => Some(sdf::Specifier::Over),
+            composed => composed,
+        })
     }
 
     /// Composed `kind` metadata, if authored. Mirrors C++ `UsdPrim::GetKind`.
@@ -962,7 +967,7 @@ impl Prim {
         if self.path.is_abs_root() {
             return Ok(GROUP);
         }
-        if !self.stage.has_spec(&self.path)? {
+        if !self.stage.has_object(&self.path)? {
             return Ok(ModelFlags::default());
         }
         if self.stage.cache().is_prototype(&self.path) {
@@ -1309,13 +1314,13 @@ impl Prim {
 
     /// Returns `true` when the stage holds a prim at this path. Mirrors C++
     /// `UsdPrim::IsValid` for a handle obtained from
-    /// [`Stage::prim`](crate::usd::Stage::prim): a path with no contributing
-    /// spec yields a handle that is not valid, and so does one the stage's
+    /// [`Stage::prim`](crate::usd::Stage::prim): a path no prim composes at
+    /// yields a handle that is not valid, and so does one the stage's
     /// population does not reach — outside the population mask, or below an
     /// inactive prim. The handle for a path that cannot name a prim, such as
     /// a property path, is not valid either.
     pub fn is_valid(&self) -> Result<bool> {
-        Ok(self.stage.has_spec(&self.path)?)
+        Ok(self.stage.has_object(&self.path)?)
     }
 
     /// [`StageAuthoringError::PrimNotValid`] unless the prim
@@ -1326,7 +1331,7 @@ impl Prim {
     /// prim. A prim the stage will not compose but a caller still means to type
     /// is defined through [`Stage::define_typed_prim`].
     pub fn require_valid(&self) -> Result<(), StageAuthoringError> {
-        if self.stage.has_spec(&self.path)? {
+        if self.stage.has_object(&self.path)? {
             return Ok(());
         }
         Err(StageAuthoringError::PrimNotValid {

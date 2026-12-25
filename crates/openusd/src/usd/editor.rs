@@ -593,18 +593,14 @@ impl NamespaceEditor {
             if facts.masks {
                 return Err(NamespaceEditError::UnrepresentableRelocateBatch(edit.source().clone()));
             }
-            let present = facts.carried;
-            let occupied = match edit {
+            let (retargets, occupied) = match edit {
                 NamespaceEdit::Move { src, dst, .. } => {
                     let occupied = projection.occupied(dst, earlier)?;
-                    relocates.record_move(src, dst, present)?;
-                    occupied
+                    (relocates.record_move(src, dst, facts.carried)?, occupied)
                 }
-                NamespaceEdit::Delete { path, .. } => {
-                    relocates.record_delete(path, present)?;
-                    false
-                }
+                NamespaceEdit::Delete { path, .. } => (relocates.record_delete(path, facts.carried)?, false),
             };
+            let present = facts.carried || (retargets && projection.relocate_named(edit.source(), earlier)?);
             per_edit.push(EditPlan { present, occupied });
         }
         Ok(BatchPlan::LocalStack {
@@ -671,7 +667,7 @@ impl NamespaceEditor {
             let earlier = &self.edits[..i];
             let stage_src = edit.source().clone();
             let src = map(&stage_src)?;
-            let composed = self.stage.has_spec(&stage_src)?;
+            let composed = self.stage.has_object(&stage_src)?;
             let facts = projection.target_facts(&stage_src, earlier, &mapped_earlier, stack_id, &target)?;
             // A contributor in a layer stack the target does not own survives a
             // direct edit and cannot be relocated from the target's stack.
@@ -687,31 +683,31 @@ impl NamespaceEditor {
                 return Err(NamespaceEditError::PropertyAcrossArc(stage_src));
             }
             // A relocate's paths hold no variant selection.
-            let relocated = facts.carried;
-            if relocated && src.has_variant_selection() {
+            if facts.carried && src.has_variant_selection() {
                 return Err(NamespaceEditError::RequiresRelocate(stage_src));
             }
-            let (dst, occupied, mapped) = match edit {
+            let (dst, occupied, mapped, retargets) = match edit {
                 NamespaceEdit::Move { dst, kind, .. } => {
                     let mapped_dst = map(dst)?;
                     let occupied = projection.occupied(dst, earlier)?;
-                    relocates.record_move(&src, &mapped_dst, relocated)?;
+                    let retargets = relocates.record_move(&src, &mapped_dst, facts.carried)?;
                     let mapped = NamespaceEdit::Move {
                         src: src.clone(),
                         dst: mapped_dst.clone(),
                         kind: *kind,
                     };
-                    (Some(mapped_dst), occupied, mapped)
+                    (Some(mapped_dst), occupied, mapped, retargets)
                 }
                 NamespaceEdit::Delete { kind, .. } => {
-                    relocates.record_delete(&src, relocated)?;
+                    let retargets = relocates.record_delete(&src, facts.carried)?;
                     let mapped = NamespaceEdit::Delete {
                         path: src.clone(),
                         kind: *kind,
                     };
-                    (None, false, mapped)
+                    (None, false, mapped, retargets)
                 }
             };
+            let relocated = facts.carried || (retargets && projection.relocate_named(&stage_src, earlier)?);
             mapped_earlier.push(mapped);
             per_edit.push(MappedEdit {
                 stage_src,
@@ -932,15 +928,16 @@ struct MappedEdit {
     /// overlay alone cannot see), or a target-stack layer the batch does not
     /// write holds a spec there. Always `false` for a delete.
     occupied: bool,
-    /// Whether the edit needs a relocate in the target's own layer stack
-    /// ([`TargetFacts::carried`]). The structural op may author nothing yet the
-    /// source still counts as present.
+    /// Whether a relocate in the target's own layer stack realizes the edit:
+    /// one it needs ([`TargetFacts::carried`]), or the one that alone names
+    /// the source. The structural op may author nothing yet the source still
+    /// counts as present.
     relocated: bool,
 }
 
 impl MappedEdit {
     /// The error for a source the structural op could not author and that no
-    /// synthesized relocate realizes: a composed source thus reaches the stage
+    /// relocate realizes: a composed source thus reaches the stage
     /// only from a layer stack the target cannot author into
     /// ([`RequiresRelocate`](NamespaceEditError::RequiresRelocate)); an uncomposed
     /// one is simply missing ([`SourceNotFound`](NamespaceEditError::SourceNotFound)).
@@ -1108,7 +1105,19 @@ impl<'a> NamespaceProjection<'a> {
         let Some(origin) = projected_origin(path, earlier) else {
             return Ok(false);
         };
-        Ok(self.stage.has_spec(&origin)?)
+        Ok(self.stage.has_object(&origin)?)
+    }
+
+    /// Whether the prim the `earlier` edits bring to `path` is, on the stage
+    /// before the batch, one that no layer holds a spec for and a relocate
+    /// alone names. Retargeting that relocate moves or deletes it. As in C++,
+    /// a move to a path where the relocate gives no name, such as one beside
+    /// its source, leaves no prim.
+    fn relocate_named(&self, path: &sdf::Path, earlier: &[NamespaceEdit]) -> Result<bool, NamespaceEditError> {
+        let Some(origin) = projected_origin(path, earlier) else {
+            return Ok(false);
+        };
+        Ok(!self.stage.has_spec(&origin)? && self.stage.has_object(&origin)?)
     }
 
     /// Classify the source at `path`, after the `earlier` edits, against the
@@ -1400,13 +1409,14 @@ impl RelocateStackPlan {
     /// the edit. When `cross_arc`, the move is realized by a relocate, so a fresh
     /// pair is appended on the edit target unless `src` is already a live target
     /// (then [`reproject`](Self::reproject) just retargets it, chain-free).
+    /// Returns whether `src` was such a target.
     // TODO(perf): this recomputes the active classification several times for one
     // edit — `continuation_source` and `prohibiting_source` each call
     // `active_relocates` -> `active_flags`, and `reproject` calls `active_flags`
     // again — all O(n^2) over an entry set that does not change until the
     // reproject. Compute `active_flags()` once here and thread the mask into
     // those helpers.
-    fn record_move(&mut self, src: &sdf::Path, dst: &sdf::Path, cross_arc: bool) -> Result<(), NamespaceEditError> {
+    fn record_move(&mut self, src: &sdf::Path, dst: &sdf::Path, cross_arc: bool) -> Result<bool, NamespaceEditError> {
         let continues_source = self.continuation_source(src);
         if let Some(source) = self.prohibiting_source(dst)
             && (continues_source.as_ref() != Some(&source) || dst != &source)
@@ -1423,7 +1433,7 @@ impl RelocateStackPlan {
                 seed: None,
             });
         }
-        Ok(())
+        Ok(continues)
     }
 
     /// Record a delete of `path`. Evolves every entry against the live
@@ -1432,13 +1442,14 @@ impl RelocateStackPlan {
     /// target is under `path` collapses to a deletion. Inert (dropped) pairs are
     /// left exactly as authored — they place no content, so deleting a directly
     /// composed prim must not rewrite them. When `cross_arc`, a deletion pair is
-    /// appended on the edit target unless an active pair already targets `path`.
+    /// appended on the edit target unless an active pair already targets `path`,
+    /// which the result reports.
     /// Rejected as
     /// [`UnrepresentableRelocateBatch`](NamespaceEditError::UnrepresentableRelocateBatch)
     /// when an active relocate was sourced under `path` but targets outside it: a
     /// descendant relocated out of the deleted subtree would lose its source, and
     /// no valid relocate set keeps the moved child while deleting its parent.
-    fn record_delete(&mut self, path: &sdf::Path, cross_arc: bool) -> Result<(), NamespaceEditError> {
+    fn record_delete(&mut self, path: &sdf::Path, cross_arc: bool) -> Result<bool, NamespaceEditError> {
         let active = self.active_flags();
         let orphans_child = self.entries.iter().zip(&active).any(|(e, &a)| {
             a && &e.source != path && e.source.has_prefix(path) && !e.target.is_empty() && !e.target.has_prefix(path)
@@ -1472,7 +1483,7 @@ impl RelocateStackPlan {
                 seed: None,
             });
         }
-        Ok(())
+        Ok(continues)
     }
 
     /// Insert a synthesized edit-target pair at the edit target's layer-stack
@@ -1655,9 +1666,9 @@ impl ResolvedRelocates {
     }
 }
 
-/// The facts found for one edit before staging, read during it: whether the
-/// edit needs a relocate (so the source counts as present even with no local
-/// spec), and whether the destination is occupied, by any composed object (from
+/// The facts found for one edit before staging, read during it: whether a
+/// relocate realizes the edit (so the source counts as present even with no
+/// local spec), and whether the destination is occupied, by any composed object (from
 /// [`NamespaceProjection`]) or by a spec in a stack layer the batch does not
 /// write (once its layers are known). The composed check accounts for the
 /// earlier edits; the outside-layer check holds whatever they did, as the batch
@@ -1745,8 +1756,7 @@ fn stage_across_layers(
 /// ([`MappedEdit::occupied`]) or a spec in a layer the batch writes. A source
 /// the structural op could not author anywhere is reported through
 /// [`unreachable_source`](MappedEdit::unreachable_source), unless the edit is
-/// realized by a synthesized relocate ([`MappedEdit::relocated`]), which
-/// authors the destination on its own.
+/// realized by a relocate ([`MappedEdit::relocated`]).
 fn apply_mapped_edit(layers: &mut [sdf::LayerEdit<'_>], edit: &MappedEdit) -> Result<(), NamespaceEditError> {
     let mut authored = false;
     match &edit.dst {
@@ -2915,6 +2925,92 @@ mod tests {
                 .any(|(s, t)| s == &path("/Ref/Geom").unwrap() && t.is_empty())
         );
         assert!(!valid(&stage, "/Ref/Geom"));
+    }
+
+    /// `/B/K`, which a relocate alone names, and `/Missing/Gone`, which a
+    /// relocate names beneath no prim.
+    fn relocate_named_stage() -> Stage {
+        usda_stage(
+            r#"#usda 1.0
+(
+    relocates = {
+        </A/X>: </B/K>,
+        </A/Y>: </Missing/Gone>
+    }
+)
+def "A" {}
+def "B" {}
+def "Other" {}
+"#,
+        )
+    }
+
+    #[test]
+    fn relocate_named_source() {
+        let target_of = |stage: &Stage| {
+            let relocates = layer_relocates(&stage.root_layer());
+            let pair = relocates.iter().find(|(source, _)| source.as_str() == "/A/X");
+            pair.expect("the relocate stays").1.clone()
+        };
+        for dst in ["/B/L", "/Other/K"] {
+            let stage = relocate_named_stage();
+            assert!(valid(&stage, "/B/K"));
+            NamespaceEditor::new(&stage)
+                .move_prim("/B/K", dst)
+                .unwrap()
+                .apply()
+                .unwrap();
+            assert_eq!(target_of(&stage).as_str(), dst);
+            assert!(valid(&stage, dst) && !valid(&stage, "/B/K"), "{dst}");
+        }
+
+        let stage = relocate_named_stage();
+        NamespaceEditor::new(&stage)
+            .delete_prim("/B/K")
+            .unwrap()
+            .apply()
+            .unwrap();
+        assert!(target_of(&stage).is_empty());
+        assert!(!valid(&stage, "/B/K"));
+
+        // Beside its source, or back at it, the relocate names no prim.
+        for (dst, target) in [("/A/W", Some("/A/W")), ("/A/X", None)] {
+            let stage = relocate_named_stage();
+            NamespaceEditor::new(&stage)
+                .move_prim("/B/K", dst)
+                .unwrap()
+                .apply()
+                .unwrap();
+            let relocates = layer_relocates(&stage.root_layer());
+            let pair = relocates.iter().find(|(source, _)| source.as_str() == "/A/X");
+            assert_eq!(pair.map(|(_, target)| target.as_str()), target);
+            assert!(!valid(&stage, "/B/K") && !valid(&stage, dst), "{dst}");
+        }
+
+        // The second edit moves the prim from where the first left it.
+        let stage = relocate_named_stage();
+        let mut editor = NamespaceEditor::new(&stage);
+        editor.move_prim("/B/K", "/B/L").unwrap();
+        editor.move_prim("/B/L", "/Other/M").unwrap();
+        editor.apply().unwrap();
+        assert_eq!(target_of(&stage).as_str(), "/Other/M");
+        assert!(valid(&stage, "/Other/M"));
+
+        // A relocate beneath a missing prim names none.
+        let mut editor = NamespaceEditor::new(&stage);
+        editor.delete_prim("/Missing/Gone").unwrap();
+        assert!(matches!(editor.can_apply(), Err(NamespaceEditError::SourceNotFound(_))));
+    }
+
+    #[test]
+    fn rejects_relocate_named_dst() {
+        let stage = relocate_named_stage();
+        let mut editor = NamespaceEditor::new(&stage);
+        editor.move_prim("/Other", "/B/K").unwrap();
+        assert!(matches!(
+            editor.can_apply(),
+            Err(NamespaceEditError::DestinationExists(_))
+        ));
     }
 
     #[test]

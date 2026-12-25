@@ -783,7 +783,7 @@ impl IndexCache {
                 own.is_some_and(|own| own.active)
             } else {
                 let composed = self.effective_path(graph, path)?;
-                self.has_spec_at(graph, &composed)? && self.active_at(graph, &composed)?
+                self.has_object_at(graph, &composed)? && self.active_at(graph, &composed)?
             };
         if !self.provisional(path, pending_before) {
             self.record_mut(path).populated = Answer::Known(populated);
@@ -829,8 +829,8 @@ impl IndexCache {
         for ancestor in &ancestors {
             if !self.is_populated(graph, ancestor)? {
                 // Its own ancestors are populated, so it is either inactive,
-                // which excludes everything below it, or composes nothing.
-                return self.has_spec(graph, ancestor);
+                // which excludes everything below it, or absent.
+                return self.has_object(graph, ancestor);
             }
         }
         Ok(false)
@@ -1280,7 +1280,7 @@ impl IndexCache {
         if self.enclosing_instance(graph, path)?.is_none() {
             return Ok(false);
         }
-        self.has_spec(graph, path)
+        self.has_object(graph, path)
     }
 
     /// The path of the index the prim at `path` reads its children and

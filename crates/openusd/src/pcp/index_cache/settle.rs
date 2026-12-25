@@ -268,14 +268,14 @@ impl IndexCache {
 
     /// Decides the work-set prim at `path`. Deciding it rebuilds its index,
     /// unless the prim is served from elsewhere (an instance proxy reads its
-    /// prototype's index) or composes nothing.
+    /// prototype's index) or no prim is there.
     fn settle_prim(&mut self, graph: &LayerView<'_>, path: &Path) -> Result<Settlement, QueryError> {
         // Taken before the population decision, whose ancestors' composition
         // can demand a layer too.
         let pending_before = self.pending_loads.len();
         let settlement = if !self.population_reaches(graph, path)? {
             Settlement::Excluded
-        } else if !self.has_spec(graph, path)? {
+        } else if !self.has_object(graph, path)? {
             Settlement::Absent
         } else {
             Settlement::Rebuilt
@@ -394,7 +394,7 @@ impl IndexCache {
         let mut provisional = false;
         for instance in record.instances.iter().flat_map(|instance| translated(instance, moved)) {
             let pending_before = self.pending_loads.len();
-            let present = self.population_reaches(graph, &instance)? && self.has_spec(graph, &instance)?;
+            let present = self.population_reaches(graph, &instance)? && self.has_object(graph, &instance)?;
             let target = match present {
                 false => None,
                 true if self.is_instance(graph, &instance)? => self.prototype_of(graph, &instance)?,
@@ -415,12 +415,12 @@ impl IndexCache {
 /// What settling one work-set prim decided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Settlement {
-    /// The prim composes, so its index is rebuilt.
+    /// The prim exists, so its index is rebuilt.
     Rebuilt,
     /// The population does not reach the prim: the mask hides it, or its
     /// parent is not populated.
     Excluded,
-    /// The prim composes nothing.
+    /// No prim is there.
     Absent,
     /// The decision demanded a layer not yet loaded, so it is provisional,
     /// whichever way it went.
@@ -523,6 +523,24 @@ mod tests {
         cache.settle_pass(&graph.read_view())?;
         assert!(evicted(&cache).is_empty());
         assert!(cache.is_indexed(&sdf::path("/Ref")?) && cache.is_indexed(&sdf::path("/Ref/Inner")?));
+        Ok(())
+    }
+
+    /// A dropped prim that a relocation alone names is on the stage, so it is
+    /// rebuilt with no opinions.
+    #[test]
+    fn settle_relocation_named() -> Result<()> {
+        let (mut graph, mut cache) = in_memory_stack(
+            "#usda 1.0\n(\n    relocates = { </A/X>: </B/K> }\n)\ndef \"A\" {}\ndef \"B\" {}\ndef \"Ref\" {}\n",
+        );
+        let named = sdf::path("/B/K")?;
+        compose(&graph, &mut cache, &["/B", "/B/K"])?;
+        edit_field(&mut graph, &mut cache, "/B", FieldKey::References)?;
+        assert_eq!(evicted(&cache), ["/B", "/B/K"]);
+        cache.settle_pass(&graph.read_view())?;
+        assert!(evicted(&cache).is_empty());
+        assert!(cache.is_indexed(&named));
+        assert!(!cache.has_spec(&graph.read_view(), &named)?);
         Ok(())
     }
 

@@ -146,6 +146,8 @@ pub(crate) struct Changes {
     /// `apiSchemas`, or the root's `fallbackPrimTypes` in the stage's root or
     /// session layer.
     type_opinions: bool,
+    /// Whether a `primChildren` list changed this round.
+    child_names: bool,
     /// Whether this round authored `subLayers` or `expressionVariables`,
     /// which can select a repaired sublayer again
     /// ([`ApplyOutcome::retries_sublayers`]).
@@ -358,6 +360,9 @@ struct InvalidationEffects {
     /// A `primChildren` list the prim reads changed, or its children were
     /// reordered: its composed child names are composed again.
     children: bool,
+    /// A `primChildren` list changed, which can make or unmake a prim with no
+    /// spec coming or going.
+    names: bool,
     /// A prim's schema identity, or the stage's fallback map for one, moved.
     type_opinion: bool,
     /// How a notice names this entry, or `None` for one it says nothing about.
@@ -776,9 +781,8 @@ impl Changes {
         // The prim's composed child names are folded from the names its spec
         // sites list in `primChildren`, in the order `primOrder` gives. A
         // change to either drops them, with the prim's value restale.
-        if entry.changed(sdf::ChildrenKey::PrimChildren.as_str())
-            || entry.flags.contains(sdf::ChangeFlags::REORDER_CHILDREN)
-        {
+        effects.names = entry.changed(sdf::ChildrenKey::PrimChildren.as_str());
+        if effects.names || entry.flags.contains(sdf::ChangeFlags::REORDER_CHILDREN) {
             effects.value = Some(ValueScope::Prim);
             effects.children = true;
         }
@@ -1112,6 +1116,7 @@ impl Changes {
             }
         }
         self.type_opinions |= effects.type_opinion;
+        self.child_names |= effects.names;
         if !effects.stack.is_empty() {
             self.mark_stack(layer, effects.stack);
         }
@@ -1303,10 +1308,12 @@ impl Changes {
     /// [`IndexCache::invalidate_population`] answers for. Every tier but the
     /// property one qualifies: a layer-stack edit can swap a stack's members, a
     /// `defaultPrim` edit can move where an arc lands, and the prim and spec
-    /// tiers name prims outright. A pass carrying only attribute values, or
-    /// only relationship targets, changes none of that.
+    /// tiers name prims outright. So does a `primChildren` list. A pass
+    /// carrying only attribute values, or only relationship targets, changes
+    /// none of that.
     fn touches_population(&self) -> bool {
-        !self.layer_stack.is_empty()
+        self.child_names
+            || !self.layer_stack.is_empty()
             || !self.default_prim_edits.is_empty()
             || !self.cache.authored_significant.is_empty()
             || !self.cache.significant_stage.is_empty()

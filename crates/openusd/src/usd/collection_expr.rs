@@ -82,7 +82,7 @@ impl CollectionEvaluator {
     /// Whether `path` is in the expression's set. A path with no composed
     /// object on the stage is a constant non-member.
     pub fn match_path(&self, path: &Path) -> PredResult {
-        if !self.stage.has_spec(path).unwrap_or(false) {
+        if !self.stage.has_object(path).unwrap_or(false) {
             return PredResult::constant(false);
         }
         self.eval.match_path(path, &self.domain())
@@ -127,7 +127,7 @@ impl CollectionSearcher<'_> {
     /// skipped rather than visited, so the traversal must not descend
     /// below it.
     pub fn next(&mut self, path: &Path) -> Result<PredResult> {
-        if !self.evaluator.stage.has_spec(path)? {
+        if !self.evaluator.stage.has_object(path)? {
             return Ok(PredResult::constant(false));
         }
         Ok(self.searcher.next(path))

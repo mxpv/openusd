@@ -249,7 +249,10 @@ impl Expansion {
             return None;
         }
         let index = built.prim.index();
-        if index.is_empty() {
+        // Its parent names every prim a prefetch builds, which makes one with
+        // no spec a prim where a relocation can have given the name
+        // ([`IndexCache::has_object`]).
+        if index.is_empty() && !layers.has_relocates() {
             return Some(Self {
                 status: match descent.status {
                     true => ExpansionStatus::Own(None),

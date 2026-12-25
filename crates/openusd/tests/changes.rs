@@ -1288,6 +1288,113 @@ class "I" {
     Ok(())
 }
 
+/// A prim that a relocation names keeps its place while the source spec comes
+/// and goes, and leaves and returns with the relocation. The rows are C++
+/// 26.08's.
+#[test]
+fn relocation_named_prim_edits() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = open_text(
+        &dir,
+        r#"#usda 1.0
+(
+    relocates = { </A/X>: </B/K> }
+)
+def "Base" {}
+def "A" (references = </Base>) {}
+def "B" {}
+def "View" (references = </B>) {}
+"#,
+    )?;
+    let named = ["/B/K", "/View/K"];
+    let check = |valid: bool, defined: bool, v: Option<i32>, what: &str| -> Result<()> {
+        for path in named {
+            let prim = stage.prim(path)?;
+            assert_eq!(prim.is_valid()?, valid, "{what}: {path}");
+            assert_eq!(prim.is_defined()?, defined, "{what}: {path}");
+            let value = stage.attribute(format!("{path}.v").as_str())?.get::<i32>()?;
+            assert_eq!(value, v, "{what}: {path}");
+        }
+        Ok(())
+    };
+    check(true, false, None, "open")?;
+
+    let (notices, _subscription) = capture_notices(&stage);
+    let resynced = || {
+        let mut paths = mem::take(&mut *notices.borrow_mut()).resynced;
+        paths.sort();
+        paths
+    };
+    stage.root_layer().edit(|edit| {
+        let source = sdf::path("/Base/X").unwrap();
+        sdf::PrimSpec::new(edit.data_mut(), source.clone(), sdf::Specifier::Def, "")?;
+        let v = source.append_property("v").unwrap();
+        sdf::AttributeSpec::new(edit.data_mut(), v, "int", sdf::Variability::Varying, true)?.set_default(6)?;
+        Ok::<_, sdf::AuthoringError>(())
+    })?;
+    assert_eq!(resynced(), paths(&["/B/K", "/Base/X", "/View/K"]));
+    check(true, true, Some(6), "source added")?;
+
+    let source = sdf::path("/Base/X")?;
+    stage.root_layer().edit(|edit| edit.remove_spec(&source).map(drop))?;
+    assert_eq!(resynced(), paths(&["/B/K", "/Base/X", "/View/K"]));
+    check(true, false, None, "source removed")?;
+
+    let pairs = stage.root_layer().relocates()?;
+    stage.root_layer().edit(|edit| edit.set_relocates(Vec::new()))?;
+    check(false, false, None, "relocation removed")?;
+    stage.root_layer().edit(|edit| edit.set_relocates(pairs))?;
+    check(true, false, None, "relocation restored")?;
+
+    let view = stage.prim("/View/K")?;
+    view.set_active(false)?;
+    assert!(view.is_valid()? && !view.is_active()?);
+    assert!(stage.prim("/B/K")?.is_active()?);
+    Ok(())
+}
+
+/// A name written to a child list with no spec beneath it, on a stage that
+/// holds relocations, is a prim while the list holds it, as on a stage opened
+/// on the edited layer.
+#[test]
+fn listed_name_edits() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = open_text(
+        &dir,
+        "#usda 1.0\n(\n    relocates = { </A/X>: </B/K> }\n)\ndef \"A\" {}\ndef \"B\" { def \"C\" {} }\n",
+    )?;
+    let agrees = |listed: bool| -> Result<()> {
+        let names = stage.prim("/B")?.child_names()?;
+        assert_eq!(names.iter().any(|name| name == "N"), listed);
+        assert_eq!(stage.prim("/B/N")?.is_valid()?, listed);
+        assert!(stage.prim("/B/K")?.is_valid()?);
+        Ok(())
+    };
+    agrees(false)?;
+    let edits = [
+        (vec!["C", "N"], None, true),
+        (vec!["C"], None, false),
+        (vec!["C", "N"], Some(["N", "C"]), true),
+        (vec!["C"], Some(["C", "N"]), false),
+    ];
+    for (names, order, listed) in edits {
+        stage.root_layer().edit(|layer| {
+            let children = vt::Value::token_vec(names);
+            let b = sdf::path("/B")?;
+            if let Some(order) = order {
+                let order = vt::Value::token_vec(order);
+                layer.data_mut().set_field(&b, sdf::FieldKey::PrimOrder.as_str(), order);
+            }
+            layer
+                .data_mut()
+                .set_field(&b, sdf::ChildrenKey::PrimChildren.as_str(), children);
+            Ok::<_, sdf::AuthoringError>(())
+        })?;
+        agrees(listed)?;
+    }
+    Ok(())
+}
+
 /// Warm two sibling prim indices, author at one — the other must stay indexed.
 #[test]
 fn author_keeps_sibling_indexed() {

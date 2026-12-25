@@ -315,7 +315,7 @@ impl Stage {
         predicate: PrimPredicate,
     ) -> Result<Option<ComposedStatus>> {
         self.settle()?;
-        if !self.has_spec(prim)? {
+        if !self.has_object(prim)? {
             return Ok(None);
         }
         let needed = predicate.consulted_bits().union(PrimStatus::INHERITED);
@@ -405,7 +405,7 @@ impl Stage {
         mut visitor: impl FnMut(&sdf::Path) -> Result<()>,
     ) -> Result<()> {
         self.settle()?;
-        if !root.is_abs_root() && (!root.is_prim() || root.has_variant_selection() || !self.has_spec(root)?) {
+        if !root.is_abs_root() && (!root.is_prim() || root.has_variant_selection() || !self.has_object(root)?) {
             return Ok(());
         }
         let needed = predicate.consulted_bits();
@@ -600,6 +600,32 @@ mod tests {
                 assert_eq!(
                     composed_on(&root, threads, predicate)?,
                     serial,
+                    "{threads} threads, {predicate:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// A traversal that prefetches visits the prims a relocation alone names,
+    /// one beneath another included.
+    #[test]
+    fn prefetch_relocation_named() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("root.usda");
+        fs::write(
+            &root,
+            "#usda 1.0\n(\n    relocates = { </A/X>: </B/K>, </A/Y>: </B/K/L> }\n)\ndef \"A\" {}\ndef \"B\" {}\n",
+        )?;
+        let root = root.to_string_lossy();
+        let active = PrimPredicate::new(PrimStatus::ACTIVE, PrimStatus::empty());
+        for predicate in [PrimPredicate::ALL, active] {
+            for threads in [1, 2, 8] {
+                let (visited, _) = composed_on(&root, threads, predicate)?;
+                let visited: Vec<&str> = visited.iter().map(|(path, _, _)| path.as_str()).collect();
+                assert_eq!(
+                    visited,
+                    ["/A", "/B", "/B/K", "/B/K/L"],
                     "{threads} threads, {predicate:?}"
                 );
             }
