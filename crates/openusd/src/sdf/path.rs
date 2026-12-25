@@ -261,7 +261,7 @@ impl Path {
         let text = match self.as_str() {
             "." => [".", property].concat(),
             anchor if anchor.ends_with("..") => [anchor, "/.", property].concat(),
-            owner => [owner, ".", property].concat(),
+            owner => separated(owner, '.', property),
         };
         let name = text.len() - property.len();
         let fail = |offset, reason| {
@@ -391,9 +391,8 @@ impl Path {
     pub(crate) fn join(&self, tail: &str) -> String {
         match self.as_str() {
             "." => tail.to_owned(),
-            "/" => ["/", tail].concat(),
-            parent if self.is_variant_selection() => [parent, tail].concat(),
-            parent => [parent, "/", tail].concat(),
+            parent if parent == "/" || self.is_variant_selection() => [parent, tail].concat(),
+            parent => separated(parent, '/', tail),
         }
     }
 
@@ -689,7 +688,7 @@ impl Path {
     /// Appends `.name` to this path once `validate` accepts `name`, reporting
     /// a refused name in the path the append would have built.
     fn append_name(&self, name: &str, validate: fn(&str, &str) -> Result<(), Invalid>) -> Result<Path, PathParseError> {
-        let text = [self.as_str(), ".", name].concat();
+        let text = separated(self.as_str(), '.', name);
         if let Err((offset, reason)) = validate(&text, &text[text.len() - name.len()..]) {
             return Err(PathParseError {
                 input: text,
@@ -1690,6 +1689,21 @@ type Invalid = (usize, &'static str);
 /// Maximum `[…]` target-path nesting depth [`Path::validate`] accepts,
 /// guarding its recursion against pathological input.
 const MAX_TARGET_NESTING: u8 = 64;
+
+/// `head` and `tail` with the ASCII `separator` between them, in a string
+/// allocated at its exact length.
+///
+/// The separator is written as a byte. A runtime `memcpy` may copy a one-byte
+/// literal with a 64-byte masked load, which can be slow on every call where
+/// the load's address range crosses into the next page. Where the literal lies
+/// can vary between builds.
+fn separated(head: &str, separator: char, tail: &str) -> String {
+    let mut text = String::with_capacity(head.len() + separator.len_utf8() + tail.len());
+    text.push_str(head);
+    text.push(separator);
+    text.push_str(tail);
+    text
+}
 
 /// Whether `c` may open an identifier: `_`, an ASCII letter, or any
 /// non-ASCII character that is neither whitespace nor control. ASCII is
