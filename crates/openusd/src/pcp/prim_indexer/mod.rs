@@ -596,19 +596,20 @@ impl<'a, 'f> Indexer<'a, 'f> {
         if !self.root_contributes || (self.frame.is_none() && self.inputs.ctx.within_instance()) {
             let local_root = self.output.local_root();
             if local_root.is_valid() {
-                self.output.mark(local_root, NodeFlags::INERT);
                 // A relocate source / salted-earth root is restricted at its
                 // own depth so its ancestral opinions still contribute (the
                 // spooky ancestors a relocation pulls through, C++
                 // `rootNodeShouldContributeSpecs == false` → restriction
                 // depth = the source path's element count). An instance
-                // descendant is fully suppressed instead, so it keeps the
-                // depth-0 inert default.
-                // The depth an instance above restricted it at stands.
-                if !self.root_contributes && self.node(local_root).restriction_depth() == 0 {
-                    self.output
-                        .set_restriction_depth(local_root, path.element_count() as u16);
+                // descendant is restricted at the instance, where C++ inerts
+                // it. The depth an instance above restricted it at stands.
+                if self.root_contributes
+                    && let Some(depth) = self.inputs.ctx.instance_depth
+                    && self.node(local_root).restriction_depth() == 0
+                {
+                    self.output.set_restriction_depth(local_root, depth);
                 }
+                self.output.set_inert(local_root);
             }
         }
 

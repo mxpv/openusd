@@ -312,16 +312,23 @@ pub(super) struct SpecRescan {
     pub(super) refreshed: sdf::PathMap<NodeRuns>,
     /// The indices an in-place refresh cannot make current, to drop.
     pub(super) rebuild: sdf::PathSet,
+    /// The prims of [`rebuild`](Self::rebuild) whose descendants may compose
+    /// from other nodes than they did
+    /// ([`PrimIndex::branches_placeholder`](super::PrimIndex::branches_placeholder)),
+    /// to drop with their subtrees. C++ leaves those as they were composed.
+    pub(super) reseeded: sdf::PathSet,
     /// The indices dropped without a resync, none of them in
     /// [`rebuild`](Self::rebuild): for a reference or payload target that
     /// started or stopped resolving, or a node the edit left to be culled
-    /// ([`SpecRefresh::recompose`](crate::pcp::prim_index::SpecRefresh::recompose)),
-    /// or for a site the prim is only spelled like. The prim composes as it
-    /// did, unless its index gained its first opinion or lost its last.
+    /// ([`SpecRefresh::recompose`](crate::pcp::prim_index::SpecRefresh::recompose)).
+    /// The prim composes as it did, unless its index gained its first opinion
+    /// or lost its last. One that [branches a
+    /// placeholder](super::PrimIndex::branches_placeholder) is in `rebuild`.
     pub(super) dropped: sdf::PathSet,
     /// The indices in which a node an arc introduced gained or lost its specs
     /// ([`SpecRefresh::arc_specs_changed`](crate::pcp::prim_index::SpecRefresh::arc_specs_changed)),
-    /// whichever partition they landed in.
+    /// whichever partition they landed in, and the prototype roots whose
+    /// descendants are to drop as those of [`reseeded`](Self::reseeded) are.
     pub(super) rekeyed: sdf::PathSet,
     /// The prims an added spec reaches through an ancestor's dependency that
     /// have no index cached (C++ `DidChangeSpecs` finding no prim index, which
@@ -356,8 +363,22 @@ impl SpecRescan {
     /// rebuild. A prototype root whose key stands is [kept](Self::kept) with
     /// its refreshed `runs`: its index is a copy of an instance's, which no
     /// build at the root's own path gives.
-    fn condemn(&mut self, prim: Path, runs: NodeRuns) {
-        if is_prototype_root(&prim) && !self.rekeyed.contains(&prim) {
+    ///
+    /// Where the index [branches a
+    /// placeholder](super::PrimIndex::branches_placeholder), the descendants go
+    /// too, whichever site condemned it: once it is dropped, a later change
+    /// finds no index to tell from.
+    fn condemn(&mut self, prim: Path, runs: NodeRuns, branches_placeholder: bool) {
+        let is_prototype = is_prototype_root(&prim);
+        if branches_placeholder {
+            // Retiring a prototype drops its namespace with it.
+            let reseeded = match is_prototype {
+                true => &mut self.rekeyed,
+                false => &mut self.reseeded,
+            };
+            reseeded.insert(prim.clone());
+        }
+        if is_prototype && !self.rekeyed.contains(&prim) {
             self.kept.insert(prim.clone());
             self.refreshed.insert(prim, runs);
         } else {
@@ -840,8 +861,13 @@ impl IndexStore {
     /// An index needs a rebuild when the local prim holds no contributing node
     /// at the site (a prior "no spec here" result), when no node of a dependent
     /// provides an added spec, or when a dependent had *culled* the site that
-    /// the spec now fills in. A prototype root is kept instead while its key
-    /// stands ([`kept`](SpecRescan::kept)).
+    /// the spec now fills in. One that is only to be composed again needs it
+    /// where it [branches a
+    /// placeholder](super::PrimIndex::branches_placeholder), for the prims
+    /// beneath. A prototype root is kept instead while its key stands
+    /// ([`kept`](SpecRescan::kept)). A prim merely spelled like the site
+    /// ([`spelled`](SpecRescan::spelled)) composes nothing from it, and needs
+    /// no rebuild for it.
     ///
     /// The memoized spec stack is left stale: the refresh keeps each touched
     /// node's fresh run in `rescan`, and the caller splices them in once per
@@ -871,8 +897,7 @@ impl IndexStore {
             // The prim at the site's own spelling is a dependent of it only
             // where the site is a stage path (its layer in the root stack) or
             // the prim's graph reads it.
-            let spelled =
-                rescan.report && prim == *path && !rescan.in_root_stack(graph, layer) && !reads(&self.entries, &prim);
+            let spelled = prim == *path && !rescan.in_root_stack(graph, layer) && !reads(&self.entries, &prim);
             if rescan.report {
                 match spelled {
                     true => rescan.spelled.insert(prim.clone()),
@@ -921,23 +946,22 @@ impl IndexStore {
             // The local prim is one of its own dependents (it reads its own
             // site). Rebuild it when it carries no contributing node there;
             // rebuild any index whose culled site the spec just filled in. A
-            // prim merely spelled like the site composes as it did, so its drop
-            // is quiet.
-            // TODO(perf): skip the rebuild for a prim merely spelled like the
-            // site. The nodes it holds there are inert and introduce no
-            // dependency, so it composes nothing from them.
+            // prim merely spelled like the site composes nothing from it: the
+            // nodes it holds there are inert and introduce no dependency.
             // A layer's own spec at a `/__Prototype_N` path is no site of the
             // prototype root there.
-            let uncontributing = prim == *path && !refresh.contributing && !is_prototype_root(&prim);
+            let uncontributing = prim == *path && !spelled && !refresh.contributing && !is_prototype_root(&prim);
             // An added spec no node contributes rebuilds the prim too, as where
             // it holds only an inert one there (C++ `DidChangeSpecs`).
             let rebuilds = refresh.needs_rebuild
                 || rekeys
-                || (uncontributing && !spelled)
+                || uncontributing
                 || (added && !spelled && index.node_providing_spec(graph, layer, path).is_none());
-            if rebuilds {
-                rescan.condemn(prim, runs);
-            } else if refresh.recompose || uncontributing || rescan.dropped.contains(&prim) {
+            let recomposes = refresh.recompose || rescan.dropped.contains(&prim);
+            let branches_placeholder = (rebuilds || recomposes) && index.branches_placeholder();
+            if rebuilds || branches_placeholder {
+                rescan.condemn(prim, runs, branches_placeholder);
+            } else if recomposes {
                 rescan.dropped.insert(prim);
             } else {
                 rescan.refreshed.insert(prim, runs);
@@ -969,7 +993,8 @@ impl IndexStore {
                 }
             } else if entry.index.node_providing_spec(graph, layer, path).is_none() {
                 let runs = rescan.refreshed.remove(&prim).unwrap_or_default();
-                rescan.condemn(prim, runs);
+                let branches_placeholder = entry.index.branches_placeholder();
+                rescan.condemn(prim, runs, branches_placeholder);
             }
         }
     }

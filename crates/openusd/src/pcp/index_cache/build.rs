@@ -907,6 +907,8 @@ def "M" (variants = { string v = "x" } prepend variantSets = "v") {
 }
 "#;
         for (target, prim, site, culled, depth) in [
+            (inherits, "/R/Arm/Inst/A", "/R/Arm/Inst/A", false, 3),
+            (inherits, "/R/Arm/Inst/A/B", "/R/Arm/Inst/A/B", false, 3),
             (inherits, "/R/Arm/Inst/A", "/M/Arm/Inst/A", false, 3),
             (inherits, "/R/Arm/Inst/A/B", "/M/Arm/Inst/A/B", true, 3),
             (inherits, "/R/Arm/Inst/A/B", "/M/Sym/Inst/A/B", true, 3),

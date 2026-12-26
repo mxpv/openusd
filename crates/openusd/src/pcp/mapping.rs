@@ -503,8 +503,14 @@ impl MapFunction {
     /// A reference/payload arc maps only its restricted domain. When
     /// propagating implied classes, a class rooted outside that domain must
     /// still map across the arc, so the transfer function is given the root
-    /// identity catch-all.
+    /// identity catch-all. It replaces the pair that maps the root elsewhere,
+    /// the one an arc to a target's pseudo-root has.
     pub fn with_root_identity(&self) -> MapFunction {
+        let pairs = self.path_map.as_slice();
+        if pairs.iter().any(|(source, _)| source.is_abs_root()) {
+            let kept = pairs.iter().filter(|(source, _)| !source.is_abs_root()).cloned();
+            return Self::from_parts(kept.collect(), true, self.time_offset);
+        }
         let mut m = self.clone();
         m.has_root_identity = true;
         m
@@ -1024,6 +1030,21 @@ mod tests {
         assert_eq!(
             implied.map_source_to_target(&p("/Sullivan_1/_class_Rig")),
             Some(p("/Sullivan_1/Rig"))
+        );
+    }
+
+    /// The root identity replaces the pair that maps the root elsewhere, and
+    /// what it makes redundant goes too.
+    #[test]
+    fn root_identity_replaces_root_pair() {
+        let path = |text: &str| Path::new(text).unwrap();
+        let map = MapFunction::new(vec![(path("/"), path("/Prim")), (path("/X"), path("/X"))]);
+        assert_eq!(map.with_root_identity(), MapFunction::identity());
+        let offset = sdf::LayerOffset::new(10.0, 2.0);
+        let map = MapFunction::from_pair(path("/"), path("/Prim")).with_time_offset(offset);
+        assert_eq!(
+            map.with_root_identity(),
+            MapFunction::identity().with_time_offset(offset)
         );
     }
 

@@ -503,10 +503,12 @@ pub(crate) fn is_prototype_root(path: &Path) -> bool {
 /// The index a prototype root composes from `canonical`, the cached entry of
 /// the instance that minted it, with the child context the root hands its
 /// descendants. The nodes that bring the prototype nothing to share are inert
-/// (C++ `Pcp_DisableNonInstanceableNodesVisitor`), so which instance is the
-/// canonical one changes nothing the others read. The index stays in the
-/// canonical instance's namespace, as C++ composes a prototype through its
-/// source prim index.
+/// (C++ `Pcp_DisableNonInstanceableNodesVisitor`). A `defaultPrim`
+/// placeholder among them still selects variants for the prototype's children,
+/// and [`instance_key`] does not tell it apart, so every sharer reads the
+/// canonical instance's selections. The index stays in the canonical
+/// instance's namespace, as C++ composes a prototype through its source prim
+/// index.
 pub(super) fn prototype_root_index(canonical: &PrimEntry) -> (PrimIndex, CompositionContext) {
     let mut index = canonical.index.clone();
     index.mark_unshared_inert();

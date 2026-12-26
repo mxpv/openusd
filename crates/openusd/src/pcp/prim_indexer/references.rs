@@ -185,7 +185,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
             // An unusable target `defaultPrim` is recoverable: record it, and
             // keep the arc as a placeholder on the target's pseudo-root (C++
             // `_EvalRefOrPayloadArcs`). A default of `.` lands there too. The
-            // placeholder composes nothing, and its dependency names this
+            // placeholder composes no spec, and its dependency names this
             // prim to an edit anywhere in the target stack.
             let source = if let Some(path) = self.resolve_default_prim(target_root)? {
                 path
@@ -254,17 +254,15 @@ impl<'a, 'f> Indexer<'a, 'f> {
             map = map.with_root_identity();
         }
 
-        // The placeholder at the target's pseudo-root composes nothing
-        // (C++ `_AddArc` making a node at the pseudo-root inert), and its arcs
-        // are never evaluated. It is culled, so the prim's index erases it and
-        // keeps only its dependency
-        // ([`PrimIndex::culled_dependencies`](crate::pcp::PrimIndex)), which
-        // no child seeds. An unresolved default's diagnostic is recorded
-        // above.
+        // The placeholder at the target's pseudo-root composes no spec (C++
+        // `_AddArc` making a node at the pseudo-root inert), and its arcs are
+        // never evaluated. The pseudo-root's depth of 0 leaves it unrestricted,
+        // so it supplies variant selections to a child of the prim. An
+        // unresolved default's diagnostic is recorded above.
         if placeholder {
             let first_spec = first_spec_layer(self.inputs.stack, target_stack, &source);
             let mut desc = NodeDesc::new(target_stack, rep, source, arc, map);
-            desc.flags = NodeFlags::INERT | NodeFlags::CULLED | NodeFlags::DEFAULT_PLACEHOLDER;
+            desc.flags = NodeFlags::INERT | NodeFlags::DEFAULT_PLACEHOLDER;
             desc.set_first_spec(first_spec);
             desc.sibling_num_at_origin = arc_num;
             self.add_arc(parent, desc);

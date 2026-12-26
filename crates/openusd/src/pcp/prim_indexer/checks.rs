@@ -156,14 +156,10 @@ impl<'a, 'f> Indexer<'a, 'f> {
     ///
     /// A node restricted at depth `d` contributes only at paths shallower than
     /// `d`: a relocate source, restricted at its own depth, still supplies the
-    /// opinions above it, and a node restricted at 1 supplies none. An inert
-    /// node with no recorded depth, such as the synthetic root, supplies none
-    /// either.
+    /// opinions above it, and a node restricted at 1 supplies none. An
+    /// unrestricted node contributes at every path, inert or not.
     pub(super) fn node_can_contribute_ancestral(&self, node: NodeId, path: &Path) -> bool {
-        let n = self.node(node);
-        if n.restriction_depth() == 0 {
-            return !n.is_inert();
-        }
-        n.restriction_depth() as usize > path.element_count()
+        let depth = self.node(node).restriction_depth();
+        depth == 0 || usize::from(depth) > path.element_count()
     }
 }

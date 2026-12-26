@@ -19,8 +19,8 @@
 //!   changed. An inert spec add or remove authors no arc and no significant
 //!   field, so [`IndexCache::rescan_specs`](super::IndexCache::rescan_specs)
 //!   (C++ `Pcp_RescanForSpecs`) refreshes the affected nodes' `has_specs`
-//!   flag in place instead of rebuilding, dropping the local index only when
-//!   it holds no node at the site (a brand-new spec needs a fresh build).
+//!   flag in place, and drops an index only where that cannot make it
+//!   current (a brand-new spec needs a fresh build).
 //! - Value: the graph is fine and the prim composes different values. Nothing
 //!   is dropped; each affected prim is stamped with a fresh
 //!   [`PrimRevision`](super::PrimRevision), retiring the answers cached against
@@ -236,8 +236,8 @@ pub struct CacheChanges {
     /// unconditionally rebuilds that single prim index. The memoized spec stack
     /// handles that case here, and more precisely —
     /// [`did_change_specs`](Self::did_change_specs) refreshes `has_specs` in
-    /// place and rebuilds the single index (no subtree) only where that cannot
-    /// make it current, as when a culled node gains a spec (see
+    /// place and rebuilds the index only where that cannot make it current, as
+    /// when a culled node gains a spec (see
     /// [`IndexCache::rescan_specs`](super::IndexCache::rescan_specs)). Every
     /// other prim-index-affecting field — C++
     /// `Pcp_EntryRequiresPrimIndexChange`: references / payload / inherits /
@@ -486,8 +486,10 @@ pub(crate) struct ApplyOutcome {
     /// every namespace descendant, so an entry stands for its whole subtree;
     /// [`Path::abs_root`], with the prototype roots retired beside it, means
     /// the whole stage resynced ([`root_stack_resync`]). The prototype roots
-    /// a prim-tier change or a spec moving an instance key retires join it,
-    /// with the instances that shared them. Sorted and deduplicated.
+    /// a prim-tier or spec-tier change retires join it, with the instances that
+    /// shared them, and so do the prims a spec-tier change dropped with their
+    /// descendants ([`Rescanned::subtrees`](super::index_cache::Rescanned)).
+    /// Sorted and deduplicated.
     ///
     /// An entry is a subtree a consumer must re-resolve, which is not always
     /// one this apply evicted: a `defaultPrim` edit reports C++'s wider fanout
@@ -1506,9 +1508,10 @@ impl Changes {
         if !sites.is_empty() {
             rescanned = cache.rescan_specs(&view, &sites, self.report);
         }
-        // A retired prototype drops its whole namespace. An instance that
-        // shared it composes under another one.
-        resynced.append(&mut rescanned.retired);
+        // Each stands for its whole subtree: a prim dropped with its
+        // descendants, a retired prototype, or an instance that shared one and
+        // composes under another.
+        resynced.append(&mut rescanned.subtrees);
 
         // Value tier: the composition graph is intact, so nothing is dropped —
         // each affected prim is stamped with a fresh revision, retiring the

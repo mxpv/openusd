@@ -299,11 +299,14 @@
 //! A reference or payload naming no target prim resolves through the target
 //! layer's `defaultPrim` (`prim_indexer`'s `resolve_default_prim`, C++
 //! `_GetDefaultPrimPath`). When the field names no prim, or is `.`, the arc
-//! still lands on the target's pseudo-root as a placeholder that composes
-//! nothing, as in C++. The index erases the node and keeps its dependency, which no child
-//! seeds, so an edit anywhere in the target stack names the referrer,
-//! translated through the arc. Every build that consults the field also
-//! records the layer (`NonSiteDeps::default_prim`).
+//! still lands on the target's pseudo-root as an inert placeholder, as in C++.
+//! It composes no spec, and a variant selection the target authors at the site
+//! of a child of the prim still selects for that child. The child's index then
+//! culls the placeholder, unless a node beneath it survives, so a grandchild
+//! takes no selection from it. A sub-root arc composes its target unculled,
+//! where the placeholder reaches every depth. An edit anywhere in the target
+//! stack names the referrer, translated through the arc. Every build that
+//! consults the field also records the layer (`NonSiteDeps::default_prim`).
 //!
 //! An edit of the field evicts only the indices that recorded consulting it.
 //! Its notice is the C++ set, a significant change at the prim path the field
@@ -802,7 +805,7 @@ pub enum CompositionDiagnostic {
     /// `PcpErrorUnresolvedPrimPath` naming `./defaultPrim`.
     ///
     /// One error rather than three because composition treats the three states
-    /// identically — the arc lands on a placeholder that composes nothing —
+    /// identically — the arc lands on a placeholder that composes no spec —
     /// so a finer diagnostic would draw a distinction nothing downstream acts
     /// on. A default of `.` lands on the same placeholder and reports nothing,
     /// as in C++.

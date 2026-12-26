@@ -104,6 +104,9 @@ pub(crate) struct CulledDependency {
     /// ([`PrimIndex::instance_local_nodes`]), so specs at its site enter the
     /// instance's key.
     shared: bool,
+    /// Whether the node was beneath a default placeholder
+    /// ([`PrimIndexGraph::beneath_placeholder`]).
+    placeholder: bool,
 }
 
 /// Which of a dependent's nodes a projection translates a change through: a
@@ -423,10 +426,9 @@ impl PrimIndex {
             rank[id.idx()] = kept;
             kept += usize::from(!erasable[id.idx()]);
         }
-        for node in self.graph.nodes() {
-            if !erasable[node.id().idx()] || !tracks_dependency(node) {
-                continue;
-            }
+        let recorded = |node: &Node<'_>| erasable[node.id().idx()] && tracks_dependency(*node);
+        self.culled.reserve_exact(self.graph.nodes().filter(recorded).count());
+        for node in self.graph.nodes().filter(recorded) {
             self.culled.push(CulledDependency {
                 layer_stack: node.layer_stack_id(),
                 site: node.path().clone(),
@@ -435,9 +437,37 @@ impl PrimIndex {
                 direct: direct[node.id().idx()],
                 inert: node.is_inert() && node.arc() != ArcType::Relocate,
                 shared: self.graph.own_arcs(node.id()).next().is_some(),
+                placeholder: self.graph.beneath_placeholder(node.id()),
             });
         }
         self.graph.erase(&erasable)
+    }
+
+    /// Whether a node lies beneath a [default
+    /// placeholder](super::Node::is_default_placeholder), or did until
+    /// [`cull`](Self::cull) erased it. Its specs decide whether the placeholder
+    /// stays in the index, to give the prims beneath their variant selections.
+    pub(crate) fn branches_placeholder(&self) -> bool {
+        self.culled.iter().any(|culled| culled.placeholder)
+            || self
+                .graph
+                .nodes()
+                .any(|node| node.is_default_placeholder() && node.children().next().is_some())
+    }
+
+    /// Restricts the nodes [`cull`](Self::cull) would take, and keeps them all.
+    /// A child then reads the variant selections it reads from the culled
+    /// index: none from a node that index erases.
+    pub(crate) fn restrict_cullable(&mut self) {
+        let mut culled = self.graph.clone();
+        culled.cull_subtrees_without_opinions();
+        let erasable = culled.erasable();
+        culled.restrict_culled(&erasable);
+        for (i, erased) in erasable.into_iter().enumerate() {
+            let id = NodeId(i as u32);
+            let depth = if erased { 1 } else { culled.node(id).restriction_depth() };
+            self.graph.set_restriction_depth(id, depth);
+        }
     }
 
     /// Whether each node, by [`NodeId`], lies in the subtree of a non-root
@@ -1193,7 +1223,8 @@ impl PrimIndex {
     /// Inerts the nodes of an instance's index that bring its prototype nothing
     /// to share, an arc target without a spec among them, each restricted at its
     /// own depth unless it already is (C++
-    /// `Pcp_DisableNonInstanceableNodesVisitor`). A culled node stays as it is.
+    /// `Pcp_DisableNonInstanceableNodesVisitor`). A culled node, and one inert
+    /// already, stays as it is.
     pub(crate) fn mark_unshared_inert(&mut self) {
         for id in self.graph.unshared_nodes() {
             if !self.graph.node(id).is_culled() {
@@ -2846,21 +2877,19 @@ def "Prim" (
         Ok((index, errors.into_iter().collect()))
     }
 
-    /// The direct `defaultPrim` placeholder dependencies `index` keeps at a
-    /// pseudo-root.
+    /// The live `defaultPrim` placeholders `index` holds.
     fn placeholders(index: &PrimIndex) -> usize {
         index
-            .culled_dependencies()
-            .iter()
-            .filter(|culled| culled.inert && culled.direct)
+            .graph()
+            .nodes()
+            .filter(|node| node.is_default_placeholder() && !node.is_culled())
             .count()
     }
 
     /// A reference to a layer without `defaultPrim` (and no explicit prim path)
     /// records one recoverable `UnresolvedDefaultPrim` error and lands on the
-    /// target's pseudo-root as a placeholder that composes nothing (C++
-    /// 26.08): the index erases it and keeps its dependency, which no child
-    /// seeds.
+    /// target's pseudo-root as a placeholder that composes no spec (C++
+    /// 26.08), which the index keeps for its children to seed.
     #[test]
     fn missing_default_prim_recorded() -> Result<()> {
         let (index, errors) = build_over(
@@ -2959,9 +2988,8 @@ def "Prim" (
         Ok(())
     }
 
-    /// The placeholder a grafted sub-index carries is erased and kept as a
-    /// dependency the same way, with the one diagnostic its own build
-    /// recorded (C++ 26.08).
+    /// The placeholder a grafted sub-index carries is kept the same way, with
+    /// the one diagnostic its own build recorded (C++ 26.08).
     #[test]
     fn grafted_default_placeholder() -> Result<()> {
         let (index, errors) = build_over(
@@ -3686,6 +3714,7 @@ over "P" (
             direct: false,
             inert: false,
             shared: false,
+            placeholder: false,
         });
         let changed = Path::new("/Source/Child.x").unwrap();
         let project = |direct| {

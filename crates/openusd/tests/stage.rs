@@ -220,6 +220,34 @@ fn prop_names(stage: &Stage, path: impl sdf::IntoPath) -> Result<Vec<String>> {
         .collect())
 }
 
+fn selections(stage: &Stage, path: impl sdf::IntoPath) -> Result<Vec<(String, String)>> {
+    stage.prim(path)?.variant_sets().selections()
+}
+
+/// Edits an over at `path` in the layer `layer`.
+fn edit_over(
+    stage: &Stage,
+    layer: &str,
+    path: &str,
+    f: impl FnOnce(&mut sdf::PrimSpecMut<'_>) -> Result<(), sdf::AuthoringError>,
+) -> Result<()> {
+    stage.edit_layer(layer, |e| {
+        f(&mut sdf::PrimSpec::over(e.data_mut(), path)?)?;
+        Ok(())
+    })?;
+    Ok(())
+}
+
+/// The prototype of the instance at `path`.
+fn prototype_of(stage: &Stage, path: &str) -> Result<sdf::Path> {
+    Ok(stage.prim(path)?.prototype()?.expect("an instance"))
+}
+
+/// The selection of variant `sel` in the set `set`, as [`selections`] gives it.
+fn selection(set: &str, sel: &str) -> (String, String) {
+    (set.to_string(), sel.to_string())
+}
+
 fn connections(stage: &Stage, attr: &sdf::Path) -> Result<Vec<sdf::Path>> {
     stage.attribute(attr)?.connections()
 }
@@ -7889,7 +7917,7 @@ fn variant_selection_states() -> Result<()> {
     let root = dir.path().join("root.usda");
     fs::write(&root, "#usda 1.0\n(\n    subLayers = [@./weak.usda@]\n)\n")?;
     let stage = Stage::open(root.to_str().unwrap())?;
-    let selection = || -> Result<Vec<(String, String)>> { stage.prim("/Mat")?.variant_sets().selections() };
+    let selection = || selections(&stage, "/Mat");
     let author = |f: fn(&mut sdf::PrimSpecMut<'_>) -> Result<(), sdf::AuthoringError>| -> Result<()> {
         stage.root_layer().edit(|e| {
             f(&mut sdf::PrimSpec::over(e.data_mut(), "/Mat")?)?;
@@ -8661,6 +8689,658 @@ over "A" (references = </Base>) {
         matches!(layers[..], [root, sub] if root.ends_with("root.usda") && sub.ends_with("sub.usda")),
         "{errors:?}"
     );
+    Ok(())
+}
+
+/// An arc whose target layer names no usable `defaultPrim` lands on the
+/// target's pseudo-root, and a variant selection the target authors at a
+/// child's site still selects for that child alone (C++ 26.08: the inert
+/// placeholder contributes ancestral opinions and survives into the child's
+/// build, whose culling then drops it, value clips on the introducing prim or
+/// not). A sub-root arc into such a prim composes its target unculled, so the
+/// selection reaches every depth there.
+#[test]
+fn default_placeholder_selects() -> Result<()> {
+    for (arc, meta, default) in [
+        ("references", "", ""),
+        ("payload", "", ""),
+        ("references", "clips = {}", ""),
+        ("references", "", r#"(defaultPrim = ".")"#),
+        ("references", "", r#"(defaultPrim = "..")"#),
+    ] {
+        let dir = tempfile::tempdir()?;
+        fs::write(
+            dir.path().join("target.usda"),
+            format!(
+                r#"#usda 1.0
+{default}
+over "Child" (variants = {{ string v = "x" }}) {{
+    int a = 1
+    over "Grand" (variants = {{ string w = "p" }}) {{}}
+}}
+"#
+            ),
+        )?;
+        let root = r#"#usda 1.0
+def "Prim" (
+    ARC = @./target.usda@
+    META
+) {
+    def "Child" (variantSets = "v") {
+        variantSet "v" = { "x" { def "X" {} } }
+        def "Grand" (variantSets = "w") {
+            variantSet "w" = { "p" { def "P" {} } }
+        }
+    }
+}
+"#;
+        let stage = open_text(&dir, &root.replace("ARC", arc).replace("META", meta))?;
+        let case = format!("{arc} {meta} {default}");
+        assert_eq!(selections(&stage, "/Prim/Child")?, [selection("v", "x")], "{case}");
+        assert_eq!(child_names(&stage, "/Prim/Child")?, ["X", "Grand"], "{case}");
+        assert!(prop_names(&stage, "/Prim/Child")?.is_empty(), "{case}");
+        assert!(selections(&stage, "/Prim/Child/Grand")?.is_empty(), "{case}");
+        assert!(child_names(&stage, "/Prim/Child/Grand")?.is_empty(), "{case}");
+
+        let outer = dir.path().join("outer.usda");
+        fs::write(
+            &outer,
+            r#"#usda 1.0
+def "OC" (references = @./root.usda@</Prim/Child>) {}
+def "OG" (references = @./root.usda@</Prim/Child/Grand>) {}
+"#,
+        )?;
+        let outer = Stage::open(outer.to_str().unwrap())?;
+        assert_eq!(selections(&outer, "/OC")?, [selection("v", "x")], "{case}");
+        assert!(selections(&outer, "/OC/Grand")?.is_empty(), "{case}");
+        assert_eq!(selections(&outer, "/OG")?, [selection("w", "p")], "{case}");
+        assert_eq!(child_names(&outer, "/OG")?, ["P"], "{case}");
+    }
+    Ok(())
+}
+
+/// A class a placeholder's variant inherits or specializes is implied to the
+/// class of the same path in each referencing layer, so `/OG` reads the
+/// overrides of `/Class` there and none of `/Prim/Class` (C++ 26.08).
+#[test]
+fn default_placeholder_implied_class() -> Result<()> {
+    for arc in ["inherits", "specializes"] {
+        let dir = tempfile::tempdir()?;
+        let target = r#"#usda 1.0
+class "Class" { int fromTarget }
+over "Child" (
+    variants = { string v = "x" }
+    variantSets = "v"
+) {
+    variantSet "v" = { "x" { over "Grand" (ARC = </Class>) {} } }
+}
+"#;
+        fs::write(dir.path().join("target.usda"), target.replace("ARC", arc))?;
+        fs::write(
+            dir.path().join("mid.usda"),
+            r#"#usda 1.0
+def "Prim" (references = @./target.usda@) {
+    def "Child" { def "Grand" {} }
+    class "Class" { int wrongMid }
+}
+class "Class" { int fromMid }
+"#,
+        )?;
+        let stage = open_text(
+            &dir,
+            r#"#usda 1.0
+def "OG" (references = @./mid.usda@</Prim/Child/Grand>) {}
+class "Class" { int fromRoot }
+def "Prim" { class "Class" { int wrongRoot } }
+"#,
+        )?;
+        let mut names = prop_names(&stage, "/OG")?;
+        names.sort();
+        assert_eq!(names, ["fromMid", "fromRoot", "fromTarget"], "{arc}");
+    }
+    Ok(())
+}
+
+/// An edit at a child's site in a placeholder's target resyncs the child, so
+/// a selection authored there after the stage opens selects (C++ 26.08
+/// resyncs `/Prim/Child` for each edit there, and `/Prim` for one of the
+/// target's `defaultPrim`).
+#[test]
+fn default_placeholder_edits() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("target.usda"), "#usda 1.0\ndef \"Foo\" {}\n")?;
+    let stage = open_text(
+        &dir,
+        r#"#usda 1.0
+def "Prim" (references = @./target.usda@) {
+    def "Child" (variantSets = "v") {
+        variantSet "v" = {
+            "x" { def "X" {} }
+            "y" { def "Y" {} }
+        }
+    }
+}
+"#,
+    )?;
+    let state = || -> Result<_> { Ok((selections(&stage, "/Prim/Child")?, child_names(&stage, "/Prim/Child")?)) };
+    let selecting = |sel: &str, child: &str| (vec![selection("v", sel)], vec![child.to_string()]);
+    assert_eq!(state()?, (Vec::new(), Vec::new()));
+
+    let target = identifier_by_leaf(&stage, "target.usda");
+    let root = stage.root_layer().identifier().to_owned();
+    let (notices, _sink) = capture_notices(&stage);
+    let resynced = || notices.take().resynced;
+    edit_over(&stage, &target, "/Child", |_| Ok(()))?;
+    assert_eq!(state()?, (Vec::new(), Vec::new()));
+    assert_eq!(resynced(), [sdf::path("/Prim/Child")?]);
+
+    edit_over(&stage, &target, "/Child", |spec| spec.set_variant_selection("v", "x"))?;
+    assert_eq!(state()?, selecting("x", "X"));
+    assert_eq!(resynced(), [sdf::path("/Prim/Child")?]);
+
+    edit_over(&stage, &target, "/Child", |spec| spec.clear_variant_selection("v"))?;
+    assert_eq!(state()?, (Vec::new(), Vec::new()));
+    assert_eq!(resynced(), [sdf::path("/Prim/Child")?]);
+
+    // The prim's own selection is stronger than the placeholder's.
+    edit_over(&stage, &target, "/Child", |spec| spec.set_variant_selection("v", "x"))?;
+    edit_over(&stage, &root, "/Prim/Child", |spec| {
+        spec.set_variant_selection("v", "y")
+    })?;
+    assert_eq!(state()?, selecting("y", "Y"));
+    edit_over(&stage, &root, "/Prim/Child", |spec| spec.clear_variant_selection("v"))?;
+    assert_eq!(state()?, selecting("x", "X"));
+    resynced();
+
+    // A usable default takes the placeholder away.
+    stage.edit_layer(&target, |e| e.set_default_prim("Foo"))?;
+    assert_eq!(state()?, (Vec::new(), Vec::new()));
+    assert_eq!(resynced(), [sdf::path("/Prim")?]);
+    stage.edit_layer(&target, |e| e.clear_default_prim())?;
+    assert_eq!(state()?, selecting("x", "X"));
+    assert_eq!(resynced(), [sdf::path("/Prim")?]);
+
+    let child = sdf::path("/Child")?;
+    stage.edit_layer(&target, |e| {
+        e.remove_spec(&child)?;
+        Ok(())
+    })?;
+    assert_eq!(state()?, (Vec::new(), Vec::new()));
+    assert_eq!(resynced(), [sdf::path("/Prim/Child")?]);
+    Ok(())
+}
+
+/// A placeholder adds no instanceable arc, so an instanceable prim whose
+/// only arc lands on one is not an instance (C++ 26.08).
+#[test]
+fn default_placeholder_not_instance() -> Result<()> {
+    for arc in ["references", "payload"] {
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join("target.usda"), "#usda 1.0\n")?;
+        let root = r#"#usda 1.0
+def "A" (
+    instanceable = true
+    ARC = @./target.usda@
+) {}
+"#;
+        let stage = open_text(&dir, &root.replace("ARC", arc))?;
+        assert!(!stage.prim("/A")?.is_instance()?, "{arc}");
+    }
+    Ok(())
+}
+
+/// Instances whose content comes from a variant under a placeholder share a
+/// prototype only when that content is the same (C++ 26.08).
+#[test]
+fn default_placeholder_instance_key() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("target.usda"),
+        r#"#usda 1.0
+over "Child" (
+    variants = { string v = "x" }
+    variantSets = "v"
+) {
+    variantSet "v" = {
+        "x" {
+            over "Grand" { def "G" {} }
+            over "Other" { def "O" {} }
+        }
+    }
+}
+"#,
+    )?;
+    fs::write(
+        dir.path().join("mid.usda"),
+        "#usda 1.0\ndef \"Prim\" (references = @./target.usda@) {}\n",
+    )?;
+    let stage = open_text(
+        &dir,
+        r#"#usda 1.0
+def "A" (
+    instanceable = true
+    references = @./mid.usda@</Prim/Child/Grand>
+) {}
+def "B" (
+    instanceable = true
+    references = @./mid.usda@</Prim/Child/Other>
+) {}
+def "C" (
+    instanceable = true
+    references = @./mid.usda@</Prim/Child/Grand>
+) {}
+"#,
+    )?;
+    assert_eq!(prototype_of(&stage, "/A")?, prototype_of(&stage, "/C")?);
+    assert_ne!(prototype_of(&stage, "/A")?, prototype_of(&stage, "/B")?);
+    assert_eq!(child_names(&stage, "/A")?, ["G"]);
+    assert_eq!(child_names(&stage, "/B")?, ["O"]);
+    Ok(())
+}
+
+/// A placeholder does not distinguish instances, so the ones that share a
+/// prototype read the selections of the instance it composes from (C++ 26.08
+/// shares it whichever placeholder either has).
+#[test]
+fn default_placeholder_shared_prototype() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("valid.usda"),
+        r#"#usda 1.0
+def "M" {
+    def "Child" (variantSets = "v") {
+        variantSet "v" = {
+            "x" { def "X" {} }
+            "y" { def "Y" {} }
+        }
+    }
+}
+"#,
+    )?;
+    for (name, sel) in [("t1.usda", "x"), ("t2.usda", "y")] {
+        let target = r#"#usda 1.0
+over "Child" (variants = { string v = "SEL" }) {}
+def "Foo" { def "Own" {} }
+"#;
+        fs::write(dir.path().join(name), target.replace("SEL", sel))?;
+    }
+    let open = |a: &str, b: &str| {
+        let instance = |name: &str, target: &str| {
+            format!(
+                "def \"{name}\" (\n    instanceable = true\n    references = [@./valid.usda@</M>{target}]\n) {{}}\n"
+            )
+        };
+        open_text(&dir, &format!("#usda 1.0\n{}{}", instance("A", a), instance("B", b)))
+    };
+    let shared = |stage: &Stage| -> Result<bool> { Ok(prototype_of(stage, "/A")? == prototype_of(stage, "/B")?) };
+    let assert_both = |stage: &Stage, expected: &[&str]| -> Result<()> {
+        assert!(shared(stage)?);
+        for path in ["/A/Child", "/B/Child"] {
+            assert_eq!(child_names(stage, path)?, expected, "{path}");
+        }
+        Ok(())
+    };
+
+    let (t1, t2) = (", @./t1.usda@", ", @./t2.usda@");
+    for (a, b, expected) in [(t1, t2, &["X"][..]), (t2, t1, &["Y"]), ("", t2, &[]), (t1, "", &["X"])] {
+        assert_both(&open(a, b)?, expected)?;
+    }
+
+    let stage = open(t1, t2)?;
+    assert_both(&stage, &["X"])?;
+    let canonical = identifier_by_leaf(&stage, "t1.usda");
+    let other = identifier_by_leaf(&stage, "t2.usda");
+    edit_over(&stage, &canonical, "/Child", |spec| {
+        spec.set_variant_selection("v", "y")
+    })?;
+    assert_both(&stage, &["Y"])?;
+    edit_over(&stage, &other, "/Child", |spec| spec.set_variant_selection("v", "x"))?;
+    assert_both(&stage, &["Y"])?;
+
+    // A usable default gives `/A` content of its own to share.
+    stage.edit_layer(&canonical, |e| e.set_default_prim("Foo"))?;
+    assert!(!shared(&stage)?);
+    assert!(child_names(&stage, "/A/Child")?.is_empty());
+    assert_eq!(child_names(&stage, "/B/Child")?, ["X"]);
+    stage.edit_layer(&canonical, |e| e.clear_default_prim())?;
+    assert!(shared(&stage)?);
+    assert_eq!(child_names(&stage, "/A/Child")?, child_names(&stage, "/B/Child")?);
+
+    // `/B` reads its own selection once the canonical `/A` is gone.
+    let stage = open(t1, t2)?;
+    assert_both(&stage, &["X"])?;
+    let root = stage.root_layer().identifier().to_owned();
+    let gone = sdf::path("/A")?;
+    stage.edit_layer(&root, |e| {
+        e.remove_spec(&gone)?;
+        Ok(())
+    })?;
+    assert_eq!(child_names(&stage, "/B/Child")?, ["Y"]);
+    Ok(())
+}
+
+/// A variant a placeholder's target selects above a sub-root arc's target
+/// keeps the placeholder for the prims below only when it holds a spec there:
+/// `/World/OG/Deep` takes `w=p` from `/Child/Grand/Deep` with one and selects
+/// nothing without (C++ 26.08), value clips above it or not.
+#[test]
+fn default_placeholder_specless_variant() -> Result<()> {
+    for (spec, clips, instanceable, deep) in [
+        ("", "", false, &[][..]),
+        ("", "clips = {}", false, &[]),
+        ("", "", true, &[]),
+        ("over \"Grand\" {}", "", false, &["P"]),
+        ("over \"Grand\" {}", "clips = {}", false, &["P"]),
+        ("over \"Grand\" {}", "", true, &["P"]),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let target = r#"#usda 1.0
+over "Child" (
+    variants = { string v = "x" }
+    variantSets = "v"
+) {
+    over "Grand" { over "Deep" (variants = { string w = "p" }) {} }
+    variantSet "v" = { "x" { SPEC } }
+}
+"#;
+        fs::write(dir.path().join("target.usda"), target.replace("SPEC", spec))?;
+        fs::write(
+            dir.path().join("mid.usda"),
+            r#"#usda 1.0
+def "Prim" (references = @./target.usda@) {
+    def "Child" {
+        def "Grand" {
+            def "Deep" (variantSets = "w") {
+                int a
+                variantSet "w" = { "p" { def "P" {} } }
+            }
+        }
+    }
+}
+"#,
+        )?;
+        let stage = open_text(
+            &dir,
+            &format!(
+                r#"#usda 1.0
+def "World" ({clips}) {{
+    def "OG" (
+        instanceable = {instanceable}
+        references = @./mid.usda@</Prim/Child/Grand>
+    ) {{}}
+}}
+"#
+            ),
+        )?;
+        let case = format!("{spec:?} {clips} {instanceable}");
+        assert_eq!(stage.prim("/World/OG")?.is_instance()?, instanceable, "{case}");
+        assert_eq!(child_names(&stage, "/World/OG/Deep")?, deep, "{case}");
+    }
+    Ok(())
+}
+
+/// A spec that keeps a placeholder for the prims below, or stops keeping it,
+/// recomposes them. C++ 26.08 leaves `/World/OG/Deep` as it was until the
+/// stage is opened again.
+#[test]
+fn default_placeholder_kept_by_edit() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("target.usda"),
+        r#"#usda 1.0
+over "Child" (
+    variants = { string v = "x" }
+    variantSets = "v"
+) {
+    over "Grand" { over "Deep" (variants = { string w = "p" }) {} }
+    variantSet "v" = { "x" {} }
+}
+"#,
+    )?;
+    fs::write(
+        dir.path().join("mid.usda"),
+        r#"#usda 1.0
+def "Prim" (references = @./target.usda@) {
+    def "Child" {
+        def "Grand" {
+            def "Deep" (variantSets = "w") { variantSet "w" = { "p" { def "P" {} } } }
+        }
+    }
+}
+"#,
+    )?;
+    let stage = open_text(
+        &dir,
+        "#usda 1.0\ndef \"World\" { def \"OG\" (references = @./mid.usda@</Prim/Child/Grand>) {} }\n",
+    )?;
+    assert!(child_names(&stage, "/World/OG/Deep")?.is_empty());
+    let target = identifier_by_leaf(&stage, "target.usda");
+    let subtrees = Rc::new(RefCell::new(Vec::new()));
+    let seen = subtrees.clone();
+    let _sink = stage.add_sink(RecordingSink {
+        objects: Some(Box::new(move |_stage: &Stage, change: &ObjectsChanged<'_>| {
+            seen.borrow_mut().extend(Resynced::of(change).subtrees);
+        })),
+        ..Default::default()
+    });
+
+    let kept = "/Child{v=x}Grand";
+    edit_over(&stage, &target, kept, |_| Ok(()))?;
+    assert_eq!(child_names(&stage, "/World/OG/Deep")?, ["P"]);
+    assert_eq!(subtrees.take(), [sdf::path("/World/OG")?]);
+
+    let kept = sdf::path(kept)?;
+    stage.edit_layer(&target, |e| {
+        e.remove_spec(&kept)?;
+        Ok(())
+    })?;
+    assert!(child_names(&stage, "/World/OG/Deep")?.is_empty());
+    assert_eq!(subtrees.take(), [sdf::path("/World/OG")?]);
+
+    // One edit adds that spec and another to a prim beneath.
+    let root = stage.root_layer().identifier().to_string();
+    let deep = sdf::path("/World/OG/Deep")?;
+    stage.batch_edit(&[&target, &root], |edits| {
+        for (edit, path) in edits.iter_mut().zip([&kept, &deep]) {
+            sdf::PrimSpec::new(edit.data_mut(), path.clone(), sdf::Specifier::Over, "")?;
+        }
+        Ok(())
+    })?;
+    assert_eq!(child_names(&stage, "/World/OG/Deep")?, ["P"]);
+    Ok(())
+}
+
+/// The prototype of an instance beneath a placeholder's variant goes with the
+/// spec that kept the placeholder for the instance. A spec of the target that
+/// only shares the prim's path leaves it.
+#[test]
+fn default_placeholder_kept_retires() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("target.usda"),
+        r#"#usda 1.0
+over "Child" (
+    variants = { string v = "x" }
+    variantSets = "v"
+) {
+    over "Grand" { over "Deep" (variants = { string w = "p" }) {} }
+    variantSet "v" = { "x" { over "Grand" {} } }
+}
+"#,
+    )?;
+    fs::write(
+        dir.path().join("mid.usda"),
+        r#"#usda 1.0
+def "Prim" (references = @./target.usda@) {
+    def "Child" {
+        def "Grand" {
+            def "Deep" (
+                instanceable = true
+                references = </Shared>
+            ) {}
+        }
+    }
+}
+def "Shared" (variantSets = "w") {
+    def "Kid" (variantSets = "w") { variantSet "w" = { "p" { def "Q" {} } } }
+    variantSet "w" = { "p" { def "P" {} } }
+}
+"#,
+    )?;
+    let stage = open_text(
+        &dir,
+        "#usda 1.0\ndef \"World\" { def \"OG\" (references = @./mid.usda@</Prim/Child/Grand>) {} }\n",
+    )?;
+    let deep = "/World/OG/Deep";
+    let selected = prototype_of(&stage, deep)?;
+    assert_eq!(child_names(&stage, selected.as_str())?, ["P", "Kid"]);
+    let target = identifier_by_leaf(&stage, "target.usda");
+    let subtrees = Rc::new(RefCell::new(Vec::new()));
+    let seen = subtrees.clone();
+    let _sink = stage.add_sink(RecordingSink {
+        objects: Some(Box::new(move |_stage: &Stage, change: &ObjectsChanged<'_>| {
+            seen.borrow_mut().extend(Resynced::of(change).subtrees);
+        })),
+        ..Default::default()
+    });
+    edit_over(&stage, &target, "/World/OG", |_| Ok(()))?;
+    assert_eq!(prototype_of(&stage, deep)?, selected);
+    assert!(subtrees.take().is_empty());
+
+    let kept = sdf::path("/Child{v=x}Grand")?;
+    stage.edit_layer(&target, |e| {
+        e.remove_spec(&kept)?;
+        Ok(())
+    })?;
+    let unselected = prototype_of(&stage, deep)?;
+    assert_eq!(child_names(&stage, unselected.as_str())?, ["Kid"]);
+    assert_eq!(stage.prototypes()?, [unselected]);
+    Ok(())
+}
+
+/// A prim a relocation in one arc's target prohibits composes nothing through
+/// a placeholder beside that arc either (C++ 26.08).
+#[test]
+fn default_placeholder_prohibited() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("inner.usda"),
+        r#"#usda 1.0
+(
+    relocates = { </R/Child>: </R/Moved> }
+)
+def "R" (references = </Src>) {}
+def "Src" { def "Child" { def "Grand" {} } }
+"#,
+    )?;
+    fs::write(
+        dir.path().join("target.usda"),
+        r#"#usda 1.0
+over "Child" (
+    variants = { string v = "x" }
+    variantSets = "v"
+) {
+    variantSet "v" = {
+        "x" {
+            def "Grand" {
+                int z = 1
+                def "Q" {}
+            }
+        }
+    }
+}
+"#,
+    )?;
+    fs::write(
+        dir.path().join("mid.usda"),
+        "#usda 1.0\ndef \"Prim\" (references = [@./inner.usda@</R>, @./target.usda@]) {}\n",
+    )?;
+    let stage = open_text(
+        &dir,
+        "#usda 1.0\ndef \"OG\" (references = @./mid.usda@</Prim/Child/Grand>) {}\n",
+    )?;
+    assert!(child_names(&stage, "/OG")?.is_empty());
+    assert!(prop_names(&stage, "/OG")?.is_empty());
+    Ok(())
+}
+
+/// A site only a placeholder's selection beneath the child would reach is
+/// outside the prim's composition, so an opinion there is never the strongest.
+#[test]
+fn default_placeholder_standing() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("target.usda"),
+        "#usda 1.0\nover \"Child\" { over \"Grand\" (variants = { string w = \"p\" }) {} }\n",
+    )?;
+    let stage = open_text(
+        &dir,
+        r#"#usda 1.0
+def "Prim" (references = @./target.usda@) {
+    def "Child" {
+        def "Grand" (variantSets = "w") {
+            int a
+            variantSet "w" = { "p" {} }
+        }
+    }
+}
+"#,
+    )?;
+    assert!(selections(&stage, "/Prim/Child/Grand")?.is_empty());
+    let root = stage.root_layer().identifier().to_owned();
+    stage.set_edit_target(EditTarget::for_local_direct_variant(root, "/Prim/Child/Grand{w=p}")?)?;
+    assert!(matches!(
+        stage.attribute("/Prim/Child/Grand.a")?.shadowing_opinion(),
+        Err(openusd::Error::Authoring(StageAuthoringError::OutsideEditTarget { .. }))
+    ));
+    Ok(())
+}
+
+/// The variant sets the target authors above a placeholder's site expand
+/// through it in a sub-root arc's unculled target, and the variant node they
+/// add contributes (C++ 26.08: `/OG` takes `b` and `FromVariant` from
+/// `/Child{v=x}Grand`). The stage's own prims compose none of it.
+#[test]
+fn default_placeholder_ancestral_variant() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("target.usda"),
+        r#"#usda 1.0
+over "Child" (
+    variants = { string v = "x" }
+    variantSets = "v"
+) {
+    variantSet "v" = {
+        "x" {
+            over "Grand" {
+                int b = 2
+                def "FromVariant" {}
+            }
+        }
+    }
+}
+"#,
+    )?;
+    let stage = open_text(
+        &dir,
+        r#"#usda 1.0
+def "Prim" (references = @./target.usda@) {
+    def "Child" { def "Grand" {} }
+}
+"#,
+    )?;
+    assert!(selections(&stage, "/Prim/Child")?.is_empty());
+    assert!(child_names(&stage, "/Prim/Child/Grand")?.is_empty());
+    assert!(prop_names(&stage, "/Prim/Child/Grand")?.is_empty());
+
+    let outer = dir.path().join("outer.usda");
+    fs::write(
+        &outer,
+        "#usda 1.0\ndef \"OG\" (references = @./root.usda@</Prim/Child/Grand>) {}\n",
+    )?;
+    let outer = Stage::open(outer.to_str().unwrap())?;
+    assert_eq!(child_names(&outer, "/OG")?, ["FromVariant"]);
+    assert_eq!(prop_names(&outer, "/OG")?, ["b"]);
     Ok(())
 }
 

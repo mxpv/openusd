@@ -100,7 +100,8 @@ bitflags! {
     /// full surface now keeps later work from re-editing [`Node`].
     #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
     pub struct NodeFlags: u16 {
-        /// Contributes no opinions; kept only for graph structure.
+        /// Contributes no spec of its site. The restriction depth says whether
+        /// it still supplies ancestral opinions.
         const INERT = 1 << 0;
         /// Hidden from value resolution but retained for change tracking.
         const CULLED = 1 << 1;
@@ -110,9 +111,9 @@ bitflags! {
         const TRANSITIVE_DIRECT = 1 << 2;
         /// A reference or payload arc to the pseudo-root of a layer stack
         /// whose root layer names no usable `defaultPrim`, or `.` (C++
-        /// `_EvalRefOrPayloadArcs`'s dependency placeholder): inert and
-        /// culled, and erased by the prim's index, which keeps the
-        /// dependency it records.
+        /// `_EvalRefOrPayloadArcs`'s dependency placeholder). It is inert and
+        /// starts unrestricted, so it composes no spec and still supplies
+        /// variant selections to the prims below.
         const DEFAULT_PLACEHOLDER = 1 << 3;
         /// Children are prohibited (e.g. an unloaded payload).
         const PROHIBITED_CHILDREN = 1 << 4;
@@ -290,9 +291,9 @@ impl<'a> Node<'a> {
         self.data().flags | self.site().flags
     }
 
-    /// True when this node contributes no opinions and is kept only for graph
-    /// structure: the synthetic tree root, or a non-contributing class
-    /// placeholder added by implied-class propagation (C++ `SetInert`).
+    /// True when this node is marked to contribute no spec of its site (C++
+    /// `SetInert`), such as the synthetic tree root or a class placeholder
+    /// added by implied-class propagation. A node that is only culled is not.
     pub fn is_inert(self) -> bool {
         self.site().flags.contains(NodeFlags::INERT)
     }
@@ -522,8 +523,7 @@ struct NodeSite {
     /// ancestral opinions above it — the "spooky ancestors" a relocation pulls
     /// through — still do. A non-zero depth allows ancestral opinions only at
     /// paths shallower than it (see
-    /// [`node_can_contribute_ancestral`](crate::pcp::prim_indexer)). An inert
-    /// node left at depth 0 is treated as fully restricted.
+    /// [`node_can_contribute_ancestral`](crate::pcp::prim_indexer)).
     restriction_depth: u16,
     /// Whether any layer in the node's stack authors a spec at
     /// [`path`](Self::path) (C++ `PcpNode::HasSpecs`). Under the
@@ -1066,7 +1066,8 @@ impl PrimIndexGraph {
     }
 
     /// Makes the node `id` inert, restricted at its own namespace depth unless
-    /// it already is (C++ `PcpNodeRef::SetInert`).
+    /// it already is. A node inert already stays as it is (C++
+    /// `PcpNodeRef::SetInert`).
     pub(crate) fn set_inert(&mut self, id: NodeId) {
         self.restrict(id);
         self.mark(id, NodeFlags::INERT);
@@ -1993,6 +1994,13 @@ impl PrimIndexGraph {
         local.is_valid() && !self.node(id).is_culled() && self.can_cull(id, self.node(local).layer_stack_id())
     }
 
+    /// Whether `id` lies beneath a [default
+    /// placeholder](Node::is_default_placeholder).
+    pub(crate) fn beneath_placeholder(&self, id: NodeId) -> bool {
+        iter::successors(self.node(id).parent(), |&at| self.node(at).parent())
+            .any(|at| self.node(at).is_default_placeholder())
+    }
+
     /// Whether a spec stands at the site of `id` or of any descendant, an inert
     /// one included. A reference or payload whose target has none names an
     /// unresolved prim path.
@@ -2015,16 +2023,6 @@ impl PrimIndexGraph {
     /// - one that introduces its arc at this prim, so an arc a relocation
     ///   elides stays discoverable;
     /// - the parent of any node that stays.
-    ///
-    /// A [`DEFAULT_PLACEHOLDER`](NodeFlags::DEFAULT_PLACEHOLDER) is erased
-    /// wherever it sits and whatever specs its site holds: it composes
-    /// nothing, so only its dependency is kept.
-    ///
-    /// TODO: C++ keeps the placeholder in a child's graph at restriction
-    /// depth 0, so a variant selection the target layer authors at the
-    /// child's site still selects (26.08: `/Prim/Child` takes `v=x` from the
-    /// target's `over "Child"`). Carry the placeholder into the child's
-    /// composition seed for variant selection alone.
     pub(crate) fn erasable(&self) -> Vec<bool> {
         let mut erasable: Vec<bool> = (0..self.len())
             .map(|i| {
@@ -2032,8 +2030,7 @@ impl PrimIndexGraph {
                 let id = NodeId(i as u32);
                 let node = self.node(id);
                 let ignored = !site.has_specs || (node.is_inert() && node.arc() != ArcType::Relocate);
-                node.is_culled()
-                    && (node.is_default_placeholder() || (ignored && self.depth_below_introduction(id) != 0))
+                node.is_culled() && ignored && self.depth_below_introduction(id) != 0
             })
             .collect();
         if !erasable.contains(&true) {

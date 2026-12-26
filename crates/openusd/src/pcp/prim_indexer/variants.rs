@@ -209,14 +209,9 @@ impl<'a, 'f> Indexer<'a, 'f> {
                 &mut pending,
                 node.children().filter_map(|child| {
                     let child_node = self.node(child);
-                    // A leaf restricted at every prim path (inert with no
-                    // recorded depth, or restricted at depth 1) neither holds
-                    // an opinion nor passes a path on.
-                    let restricted = match child_node.restriction_depth() {
-                        0 => child_node.is_inert(),
-                        depth => depth == 1,
-                    };
-                    if restricted && child_node.children().next().is_none() {
+                    // A leaf restricted at every prim path neither holds an
+                    // opinion nor passes a path on.
+                    if child_node.restriction_depth() == 1 && child_node.children().next().is_none() {
                         return None;
                     }
                     let in_child = child_node.map_to_parent().translate_to_source(&site)?;

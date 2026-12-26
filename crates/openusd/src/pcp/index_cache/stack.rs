@@ -251,11 +251,13 @@ impl IndexCache {
     }
 
     /// Composes `prim` and its namespace ancestors into `built` without
-    /// culling, each from its parent's entry there, as the cache composed
-    /// them. A prim in a prototype namespace composes below the prototype
-    /// root, which is derived from its canonical instance's chain as when the
-    /// prototype was materialized. Returns `false` when composing needs a
-    /// layer that is not loaded, or `prim` names an unregistered prototype.
+    /// culling, each from its parent's entry there. The nodes culling would
+    /// take supply no variant selection to a child, as in the cached indices
+    /// ([`PrimIndex::restrict_cullable`]). A prim in a prototype namespace
+    /// composes below the prototype root, which is derived from its canonical
+    /// instance's chain as when the prototype was materialized. Returns
+    /// `false` when composing needs a layer that is not loaded, or `prim`
+    /// names an unregistered prototype.
     fn compose_unculled(
         &self,
         graph: &LayerView<'_>,
@@ -300,6 +302,7 @@ impl IndexCache {
             if !demands.is_empty() {
                 return Ok(false);
             }
+            index.restrict_cullable();
             if let Some(depth) = parent_ctx.instance_depth {
                 index.mark_instance_local_inert(path.prim_element_count() as u16, depth);
             }

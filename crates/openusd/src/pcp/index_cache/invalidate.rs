@@ -216,7 +216,8 @@ impl IndexCache {
     /// round's inert spec adds and removes, each a `(layer, path)` site. The
     /// store refreshes every affected index's `has_specs` flags in place per
     /// site, partitioning the indices into those refreshed in place and those
-    /// it cannot refresh; the latter are dropped for rebuild. The refresh keeps
+    /// it cannot refresh; the latter are dropped for rebuild, with their
+    /// descendants where those compose from other nodes too. The refresh keeps
     /// the spec run it scanned for each touched node, and each
     /// in-place-refreshed index splices those runs into its memoized spec stack
     /// once, however many of this round's sites reached it — so a layer no site
@@ -235,6 +236,11 @@ impl IndexCache {
     /// gives, and a prototype seeded from that instance carries a node its
     /// other instances do not share. The rescan retires the prototype of every
     /// registered instance and prototype root it reached that way.
+    ///
+    /// A prim that takes variant selections through a default placeholder can
+    /// lose or gain it with a node beneath it. Where the rescan drops an index
+    /// that has, or had, such a node, it drops the descendants' indices too
+    /// and retires the prototypes among them ([`SpecRescan::reseeded`]).
     ///
     /// Returns the composed prims the rescan reached, apart by what a
     /// consumer must do ([`Rescanned`]). With `report`, a prim merely
@@ -255,6 +261,7 @@ impl IndexCache {
         let SpecRescan {
             refreshed,
             rebuild,
+            reseeded,
             dropped,
             rekeyed,
             uncached,
@@ -266,6 +273,7 @@ impl IndexCache {
         } = rescan;
         self.store.remove_all(&rebuild);
         self.store.remove_all(&dropped);
+        let (reseeded, rebuild): (Vec<Path>, Vec<Path>) = rebuild.into_iter().partition(|prim| reseeded.contains(prim));
         appeared.extend(kept);
         // An index dropped quietly composes as it did, unless the prim itself
         // appeared or vanished (C++ `DidChangeSpecs` changing its spec stack
@@ -285,11 +293,16 @@ impl IndexCache {
             .into_iter()
             .filter(|prim| self.prototypes.is_registered(prim))
             .collect();
-        let retired = if rekeyed.is_empty() {
+        let mut subtrees = if rekeyed.is_empty() {
             Vec::new()
         } else {
             self.invalidate_prototypes(&rekeyed)
         };
+        // Runs after the splice, since an index the round refreshed may be
+        // among the descendants.
+        if !reseeded.is_empty() {
+            subtrees.extend(self.drop_retiring(&reseeded));
+        }
         // A prim beneath an instance has no index of its own, being an
         // instance proxy: where the rescan reached the prototype prim it
         // stands for, that prim's index answers for it.
@@ -300,6 +313,7 @@ impl IndexCache {
         {
             let reached: sdf::PathSet = rebuild
                 .iter()
+                .chain(&reseeded)
                 .chain(&vanished)
                 .chain(&dropped)
                 .chain(&refreshed)
@@ -316,8 +330,9 @@ impl IndexCache {
             });
         }
         // A prim reached only by its spelling is no dependent of the site,
-        // and is rebuilt without being reported.
+        // and is left out of the report.
         let reached = |prim: &Path| dependents.contains(prim) || !spelled.contains(prim);
+        subtrees.extend(reseeded.into_iter().filter(reached));
         Rescanned {
             resynced: rebuild
                 .into_iter()
@@ -327,7 +342,7 @@ impl IndexCache {
                 .chain(appeared.into_iter().filter(reached))
                 .collect(),
             refreshed: refreshed.into_iter().chain(dropped).filter(reached).collect(),
-            retired,
+            subtrees,
         }
     }
 
@@ -454,11 +469,14 @@ pub(crate) struct Rescanned {
     /// The prims refreshed in place: a site of theirs gained or lost an
     /// opinion, and they compose as they did otherwise.
     pub(crate) refreshed: Vec<Path>,
-    /// The prototype roots retired because a spec moved the instance key of
-    /// an instance or root the rescan reached, then the instances that shared
-    /// them ([`invalidate_prototypes`](IndexCache::invalidate_prototypes)).
-    /// Each stands for its whole subtree.
-    pub(crate) retired: Vec<Path>,
+    /// The prims to re-resolve with their whole subtrees: those dropped with
+    /// their descendants ([`SpecRescan::reseeded`]), and the prototype roots
+    /// retired with the instances that shared them
+    /// ([`invalidate_prototypes`](IndexCache::invalidate_prototypes)). A root
+    /// is retired where a spec moved the instance key of an instance or root
+    /// the rescan reached, or where its descendants, or those of a prim at or
+    /// above one of its instances, are dropped.
+    pub(crate) subtrees: Vec<Path>,
 }
 
 #[cfg(test)]
