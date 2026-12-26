@@ -1653,14 +1653,16 @@ impl IndexStore {
 /// stacks a cached entry owns. The full arena counts, inert and culled nodes
 /// included, since query paths still dereference their stacks, and so do the
 /// stacks a variant fallback chose from, whose variants a change compares
-/// against the choice, and those of its instance sites, which a change is
-/// matched against.
+/// against the choice, and those of its instance sites and of the nodes erased
+/// from it, which a change is matched against (C++
+/// `PcpCulledDependency::layerStack` holds a reference).
 fn owned_stacks(index: &PrimIndex) -> HashSet<LayerStackId> {
     index
         .arena()
         .map(|node| node.layer_stack_id())
         .chain(index.fallback_reads().iter().map(|read| read.stack))
         .chain(index.instance_stacks())
+        .chain(index.culled_dependencies().iter().map(|culled| culled.layer_stack))
         .filter(|&stack| stack != LayerStackId::ROOT)
         .collect()
 }

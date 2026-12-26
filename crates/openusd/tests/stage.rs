@@ -23721,6 +23721,46 @@ over "P4" (
     Ok(())
 }
 
+/// A prim follows its target layer through edits that take its last spec there
+/// and bring it back.
+#[test]
+fn culled_target_edited_again() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("target.usda"),
+        "#usda 1.0\ndef \"Target\" { over \"Child\" {} }\n",
+    )?;
+    fs::write(
+        dir.path().join("mid.usda"),
+        "#usda 1.0\ndef \"Prim\" (references = @./target.usda@</Target>) { def \"Child\" {} }\n",
+    )?;
+    let stage = open_text(
+        &dir,
+        "#usda 1.0\ndef \"World\" { def \"Ref\" (references = @./mid.usda@</Prim/Child>) {} }\n",
+    )?;
+    let stack = || -> Result<Vec<String>> {
+        let sites = stage.prim("/World/Ref")?.prim_stack()?;
+        Ok(sites.iter().map(|site| site.path.to_string()).collect())
+    };
+    let child = sdf::path("/Target/Child")?;
+    let with_child = ["/World/Ref", "/Prim/Child", "/Target/Child"];
+    assert_eq!(stack()?, with_child);
+    let target = identifier_by_leaf(&stage, "target.usda");
+    for _ in 0..2 {
+        stage.edit_layer(&target, |e| {
+            e.remove_spec(&child)?;
+            Ok(())
+        })?;
+        assert_eq!(stack()?, with_child[..2]);
+        stage.edit_layer(&target, |e| {
+            sdf::PrimSpec::new(e.data_mut(), child.clone(), sdf::Specifier::Over, "")?;
+            Ok(())
+        })?;
+        assert_eq!(stack()?, with_child);
+    }
+    Ok(())
+}
+
 /// A target or expression that lands on a path a relocation owns is dropped
 /// where the content itself, kept through a variant, composes there (C++
 /// 26.08). One authored through an arc beneath a relocation's source inside a
