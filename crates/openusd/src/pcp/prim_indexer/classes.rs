@@ -184,9 +184,11 @@ impl<'a, 'f> Indexer<'a, 'f> {
             desc.flags |= NodeFlags::IMPLIED_CLASS;
         }
         // A redundant arc (mapping the site unchanged, or onto its origin's) is
-        // kept to propagate but contributes no opinions.
+        // kept to propagate but contributes no opinions, its own or an
+        // ancestor's (C++ `_AddArc`).
         if !contributes {
             desc.flags |= NodeFlags::INERT;
+            desc.restriction_depth = 1;
         }
         let new_node = self.add_arc(parent, desc);
         if placeholder {
@@ -361,8 +363,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
     /// depth unless it already is (C++ `_InertSubtree`).
     fn inert_subtree(&mut self, root: NodeId) {
         for id in self.subtree_nodes(root) {
-            self.output.restrict(id);
-            self.output.mark(id, NodeFlags::INERT);
+            self.output.set_inert(id);
         }
     }
 

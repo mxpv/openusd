@@ -852,6 +852,159 @@ mod tests {
         }
     }
 
+    /// The clips of a node keep none of the arcs it introduces, and those of a
+    /// selected variant or a specialized class keep their own node.
+    #[test]
+    fn value_clips_per_arc() -> Result<()> {
+        let (mut graph, mut cache) = in_memory_stack(
+            r#"#usda 1.0
+def "P" (references = [</C>, </V>, </S>]) { def "D" { def "L" {} } }
+def "C" (clips = {} references = </E>) {}
+def "E" {}
+def "V" (variants = { string v = "x" } prepend variantSets = "v") {
+    variantSet "v" = { "x" (clips = {}) {} }
+}
+def "S" (specializes = </Cls>) {}
+class "Cls" (clips = {}) {}
+"#,
+        );
+        for (prim, below) in [("/P/D", "D"), ("/P/D/L", "D/L")] {
+            let path = sdf::path(prim)?;
+            settled_index(&mut graph, &mut cache, &path)?;
+            let sites: Vec<_> = cache.cached(&path).nodes().map(|node| node.path().as_str()).collect();
+            for kept in ["/C/", "/V{v=x}", "/Cls/"] {
+                assert!(
+                    sites.contains(&format!("{kept}{below}").as_str()),
+                    "{kept} in {sites:?}"
+                );
+            }
+            assert!(!sites.iter().any(|site| site.starts_with("/E/")), "{sites:?}");
+        }
+        Ok(())
+    }
+
+    /// A node an instance silences is restricted at its depth in the instance,
+    /// variant selections counted, whether a deeper prim's index culls the node
+    /// before it is silenced or after (C++ `PcpNodeRef::SetInert`).
+    #[test]
+    fn instance_local_restricted() -> Result<()> {
+        let root = r#"#usda 1.0
+def "R" (references = @m.usda@</M>) {
+    def "Arm" { def "Inst" (instanceable = true references = </Src>) { def "A" { def "B" {} } } }
+}
+def "Src" { def "A" { def "B" {} } }
+"#;
+        let inherits = r#"#usda 1.0
+def "M" {
+    def "Arm" (inherits = </M/Sym>) {}
+    class "Sym" { def "Inst" { def "A" {} } }
+}
+"#;
+        let specializes = r#"#usda 1.0
+def "M" (variants = { string v = "x" } prepend variantSets = "v") {
+    variantSet "v" = { "x" { def "Arm" (specializes = </M/Sym>) { def "Inst" {} } } }
+    class "Sym" { def "Inst" { def "A" {} } }
+}
+"#;
+        for (target, prim, site, culled, depth) in [
+            (inherits, "/R/Arm/Inst/A", "/M/Arm/Inst/A", false, 3),
+            (inherits, "/R/Arm/Inst/A/B", "/M/Arm/Inst/A/B", true, 3),
+            (inherits, "/R/Arm/Inst/A/B", "/M/Sym/Inst/A/B", true, 3),
+            (specializes, "/R/Arm/Inst/A", "/M/Arm/Inst/A", true, 3),
+            (specializes, "/R/Arm/Inst/A", "/M{v=x}Arm/Inst/A", true, 4),
+        ] {
+            let layers = [("root.usda", root), ("m.usda", target)].map(|(name, text)| parse_named_layer(name, text));
+            let mut graph = LayerGraph::from_layers(layers.into(), 0, sdf::LayerRegistry::default());
+            let mut cache = fresh_cache();
+            let path = sdf::path(prim)?;
+            settled_index(&mut graph, &mut cache, &path)?;
+            let nodes: Vec<_> = cache
+                .cached(&path)
+                .graph()
+                .nodes()
+                .map(|node| {
+                    let site = node.path().as_str();
+                    (site, node.is_inert(), node.is_culled(), node.restriction_depth())
+                })
+                .collect();
+            assert!(
+                nodes.contains(&(site, true, culled, depth)),
+                "{prim}: {site} in {nodes:?}"
+            );
+        }
+        Ok(())
+    }
+
+    /// A culled node kept for the strength order of a propagated specializes is
+    /// restricted at its own depth, variant selections counted, and the inert
+    /// specializes it orders at 1 (C++ `PcpNodeRef::SetCulled` and `_AddArc`).
+    #[test]
+    fn retained_culled_restricted() -> Result<()> {
+        let (mut graph, mut cache) = in_memory_stack(
+            r#"#usda 1.0
+def "P" (references = </C>) { def "D" { def "L" {} } }
+def "C" (variants = { string v = "x" } prepend variantSets = "v") {
+    variantSet "v" = { "x" (specializes = </Cls>) {} }
+}
+class "Cls" { def "D" {} }
+"#,
+        );
+        let path = sdf::path("/P/D")?;
+        settled_index(&mut graph, &mut cache, &path)?;
+        let nodes: Vec<_> = cache
+            .cached(&path)
+            .graph()
+            .nodes()
+            .map(|node| (node.path().as_str(), node.is_culled(), node.restriction_depth()))
+            .collect();
+        for expected in [
+            ("/C/D", true, 2),
+            ("/C{v=x}D", true, 3),
+            ("/Cls/D", true, 1),
+            ("/Cls/D", false, 0),
+        ] {
+            assert!(nodes.contains(&expected), "{expected:?} in {nodes:?}");
+        }
+        Ok(())
+    }
+
+    /// A node with no spec stays while a `clips` field is authored at its site
+    /// or above it, and an unrelated one beside it goes. An empty `clips` counts
+    /// and `clipSets` does not (C++ `PcpNodeRef::HasValueClips`).
+    #[test]
+    fn value_clips_keep_nodes() -> Result<()> {
+        for (field, kept) in [
+            ("", false),
+            ("clips = { dictionary default = { string primPath = \"/C\" } }", true),
+            ("clips = {}", true),
+            ("prepend clipSets = [\"a\"]", false),
+        ] {
+            let text = format!(
+                r#"#usda 1.0
+def "P" (references = [</C>, </E>]) {{ def "D" {{ def "L" {{}} }} }}
+def "C" ({field}) {{}}
+def "E" {{}}
+def "Outer" ({field}) {{ def "In" {{}} }}
+def "Q" (references = </Outer/In>) {{ def "D" {{ def "L" {{}} }} }}
+"#
+            );
+            let (mut graph, mut cache) = in_memory_stack(&text);
+            for (prim, target) in [
+                ("/P/D", "/C/D"),
+                ("/P/D/L", "/C/D/L"),
+                ("/Q/D", "/Outer/In/D"),
+                ("/Q/D/L", "/Outer/In/D/L"),
+            ] {
+                let path = sdf::path(prim)?;
+                settled_index(&mut graph, &mut cache, &path)?;
+                let sites: Vec<_> = cache.cached(&path).nodes().map(|node| node.path().as_str()).collect();
+                assert_eq!(sites.contains(&target), kept, "{prim} with {field:?}: {sites:?}");
+                assert!(!sites.iter().any(|site| site.starts_with("/E")), "{prim}: {sites:?}");
+            }
+        }
+        Ok(())
+    }
+
     /// A prim inheriting its own grand-descendant (`/A` inherits `/A/B/C`) is a
     /// cycle whose arc is dropped, and composing `/A` leaves `/A/B/C` to be
     /// seeded from its own ancestors. `/A/B` references `</Lib/Ref>`, so

@@ -124,6 +124,10 @@ bitflags! {
         const HAS_SPECIALIZES = 1 << 7;
         /// Lies inside a selected variant branch.
         const VARIANT_BRANCH = 1 << 8;
+        /// A layer authors `clips` at the node's contributing site, or at a
+        /// namespace ancestor of it the node stood at (C++
+        /// `PcpNodeRef::HasValueClips`). An empty dictionary counts.
+        const HAS_VALUE_CLIPS = 1 << 9;
     }
 }
 
@@ -133,7 +137,8 @@ bitflags! {
 const PER_PRIM: NodeFlags = NodeFlags::INERT
     .union(NodeFlags::CULLED)
     .union(NodeFlags::TRANSITIVE_DIRECT)
-    .union(NodeFlags::PROHIBITED_CHILDREN);
+    .union(NodeFlags::PROHIBITED_CHILDREN)
+    .union(NodeFlags::HAS_VALUE_CLIPS);
 
 /// A single node in the composition graph (C++ `PcpNodeRef`): a view of one
 /// node of a [`PrimIndex`](crate::pcp::PrimIndex), borrowed from the index.
@@ -1060,6 +1065,13 @@ impl PrimIndexGraph {
         true
     }
 
+    /// Makes the node `id` inert, restricted at its own namespace depth unless
+    /// it already is (C++ `PcpNodeRef::SetInert`).
+    pub(crate) fn set_inert(&mut self, id: NodeId) {
+        self.restrict(id);
+        self.mark(id, NodeFlags::INERT);
+    }
+
     /// Records the depth the node's spec contribution is restricted at.
     pub(crate) fn set_restriction_depth(&mut self, id: NodeId, depth: u16) {
         self.sites[id.idx()].restriction_depth = depth;
@@ -1924,17 +1936,20 @@ impl PrimIndexGraph {
     /// - is a subroot inherit in the root layer stack, which the composed
     ///   scene still holds as a base;
     /// - has a child that was not culled;
+    /// - has value clips, which can hold values for a prim it has no spec for;
     /// - authors a spec it can contribute.
     ///
-    /// C++ also keeps a node with symmetry, which this port does not compose,
-    /// and one with value clips, which the caller rules out for the whole prim.
+    /// C++ also keeps a node with symmetry, which this port does not compose.
     fn can_cull(&self, id: NodeId, root_stack: LayerStackId) -> bool {
         let site = &self.sites[id.idx()];
         if site.flags.contains(NodeFlags::CULLED) {
             return true;
         }
         let data = &self.shared.nodes[id.idx()];
-        if data.arc == ArcType::Root || self.depth_below_introduction(id) == 0 {
+        if data.arc == ArcType::Root
+            || site.flags.contains(NodeFlags::HAS_VALUE_CLIPS)
+            || self.depth_below_introduction(id) == 0
+        {
             return false;
         }
         if data.arc == ArcType::Inherit && data.layer_stack == root_stack {
@@ -1957,6 +1972,18 @@ impl PrimIndexGraph {
             return false;
         }
         !site.has_specs || site.flags.contains(NodeFlags::INERT)
+    }
+
+    /// Restricts each culled node `erased` does not name at its own namespace
+    /// depth, unless it is restricted already (C++ `PcpNodeRef::SetCulled`).
+    /// Its site and deeper ones then supply no ancestral opinion, and
+    /// shallower ones still can.
+    pub(crate) fn restrict_culled(&mut self, erased: &[bool]) {
+        for (site, erased) in self.sites.iter_mut().zip(erased) {
+            if !erased && site.restriction_depth == 0 && site.flags.contains(NodeFlags::CULLED) {
+                site.restriction_depth = site.path.element_count() as u16;
+            }
+        }
     }
 
     /// Whether `id` is live and could be culled with its children as they are

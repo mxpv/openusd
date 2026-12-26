@@ -412,6 +412,7 @@ impl PrimIndex {
     fn cull(&mut self) -> usize {
         self.graph.cull_subtrees_without_opinions();
         let erasable = self.graph.erasable();
+        self.graph.restrict_culled(&erasable);
         if !erasable.contains(&true) {
             return 0;
         }
@@ -1160,26 +1161,43 @@ impl PrimIndex {
     /// prim's; the partition is
     /// [`instance_local_nodes`](Self::instance_local_nodes).
     ///
+    /// Each is restricted at its depth in the instance itself, where C++
+    /// `PcpNodeRef::SetInert` inerts it, unless it is restricted above that. The
+    /// arc of an instance-local node was introduced above the instance, so its
+    /// site has gained one name for each level below the instance and nothing
+    /// else.
+    ///
     /// Each node is inerted individually, not its subtree: a direct arc nested
     /// under a dropped ancestral one is a child in the graph yet stays shared.
     /// (The local root is also inerted earlier by the indexer via
     /// [`CompositionContext::within_instance`](super::prim_index::CompositionContext::within_instance).)
     pub(crate) fn mark_instance_local_inert(&mut self, prim_depth: u16, instance_depth: u16) {
         let local = self.instance_local_nodes(prim_depth, instance_depth);
+        let below = prim_depth.saturating_sub(instance_depth);
         for (i, is_local) in local.into_iter().enumerate() {
-            if is_local {
-                self.graph.mark(NodeId(i as u32), NodeFlags::INERT);
+            let id = NodeId(i as u32);
+            let node = self.graph.node(id);
+            if !is_local || node.is_inert() {
+                continue;
             }
+            let at_instance = (node.path().element_count() as u16).saturating_sub(below).max(1);
+            let depth = match node.restriction_depth() {
+                0 => at_instance,
+                depth => depth.min(at_instance),
+            };
+            self.graph.set_restriction_depth(id, depth);
+            self.graph.mark(id, NodeFlags::INERT);
         }
     }
 
     /// Inerts the nodes of an instance's index that bring its prototype nothing
-    /// to share, an arc target without a spec among them (C++
+    /// to share, an arc target without a spec among them, each restricted at its
+    /// own depth unless it already is (C++
     /// `Pcp_DisableNonInstanceableNodesVisitor`). A culled node stays as it is.
     pub(crate) fn mark_unshared_inert(&mut self) {
         for id in self.graph.unshared_nodes() {
             if !self.graph.node(id).is_culled() {
-                self.graph.mark(id, NodeFlags::INERT);
+                self.graph.set_inert(id);
             }
         }
     }
@@ -1373,10 +1391,8 @@ impl PrimIndex {
         };
         // A stage prim drops the subtrees that contribute nothing, as C++
         // `PcpComputePrimIndex` does; its children seed from what remains.
-        // A value clip on the prim or an ancestor can hold opinions for a site
-        // with no spec, so such a prim keeps every node.
         let mut nodes_copied = nodes_copied;
-        if cull && ambient == LayerStackId::ROOT && !ctx.may_have_clips {
+        if cull && ambient == LayerStackId::ROOT {
             nodes_copied += index.cull();
         }
         // Build the memoized spec stack here, the single seam every freshly

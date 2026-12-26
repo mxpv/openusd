@@ -4370,6 +4370,71 @@ fn move_carried_target() -> Result<()> {
     Ok(())
 }
 
+/// The nodes an open stage keeps after an edit of `clips` are those of a stage
+/// opened on the edited layer: authored or cleared beside another clip anchor,
+/// above a sub-root target, and with a spec added and removed, over a weaker
+/// one too.
+#[test]
+fn clip_edits_keep_nodes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("weak.usda"),
+        "#usda 1.0\nover \"W\" { over \"D\" {} }\n",
+    )?;
+    let stage = open_text(
+        &dir,
+        r#"#usda 1.0
+(
+    subLayers = [@./weak.usda@]
+)
+def "P" (references = [</C>, </E>, </W>]) { def "D" { def "L" {} } }
+def "C" (clips = {}) {}
+def "E" {}
+def "W" {}
+def "Outer" { def "In" {} }
+def "Q" (references = </Outer/In>) { def "D" { def "L" {} } }
+"#,
+    )?;
+    let prims = ["/P", "/P/D", "/P/D/L", "/Q", "/Q/D", "/Q/D/L"];
+    let sites = |stage: &usd::Stage, prim: &str| -> Result<Vec<String>> {
+        let index = stage.prim_index(prim)?.graph()?;
+        Ok(index.nodes().map(|node| node.path().to_string()).collect())
+    };
+    let check = |edit: &str, site: &str, kept: bool| -> Result<()> {
+        let copy = dir.path().join("copy.usda");
+        fs::write(&copy, stage.root_layer().export_to_string()?)?;
+        let fresh = usd::Stage::open(copy.to_str().expect("utf-8 temp path"))?;
+        let mut held = false;
+        for prim in prims {
+            let open = sites(&stage, prim)?;
+            assert_eq!(open, sites(&fresh, prim)?, "{edit}: {prim}");
+            held |= open.iter().any(|path| path == site);
+        }
+        assert_eq!(held, kept, "{edit}: {site}");
+        Ok(())
+    };
+    check("opened", "/E/D/L", false)?;
+    let clips = || vt::Value::from(vt::Dictionary::default());
+    for (prim, site) in [("/E", "/E/D/L"), ("/Outer", "/Outer/In/D/L")] {
+        stage.prim(prim)?.set_metadata("clips", clips())?;
+        check("clips authored", site, true)?;
+        stage.prim(prim)?.clear_metadata("clips")?;
+        check("clips cleared", site, false)?;
+    }
+    // The second prim has a weaker spec that stands throughout.
+    for (prim, site) in [("/E/D", "/E/D/L"), ("/W/D", "/W/D/L")] {
+        stage.root_layer().edit(|edit| {
+            let mut spec = sdf::PrimSpec::new(edit.data_mut(), prim, sdf::Specifier::Over, "")?;
+            spec.set("clips", clips());
+            Ok(())
+        })?;
+        check("spec added", site, true)?;
+        stage.remove_prim(prim)?;
+        check("spec removed", site, false)?;
+    }
+    Ok(())
+}
+
 /// The stage over a root layer holding `text`, written into `dir`.
 fn open_text(dir: &tempfile::TempDir, text: &str) -> Result<usd::Stage> {
     let root = dir.path().join("root.usda");

@@ -325,9 +325,8 @@ impl<'a, 'f> Indexer<'a, 'f> {
             return false;
         }
         let (root, local) = (self.output.root(), self.output.local_root());
-        self.output.restrict(local);
+        self.output.set_inert(local);
         self.output.mark(root, NodeFlags::INERT);
-        self.output.mark(local, NodeFlags::INERT);
         for child in self.node(local).children().collect::<Vec<_>>() {
             self.elide_subtree(child, NodeFlags::empty());
         }

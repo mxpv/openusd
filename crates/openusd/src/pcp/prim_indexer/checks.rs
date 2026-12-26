@@ -155,10 +155,10 @@ impl<'a, 'f> Indexer<'a, 'f> {
     /// `_NodeCanContributeAncestralOpinions`).
     ///
     /// A node restricted at depth `d` contributes only at paths shallower than
-    /// `d`, so a relocate source (restricted at its own depth) still feeds the
-    /// spooky-ancestor opinions above it while suppressing its own site. An
-    /// inert node carrying no explicit restriction depth (an implied
-    /// placeholder, the synthetic root) is treated as fully restricted.
+    /// `d`: a relocate source, restricted at its own depth, still supplies the
+    /// opinions above it, and a node restricted at 1 supplies none. An inert
+    /// node with no recorded depth, such as the synthetic root, supplies none
+    /// either.
     pub(super) fn node_can_contribute_ancestral(&self, node: NodeId, path: &Path) -> bool {
         let n = self.node(node);
         if n.restriction_depth() == 0 {

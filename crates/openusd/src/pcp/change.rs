@@ -56,7 +56,8 @@
 //! - `clips` / `clipSets` appearing or disappearing → significant, because a
 //!   prim index caches whether value clips can source it at all
 //!   ([`PrimIndex::authors_clips`](super::PrimIndex::authors_clips)) and every
-//!   descendant inherits that answer. Editing what the metadata holds moves
+//!   descendant inherits that answer. The presence of `clips` also decides
+//!   which nodes the index keeps. Editing what the metadata holds moves
 //!   neither bit, so it is a value effect over the anchor's whole subtree.
 //! - an attribute value, a time sample, `targetPaths` / `connectionPaths`, and
 //!   every other property field → value, plus the target memos for the last
@@ -894,7 +895,8 @@ impl Changes {
         // which retires its cached answers more thoroughly than any value
         // effect could. Clip metadata *appearing* is such a field: the cache
         // stores derived presence bits (`PrimIndex::authors_clips` and the
-        // inherited `CompositionContext::may_have_clips`) that only a rebuild
+        // inherited `CompositionContext::may_have_clips`), and keeps the nodes
+        // `NodeFlags::HAS_VALUE_CLIPS` marks, all of which only a rebuild
         // recomputes. The spec tier depends on this: `PrimIndex::respec_nodes`
         // carries `authors_clips` across a splice untouched, which holds only
         // while a clip field's presence never reaches that tier.

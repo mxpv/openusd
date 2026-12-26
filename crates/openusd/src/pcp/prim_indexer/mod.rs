@@ -1254,6 +1254,9 @@ impl<'a, 'f> Indexer<'a, 'f> {
     /// read ([`authors_instanceable`](Self::authors_instanceable)). Ancestral
     /// variant sets are added only when a sub-index is grafted (C++ `_AddArc`'s
     /// `includeAncestralOpinions` branch), not here.
+    ///
+    /// Every build also marks a node that authors `clips`
+    /// ([`NodeFlags::HAS_VALUE_CLIPS`]), found by the same read.
     fn add_expressed_arc_tasks(&mut self, node: NodeId) {
         if !self.node(node).contributes() {
             return;
@@ -1263,7 +1266,11 @@ impl<'a, 'f> Indexer<'a, 'f> {
             None => FieldKey::VariantSetNames,
         };
         let [references, payload, inherits, specializes] = EXPRESSED_ARCS.map(|(_, field)| field);
-        let authored = self.authored_fields(node, &[references, payload, inherits, specializes, last.as_str()]);
+        let clips = FieldKey::Clips.as_str();
+        let authored = self.authored_fields(
+            node,
+            &[references, payload, inherits, specializes, last.as_str(), clips],
+        );
         for (bit, &(kind, _)) in EXPRESSED_ARCS.iter().enumerate() {
             if authored & (1 << bit) != 0 {
                 self.tasks.push(Task::new(kind, node));
@@ -1274,6 +1281,9 @@ impl<'a, 'f> Indexer<'a, 'f> {
                 Some(_) => self.authors_instanceable = true,
                 None => self.tasks.push(Task::new(TaskKind::EvalNodeVariantSets, node)),
             }
+        }
+        if authored & (1 << (EXPRESSED_ARCS.len() + 1)) != 0 {
+            self.output.mark(node, NodeFlags::HAS_VALUE_CLIPS);
         }
     }
 
