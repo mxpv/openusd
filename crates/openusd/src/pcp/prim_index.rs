@@ -4,6 +4,7 @@
 //! contribute opinions to a single composed prim. See the
 //! [module-level docs](super) for the full composition overview.
 
+use std::cell::LazyCell;
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Deref;
 use std::sync::Arc;
@@ -18,6 +19,7 @@ use crate::vt::Value;
 use super::diagnostics::Diagnostics;
 use super::index_store::Owner;
 use super::index_store::PrimRevision;
+use super::instancing::is_prototype_root;
 use super::layer_stack::LayerStackId;
 use super::prim_graph::{
     ArcType, DependencyMap, FallbackRead, InstanceSite, InstanceSites, Node, NodeFlags, NodeId, PrimIndexGraph,
@@ -100,6 +102,9 @@ pub(crate) struct CulledDependency {
     /// Whether the node composes nothing whatever specs land at its site, as
     /// any inert one but a relocation source.
     pub(crate) inert: bool,
+    /// Whether a relocation can act on the node in the prims beneath
+    /// ([`Node::relocates_beneath`](super::Node::relocates_beneath)).
+    relocates_beneath: bool,
     /// Whether an instance composed here shares the node
     /// ([`PrimIndex::instance_local_nodes`]), so specs at its site enter the
     /// instance's key.
@@ -272,8 +277,16 @@ pub(crate) struct SpecRefresh {
     pub recompose: bool,
     /// A node a direct arc introduced, or one in such a node's subtree, gained
     /// its first spec or lost its last. Such a node enters or leaves an
-    /// instance's key (C++ `Pcp_ChildNodeInstanceableChanged`).
+    /// instance's key (C++ `Pcp_ChildNodeInstanceableChanged`). A node a
+    /// relocation elided is in no key.
     pub arc_specs_changed: bool,
+    /// Where [`arc_specs_changed`](Self::arc_specs_changed), whether the index
+    /// made its prim [an instance](PrimIndex::is_instanceable) before.
+    pub was_instance: bool,
+    /// Where [`arc_specs_changed`](Self::arc_specs_changed), whether a culled
+    /// node is among those that gained a spec. It is an instanceable node once
+    /// the index is rebuilt.
+    pub fills_key: bool,
 }
 
 /// The spec runs a change round refreshed on one index: one entry per node the
@@ -436,6 +449,7 @@ impl PrimIndex {
                 rank: rank[node.id().idx()],
                 direct: direct[node.id().idx()],
                 inert: node.is_inert() && node.arc() != ArcType::Relocate,
+                relocates_beneath: node.relocates_beneath(),
                 shared: self.graph.own_arcs(node.id()).next().is_some(),
                 placeholder: self.graph.beneath_placeholder(node.id()),
             });
@@ -443,16 +457,53 @@ impl PrimIndex {
         self.graph.erase(&erasable)
     }
 
-    /// Whether a node lies beneath a [default
-    /// placeholder](super::Node::is_default_placeholder), or did until
-    /// [`cull`](Self::cull) erased it. Its specs decide whether the placeholder
-    /// stays in the index, to give the prims beneath their variant selections.
-    pub(crate) fn branches_placeholder(&self) -> bool {
-        self.culled.iter().any(|culled| culled.placeholder)
-            || self
-                .graph
-                .nodes()
-                .any(|node| node.is_default_placeholder() && node.children().next().is_some())
+    /// Whether the prims beneath this one can compose differently as specs come
+    /// and go that keep a node of this index from being [culled](Self::cull).
+    /// The nodes erased already count as those in the graph do. That holds for
+    /// a node:
+    ///
+    /// - beneath a [default placeholder](super::Node::is_default_placeholder),
+    ///   which stays with it to give those prims their variant selections;
+    /// - that culling [can take](PrimIndexGraph::culls_by_specs), and whose
+    ///   layer stack relocates a prim from or to a path beneath its site. A
+    ///   prim composes nothing where a node of it sits at the source, and the
+    ///   source's opinions where one sits at the target. An inert or
+    ///   [elided](NodeFlags::ELIDED) node stays so beneath, where no
+    ///   relocation then acts on it.
+    ///
+    /// The prims beneath an instance are its prototype's. The specs that reach
+    /// them are of the nodes the instance shares, and one that comes or goes
+    /// there [changes the instance's key](SpecRefresh::arc_specs_changed), so
+    /// no relocation counts for an instance or a prototype root.
+    ///
+    /// `prim` is where the index is cached. `was_instance` says whether it was
+    /// an instance before the change round, where the round changed its key.
+    pub(crate) fn culling_reaches_beneath(
+        &self,
+        prim: &Path,
+        was_instance: Option<bool>,
+        graph: LayerRead<'_>,
+    ) -> bool {
+        let instance = LazyCell::new(|| {
+            is_prototype_root(prim)
+                || was_instance.unwrap_or_else(|| {
+                    matches!(self.is_instanceable(graph, prim.prim_element_count() as u16), Ok(true))
+                })
+        });
+        let relocates = |stack: LayerStackId, site: &Path| {
+            graph
+                .relocates(stack)
+                .is_some_and(|relocates| relocates.reaches_beneath(site))
+                && !*instance
+        };
+        self.culled.iter().any(|culled| {
+            culled.placeholder || (culled.relocates_beneath && relocates(culled.layer_stack, &culled.site))
+        }) || self.graph.nodes().any(|node| {
+            (node.is_default_placeholder() && node.children().next().is_some())
+                || (node.relocates_beneath()
+                    && relocates(node.layer_stack_id(), node.path())
+                    && self.graph.culls_by_specs(node.id()))
+        })
     }
 
     /// Restricts the nodes [`cull`](Self::cull) would take, and keeps them all.
@@ -842,6 +893,7 @@ impl PrimIndex {
         &mut self,
         layer: LayerId,
         path: &Path,
+        depth: u16,
         graph: LayerRead<'_>,
         runs: &mut NodeRuns,
     ) -> SpecRefresh {
@@ -869,7 +921,9 @@ impl PrimIndex {
             let has_specs = !run.is_empty();
             if node.has_specs() != has_specs {
                 refresh.needs_rebuild |= has_specs && node.is_culled();
-                refresh.arc_specs_changed |= !node.is_inert() && self.graph.own_arcs(id).next().is_some();
+                if node.relocates_beneath() && self.graph.own_arcs(id).next().is_some() {
+                    self.note_key_change(&mut refresh, has_specs && node.is_culled(), depth, graph);
+                }
                 // A target resolves through `id` alone where no other node
                 // beneath it holds a spec. The innermost target decides for
                 // those around it.
@@ -892,10 +946,22 @@ impl PrimIndex {
                 && stack_has_spec(graph, culled.layer_stack, path)
             {
                 refresh.needs_rebuild = true;
-                refresh.arc_specs_changed |= culled.shared;
+                if culled.shared && culled.relocates_beneath {
+                    self.note_key_change(&mut refresh, true, depth, graph);
+                }
             }
         }
         refresh
+    }
+
+    /// Records in `refresh` that a node of the key of an instance composed
+    /// here gains or loses its specs, before the node's flag is set. `fills`
+    /// says that it is a culled one gaining them.
+    fn note_key_change(&self, refresh: &mut SpecRefresh, fills: bool, depth: u16, graph: LayerRead<'_>) {
+        if !mem::replace(&mut refresh.arc_specs_changed, true) {
+            refresh.was_instance = matches!(self.is_instanceable(graph, depth), Ok(true));
+        }
+        refresh.fills_key |= fills;
     }
 
     /// Arena handles of every node sitting at `path`, in arena order — the
@@ -3713,6 +3779,7 @@ over "P" (
             rank: 0,
             direct: false,
             inert: false,
+            relocates_beneath: true,
             shared: false,
             placeholder: false,
         });

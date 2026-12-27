@@ -129,6 +129,10 @@ bitflags! {
         /// namespace ancestor of it the node stood at (C++
         /// `PcpNodeRef::HasValueClips`). An empty dictionary counts.
         const HAS_VALUE_CLIPS = 1 << 9;
+        /// Culled by a relocation, which supersedes the node or moves its
+        /// content away, whatever specs its subtree holds (C++
+        /// `_ElideSubtree`).
+        const ELIDED = 1 << 10;
     }
 }
 
@@ -139,7 +143,8 @@ const PER_PRIM: NodeFlags = NodeFlags::INERT
     .union(NodeFlags::CULLED)
     .union(NodeFlags::TRANSITIVE_DIRECT)
     .union(NodeFlags::PROHIBITED_CHILDREN)
-    .union(NodeFlags::HAS_VALUE_CLIPS);
+    .union(NodeFlags::HAS_VALUE_CLIPS)
+    .union(NodeFlags::ELIDED);
 
 /// A single node in the composition graph (C++ `PcpNodeRef`): a view of one
 /// node of a [`PrimIndex`](crate::pcp::PrimIndex), borrowed from the index.
@@ -278,6 +283,12 @@ impl<'a> Node<'a> {
     /// `PcpNodeRef::CanContributeSpecs`): it is neither inert nor culled.
     pub(crate) fn can_contribute_specs(self) -> bool {
         !self.site().flags.intersects(NodeFlags::INERT | NodeFlags::CULLED)
+    }
+
+    /// Whether a relocation can act on the node in the prims beneath: it is
+    /// neither inert nor [elided](NodeFlags::ELIDED), as it would stay there.
+    pub(crate) fn relocates_beneath(self) -> bool {
+        !self.site().flags.intersects(NodeFlags::INERT | NodeFlags::ELIDED)
     }
 
     /// Whether the node contributes an opinion: it
@@ -1929,42 +1940,16 @@ impl PrimIndexGraph {
     }
 
     /// Whether `id` contributes nothing to the prim and can be culled (C++
-    /// `_NodeCanBeCulled`). A node stays when it:
-    ///
-    /// - is a [`Root`](ArcType::Root) node;
-    /// - introduces its arc at this prim, so the arc stays discoverable for
-    ///   dependencies even with an empty target;
-    /// - is a subroot inherit in the root layer stack, which the composed
-    ///   scene still holds as a base;
-    /// - has a child that was not culled;
-    /// - has value clips, which can hold values for a prim it has no spec for;
-    /// - authors a spec it can contribute.
-    ///
-    /// C++ also keeps a node with symmetry, which this port does not compose.
+    /// `_NodeCanBeCulled`): it does not [stay without
+    /// specs](Self::stays_without_specs), its children are all culled, and it
+    /// authors no spec it can contribute.
     fn can_cull(&self, id: NodeId, root_stack: LayerStackId) -> bool {
         let site = &self.sites[id.idx()];
         if site.flags.contains(NodeFlags::CULLED) {
             return true;
         }
-        let data = &self.shared.nodes[id.idx()];
-        if data.arc == ArcType::Root
-            || site.flags.contains(NodeFlags::HAS_VALUE_CLIPS)
-            || self.depth_below_introduction(id) == 0
-        {
+        if self.stays_without_specs(id, root_stack) {
             return false;
-        }
-        if data.arc == ArcType::Inherit && data.layer_stack == root_stack {
-            // The origin's introduction is what decides: an implied inherit
-            // propagated from an ancestral one sits at a subroot path even when
-            // the inherit it came from names a root prim.
-            let origin = if data.origin == data.parent {
-                id
-            } else {
-                self.origin_root_node(id).0
-            };
-            if !self.path_at_introduction(origin).is_root_prim() {
-                return false;
-            }
         }
         if self
             .children(id)
@@ -1973,6 +1958,37 @@ impl PrimIndexGraph {
             return false;
         }
         !site.has_specs || site.flags.contains(NodeFlags::INERT)
+    }
+
+    /// Whether culling keeps `id` even where neither it nor a node beneath it
+    /// holds a spec. That is a node that:
+    ///
+    /// - is a [`Root`](ArcType::Root) node;
+    /// - introduces its arc at this prim, so the arc stays discoverable for
+    ///   dependencies even with an empty target;
+    /// - is a subroot inherit in the root layer stack, which the composed
+    ///   scene still holds as a base;
+    /// - has value clips, which can hold values for a prim it has no spec for.
+    ///
+    /// C++ also keeps a node with symmetry, which this port does not compose.
+    // Hot in the per-node culling pass of every prim-index build.
+    #[inline(always)]
+    fn stays_without_specs(&self, id: NodeId, root_stack: LayerStackId) -> bool {
+        let data = &self.shared.nodes[id.idx()];
+        if data.arc == ArcType::Root
+            || self.sites[id.idx()].flags.contains(NodeFlags::HAS_VALUE_CLIPS)
+            || self.depth_below_introduction(id) == 0
+        {
+            return true;
+        }
+        if data.arc != ArcType::Inherit || data.layer_stack != root_stack {
+            return false;
+        }
+        // The origin's introduction is what decides: an implied inherit
+        // propagated from an ancestral one sits at a subroot path even when
+        // the inherit it came from names a root prim.
+        let (origin, _) = self.origin_root_node(id);
+        !self.path_at_introduction(origin).is_root_prim()
     }
 
     /// Restricts each culled node `erased` does not name at its own namespace
@@ -1992,6 +2008,20 @@ impl PrimIndexGraph {
     pub(crate) fn is_cullable(&self, id: NodeId) -> bool {
         let local = self.local_root();
         local.is_valid() && !self.node(id).is_culled() && self.can_cull(id, self.node(local).layer_stack_id())
+    }
+
+    /// Whether culling can take `id` once the specs in its subtree go.
+    pub(crate) fn culls_by_specs(&self, id: NodeId) -> bool {
+        let local = self.local_root();
+        local.is_valid() && self.sheds(id, self.node(local).layer_stack_id())
+    }
+
+    /// Whether each node of the subtree of `id` is culled already or does not
+    /// [stay whatever its specs](Self::stays_without_specs).
+    fn sheds(&self, id: NodeId, root_stack: LayerStackId) -> bool {
+        self.node(id).is_culled()
+            || (!self.stays_without_specs(id, root_stack)
+                && self.children(id).all(|child| self.sheds(child, root_stack)))
     }
 
     /// Whether `id` lies beneath a [default

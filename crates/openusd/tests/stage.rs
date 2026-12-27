@@ -238,6 +238,19 @@ fn edit_over(
     Ok(())
 }
 
+/// Removes the spec at `path` from the layer whose file is `leaf`, and returns
+/// the paths that resynced.
+fn removal_resyncs(stage: &Stage, leaf: &str, path: &str) -> Result<Vec<sdf::Path>> {
+    let (notices, _sink) = capture_complete(stage);
+    let path = sdf::path(path)?;
+    stage.edit_layer(&identifier_by_leaf(stage, leaf), |edit| {
+        assert!(edit.remove_spec(&path)?);
+        Ok(())
+    })?;
+    let resynced = notices.borrow().resynced.clone();
+    Ok(resynced)
+}
+
 /// The prototype of the instance at `path`.
 fn prototype_of(stage: &Stage, path: &str) -> Result<sdf::Path> {
     Ok(stage.prim(path)?.prototype()?.expect("an instance"))
@@ -24438,6 +24451,471 @@ fn culled_target_edited_again() -> Result<()> {
         })?;
         assert_eq!(stack()?, with_child);
     }
+    Ok(())
+}
+
+/// A spec that keeps a node from being culled decides whether a relocation of
+/// its layer reaches the prims beneath. They recompose as the spec comes and
+/// goes, also when an unrelated edit dropped their parent's index before (C++
+/// 26.08 leaves them stale when it goes).
+#[test]
+fn relocation_beneath_respecs() -> Result<()> {
+    const MOVES_L: &str = "</E/D/L>: </E/Moved>";
+    const FILLED: &str = "{ over \"D\" {} }";
+    const TO_A: &str = "(references = @./a.usda@</A>) {}";
+    // Each step adds (`true`) or removes an `over` at a path of a layer, and
+    // the prims are read after the last one alone.
+    type Step = (&'static str, &'static str, bool);
+    let rows: &[(&str, &str, &str, &str, &[Step])] = &[
+        ("added", MOVES_L, "{}", "", &[("e", "/E/D", true)]),
+        ("removed", MOVES_L, FILLED, "", &[("e", "/E/D", false)]),
+        (
+            "added after its parent dropped",
+            MOVES_L,
+            "{}",
+            "over \"D\" {}",
+            &[("a", "/A/D", false), ("e", "/E/D", true)],
+        ),
+        (
+            "removed after its parent dropped",
+            MOVES_L,
+            FILLED,
+            "over \"D\" {}",
+            &[("a", "/A/D", false), ("e", "/E/D", false)],
+        ),
+        ("added below", MOVES_L, TO_A, "", &[("a", "/A/D", true)]),
+        ("removed below", MOVES_L, TO_A, "over \"D\" {}", &[("a", "/A/D", false)]),
+        (
+            "added over a target",
+            "</E/S>: </E/D/L>",
+            TO_A,
+            "def \"S\" { def \"New\" {} }",
+            &[("e", "/E/D", true)],
+        ),
+        (
+            "removed over a target",
+            "</E/S>: </E/D/L>",
+            "(references = @./a.usda@</A>) { over \"D\" {} }",
+            "def \"S\" { def \"New\" {} }",
+            &[("e", "/E/D", false)],
+        ),
+    ];
+    for (case, moves, e, a, steps) in rows {
+        let dir = tempfile::tempdir()?;
+        let write = |name: &str, text: String| fs::write(dir.path().join(name), text);
+        write(
+            "f.usda",
+            "#usda 1.0\ndef \"F\" { def \"D\" { def \"L\" { def \"K\" {} } } }\n".to_owned(),
+        )?;
+        write("e.usda", format!("{}def \"E\" {e}\n", relocates(moves)))?;
+        write("a.usda", format!("#usda 1.0\ndef \"A\" {{ {a} }}\n"))?;
+        let open = || {
+            open_text(
+                &dir,
+                "#usda 1.0\ndef \"P\" (references = [@./f.usda@</F>, @./e.usda@</E>, @./a.usda@</A>]) {}\n",
+            )
+        };
+        let read = |stage: &Stage| -> Result<(Vec<String>, Vec<sdf::Path>, bool)> {
+            Ok((
+                child_names(stage, "/P/D/L")?,
+                stage
+                    .prim("/P/D/L")?
+                    .prim_stack()?
+                    .into_iter()
+                    .map(|s| s.path)
+                    .collect(),
+                stage.prim("/P/D/L/K")?.is_valid()?,
+            ))
+        };
+        let stage = open()?;
+        let before = read(&stage)?;
+        for (layer, path, added) in *steps {
+            child_names(&stage, "/P")?;
+            let layer = identifier_by_leaf(&stage, &format!("{layer}.usda"));
+            if *added {
+                edit_over(&stage, &layer, path, |_| Ok(()))?;
+            } else {
+                let path = sdf::path(*path)?;
+                stage.edit_layer(&layer, |edit| {
+                    edit.remove_spec(&path)?;
+                    Ok(())
+                })?;
+            }
+            stage.layer(&layer)?.expect("loaded").save()?;
+        }
+        let after = read(&stage)?;
+        assert_ne!(after, before, "{case}");
+        assert_eq!(after, read(&open()?)?, "{case}");
+    }
+    Ok(())
+}
+
+/// The local node, and a node an arc of the prim itself introduced, stay in the
+/// index without a spec. A relocation of their layer stack resyncs nothing when
+/// another node loses its spec.
+#[test]
+fn relocation_beneath_pinned() -> Result<()> {
+    let plain = "#usda 1.0\n".to_owned();
+    for (case, root_head, e_head, e) in [
+        (
+            "an arc of the prim",
+            &plain,
+            &relocates("</E/D/L>: </E/Moved>"),
+            "def \"E\" { def \"D\" (references = @./a.usda@</A>) {} }",
+        ),
+        (
+            "the local root",
+            &relocates("</P/D/L>: </P/Moved>"),
+            &plain,
+            "def \"E\" {}",
+        ),
+    ] {
+        let dir = tempfile::tempdir()?;
+        for (name, head, text) in [
+            ("e", e_head, e),
+            ("a", &plain, "def \"A\" {}"),
+            ("g", &plain, "def \"G\" { over \"D\" {} }"),
+        ] {
+            fs::write(dir.path().join(format!("{name}.usda")), format!("{head}{text}\n"))?;
+        }
+        let stage = open_text(
+            &dir,
+            &format!(
+                "{root_head}def \"P\" (references = [@./e.usda@</E>, @./g.usda@</G>]) {{ def \"D\" {{ def \"Other\" {{}} }} }}\n"
+            ),
+        )?;
+        assert_eq!(child_names(&stage, "/P/D")?, ["Other"]);
+        assert_eq!(removal_resyncs(&stage, "g.usda", "/G/D")?, [], "{case}");
+    }
+    Ok(())
+}
+
+/// A relocation never acts beneath a node that another relocation elides, or
+/// one an instance silences. Another node losing its spec resyncs nothing
+/// there.
+#[test]
+fn relocation_beneath_silenced() -> Result<()> {
+    let plain = "#usda 1.0\n".to_owned();
+    for (case, files, read, child, removed) in [
+        (
+            "elided",
+            [
+                (
+                    "e",
+                    &relocates("</E/Old>: </E/Moved>"),
+                    "def \"E\" (references = @./a.usda@</A>) {}",
+                ),
+                (
+                    "a",
+                    &relocates("</A/Moved/X>: </A/Y>"),
+                    "def \"A\" { def \"Moved\" { def \"X\" {} } def \"Old\" { def \"K\" {} } }",
+                ),
+                ("g", &plain, "def \"G\" { over \"Moved\" {} }"),
+            ],
+            "/P/Moved",
+            "K",
+            "/G/Moved",
+        ),
+        (
+            "local to an instance",
+            [
+                (
+                    "e",
+                    &relocates("</E/I/D/L>: </E/Z>"),
+                    "def \"E\" { def \"I\" (instanceable = true\nreferences = [@./a.usda@</A>, @./g.usda@</S>]) {} }",
+                ),
+                ("a", &plain, "def \"A\" { def \"D\" { def \"L\" {} } }"),
+                ("g", &plain, "def \"G\" {}\ndef \"S\" { over \"D\" {} }"),
+            ],
+            "/P/I/D",
+            "L",
+            "/S/D",
+        ),
+    ] {
+        let dir = tempfile::tempdir()?;
+        for (name, head, text) in files {
+            fs::write(dir.path().join(format!("{name}.usda")), format!("{head}{text}\n"))?;
+        }
+        let stage = open_text(
+            &dir,
+            "#usda 1.0\ndef \"P\" (references = [@./e.usda@</E>, @./g.usda@</G>]) {}\n",
+        )?;
+        assert_eq!(child_names(&stage, read)?, [child], "{case}");
+        assert_eq!(removal_resyncs(&stage, "g.usda", removed)?, [], "{case}");
+        assert_eq!(child_names(&stage, read)?, [child], "{case}");
+    }
+    Ok(())
+}
+
+/// A relocation in an instance's sites reaches the prims of the prototype
+/// alone, whose own index tells when it acts there. A node of one instance
+/// losing its spec resyncs neither the prototype nor the instances sharing it.
+#[test]
+fn relocation_instance_shared() -> Result<()> {
+    let instance = |target: &str| {
+        format!("def \"H\" {{ def \"I\" (instanceable = true\nreferences = @./a.usda@<{target}>) {{}} }}")
+    };
+    let plain = "#usda 1.0\n".to_owned();
+    let content = "def \"A\" { def \"D\" { def \"L\" {} } }";
+    for (case, moves, e, a, target, read, names) in [
+        ("local", "</E/I/D/L>: </E/Z>", "{}", content, "/A", "/P/I/D", &["L"][..]),
+        (
+            "local with a spec",
+            "</E/I/D/L>: </E/Z>",
+            "{ over \"I\" {} }",
+            content,
+            "/A",
+            "/P/I/D",
+            &["L"],
+        ),
+        (
+            "shared",
+            "</E/D/L>: </E/Z>",
+            "{}",
+            "def \"A\" (references = @./e.usda@</E>) { def \"D\" { def \"L\" {} } }",
+            "/A/D",
+            "/P/I",
+            &["L"],
+        ),
+        (
+            "shared with a spec",
+            "</E/D/L>: </E/Z>",
+            "{ over \"D\" {} }",
+            "def \"A\" (references = @./e.usda@</E>) { def \"D\" { def \"L\" {} } }",
+            "/A/D",
+            "/P/I",
+            &[],
+        ),
+    ] {
+        let dir = tempfile::tempdir()?;
+        for (name, head, text) in [
+            ("a", &plain, a),
+            ("e", &relocates(moves), &format!("def \"E\" {e}")),
+            ("h", &plain, &instance(target)),
+            ("g", &plain, "def \"G\" { over \"I\" {} }"),
+        ] {
+            fs::write(dir.path().join(format!("{name}.usda")), format!("{head}{text}\n"))?;
+        }
+        let stage = open_text(
+            &dir,
+            "#usda 1.0\ndef \"P\" (references = [@./e.usda@</E>, @./h.usda@</H>, @./g.usda@</G>]) {}\n\
+             def \"Q\" (references = @./h.usda@</H>) {}\n",
+        )?;
+        assert_eq!(prototype_of(&stage, "/P/I")?, prototype_of(&stage, "/Q/I")?, "{case}");
+        assert_eq!(child_names(&stage, read)?, names, "{case}");
+        assert_eq!(removal_resyncs(&stage, "g.usda", "/G/I")?, [], "{case}");
+        assert_eq!(child_names(&stage, read)?, names, "{case}");
+    }
+    Ok(())
+}
+
+/// The opinions an arc brings to a relocation's target are elided and in no
+/// instance key. A spec of theirs that comes or goes keeps the prototype of an
+/// instance, makes no other prim one, and touches nothing beneath either.
+#[test]
+fn elided_spec_keys_nothing() -> Result<()> {
+    let old = "over \"Old\" { def \"K\" {} }";
+    let new = "over \"New\" {}";
+    for (case, content, adds) in [
+        ("instance, removed", format!("{old}\n{new}"), false),
+        ("instance, added", old.to_owned(), true),
+        ("no instance, removed", new.to_owned(), false),
+        ("no instance, added", String::new(), true),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let write = |name: &str, text: &str| fs::write(dir.path().join(name), text);
+        write("e.usda", &format!("#usda 1.0\ndef \"E\" {{ {content} }}\n"))?;
+        write(
+            "g.usda",
+            &format!(
+                "{}def \"G\" (references = @./e.usda@</E>) {{}}\n",
+                relocates("</G/Old>: </G/New>")
+            ),
+        )?;
+        let instance = "(instanceable = true\nreferences = @./g.usda@</G/New>) { def \"Local\" {} }";
+        let stage = open_text(
+            &dir,
+            &format!("#usda 1.0\ndef \"P\" {instance}\ndef \"Q\" {instance}\n"),
+        )?;
+        let state = || -> Result<_> {
+            let mut state = Vec::new();
+            for prim in ["/P", "/Q"] {
+                state.push((stage.prim(prim)?.prototype()?, child_names(&stage, prim)?));
+            }
+            Ok(state)
+        };
+        let before = state()?;
+        assert_eq!(before[0], before[1], "{case}");
+        assert_eq!(before[0].0.is_some(), case.starts_with("instance"), "{case}");
+        let e = identifier_by_leaf(&stage, "e.usda");
+        let widest = Rc::new(Cell::new(None));
+        let heard = widest.clone();
+        let _sink = stage.add_sink(usd::ObjectsSink(move |_: &Stage, change: &usd::ObjectsChanged<'_>| {
+            heard.set(
+                change
+                    .objects
+                    .iter()
+                    .filter_map(|row| row.coverage())
+                    .max()
+                    .max(heard.get()),
+            );
+        }));
+        let site = sdf::path("/E/New")?;
+        stage.edit_layer(&e, |edit| {
+            match adds {
+                true => drop(sdf::PrimSpec::over(edit.data_mut(), site)?),
+                false => assert!(edit.remove_spec(&site)?),
+            }
+            Ok(())
+        })?;
+        let widest = widest.get();
+        assert!(widest < Some(usd::ObjectCoverage::SubtreeResync), "{case}: {widest:?}");
+        assert_eq!(state()?, before, "{case}");
+    }
+    Ok(())
+}
+
+/// A reference whose target is an elided node alone starts or stops resolving
+/// without touching the instance's key. The prototype root keeps its index,
+/// which no build at its own path gives.
+#[test]
+fn elided_target_keeps_prototype() -> Result<()> {
+    for (case, content, gone, added) in [
+        ("removed", "over \"New1\" {}", Some("/E/New1"), None),
+        ("added", "", None, Some("/E/New1")),
+        ("exchanged", "over \"New1\" {}", Some("/E/New1"), Some("/E/New2")),
+        ("exchanged back", "over \"New2\" {}", Some("/E/New2"), Some("/E/New1")),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let write = |name: &str, text: &str| fs::write(dir.path().join(name), text);
+        write("b.usda", "#usda 1.0\ndef \"B\" { def \"K\" {} }\n")?;
+        write("e.usda", &format!("#usda 1.0\ndef \"E\" {{ {content} }}\n"))?;
+        write(
+            "g.usda",
+            &format!(
+                "{}def \"G\" (references = @./e.usda@</E>) {{}}\n",
+                relocates("</G/Old1>: </G/New1>, </G/Old2>: </G/New2>")
+            ),
+        )?;
+        let instance =
+            "(instanceable = true\nreferences = [@./g.usda@</G/New1>, @./g.usda@</G/New2>, @./b.usda@</B>]) {}";
+        let stage = open_text(
+            &dir,
+            &format!("#usda 1.0\ndef \"P\" {instance}\ndef \"Q\" {instance}\n"),
+        )?;
+        let prototype = prototype_of(&stage, "/P")?;
+        let kept = || -> Result<()> {
+            for prim in ["/P", "/Q"] {
+                assert_eq!(prototype_of(&stage, prim)?, prototype, "{case}");
+                assert_eq!(child_names(&stage, prim)?, ["K"], "{case}");
+            }
+            assert_eq!(child_names(&stage, prototype.as_str())?, ["K"], "{case}");
+            Ok(())
+        };
+        kept()?;
+        let (gone, added) = (gone.map(sdf::path).transpose()?, added.map(sdf::path).transpose()?);
+        stage.edit_layer(&identifier_by_leaf(&stage, "e.usda"), |edit| {
+            if let Some(gone) = &gone {
+                assert!(edit.remove_spec(gone)?);
+            }
+            if let Some(added) = added {
+                sdf::PrimSpec::over(edit.data_mut(), added)?;
+            }
+            Ok(())
+        })?;
+        kept()?;
+    }
+    Ok(())
+}
+
+/// A prim that becomes an instance retires the prototypes of the instances
+/// cached beneath its own path. One that another instance shares composes
+/// again, under the name it had.
+#[test]
+fn instance_beneath_new_instance() -> Result<()> {
+    for other in [false, true] {
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join("a.usda"), "#usda 1.0\n")?;
+        fs::write(dir.path().join("b.usda"), "#usda 1.0\ndef \"B\" { def \"K\" {} }\n")?;
+        let nested = "(instanceable = true\nreferences = @./b.usda@</B>) {}";
+        let rest = if other {
+            format!("def \"Z\" {nested}\n")
+        } else {
+            String::new()
+        };
+        let stage = open_text(
+            &dir,
+            &format!(
+                "#usda 1.0\ndef \"P\" (instanceable = true\nreferences = @./a.usda@</A>) {{ def \"D\" {nested} }}\n{rest}"
+            ),
+        )?;
+        let gone = prototype_of(&stage, "/P/D")?;
+        assert_eq!(child_names(&stage, "/P/D")?, ["K"]);
+        if other {
+            assert_eq!(prototype_of(&stage, "/Z")?, gone);
+        }
+        let (notices, _sink) = capture_complete(&stage);
+        edit_over(&stage, &identifier_by_leaf(&stage, "a.usda"), "/A", |_| Ok(()))?;
+        assert!(stage.prim("/P")?.is_instance()?);
+        assert!(!stage.prim("/P/D")?.is_valid()?);
+        assert!(
+            notices.borrow().resynced.contains(&gone),
+            "{:?}",
+            notices.borrow().resynced
+        );
+        let left = stage.prototypes()?;
+        assert_eq!(left.contains(&gone), other, "{left:?}");
+        assert_eq!(left.len(), 1 + usize::from(other), "{left:?}");
+        if other {
+            assert_eq!(child_names(&stage, "/Z")?, ["K"]);
+        }
+    }
+    Ok(())
+}
+
+/// A prim that becomes an instance leaves nothing composed beneath its own
+/// path. Once it stops being one, the prims there compose with what changed
+/// meanwhile.
+#[test]
+fn relocation_beneath_former_instance() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let write = |name: &str, text: &str| fs::write(dir.path().join(name), text);
+    write("a.usda", "#usda 1.0\n")?;
+    write("e.usda", &format!("{}def \"E\" {{}}\n", relocates("</E/I/D>: </E/Z>")))?;
+    write(
+        "h.usda",
+        "#usda 1.0\ndef \"H\" { def \"I\" (instanceable = true\nreferences = @./a.usda@</A>) { def \"D\" {} } }\n",
+    )?;
+    let open = || {
+        open_text(
+            &dir,
+            "#usda 1.0\ndef \"P\" (references = [@./e.usda@</E>, @./h.usda@</H>]) {}\n",
+        )
+    };
+    let read =
+        |stage: &Stage| -> Result<_> { Ok((child_names(stage, "/P/I")?, stage.prim("/P/I/D")?.prim_stack()?.len())) };
+    let stage = open()?;
+    assert!(!stage.prim("/P/I")?.is_instance()?);
+    let before = read(&stage)?;
+    let (a, e) = (
+        identifier_by_leaf(&stage, "a.usda"),
+        identifier_by_leaf(&stage, "e.usda"),
+    );
+    edit_over(&stage, &a, "/A", |_| Ok(()))?;
+    assert!(stage.prim("/P/I")?.is_instance()?);
+    let (gone, over) = (sdf::path("/A")?, sdf::path("/E/I")?);
+    stage.batch_edit(&[&e, &a], |edits| {
+        sdf::PrimSpec::over(edits[0].data_mut(), over)?;
+        edits[1].remove_spec(&gone)?;
+        Ok(())
+    })?;
+    assert!(!stage.prim("/P/I")?.is_instance()?);
+    let after = read(&stage)?;
+    for layer in [&a, &e] {
+        stage.layer(layer)?.expect("loaded").save()?;
+    }
+    assert_ne!(after, before);
+    assert_eq!(after, read(&open()?)?);
     Ok(())
 }
 

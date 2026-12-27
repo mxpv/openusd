@@ -63,7 +63,7 @@ pub(crate) struct StackRelocates {
     by_target: sdf::PathMap<usize>,
     /// The entries that move a child of the prim at each path, or move a prim
     /// to be its child.
-    by_parent: sdf::PathMap<Vec<usize>>,
+    by_parent: sdf::PathTable<Vec<usize>>,
     /// Each entry's source and origin, in path order.
     sorted: Vec<(Path, usize)>,
 }
@@ -114,7 +114,7 @@ impl StackRelocates {
             let (from, to) = (entry.source.parent(), entry.target.parent());
             let to = to.filter(|to| Some(to) != from.as_ref());
             for parent in from.into_iter().chain(to) {
-                held.by_parent.entry(parent).or_default().push(index);
+                held.by_parent.get_or_insert_default(&parent).push(index);
             }
         }
 
@@ -148,6 +148,11 @@ impl StackRelocates {
             .into_iter()
             .flatten()
             .map(|&index| &self.entries[index])
+    }
+
+    /// Whether a relocate moves a prim from or to a path beneath `path`.
+    pub(crate) fn reaches_beneath(&self, path: &Path) -> bool {
+        self.by_parent.contains_subtree(path)
     }
 
     /// The relocates whose source or origin lies at or beneath `path`, those of
@@ -851,7 +856,8 @@ mod tests {
 
     /// A stack holds the relocates in force alone, each found by its source and
     /// the source's parent, by its target and the target's parent unless it
-    /// deletes the prim, and by each path above its source or origin.
+    /// deletes the prim, and by each path above its source or origin. A path
+    /// above a source or target is known as such.
     #[test]
     fn stack_relocates_lookup() {
         let p = |s: &str| match s {
@@ -893,6 +899,16 @@ mod tests {
         assert_eq!(beneath("/W/A"), [p("/W/A"), p("/W/B/K")]);
         assert!(beneath("/V").is_empty());
         assert!(beneath("/W/G").is_empty());
+
+        for (path, reaches) in [
+            ("/W", true),
+            ("/W/B", true),
+            ("/V", true),
+            ("/W/A", false),
+            ("/V/K", false),
+        ] {
+            assert_eq!(relocates.reaches_beneath(&p(path)), reaches, "{path}");
+        }
     }
 
     /// Each relocate takes a child of the prim the next one moves, so the

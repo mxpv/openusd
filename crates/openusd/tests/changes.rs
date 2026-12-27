@@ -3721,14 +3721,124 @@ def "E" {
     run_variant_cases(CONTENT, &cases)
 }
 
+/// A prim that becomes an instance, or stops being one, exchanges the prims
+/// beneath it, which its row covers.
+#[test]
+fn instance_flip_coverage() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.usda");
+    fs::write(
+        &root,
+        r#"#usda 1.0
+def "P" (
+    instanceable = true
+    references = @a.usda@</A>
+) {
+    def "D" {
+    }
+}
+"#,
+    )?;
+    fs::write(dir.path().join("a.usda"), "#usda 1.0\n")?;
+    let stage = usd::Stage::open(root.to_str().expect("utf-8 temp path"))?;
+    stage.traverse(usd::PrimPredicate::DEFAULT, |_| {})?;
+    let a = identifier_by_leaf(&stage, "a.usda");
+    let (heard, _sink) = capture_rows(&stage);
+    let covered = |rows: Vec<Vec<Row>>| {
+        rows.into_iter()
+            .flatten()
+            .any(|row| row.path == "/P" && row.coverage == Some(usd::ObjectCoverage::SubtreeResync))
+    };
+    assert!(!stage.prim("/P")?.is_instance()?);
+    assert_eq!(child_names(&stage, "/P"), ["D"]);
+    stage.edit_layer(&a, |edit| {
+        sdf::PrimSpec::over(edit.data_mut(), sdf::path("/A")?)?;
+        Ok(())
+    })?;
+    assert!(covered(heard.take()), "added");
+    assert!(stage.prim("/P")?.is_instance()?);
+    assert!(child_names(&stage, "/P").is_empty());
+    stage.edit_layer(&a, |edit| remove(edit, "/A"))?;
+    assert!(covered(heard.take()), "removed");
+    assert!(!stage.prim("/P")?.is_instance()?);
+    assert_eq!(child_names(&stage, "/P"), ["D"]);
+    Ok(())
+}
+
+/// An instance that exchanges one node of its key for another in one edit stays
+/// an instance, and its row is for itself alone, in whichever order the layers
+/// are edited. A relocation in a node local to it does not widen the row.
+#[test]
+fn instance_exchange_coverage() -> Result<()> {
+    for added_first in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("root.usda");
+        fs::write(
+            &root,
+            r#"#usda 1.0
+def "P" (
+    references = @e.usda@</E>
+) {
+    def "I" (
+        instanceable = true
+        references = [@a.usda@</A>, @b.usda@</B>]
+    ) {
+        def "Local" {
+        }
+    }
+}
+"#,
+        )?;
+        fs::write(
+            dir.path().join("e.usda"),
+            "#usda 1.0\n(\n    relocates = {\n        </E/I/L>: </E/Moved>\n    }\n)\ndef \"E\" {\n}\n",
+        )?;
+        let (from, to) = if added_first {
+            ("b.usda", "a.usda")
+        } else {
+            ("a.usda", "b.usda")
+        };
+        let site = |leaf: &str| if leaf == "a.usda" { "/A" } else { "/B" };
+        fs::write(dir.path().join(to), "#usda 1.0\n")?;
+        fs::write(
+            dir.path().join(from),
+            format!("#usda 1.0\nover \"{}\" {{\n}}\n", &site(from)[1..]),
+        )?;
+        let stage = usd::Stage::open(root.to_str().expect("utf-8 temp path"))?;
+        stage.traverse(usd::PrimPredicate::DEFAULT, |_| {})?;
+        let (heard, _sink) = capture_rows(&stage);
+        let (gone, added) = (sdf::path(site(from))?, sdf::path(site(to))?);
+        let ids = [identifier_by_leaf(&stage, from), identifier_by_leaf(&stage, to)];
+        stage.batch_edit(&[&ids[0], &ids[1]], |edits| {
+            edits[0].remove_spec(&gone)?;
+            sdf::PrimSpec::over(edits[1].data_mut(), added.clone())?;
+            Ok(())
+        })?;
+        let rows: Vec<_> = heard
+            .take()
+            .into_iter()
+            .flatten()
+            .map(|row| (row.path, row.coverage))
+            .collect();
+        assert_eq!(
+            rows,
+            [("/P/I".to_owned(), Some(usd::ObjectCoverage::ExactPrimRefresh))],
+            "{added_first}"
+        );
+        assert!(stage.prim("/P/I")?.is_instance()?);
+    }
+    Ok(())
+}
+
 /// Emptying an arc node keeps an instance's notice as C++ 26.08 gives it: an
 /// instance whose key holds the node recomposes, even after an edit that
-/// left it cached, and one whose key does not (the node is ancestral) reports
-/// info. A prim spelled like an emptied site in another layer reports info
-/// for the arc that reads it.
+/// left it cached. Where that was its only node, it is no instance after, and
+/// its row covers the children it gains. One whose key does not hold the node
+/// (the node is ancestral) reports info. A prim spelled like an emptied site in
+/// another layer reports info for the arc that reads it.
 #[test]
 fn emptied_arc_keys() -> Result<()> {
-    use usd::ObjectCoverage::{ExactPrimRefresh, Info};
+    use usd::ObjectCoverage::{Info, SubtreeResync};
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("root.usda");
     fs::write(
@@ -3781,9 +3891,11 @@ def "Q" (
         heard.take(),
         [
             vec![row("/I", Some(Info), &[("root.usda", "/I")], &["documentation"])],
-            vec![row("/I", Some(ExactPrimRefresh), &[("a.usda", "/Src")], &[])],
+            vec![row("/I", Some(SubtreeResync), &[("a.usda", "/Src")], &[])],
         ]
     );
+    assert!(!stage.prim("/I")?.is_instance()?);
+    assert_eq!(child_names(&stage, "/I"), ["Local"]);
     stage.edit_layer(&a, |e| remove(e, "/S/C"))?;
     assert_eq!(
         heard.take(),

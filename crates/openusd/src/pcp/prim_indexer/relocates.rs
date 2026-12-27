@@ -284,7 +284,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
     /// Each elided node also takes `flags`.
     fn elide_subtree(&mut self, root: NodeId, flags: NodeFlags) {
         for id in self.subtree_nodes(root) {
-            self.output.mark(id, NodeFlags::CULLED | flags);
+            self.output.mark(id, NodeFlags::CULLED | NodeFlags::ELIDED | flags);
             self.output.set_restriction_depth(id, 1);
         }
     }

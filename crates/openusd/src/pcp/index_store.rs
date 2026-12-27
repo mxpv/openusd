@@ -312,24 +312,32 @@ pub(super) struct SpecRescan {
     pub(super) refreshed: sdf::PathMap<NodeRuns>,
     /// The indices an in-place refresh cannot make current, to drop.
     pub(super) rebuild: sdf::PathSet,
-    /// The prims of [`rebuild`](Self::rebuild) whose descendants may compose
-    /// from other nodes than they did
-    /// ([`PrimIndex::branches_placeholder`](super::PrimIndex::branches_placeholder)),
-    /// to drop with their subtrees. C++ leaves those as they were composed.
+    /// The prims of [`rebuild`](Self::rebuild) whose [culling reaches
+    /// beneath](super::PrimIndex::culling_reaches_beneath). Their descendants
+    /// may compose from other nodes than they did, and drop with them. Where a
+    /// node that culling can take loses its last spec, C++ reports the prim
+    /// alone and leaves those beneath as they were composed.
     pub(super) reseeded: sdf::PathSet,
     /// The indices dropped without a resync, none of them in
     /// [`rebuild`](Self::rebuild): for a reference or payload target that
     /// started or stopped resolving, or a node the edit left to be culled
     /// ([`SpecRefresh::recompose`](crate::pcp::prim_index::SpecRefresh::recompose)).
     /// The prim composes as it did, unless its index gained its first opinion
-    /// or lost its last. One that [branches a
-    /// placeholder](super::PrimIndex::branches_placeholder) is in `rebuild`.
+    /// or lost its last. One whose [culling reaches
+    /// beneath](super::PrimIndex::culling_reaches_beneath) is in `rebuild`. A
+    /// prototype root is refreshed in place instead, as no build at its own
+    /// path gives its index.
     pub(super) dropped: sdf::PathSet,
     /// The indices in which a node an arc introduced gained or lost its specs
     /// ([`SpecRefresh::arc_specs_changed`](crate::pcp::prim_index::SpecRefresh::arc_specs_changed)),
     /// whichever partition they landed in, and the prototype roots whose
     /// descendants are to drop as those of [`reseeded`](Self::reseeded) are.
     pub(super) rekeyed: sdf::PathSet,
+    /// The prims of [`rebuild`](Self::rebuild) whose instance key the round
+    /// changed, `instanceable` composing to true. One that became an instance,
+    /// or stopped being one, exchanges the prims beneath its own path for its
+    /// prototype's, and joins [`reseeded`](Self::reseeded).
+    pub(super) instances: sdf::PathMap<InstanceState>,
     /// The prims an added spec reaches through an ancestor's dependency that
     /// have no index cached (C++ `DidChangeSpecs` finding no prim index, which
     /// it marks significant).
@@ -358,19 +366,34 @@ pub(super) struct SpecRescan {
     pub(super) root_stack: Option<(LayerId, bool)>,
 }
 
+/// What a change round knows of a prim whose instance key it changed.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct InstanceState {
+    /// Whether the prim was an instance before the round.
+    pub(super) before: bool,
+    /// Whether a culled node of its key gained a spec, which makes it one.
+    pub(super) filled: bool,
+}
+
 impl SpecRescan {
+    /// Whether `prim` was an instance before the round, where the round changed
+    /// its instance key.
+    fn was_instance(&self, prim: &Path) -> Option<bool> {
+        self.instances.get(prim).map(|state| state.before)
+    }
+
     /// Marks `prim`'s index, which an in-place refresh cannot make current, to
     /// rebuild. A prototype root whose key stands is [kept](Self::kept) with
     /// its refreshed `runs`: its index is a copy of an instance's, which no
     /// build at the root's own path gives.
     ///
-    /// Where the index [branches a
-    /// placeholder](super::PrimIndex::branches_placeholder), the descendants go
-    /// too, whichever site condemned it: once it is dropped, a later change
-    /// finds no index to tell from.
-    fn condemn(&mut self, prim: Path, runs: NodeRuns, branches_placeholder: bool) {
+    /// `reseeds` says that the index's [culling reaches
+    /// beneath](super::PrimIndex::culling_reaches_beneath). The descendants
+    /// then go too, whichever site condemned it: once it is dropped, a later
+    /// change finds no index to tell from.
+    fn condemn(&mut self, prim: Path, runs: NodeRuns, reseeds: bool) {
         let is_prototype = is_prototype_root(&prim);
-        if branches_placeholder {
+        if reseeds {
             // Retiring a prototype drops its namespace with it.
             let reseeded = match is_prototype {
                 true => &mut self.rekeyed,
@@ -862,9 +885,9 @@ impl IndexStore {
     /// at the site (a prior "no spec here" result), when no node of a dependent
     /// provides an added spec, or when a dependent had *culled* the site that
     /// the spec now fills in. One that is only to be composed again needs it
-    /// where it [branches a
-    /// placeholder](super::PrimIndex::branches_placeholder), for the prims
-    /// beneath. A prototype root is kept instead while its key stands
+    /// where its [culling reaches
+    /// beneath](super::PrimIndex::culling_reaches_beneath), for the sake of the
+    /// prims there. A prototype root is kept instead while its key stands
     /// ([`kept`](SpecRescan::kept)). A prim merely spelled like the site
     /// ([`spelled`](SpecRescan::spelled)) composes nothing from it, and needs
     /// no rebuild for it.
@@ -911,7 +934,7 @@ impl IndexStore {
             // only its key is of interest. One dropped only quietly is judged
             // again, for a site that rebuilds it for more.
             let condemned = rescan.rebuild.contains(&prim);
-            if condemned && rescan.rekeyed.contains(&prim) {
+            if condemned && is_prototype_root(&prim) && rescan.rekeyed.contains(&prim) {
                 continue;
             }
             // Taken out so the refresh sees what earlier sites in this round
@@ -920,9 +943,27 @@ impl IndexStore {
             // the index its revision stamp and its report.
             let mut runs = rescan.refreshed.remove(&prim).unwrap_or_default();
             let was_empty = index.is_empty();
-            let refresh = index.refresh_has_specs_at(layer, path, graph.shared(), &mut runs);
+            let refresh =
+                index.refresh_has_specs_at(layer, path, prim.prim_element_count() as u16, graph.shared(), &mut runs);
             if refresh.arc_specs_changed {
                 rescan.rekeyed.insert(prim.clone());
+            }
+            // An instance whose key gains or loses a node is another instance
+            // (C++ `Pcp_ChildNodeInstanceableChanged` marking it significant).
+            // The node holds specs, or did, so the index is one, or was, where
+            // its composed `instanceable` is true, which an inert spec leaves
+            // as it was.
+            let rekeys = refresh.arc_specs_changed
+                && matches!(
+                    index.resolve_plain(sdf::FieldKey::Instanceable.as_str(), graph.shared()),
+                    Some(Ok(Some(vt::Value::Bool(true))))
+                );
+            if rekeys && !is_prototype_root(&prim) {
+                let state = rescan.instances.entry(prim.clone()).or_insert(InstanceState {
+                    before: refresh.was_instance,
+                    filled: false,
+                });
+                state.filled |= refresh.fills_key;
             }
             if condemned {
                 continue;
@@ -932,17 +973,6 @@ impl IndexStore {
             if index.is_empty() != was_empty && !rescan.appeared.remove(&prim) {
                 rescan.appeared.insert(prim.clone());
             }
-            // An instance whose key gains or loses a node is another instance
-            // (C++ `Pcp_ChildNodeInstanceableChanged` marking it significant).
-            // The node holds specs, or did, so the index is one, or was, where
-            // its composed `instanceable` is true, which an inert spec leaves
-            // as it was.
-            let rekeys = !refresh.needs_rebuild
-                && refresh.arc_specs_changed
-                && matches!(
-                    index.resolve_plain(sdf::FieldKey::Instanceable.as_str(), graph.shared()),
-                    Some(Ok(Some(vt::Value::Bool(true))))
-                );
             // The local prim is one of its own dependents (it reads its own
             // site). Rebuild it when it carries no contributing node there;
             // rebuild any index whose culled site the spec just filled in. A
@@ -958,10 +988,11 @@ impl IndexStore {
                 || uncontributing
                 || (added && !spelled && index.node_providing_spec(graph, layer, path).is_none());
             let recomposes = refresh.recompose || rescan.dropped.contains(&prim);
-            let branches_placeholder = (rebuilds || recomposes) && index.branches_placeholder();
-            if rebuilds || branches_placeholder {
-                rescan.condemn(prim, runs, branches_placeholder);
-            } else if recomposes {
+            let reseeds = (rebuilds || recomposes)
+                && index.culling_reaches_beneath(&prim, rescan.was_instance(&prim), graph.shared());
+            if rebuilds || reseeds {
+                rescan.condemn(prim, runs, reseeds);
+            } else if recomposes && !is_prototype_root(&prim) {
                 rescan.dropped.insert(prim);
             } else {
                 rescan.refreshed.insert(prim, runs);
@@ -993,8 +1024,10 @@ impl IndexStore {
                 }
             } else if entry.index.node_providing_spec(graph, layer, path).is_none() {
                 let runs = rescan.refreshed.remove(&prim).unwrap_or_default();
-                let branches_placeholder = entry.index.branches_placeholder();
-                rescan.condemn(prim, runs, branches_placeholder);
+                let reseeds = entry
+                    .index
+                    .culling_reaches_beneath(&prim, rescan.was_instance(&prim), graph.shared());
+                rescan.condemn(prim, runs, reseeds);
             }
         }
     }

@@ -237,10 +237,12 @@ impl IndexCache {
     /// other instances do not share. The rescan retires the prototype of every
     /// registered instance and prototype root it reached that way.
     ///
-    /// A prim that takes variant selections through a default placeholder can
-    /// lose or gain it with a node beneath it. Where the rescan drops an index
-    /// that has, or had, such a node, it drops the descendants' indices too
-    /// and retires the prototypes among them ([`SpecRescan::reseeded`]).
+    /// Whether a node of a prim stays or is culled can decide what the prims
+    /// beneath compose ([`PrimIndex::culling_reaches_beneath`]). Where the
+    /// rescan drops an index with such a node, it drops the descendants'
+    /// indices too and retires the prototypes among them
+    /// ([`SpecRescan::reseeded`]). So it does beneath a prim that became an
+    /// instance or stopped being one.
     ///
     /// Returns the composed prims the rescan reached, apart by what a
     /// consumer must do ([`Rescanned`]). With `report`, a prim merely
@@ -261,9 +263,10 @@ impl IndexCache {
         let SpecRescan {
             refreshed,
             rebuild,
-            reseeded,
+            mut reseeded,
             dropped,
             rekeyed,
+            instances,
             uncached,
             mut appeared,
             kept,
@@ -271,6 +274,11 @@ impl IndexCache {
             dependents,
             ..
         } = rescan;
+        reseeded.extend(instances.into_iter().filter_map(|(prim, state)| {
+            let depth = prim.prim_element_count() as u16;
+            let instance = state.filled || self.store.index_at(&prim)?.has_instanceable_node(depth);
+            (instance != state.before).then_some(prim)
+        }));
         self.store.remove_all(&rebuild);
         self.store.remove_all(&dropped);
         let (reseeded, rebuild): (Vec<Path>, Vec<Path>) = rebuild.into_iter().partition(|prim| reseeded.contains(prim));
