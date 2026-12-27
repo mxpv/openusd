@@ -40,6 +40,7 @@
 //! [`LayerRegistry`](super::LayerRegistry); cross-layer composition (references,
 //! payloads) lives in [`crate::pcp`].
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, Cursor, Write};
@@ -58,6 +59,7 @@ use super::commit::{
     CommitRecord, Committed, Footprint, Notification, PendingCommit, Prepared, Subscriber, TxnContext,
 };
 use super::schema::FieldKey;
+use super::spec::ensure_prim_chain;
 use super::{
     AbstractData, AttributeSpecMut, AttributeSpecRef, ChangeList, CowData, Data, DataError, FileFormatArgs,
     FormatError, IntoPath, LayerData, Patch, Path, PathParseError, PrimSpecMut, PrimSpecRef, PseudoRootSpecMut,
@@ -150,6 +152,18 @@ pub(crate) struct Content {
 }
 
 impl Content {
+    /// `content` with a prim spec at `prim` too, and the specs above it that
+    /// authoring one creates. Every other read goes through to `content`.
+    pub(crate) fn with_over(content: &Arc<Content>, prim: &Path) -> Result<Self, AuthoringError> {
+        let mut data = CowData::new(Box::new(ReadThrough(Arc::clone(content))) as LayerData);
+        ensure_prim_chain(&mut data, prim, sdf::Specifier::Over)?;
+        Ok(Self {
+            identifier: content.identifier.clone(),
+            real_path: content.real_path.clone(),
+            data,
+        })
+    }
+
     /// The layer's data as a read-only [`AbstractData`], staged edits
     /// included.
     pub(crate) fn data(&self) -> &dyn AbstractData {
@@ -164,6 +178,60 @@ impl Content {
     /// The layer's `defaultPrim` metadata, `None` when unauthored.
     pub(crate) fn default_prim(&self) -> Option<tf::Token> {
         PseudoRootSpecRef::get(self.data())?.default_prim()
+    }
+}
+
+/// The data of a layer's content, read and never written: the base of an
+/// overlay that is dropped uncommitted.
+struct ReadThrough(Arc<Content>);
+
+impl ReadThrough {
+    const UNWRITTEN: &'static str = "an overlay writes its base on commit alone";
+}
+
+impl AbstractData for ReadThrough {
+    fn has_spec(&self, path: &Path) -> bool {
+        self.0.data.has_spec(path)
+    }
+
+    fn has_field(&self, path: &Path, field: &str) -> bool {
+        self.0.data.has_field(path, field)
+    }
+
+    fn spec_type(&self, path: &Path) -> Option<SpecType> {
+        self.0.data.spec_type(path)
+    }
+
+    fn try_field(&self, path: &Path, field: &str) -> Result<Option<Cow<'_, Value>>, DataError> {
+        self.0.data.try_field(path, field)
+    }
+
+    fn list_fields(&self, path: &Path) -> Option<Vec<String>> {
+        self.0.data.list_fields(path)
+    }
+
+    fn field_mask(&self, path: &Path, fields: &[&str]) -> u32 {
+        self.0.data.field_mask(path, fields)
+    }
+
+    fn spec_paths(&self) -> Vec<Path> {
+        self.0.data.spec_paths()
+    }
+
+    fn create_spec(&mut self, _: Path, _: SpecType) {
+        unreachable!("{}", Self::UNWRITTEN);
+    }
+
+    fn erase_spec_as(&mut self, _: &Path, _: sdf::Removal) {
+        unreachable!("{}", Self::UNWRITTEN);
+    }
+
+    fn set_field(&mut self, _: &Path, _: &str, _: Value) {
+        unreachable!("{}", Self::UNWRITTEN);
+    }
+
+    fn erase_field(&mut self, _: &Path, _: &str) {
+        unreachable!("{}", Self::UNWRITTEN);
     }
 }
 

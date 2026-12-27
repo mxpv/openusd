@@ -71,6 +71,21 @@ impl LayerView<'_> {
         }
     }
 
+    /// The layers' content as it would be once `layer` also held a prim spec at
+    /// `prim` ([`sdf::Contents::with_over`]), for
+    /// [`shared_over`](Self::shared_over).
+    pub(crate) fn with_over(&self, layer: LayerId, prim: &Path) -> Result<sdf::Contents, sdf::AuthoringError> {
+        self.store.contents().with_over(self.state.nodes[&layer].slot, prim)
+    }
+
+    /// [`shared`](Self::shared), with the layers' content read from `contents`.
+    pub(crate) fn shared_over<'b>(&'b self, contents: &'b sdf::Contents) -> LayerRead<'b> {
+        LayerRead {
+            contents,
+            ..self.shared()
+        }
+    }
+
     /// The layer with the given id. Panics if the id is unknown.
     pub(crate) fn layer(&self, id: LayerId) -> &sdf::Layer {
         self.store.layer(&self.held[&id].handle)

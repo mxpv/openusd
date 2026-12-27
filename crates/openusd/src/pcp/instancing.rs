@@ -299,6 +299,31 @@ impl PrototypeRegistry {
         self.by_root.get(prototype)
     }
 
+    /// The path the prim at the stage path `prim` composes at, through each
+    /// registered instance at or above it.
+    pub(super) fn composed_path(&self, prim: &Path) -> Path {
+        let mut at = prim.clone();
+        while let Some((instance, root)) = self.by_instance.nearest_ancestor(&at) {
+            at = at.replace_prefix(instance, root).expect("the instance is an ancestor");
+        }
+        at
+    }
+
+    /// The root of the prototype whose instances have `key`, or, where none
+    /// does, of the one the instance at the stage path `instance` shares.
+    pub(super) fn root_of(&self, key: &InstanceKey, instance: &Path) -> Option<Path> {
+        self.by_key.get(key).cloned().or_else(|| {
+            let composed = self.composed_path(instance);
+            self.by_root.contains_key(&composed).then_some(composed)
+        })
+    }
+
+    /// The instances of the prototype at `prototype`, in the order they
+    /// registered.
+    pub(super) fn sharers(&self, prototype: &Path) -> &[Path] {
+        self.by_root.get(prototype).map_or(&[], |entry| &entry.instances)
+    }
+
     /// The canonical instance backing the prototype at `prototype` — the first
     /// registered, which seeded its materialization — or `None` for an unknown
     /// path.
@@ -950,26 +975,7 @@ impl IndexCache {
             return Ok(prototype);
         }
         self.ensure_index(graph, &composed)?;
-        // Load rules are authored against the stage namespace, so they scope at
-        // the path the instance composes at; `scoped_load_rules` translates a
-        // path inside a prototype onto that prototype's stored relative rules.
-        let relative_load_rules = {
-            let (rules, relative_instance) = self.scoped_load_rules(&composed);
-            rules.make_relative_to(&relative_instance)
-        };
-        // The mask scopes the same way and for the same reason: it names stage
-        // paths, so a nested instance resolves it through the enclosing
-        // prototype's stored relative mask.
-        let relative_mask = {
-            let (mask, relative_instance) = self.scoped_mask(&composed);
-            mask.make_relative_to(&relative_instance)
-        };
-        let key = instance_key(
-            self.cached(&composed),
-            composed.prim_element_count() as u16,
-            relative_load_rules,
-            relative_mask,
-        );
+        let key = self.key_of(&composed, self.cached(&composed));
         let (prototype, registered) = self.prototypes.register(key, &composed);
         // Materialize the prototype's index only when this call minted it or
         // took it back: that registration made `composed` this prototype's
@@ -986,6 +992,30 @@ impl IndexCache {
         }
         self.credit(instance, &composed, &prototype, registered);
         Ok(prototype)
+    }
+
+    /// The key of the instance that `index` composes at `composed`.
+    pub(super) fn key_of(&self, composed: &Path, index: &PrimIndex) -> InstanceKey {
+        // Load rules are authored against the stage namespace, so they scope at
+        // the path the instance composes at; `scoped_load_rules` translates a
+        // path inside a prototype onto that prototype's stored relative rules.
+        let relative_load_rules = {
+            let (rules, relative_instance) = self.scoped_load_rules(composed);
+            rules.make_relative_to(&relative_instance)
+        };
+        // The mask scopes the same way and for the same reason: it names stage
+        // paths, so a nested instance resolves it through the enclosing
+        // prototype's stored relative mask.
+        let relative_mask = {
+            let (mask, relative_instance) = self.scoped_mask(composed);
+            mask.make_relative_to(&relative_instance)
+        };
+        instance_key(
+            index,
+            composed.prim_element_count() as u16,
+            relative_load_rules,
+            relative_mask,
+        )
     }
 
     /// Records `prototype`, which registering the instance at `instance`

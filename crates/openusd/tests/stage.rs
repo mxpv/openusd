@@ -6189,6 +6189,8 @@ fn active_loaded() -> Result<()> {
 struct RecordingResolver {
     inner: ar::DefaultResolver,
     opened: Arc<Mutex<Vec<String>>>,
+    /// Every path it was asked to resolve.
+    resolved: Arc<Mutex<Vec<String>>>,
 }
 
 impl RecordingResolver {
@@ -6196,6 +6198,7 @@ impl RecordingResolver {
         Self {
             inner: ar::DefaultResolver::new(),
             opened,
+            resolved: Arc::default(),
         }
     }
 }
@@ -6210,6 +6213,7 @@ impl ar::Resolver for RecordingResolver {
         self.inner.create_identifier(asset_path, anchor, context)
     }
     fn resolve(&self, asset_path: &str, context: &ar::ResolverContext) -> Option<ar::ResolvedPath> {
+        self.resolved.lock().unwrap().push(asset_path.to_owned());
         self.inner.resolve(asset_path, context)
     }
     fn create_default_context(&self) -> ar::ResolverContext {
@@ -24916,6 +24920,919 @@ fn relocation_beneath_former_instance() -> Result<()> {
     }
     assert_ne!(after, before);
     assert_eq!(after, read(&open()?)?);
+    Ok(())
+}
+
+/// Where an opinion written through a stage's edit target would stand to a read
+/// at the default time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stands<'a> {
+    /// It would be the one read.
+    Read,
+    /// The opinion at this path, a 5, would be read over it.
+    Under(&'a str),
+    /// The attribute would not compose from its site.
+    Outside,
+}
+
+/// Checks that an opinion for `attr` stands as `expected`, both as
+/// `shadowing_opinion_at` predicts and as a read answers once 7 is written.
+fn check_standing(stage: &Stage, attr: &str, time: Option<f64>, expected: Stands<'_>, case: &str) -> Result<()> {
+    let time = time.map(usd::TimeCode::new);
+    let found = stage.attribute(attr)?.shadowing_opinion_at(time);
+    let predicted = match &found {
+        Ok(None) => Stands::Read,
+        Ok(Some(site)) => Stands::Under(site.path.as_str()),
+        Err(openusd::Error::Authoring(StageAuthoringError::OutsideEditTarget { .. })) => Stands::Outside,
+        Err(error) => panic!("{case}: {error}"),
+    };
+    assert_eq!(predicted, expected, "{case}");
+    let written = stage
+        .create_attribute(attr, "int")
+        .and_then(|attr| attr.set_at(7, time));
+    assert_eq!(written.is_ok(), expected != Stands::Outside, "{case}");
+    let read = stage.attribute(attr)?.get_at::<i32>(time)?;
+    match expected {
+        Stands::Read => assert_eq!(read, Some(7), "{case}"),
+        Stands::Under(_) => assert_eq!(read, Some(5), "{case}"),
+        Stands::Outside => assert_ne!(read, Some(7), "{case}"),
+    }
+    Ok(())
+}
+
+/// Whether an opinion written through an edit target would be read, where a
+/// relocation of a referenced layer takes the prim away once its layer holds a
+/// spec above the source.
+#[test]
+fn relocation_source_standing() -> Result<()> {
+    let (both, only_e) = (
+        "references = [@./f.usda@</F>, @./e.usda@</E>]",
+        "references = @./e.usda@</E>",
+    );
+    let weaker = format!("{both}\npayload = @./a.usda@</A>");
+    let (reference, payload) = (EditTargetArc::Reference, EditTargetArc::Payload);
+    let nested = "(payload = @./a.usda@</A>) {}";
+    let filled = "{ over \"D\" {} }";
+    let authored = "{ def \"D\" { def \"L\" {} } }";
+    let content = "def \"D\" { def \"L\" { int x = 5\n def \"K\" {} } }";
+    let rows = [
+        (
+            "another reference",
+            both,
+            "{}",
+            "",
+            "",
+            reference,
+            "/P/D/L.x",
+            Stands::Read,
+        ),
+        (
+            "beneath, another reference",
+            both,
+            "{}",
+            "",
+            "",
+            reference,
+            "/P/D/L/K.x",
+            Stands::Read,
+        ),
+        (
+            "the source",
+            only_e,
+            "{}",
+            "",
+            "",
+            reference,
+            "/P/D/L.x",
+            Stands::Outside,
+        ),
+        (
+            "beneath the source",
+            only_e,
+            "{}",
+            "",
+            "",
+            reference,
+            "/P/D/L/K.x",
+            Stands::Outside,
+        ),
+        (
+            "above the source",
+            only_e,
+            "{}",
+            "",
+            "",
+            reference,
+            "/P/D.x",
+            Stands::Read,
+        ),
+        (
+            "the source, prohibited",
+            only_e,
+            filled,
+            "",
+            "",
+            reference,
+            "/P/D/L.x",
+            Stands::Outside,
+        ),
+        (
+            "another reference, prohibited",
+            both,
+            filled,
+            "",
+            "",
+            reference,
+            "/P/D/L.x",
+            Stands::Outside,
+        ),
+        (
+            "the source, authored",
+            only_e,
+            authored,
+            "",
+            "",
+            reference,
+            "/P/D/L.x",
+            Stands::Outside,
+        ),
+        (
+            "nested, prohibited",
+            only_e,
+            nested,
+            "",
+            "over \"D\" {}",
+            payload,
+            "/P/D/L.x",
+            Stands::Outside,
+        ),
+        (
+            "through a nested arc",
+            only_e,
+            nested,
+            "",
+            "",
+            payload,
+            "/P/D/L.x",
+            Stands::Outside,
+        ),
+        (
+            "above, through a nested arc",
+            only_e,
+            nested,
+            "",
+            "",
+            payload,
+            "/P/D.x",
+            Stands::Read,
+        ),
+        (
+            "the moved content",
+            only_e,
+            nested,
+            "",
+            content,
+            payload,
+            "/P/Moved.x",
+            Stands::Read,
+        ),
+        (
+            "a weaker payload",
+            &weaker,
+            "{}",
+            content,
+            "",
+            payload,
+            "/P/D/L.x",
+            Stands::Under("/F/D/L.x"),
+        ),
+    ];
+    for (case, arcs, e, f, a, arc, attr, expected) in rows {
+        let dir = tempfile::tempdir()?;
+        fs::write(
+            dir.path().join("e.usda"),
+            format!("{}def \"E\" {e}\n", relocates("</E/D/L>: </E/Moved>")),
+        )?;
+        fs::write(dir.path().join("f.usda"), format!("#usda 1.0\ndef \"F\" {{ {f} }}\n"))?;
+        fs::write(dir.path().join("a.usda"), format!("#usda 1.0\ndef \"A\" {{ {a} }}\n"))?;
+        let stage = open_text(
+            &dir,
+            &format!("#usda 1.0\ndef \"P\" (\n{arcs}\n) {{ def \"D\" {{ def \"L\" {{ def \"K\" {{}} }} }} }}\n"),
+        )?;
+        stage.set_edit_target(stage.edit_target_for_node(&sdf::path("/P")?, arc)?)?;
+        check_standing(&stage, attr, None, expected, case)?;
+    }
+    Ok(())
+}
+
+/// A write creates the prims above it in every layer stack that holds the
+/// layer. The nodes those specs bring back can take the prim away, or supply an
+/// opinion over the one written.
+#[test]
+fn restored_node_standing() -> Result<()> {
+    const F: &str = "#usda 1.0\ndef \"F\" { def \"D\" { def \"L\" { int x = 5 } } }\n";
+    const A: &str = "#usda 1.0\ndef \"A\" { def \"S\" { int x = 5 } }\n";
+    let rows = [
+        (
+            "a layer two stacks share",
+            "(\nsubLayers = [@./edit.usda@]\n)\ndef \"P\" (references = [@./f.usda@</F>, @./e.usda@</P>]) {}",
+            "(\nsubLayers = [@./edit.usda@]\nrelocates = { </P/D/L>: </P/Moved> }\n)\ndef \"P\" {}",
+            None,
+            Stands::Outside,
+        ),
+        (
+            "a stronger relocation target",
+            "def \"P\" (\nreferences = @./e.usda@</E>\npayload = @./a.usda@</A>\n) { def \"D\" { def \"L\" {} } }",
+            "(\nrelocates = { </E/S>: </E/D/L> }\n)\ndef \"E\" (references = @./a.usda@</A>) {}",
+            Some(EditTargetArc::Payload),
+            Stands::Under("/A/S.x"),
+        ),
+        (
+            "beside an asset that is missing",
+            "def \"P\" (\nreferences = @./missing.usda@\npayload = @./a.usda@</A>\n) { def \"D\" { def \"L\" {} } }",
+            "",
+            Some(EditTargetArc::Payload),
+            Stands::Read,
+        ),
+    ];
+    // The edit target is the payload's, or `edit.usda` in the root stack.
+    for (case, root, e, arc, expected) in rows {
+        let dir = tempfile::tempdir()?;
+        for (name, text) in [
+            ("f", F),
+            ("a", A),
+            ("edit", "#usda 1.0\n"),
+            ("e", &format!("#usda 1.0\n{e}\n")),
+        ] {
+            fs::write(dir.path().join(format!("{name}.usda")), text)?;
+        }
+        let stage = open_text(&dir, &format!("#usda 1.0\n{root}\n"))?;
+        let target = match arc {
+            None => EditTarget::for_layer(identifier_by_leaf(&stage, "edit.usda")),
+            Some(arc) => stage.edit_target_for_node(&sdf::path("/P")?, arc)?,
+        };
+        stage.set_edit_target(target)?;
+        check_standing(&stage, "/P/D/L.x", None, expected, case)?;
+    }
+    Ok(())
+}
+
+/// The nodes a write brings back count on the prims above the one written too:
+/// one can give an ancestor value clips, which answer over the opinion, or make
+/// it an instance, which takes no local opinion beneath it.
+#[test]
+fn restored_ancestor_standing() -> Result<()> {
+    const CLIPS: &str = r#"clips = {
+    dictionary default = {
+        asset[] assetPaths = [@./clip.usda@]
+        double2[] active = [(0, 0)]
+        string primPath = "/Clip"
+    }
+}"#;
+    const INSTANCE: &str = "instanceable = true\nreferences = @./model.usda@</Model>";
+    let rows = [
+        ("clips", CLIPS, true, Some(1.0), Stands::Under("/A/S/K.x")),
+        ("an instance", INSTANCE, false, None, Stands::Outside),
+        ("an inactive prim", "active = false", false, None, Stands::Outside),
+    ];
+    for (case, meta, weaker, time, expected) in rows {
+        let dir = tempfile::tempdir()?;
+        for (name, text) in [
+            ("edit", String::new()),
+            (
+                "e",
+                "(\nsubLayers = [@./edit.usda@]\nrelocates = { </P/S>: </P/D/L> }\n)\ndef \"P\" (references = @./a.usda@</A>) {}".to_owned(),
+            ),
+            ("a", format!("def \"A\" {{ def \"S\" (\n{meta}\n) {{ def \"K\" {{ int x }} }} }}")),
+            ("model", "def \"Model\" { def \"K\" { int x = 5 } }".to_owned()),
+            ("clip", "def \"Clip\" { def \"K\" { int x.timeSamples = { 1: 5, 2: 5 } } }".to_owned()),
+        ] {
+            fs::write(dir.path().join(format!("{name}.usda")), format!("#usda 1.0\n{text}\n"))?;
+        }
+        // The clips stand over an opinion of a weaker payload.
+        let payload = if weaker { "payload = @./a.usda@</A>" } else { "" };
+        let stage = open_text(
+            &dir,
+            &format!(
+                "#usda 1.0\n(\nsubLayers = [@./edit.usda@]\n)\ndef \"P\" (\nreferences = @./e.usda@</P>\n{payload}\n) {{ def \"D\" {{ def \"L\" {{ def \"K\" {{}} }} }} }}\n"
+            ),
+        )?;
+        stage.set_edit_target(match weaker {
+            true => stage.edit_target_for_node(&sdf::path("/P")?, EditTargetArc::Payload)?,
+            false => EditTarget::for_layer(identifier_by_leaf(&stage, "edit.usda")),
+        })?;
+        check_standing(&stage, "/P/D/L/K.x", time, expected, case)?;
+    }
+    Ok(())
+}
+
+/// A file that only the write asked about would bring in, and that does not
+/// exist, ends the question and is no error of the stage.
+#[test]
+fn missing_file_standing() -> Result<()> {
+    let clips = |manifest: &str| {
+        format!(
+            "clips = {{\ndictionary default = {{\nasset[] assetPaths = [@./gone.usda@]\n{manifest}\n\
+             double2[] active = [(0, 0)]\nstring primPath = \"/Clip\"\n}}\n}}"
+        )
+    };
+    for (case, meta) in [
+        ("reference", "references = @./gone.usda@</M>".to_owned()),
+        ("clip", clips("")),
+        ("manifest", clips("asset manifestAssetPath = @./no_manifest.usda@")),
+    ] {
+        let dir = tempfile::tempdir()?;
+        for (name, text) in [
+            (
+                "e",
+                "(\nrelocates = { </P/S>: </P/D/L> }\n)\ndef \"P\" (references = @./a.usda@</A>) {}".to_owned(),
+            ),
+            (
+                "a",
+                format!("def \"A\" {{ def \"S\" (\n{meta}\n) {{ def \"K\" {{ int x }} }} }}"),
+            ),
+            ("b", "def \"B\" {}".to_owned()),
+        ] {
+            fs::write(dir.path().join(format!("{name}.usda")), format!("#usda 1.0\n{text}\n"))?;
+        }
+        let stage = open_text(
+            &dir,
+            "#usda 1.0\ndef \"P\" (\nreferences = @./e.usda@</P>\npayload = @./b.usda@</B>\n) { def \"D\" { def \"L\" { def \"K\" {} } } }\n",
+        )?;
+        stage.set_edit_target(stage.edit_target_for_node(&sdf::path("/P")?, EditTargetArc::Reference)?)?;
+        stage.traverse(PrimPredicate::ALL, |_| {})?;
+        let attr = stage.attribute("/P/D/L/K.x")?;
+        let state = || (stage.composition_errors(), stage.used_layers().len());
+        let before = state();
+        for time in [None, Some(usd::TimeCode::new(1.0))] {
+            let first = format!("{:?}", attr.shadowing_opinion_at(time));
+            assert_eq!(format!("{:?}", attr.shadowing_opinion_at(time)), first, "{case}");
+            assert_eq!(state(), before, "{case} {time:?}");
+        }
+    }
+    Ok(())
+}
+
+/// A file missing at one question is looked for again at the next, where only
+/// the write would bring it in.
+#[test]
+fn appearing_file_standing() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for (name, text) in [
+        (
+            "e",
+            "(\nrelocates = { </E/S>: </E/D/L> }\n)\ndef \"E\" (references = @./a.usda@</A>) {}",
+        ),
+        ("a", "def \"A\" { def \"S\" (references = @./late.usda@</R>) {} }"),
+    ] {
+        fs::write(dir.path().join(format!("{name}.usda")), format!("#usda 1.0\n{text}\n"))?;
+    }
+    let stage = open_text(
+        &dir,
+        "#usda 1.0\ndef \"P\" (\nreferences = @./e.usda@</E>\npayload = @./a.usda@</A>\n) { def \"D\" { def \"L\" {} } }\n",
+    )?;
+    stage.traverse(PrimPredicate::ALL, |_| {})?;
+    stage.set_edit_target(stage.edit_target_for_node(&sdf::path("/P")?, EditTargetArc::Payload)?)?;
+    assert!(stage.attribute("/P/D/L.x")?.shadowing_opinion()?.is_none());
+    fs::write(dir.path().join("late.usda"), "#usda 1.0\ndef \"R\" { int x = 5 }\n")?;
+    check_standing(&stage, "/P/D/L.x", None, Stands::Under("/R.x"), "")
+}
+
+/// A prim cached before a spec brought a node back into its parent's index has
+/// no node of its own there, and a write reaches it all the same.
+#[test]
+fn outdated_prim_standing() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("e.usda"), "#usda 1.0\ndef \"E\" {}\n")?;
+    let stage = open_text(
+        &dir,
+        "#usda 1.0\ndef \"P\" (references = @./e.usda@</E>) { def \"D\" { def \"L\" {} } }\n",
+    )?;
+    assert_eq!(stage.prim("/P/D/L")?.prim_stack()?.len(), 1);
+    stage.edit_layer(&identifier_by_leaf(&stage, "e.usda"), |edit| {
+        sdf::PrimSpec::new(edit.data_mut(), sdf::path("/E/D")?, sdf::Specifier::Over, "")?;
+        Ok(())
+    })?;
+    assert_eq!(stage.prim("/P/D")?.prim_stack()?.len(), 2);
+    stage.set_edit_target(stage.edit_target_for_node(&sdf::path("/P")?, EditTargetArc::Reference)?)?;
+    check_standing(&stage, "/P/D/L.x", None, Stands::Read, "")
+}
+
+/// An opinion that restores a class beneath an instance is read through that
+/// instance, also where the instance shares its prototype with one that has no
+/// such class, or an arc reaches the instance's child.
+#[test]
+fn instance_class_standing() -> Result<()> {
+    let base = "def \"Base\" { def \"K\" { int x = 5 } }";
+    for (root, class, arc_of, attr) in [
+        (
+            format!(
+                "{base}\nclass \"Extra\" {{ class \"K\" {{}} }}\n\
+                 def \"I1\" (instanceable = true\nreferences = </Base>) {{}}\n\
+                 def \"I2\" (instanceable = true\nreferences = </Base>\ninherits = </Extra>) {{}}\n"
+            ),
+            "/Extra",
+            "/I2",
+            "/I2/K.x",
+        ),
+        (
+            "class \"Model\" { class \"K\" {} }\n\
+             def \"World\" { def \"I\" (instanceable = true\ninherits = </Model>) { def \"K\" { int x = 5 } } }\n\
+             def \"Q\" (references = </World/I/K>) {}\n"
+                .to_owned(),
+            "/Model",
+            "/Q",
+            "/Q.x",
+        ),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let stage = open_text(&dir, &format!("#usda 1.0\n{root}"))?;
+        let layer = stage.root_layer().identifier().to_string();
+        let target = stage.edit_target_for_node(&sdf::path(arc_of)?, EditTargetArc::Inherit)?;
+        removal_resyncs(&stage, "root.usda", class)?;
+        stage.set_edit_target(target)?;
+        assert_eq!(stage.attribute(attr)?.get::<i32>()?, Some(5), "{attr}");
+        assert_eq!(stage.attribute(attr)?.shadowing_opinion()?, None, "{attr}");
+        let site = sdf::path(class)?.append_path("K")?;
+        stage.edit_layer(&layer, |edit| {
+            sdf::PrimSpec::over(edit.data_mut(), site.clone())?;
+            let attr = site.append_property("x")?;
+            sdf::AttributeSpec::new(edit.data_mut(), attr, "int", sdf::Variability::Varying, false)?.set_default(7)?;
+            Ok(())
+        })?;
+        assert_eq!(stage.attribute(attr)?.get::<i32>()?, Some(7), "{attr}");
+    }
+    Ok(())
+}
+
+/// An opinion asked about through an instance stands where the prototype it
+/// shares puts it: the variant beneath is the one the canonical instance
+/// selects, whether or not the opinion's layer holds the prim yet.
+#[test]
+fn shared_prototype_standing() -> Result<()> {
+    for held in ["", "over \"K\" {}"] {
+        for (first, second, expected) in [
+            ("red", "blue", Stands::Under("/Model/K{look=red}.x")),
+            ("blue", "red", Stands::Read),
+        ] {
+            let dir = tempfile::tempdir()?;
+            let write = |name: &str, text: &str| {
+                fs::write(dir.path().join(format!("{name}.usda")), format!("#usda 1.0\n{text}\n"))
+            };
+            write("weak", &format!("def \"W\" {{ {held} }}"))?;
+            write(
+                "model",
+                "def \"Model\" (payload = @./weak.usda@</W>) { def \"K\" (prepend variantSets = \"look\") {\n\
+                 variantSet \"look\" = {\n\"red\" { int x = 5 }\n\"blue\" { int x }\n}\n} }",
+            )?;
+            for look in ["red", "blue"] {
+                write(
+                    look,
+                    &format!("over \"K\" (variants = {{ string look = \"{look}\" }}) {{}}"),
+                )?;
+            }
+            let instance = |name: &str, look: &str| {
+                format!(
+                    "def \"{name}\" (instanceable = true\nreferences = [@./model.usda@</Model>, @./{look}.usda@]) {{}}\n"
+                )
+            };
+            let stage = open_text(
+                &dir,
+                &format!(
+                    "#usda 1.0\ndef \"Set\" {{\n{}}}\n{}",
+                    instance("I1", first),
+                    instance("I2", second)
+                ),
+            )?;
+            assert_eq!(prototype_of(&stage, "/Set/I1")?, prototype_of(&stage, "/I2")?);
+            stage.set_edit_target(stage.edit_target_for_node(&sdf::path("/I2")?, EditTargetArc::Payload)?)?;
+            check_standing(&stage, "/I2/K.x", None, expected, &format!("{first}, {held:?}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// The clips of a prim above an instance do not reach the prims beneath it, so
+/// they stand over no opinion there.
+#[test]
+fn clips_above_instance_standing() -> Result<()> {
+    let clips = |prim: &str| {
+        format!(
+            "clips = {{\ndictionary default = {{\nasset[] assetPaths = [@./clip.usda@]\n\
+             double2[] active = [(0, 0)]\nstring primPath = \"{prim}\"\n}}\n}}"
+        )
+    };
+    let dir = tempfile::tempdir()?;
+    for (name, text) in [
+        (
+            "clip",
+            "def \"Clip\" { def \"I\" { def \"K\" { int x.timeSamples = { 1: 5, 2: 5 } } } }\ndef \"Empty\" {}",
+        ),
+        ("edit", "def \"E\" {}"),
+    ] {
+        fs::write(dir.path().join(format!("{name}.usda")), format!("#usda 1.0\n{text}\n"))?;
+    }
+    let stage = open_text(
+        &dir,
+        &format!(
+            "#usda 1.0\ndef \"World\" (\n{}\n) {{\n\
+             def \"Proto\" (\npayload = @./edit.usda@</E>\n{}\n) {{ def \"K\" {{ int x }} }}\n\
+             def \"I\" (instanceable = true\nreferences = </World/Proto>) {{}}\n}}\n",
+            clips("/Clip"),
+            clips("/Empty")
+        ),
+    )?;
+    stage.set_edit_target(stage.edit_target_for_node(&sdf::path("/World/I")?, EditTargetArc::Payload)?)?;
+    check_standing(&stage, "/World/I/K.x", Some(1.0), Stands::Read, "")
+}
+
+/// A question reads a clip set through the manifest the stage's reads opened,
+/// also once that file is gone and a search path leads to another.
+#[test]
+fn kept_manifest_standing() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let library = dir.path().join("library");
+    fs::create_dir(&library)?;
+    fs::write(library.join("manifest.usda"), "#usda 1.0\ndef \"Clip\" {}\n")?;
+    let beside = dir.path().join("manifest.usda");
+    fs::write(&beside, "#usda 1.0\ndef \"Clip\" { def \"K\" { int x } }\n")?;
+    for (name, text) in [
+        (
+            "clip",
+            "def \"Clip\" { def \"K\" { int x.timeSamples = { 1: 5, 2: 5 } } }",
+        ),
+        ("edit", "over \"P\" {}"),
+        (
+            "root",
+            "(\nsubLayers = [@./edit.usda@]\n)\ndef \"P\" (\nclips = {\ndictionary default = {\n\
+             asset[] assetPaths = [@./clip.usda@]\nasset manifestAssetPath = @manifest.usda@\n\
+             double2[] active = [(0, 0)]\nstring primPath = \"/Clip\"\n}\n}\n) { def \"K\" { int x } }",
+        ),
+    ] {
+        fs::write(dir.path().join(format!("{name}.usda")), format!("#usda 1.0\n{text}\n"))?;
+    }
+    let stage = Stage::builder()
+        .resolver(ar::DefaultResolver::with_search_paths([&library]))
+        .open(dir.path().join("root.usda").to_str().expect("a UTF-8 path"))?;
+    let at = usd::TimeCode::new(1.0);
+    assert_eq!(stage.attribute("/P/K.x")?.get_at::<i32>(at)?, Some(5));
+    fs::remove_file(&beside)?;
+    stage.set_edit_target(EditTarget::for_layer(identifier_by_leaf(&stage, "edit.usda")))?;
+    check_standing(&stage, "/P/K.x", Some(1.0), Stands::Under("/P/K.x"), "")
+}
+
+/// A clip layer the walk still needs is opened though a weaker clip set cannot
+/// be read, so the stronger set is found to stand over the opinion.
+#[test]
+fn unread_clips_standing() -> Result<()> {
+    let clips = |set: &str, extra: &str| {
+        format!(
+            "clips = {{\ndictionary {set} = {{\nasset[] assetPaths = [@./clip.usda@]\n{extra}\n\
+             double2[] active = [(0, 0)]\nstring primPath = \"/Clip\"\n}}\n}}"
+        )
+    };
+    let dir = tempfile::tempdir()?;
+    for (name, text) in [
+        (
+            "clip",
+            "#usda 1.0\ndef \"Clip\" { def \"K\" { int x.timeSamples = { 1: 5, 2: 5 } } }\n".to_owned(),
+        ),
+        (
+            "strong",
+            format!(
+                "#usda 1.0\ndef \"S\" (\n{}\n) {{ def \"K\" {{ int x }} }}\n",
+                clips("a", "")
+            ),
+        ),
+        (
+            "weak",
+            format!(
+                "#usda 1.0\ndef \"W\" (\n{}\n) {{ def \"K\" {{ int x }} }}\n",
+                clips("b", "asset manifestAssetPath = @./broken.usda@")
+            ),
+        ),
+        ("broken", "not a layer".to_owned()),
+        ("edit", "#usda 1.0\ndef \"E\" {}\n".to_owned()),
+    ] {
+        fs::write(dir.path().join(format!("{name}.usda")), text)?;
+    }
+    let stage = open_text(
+        &dir,
+        "#usda 1.0\ndef \"P\" (\nreferences = [@./strong.usda@</S>, @./weak.usda@</W>]\npayload = @./edit.usda@</E>\n) {}\n\
+         def \"Q\" (references = @./weak.usda@</W>) {}\n",
+    )?;
+    // The weaker set's failure is on record before the stronger clip is open.
+    assert!(
+        stage
+            .attribute("/Q/K.x")?
+            .get_at::<i32>(usd::TimeCode::new(1.0))
+            .is_err()
+    );
+    stage.set_edit_target(stage.edit_target_for_node(&sdf::path("/P")?, EditTargetArc::Payload)?)?;
+    let found = stage
+        .attribute("/P/K.x")?
+        .shadowing_opinion_at(usd::TimeCode::new(1.0))?;
+    assert_eq!(found.map(|site| site.path.to_string()).as_deref(), Some("/S/K.x"));
+    Ok(())
+}
+
+/// A question about a prim with a reference that does not resolve, an instance
+/// among them, looks for the file no further. A read stays as it was when the
+/// file appears.
+#[test]
+fn unresolved_reference_standing() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.usda");
+    fs::write(dir.path().join("edit.usda"), "#usda 1.0\n")?;
+    fs::write(
+        dir.path().join("model.usda"),
+        "#usda 1.0\ndef \"Model\" { int x\ndef \"K\" { int x } }\n",
+    )?;
+    fs::write(
+        &root,
+        "#usda 1.0\n(\nsubLayers = [@./edit.usda@]\n)\n\
+         def \"Set\" (references = @./gone.usda@</M>) { def \"K\" { int x } }\n\
+         def \"I\" (\ninstanceable = true\nreferences = [@./model.usda@</Model>, @./gone.usda@</M>]\n) {}\n",
+    )?;
+    let resolver = RecordingResolver::new(Arc::default());
+    let resolved = resolver.resolved.clone();
+    let stage = Stage::builder()
+        .resolver(resolver)
+        .open(root.to_str().expect("a UTF-8 path"))?;
+    stage.traverse(PrimPredicate::ALL, |_| {})?;
+    stage.set_edit_target(EditTarget::for_layer(identifier_by_leaf(&stage, "edit.usda")))?;
+    let attrs = ["/Set/K.x", "/I.x"]
+        .into_iter()
+        .map(|path| stage.attribute(path))
+        .collect::<Result<Vec<_>, _>>()?;
+    for attr in &attrs {
+        assert_eq!(attr.get::<i32>()?, None);
+    }
+    let lookups = || {
+        resolved
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|path| path.contains("gone"))
+            .count()
+    };
+    let before = lookups();
+    assert!(before > 0);
+    for attr in attrs.iter().cycle().take(6) {
+        assert!(attr.shadowing_opinion()?.is_none());
+    }
+    assert_eq!(lookups(), before);
+    fs::write(
+        dir.path().join("gone.usda"),
+        "#usda 1.0\ndef \"M\" { int x = 5\ndef \"K\" { int x = 5 } }\n",
+    )?;
+    for attr in &attrs {
+        attr.shadowing_opinion()?;
+        assert_eq!(attr.get::<i32>()?, None, "{}", attr.path());
+    }
+    Ok(())
+}
+
+/// Writes a `/Model` whose `K` has a `look` variant set, of which only `red`
+/// gives `x` a value, a layer selecting each variant, and an empty `/W`.
+fn write_looks(dir: &FsPath) -> Result<()> {
+    for (name, text) in [
+        ("weak", "def \"W\" {}"),
+        ("red", "over \"K\" (variants = { string look = \"red\" }) {}"),
+        ("blue", "over \"K\" (variants = { string look = \"blue\" }) {}"),
+        (
+            "model",
+            "def \"Model\" { def \"K\" (prepend variantSets = \"look\") {\n\
+             variantSet \"look\" = {\n\"red\" { int x = 5 }\n\"blue\" { int x }\n}\n} }",
+        ),
+    ] {
+        fs::write(dir.join(format!("{name}.usda")), format!("#usda 1.0\n{text}\n"))?;
+    }
+    Ok(())
+}
+
+/// Instances whose key the write changes alike share a prototype again, and
+/// the one that was canonical still is: an opinion stands where that one's
+/// variant puts it.
+#[test]
+fn regrouped_instances_standing() -> Result<()> {
+    let cases = ["red", "blue"]
+        .into_iter()
+        .flat_map(|look| ["/I1", "/I2"].map(|canonical| (look, canonical)))
+        .flat_map(|(look, canonical)| ["/I1", "/I2"].map(|asked| (look, canonical, asked)));
+    // Alone or in a prim that is an instance itself, and with each instance
+    // read before the question or the canonical one alone.
+    let cases = cases.flat_map(|case| ["", "/Outer"].map(|outer| (case, outer)));
+    for (((look, canonical, asked), outer), all_read) in cases.flat_map(|case| [(case, true), (case, false)]) {
+        let other = if look == "red" { "blue" } else { "red" };
+        let dir = tempfile::tempdir()?;
+        write_looks(dir.path())?;
+        let instance = |name: &str, look: &str| {
+            format!(
+                "def \"{name}\" (instanceable = true\nreferences = [@./model.usda@</Model>, @./{look}.usda@]\n\
+                 payload = @./weak.usda@</W>) {{}}\n"
+            )
+        };
+        let instances = format!("{}{}", instance("I1", look), instance("I2", other));
+        let root = if outer.is_empty() {
+            instances
+        } else {
+            fs::write(
+                dir.path().join("group.usda"),
+                format!("#usda 1.0\ndef \"Group\" {{\n{instances}}}\n"),
+            )?;
+            "def \"Outer\" (instanceable = true\nreferences = @./group.usda@</Group>) {}\n".to_owned()
+        };
+        let stage = open_text(&dir, &format!("#usda 1.0\n{root}"))?;
+        let canonical_at = format!("{outer}{canonical}");
+        let asked_at = format!("{outer}{asked}");
+        prototype_of(&stage, &canonical_at)?;
+        // The target outlives the prim it maps to.
+        let target = stage.edit_target_for_node(&sdf::path(asked_at.as_str())?, EditTargetArc::Payload)?;
+        let weak = identifier_by_leaf(&stage, "weak.usda");
+        let site = sdf::path("/W")?;
+        stage.edit_layer(&weak, |edit| {
+            edit.remove_spec(&site)?;
+            Ok(())
+        })?;
+        prototype_of(&stage, &canonical_at)?;
+        if all_read {
+            stage.traverse(PrimPredicate::ALL, |_| {})?;
+        }
+        stage.set_edit_target(target)?;
+
+        let case = format!("/I1 {look}, canonical {canonical_at}, asked {asked_at}, all read {all_read}");
+        let attr = format!("{asked_at}/K.x");
+        let shadow = stage.attribute(attr.as_str())?.shadowing_opinion()?;
+        let selects_red = (canonical == "/I1") == (look == "red");
+        assert_eq!(shadow.is_some(), selects_red, "{case}");
+        let site = site.append_path("K")?;
+        stage.edit_layer(&weak, |edit| {
+            sdf::PrimSpec::over(edit.data_mut(), site.clone())?;
+            let attr = site.append_property("x")?;
+            sdf::AttributeSpec::new(edit.data_mut(), attr, "int", sdf::Variability::Varying, false)?.set_default(7)?;
+            Ok(())
+        })?;
+        let expected = if selects_red { 5 } else { 7 };
+        assert_eq!(stage.attribute(attr.as_str())?.get::<i32>()?, Some(expected), "{case}");
+    }
+    Ok(())
+}
+
+/// Where a write tells apart instances that share a prototype, an opinion
+/// stands where the first of those that still share one with the instance
+/// asked about puts it.
+#[test]
+fn split_instances_standing() -> Result<()> {
+    // The write gives the later instances a payload the first has no arc to, or
+    // gives the first one a reference of its own.
+    let joins = ("payload = @./weak.usda@</W>", "", false);
+    let leaves = ("payload = @./weak.usda@</W>", ", @./weak.usda@</W/K>", true);
+    let cases = [("later ones join", joins), ("first one leaves", leaves)]
+        .into_iter()
+        .flat_map(|case| ["red", "blue"].map(|look| (case, look)))
+        .flat_map(|(case, look)| ["/I2", "/I3"].map(|asked| (case, look, asked)));
+    for ((name, (payload, extra, held)), look, asked) in cases {
+        let other = if look == "red" { "blue" } else { "red" };
+        let dir = tempfile::tempdir()?;
+        write_looks(dir.path())?;
+        let instance = |name: &str, look: &str, extra: &str, payload: &str| {
+            format!(
+                "def \"{name}\" (instanceable = true\n\
+                 references = [@./model.usda@</Model>, @./{look}.usda@{extra}]\n{payload}) {{}}\n"
+            )
+        };
+        let stage = open_text(
+            &dir,
+            &format!(
+                "#usda 1.0\n{}{}{}",
+                instance("I1", other, extra, if held { payload } else { "" }),
+                instance("I2", look, "", payload),
+                instance("I3", other, "", payload)
+            ),
+        )?;
+        let target = stage.edit_target_for_node(&sdf::path(asked)?, EditTargetArc::Payload)?;
+        let weak = identifier_by_leaf(&stage, "weak.usda");
+        let site = sdf::path("/W")?;
+        if !held {
+            stage.edit_layer(&weak, |edit| {
+                edit.remove_spec(&site)?;
+                Ok(())
+            })?;
+        }
+        let case = format!("{name}, /I2 {look}, asked {asked}");
+        let shared = prototype_of(&stage, "/I1")?;
+        for later in ["/I2", "/I3"] {
+            assert_eq!(prototype_of(&stage, later)?, shared, "{case}");
+        }
+        stage.traverse(PrimPredicate::ALL, |_| {})?;
+        stage.set_edit_target(target)?;
+
+        let attr = format!("{asked}/K.x");
+        let shadow = stage.attribute(attr.as_str())?.shadowing_opinion()?;
+        assert_eq!(shadow.is_some(), look == "red", "{case}");
+        let site = site.append_path("K")?;
+        stage.edit_layer(&weak, |edit| {
+            sdf::PrimSpec::over(edit.data_mut(), site.clone())?;
+            let attr = site.append_property("x")?;
+            sdf::AttributeSpec::new(edit.data_mut(), attr, "int", sdf::Variability::Varying, false)?.set_default(7)?;
+            Ok(())
+        })?;
+        assert_ne!(prototype_of(&stage, "/I1")?, prototype_of(&stage, asked)?, "{case}");
+        let expected = if look == "red" { 5 } else { 7 };
+        assert_eq!(stage.attribute(attr.as_str())?.get::<i32>()?, Some(expected), "{case}");
+    }
+    Ok(())
+}
+
+/// Asking where an opinion would stand leaves the stage depending on the clips
+/// it reads: an edit of the clip layer is still noticed, where the write asked
+/// about would bring in the clips of another layer.
+#[test]
+fn standing_keeps_clips() -> Result<()> {
+    let clips = |file: &str| {
+        format!(
+            "clips = {{\ndictionary default = {{\nasset[] assetPaths = [@./{file}.usda@]\n\
+             double2[] active = [(0, 0)]\nstring primPath = \"/Clip\"\n}}\n}}"
+        )
+    };
+    let dir = tempfile::tempdir()?;
+    for (name, text) in [
+        (
+            "e",
+            "(\nrelocates = { </P/S>: </P/D/L> }\n)\ndef \"P\" (references = @./a.usda@</A>) {}".to_owned(),
+        ),
+        (
+            "a",
+            format!(
+                "def \"A\" {{ def \"S\" (\n{}\n) {{ def \"K\" {{ int x }} }} }}",
+                clips("clip")
+            ),
+        ),
+        (
+            "b",
+            format!(
+                "def \"B\" {{ def \"D\" {{ def \"L\" (\n{}\n) {{ def \"K\" {{ int x }} }} }} }}",
+                clips("real")
+            ),
+        ),
+        (
+            "clip",
+            "def \"Clip\" { def \"K\" { int x.timeSamples = { 1: 5, 2: 5 } } }".to_owned(),
+        ),
+        (
+            "real",
+            "def \"Clip\" { def \"K\" { int x.timeSamples = { 1: 3, 2: 3 } } }".to_owned(),
+        ),
+    ] {
+        fs::write(dir.path().join(format!("{name}.usda")), format!("#usda 1.0\n{text}\n"))?;
+    }
+    let stage = open_text(
+        &dir,
+        "#usda 1.0\ndef \"P\" (\nreferences = @./e.usda@</P>\npayload = [@./a.usda@</A>, @./b.usda@</B>]\n) \
+         { def \"D\" { def \"L\" { def \"K\" {} } } }\n",
+    )?;
+    stage.set_edit_target(stage.edit_target_for_node(&sdf::path("/P")?, EditTargetArc::Payload)?)?;
+    let time = usd::TimeCode::new(1.0);
+    let attr = stage.attribute("/P/D/L/K.x")?;
+    assert_eq!(attr.get_at::<i32>(time)?, Some(3));
+    let above = attr.shadowing_opinion_at(time)?.expect("the clips of the source");
+    assert_eq!(above.path.as_str(), "/A/S/K.x");
+    let (notices, _sink) = capture_complete(&stage);
+    stage.edit_layer(&identifier_by_leaf(&stage, "real.usda"), |edit| {
+        let samples = vec![(1.0, vt::Value::Int(9)), (2.0, vt::Value::Int(9))];
+        edit.data_mut()
+            .set_field(&sdf::path("/Clip/K.x")?, "timeSamples", vt::Value::TimeSamples(samples));
+        Ok(())
+    })?;
+    assert_eq!(attr.get_at::<i32>(time)?, Some(9));
+    assert_eq!(
+        notices.borrow().resynced.len() + notices.borrow().changed_info_only.len(),
+        1
+    );
+    Ok(())
+}
+
+/// An opinion written at a site that holds no spec is read, where the prim's
+/// index keeps the culled node for the class that came through it.
+#[test]
+fn culled_origin_standing() -> Result<()> {
+    for (arc, expected) in [("inherits", Stands::Under("/Cls/D.x")), ("specializes", Stands::Read)] {
+        let dir = tempfile::tempdir()?;
+        fs::write(
+            dir.path().join("e.usda"),
+            format!("#usda 1.0\nclass \"Cls\" {{}}\ndef \"E\" ({arc} = </Cls>) {{}}\n"),
+        )?;
+        let stage = open_text(
+            &dir,
+            r#"#usda 1.0
+def "P" (references = @./e.usda@</E>) { def "D" {} }
+class "Cls" { def "D" { int x = 5 } }
+"#,
+        )?;
+        stage.set_edit_target(stage.edit_target_for_node(&sdf::path("/P")?, EditTargetArc::Reference)?)?;
+        check_standing(&stage, "/P/D.x", None, expected, arc)?;
+    }
     Ok(())
 }
 

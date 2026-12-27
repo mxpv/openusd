@@ -92,9 +92,6 @@ pub(crate) struct CulledDependency {
     /// The map a change at [`site`](Self::site) reaches the root through
     /// ([`PrimIndexGraph::dependency_map`]).
     map: DependencyMap<'static>,
-    /// How many of the kept nodes were stronger than this one: its place in
-    /// the strength order, for a query about its site.
-    pub(crate) rank: usize,
     /// Whether the node was a direct dependency of the prim
     /// ([`PrimIndex::direct_subtrees`]), which C++ records a culled
     /// dependency for alone (`Pcp_AddCulledDependencies`).
@@ -433,12 +430,6 @@ impl PrimIndex {
             return 0;
         }
         let direct = self.direct_subtrees();
-        let mut rank = vec![0; erasable.len()];
-        let mut kept = 0;
-        for &id in self.graph.strength_order() {
-            rank[id.idx()] = kept;
-            kept += usize::from(!erasable[id.idx()]);
-        }
         let recorded = |node: &Node<'_>| erasable[node.id().idx()] && tracks_dependency(*node);
         self.culled.reserve_exact(self.graph.nodes().filter(recorded).count());
         for node in self.graph.nodes().filter(recorded) {
@@ -446,7 +437,6 @@ impl PrimIndex {
                 layer_stack: node.layer_stack_id(),
                 site: node.path().clone(),
                 map: self.graph.dependency_map(node.id()).into_owned(),
-                rank: rank[node.id().idx()],
                 direct: direct[node.id().idx()],
                 inert: node.is_inert() && node.arc() != ArcType::Relocate,
                 relocates_beneath: node.relocates_beneath(),
@@ -504,21 +494,6 @@ impl PrimIndex {
                     && relocates(node.layer_stack_id(), node.path())
                     && self.graph.culls_by_specs(node.id()))
         })
-    }
-
-    /// Restricts the nodes [`cull`](Self::cull) would take, and keeps them all.
-    /// A child then reads the variant selections it reads from the culled
-    /// index: none from a node that index erases.
-    pub(crate) fn restrict_cullable(&mut self) {
-        let mut culled = self.graph.clone();
-        culled.cull_subtrees_without_opinions();
-        let erasable = culled.erasable();
-        culled.restrict_culled(&erasable);
-        for (i, erased) in erasable.into_iter().enumerate() {
-            let id = NodeId(i as u32);
-            let depth = if erased { 1 } else { culled.node(id).restriction_depth() };
-            self.graph.set_restriction_depth(id, depth);
-        }
     }
 
     /// Whether each node, by [`NodeId`], lies in the subtree of a non-root
@@ -1250,6 +1225,12 @@ impl PrimIndex {
         }
     }
 
+    /// Whether the prim this index composes reads its `active` as `false`.
+    pub(crate) fn is_inactive(&self, layers: LayerRead<'_>) -> Result<bool, QueryError> {
+        let active = self.resolve_plain(FieldKey::Active.as_str(), layers).transpose()?;
+        Ok(active.flatten() == Some(Value::Bool(false)))
+    }
+
     /// Inerts the instance-namespace opinions on a prim composed inside an
     /// instance (spec 11.3.3), so value resolution sees only the shared subtree
     /// the instance brings in. `prim_depth` is the namespace depth of the prim
@@ -1404,44 +1385,7 @@ impl PrimIndex {
         seeds: Seeds<'_>,
         load_payloads: bool,
     ) -> BuildResult<(Self, Diagnostics, Vec<Demand>, ExprVarDeps, usize)> {
-        Self::build_with_cache_in(
-            path,
-            stack,
-            ctx,
-            fallbacks,
-            seeds,
-            LayerStackId::ROOT,
-            load_payloads,
-            true,
-        )
-    }
-
-    /// Builds a prim index whose root `L` site scans the given `ambient` layer
-    /// stack rather than the stage's root layer stack.
-    ///
-    /// `ambient` is the layer stack the prim is composed in: the root layer
-    /// stack for a stage prim, or a referenced asset's sublayer stack for an
-    /// arc target reached within that reference. When `ambient` is the stage
-    /// root layer stack ([`LayerStackId::ROOT`]) the `seeds` of the stage
-    /// prim apply; an arc-target sublayer stack is composed fresh.
-    ///
-    /// `cull` lets a stage prim drop the subtrees that contribute nothing
-    /// ([`cull`](Self::cull)); a query that needs every node a site could
-    /// compose through passes `false`.
-    #[allow(clippy::too_many_arguments)] // each input is a distinct composition parameter
-    pub(crate) fn build_with_cache_in(
-        path: &Path,
-        stack: LayerRead<'_>,
-        ctx: &CompositionContext,
-        fallbacks: &VariantFallbackMap,
-        seeds: Seeds<'_>,
-        ambient: LayerStackId,
-        load_payloads: bool,
-        cull: bool,
-    ) -> BuildResult<(Self, Diagnostics, Vec<Demand>, ExprVarDeps, usize)> {
-        if ambient == LayerStackId::ROOT
-            && let Some(cached) = seeds.own
-        {
+        if let Some(cached) = seeds.own {
             // A cache hit reports no variable dependencies: the cached
             // entry's own registration already carries them, and stays
             // authoritative because `IndexCache::build_index` never reaches
@@ -1461,7 +1405,8 @@ impl PrimIndex {
         // recorded in the returned errors and skipped. A `None` graph means an
         // unestablished seed or the runaway nesting backstop, which composes to
         // an empty prim index.
-        let indexer = super::prim_indexer::Indexer::new(stack, ctx, fallbacks, seeds, ambient, load_payloads);
+        let indexer =
+            super::prim_indexer::Indexer::new(stack, ctx, fallbacks, seeds, LayerStackId::ROOT, load_payloads);
         let super::prim_indexer::BuildOutput {
             graph,
             errors,
@@ -1488,10 +1433,7 @@ impl PrimIndex {
         };
         // A stage prim drops the subtrees that contribute nothing, as C++
         // `PcpComputePrimIndex` does; its children seed from what remains.
-        let mut nodes_copied = nodes_copied;
-        if cull && ambient == LayerStackId::ROOT {
-            nodes_copied += index.cull();
-        }
+        let nodes_copied = nodes_copied + index.cull();
         // Build the memoized spec stack here, the single seam every freshly
         // composed index passes through, so value resolution and the spec-tier
         // refresh read it without a separate finalize step. The later
@@ -3776,7 +3718,6 @@ over "P" (
             site: site.clone(),
             map: DependencyMap::of(&MapFunction::from_pair(site.clone(), Path::new("/Ref/Child").unwrap()))
                 .into_owned(),
-            rank: 0,
             direct: false,
             inert: false,
             relocates_beneath: true,

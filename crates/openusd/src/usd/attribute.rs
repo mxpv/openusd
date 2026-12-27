@@ -1116,11 +1116,14 @@ impl Attribute {
     /// declares the attribute never shadows. Where several sites shadow, the
     /// strongest is the one returned.
     ///
-    /// The answer is for the stage as it stands, so it holds until the next
-    /// edit or change of edit target. An edit target the attribute does not
-    /// compose from is
+    /// The answer describes the current composition and edit target. Where
+    /// authoring the value would create prim specs, it accounts for those
+    /// specs. An edit target the attribute would not compose from once the
+    /// value is authored there is
     /// [`OutsideEditTarget`](super::StageAuthoringError::OutsideEditTarget),
-    /// since nothing authored there would be read at all.
+    /// since the value would not be read at all. Value-clip layers and
+    /// manifests are read as they stand, even when one is the edit target's. A
+    /// layer that only those specs would bring in is opened to answer.
     pub fn shadowing_opinion_at(&self, time: impl Into<Option<TimeCode>>) -> Result<Option<SpecSite>> {
         let time = time.into().map(|time| time.value());
         self.stage.shadowing_opinion(&self.path, time)

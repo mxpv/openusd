@@ -13,10 +13,10 @@ use crate::vt::{self, Value};
 use crate::pcp::asset_resolve::{self, AssetMode, AssetSite};
 use crate::pcp::clip::{ClipCache, ClipQuery, ResolvedClipSet};
 use crate::pcp::diagnostics::Diagnostics;
-use crate::pcp::index_store::{IndexStore, PrimRevision};
+use crate::pcp::index_store::PrimRevision;
 use crate::pcp::layer_graph::{LayerGraph, LayerStackIdentifier, LayerView};
 use crate::pcp::prim_graph::NodeId;
-use crate::pcp::prim_index::{PrimIndex, SiteScope};
+use crate::pcp::prim_index::{PrimEntry, PrimIndex, SiteScope};
 use crate::pcp::prim_resolve::{
     self, Composed, Composing, Folded, Series, Supplied, composes_over_weaker, kind_rewrites,
 };
@@ -68,12 +68,29 @@ impl IndexCache {
             query_diagnostics,
             ..
         } = self;
-        let mut clips = ClipTier::new(store, clip_cache, query_diagnostics);
-        let scope = match consults_clips || resolver.visits_every_layer() {
+        let clips = ClipTier::new(store.entries(), clip_cache, query_diagnostics);
+        Self::resolve_property_in(graph, clips, prim, suffix, mode, resolver)
+    }
+
+    /// [`resolve_property`](Self::resolve_property) over the prims `clips`
+    /// reads, which hold `prim` and, where value clips are in reach of it,
+    /// its namespace ancestors.
+    pub(super) fn resolve_property_in<R: OpinionResolver>(
+        graph: &LayerView<'_>,
+        mut clips: ClipTier<'_>,
+        prim: &Path,
+        suffix: &str,
+        mode: ResolveMode,
+        resolver: &mut R,
+    ) -> Result<(), QueryError> {
+        let Some(PrimEntry { index, context, .. }) = clips.entries.get(prim) else {
+            return Ok(());
+        };
+        let consults_clips = mode.consults_clips() && context.may_have_clips;
+        let scope = match consults_clips {
             true => SiteScope::EveryLayer,
             false => SiteScope::SpecStack,
         };
-        let index = store.cached(prim);
         // Whether a `timeSamples` field block has withheld samples from every
         // weaker site (a `ValueBlock` blocks weaker opinions for any field).
         let mut animation_blocked = false;
@@ -845,7 +862,7 @@ pub(super) fn block_to_none(value: Value) -> Option<Value> {
 /// The clip tier of one value-resolution walk: the sets that can source the
 /// property, and the cache fields consulting them needs while the site walk
 /// holds the store.
-struct ClipTier<'a> {
+pub(super) struct ClipTier<'a> {
     /// The anchor prims carrying clip sets — the property's own prim and each
     /// ancestor, nearest first, so a nearer set overrides one on an ancestor
     /// (spec 12.3.4.5).
@@ -864,17 +881,22 @@ struct ClipTier<'a> {
     /// the same wherever it is reached, so it is consulted at the strongest
     /// site it matches and not again.
     offered: HashSet<(usize, usize)>,
-    store: &'a IndexStore,
+    /// The composed prims the walk reads.
+    entries: &'a sdf::PathTable<PrimEntry>,
     cache: &'a mut ClipCache,
     query_diagnostics: &'a mut Diagnostics,
 }
 
 impl<'a> ClipTier<'a> {
-    fn new(store: &'a IndexStore, cache: &'a mut ClipCache, query_diagnostics: &'a mut Diagnostics) -> Self {
+    pub(super) fn new(
+        entries: &'a sdf::PathTable<PrimEntry>,
+        cache: &'a mut ClipCache,
+        query_diagnostics: &'a mut Diagnostics,
+    ) -> Self {
         Self {
             anchors: None,
             offered: HashSet::new(),
-            store,
+            entries,
             cache,
             query_diagnostics,
         }
@@ -944,10 +966,10 @@ impl<'a> ClipTier<'a> {
         }
         let mut anchors = Vec::new();
         for anchor in prim.ancestors_below_root() {
-            if !self.store.context_at(&anchor).is_some_and(|ctx| ctx.may_have_clips) {
+            let Some(PrimEntry { index, .. }) = self.entries.get(&anchor).filter(|entry| entry.context.may_have_clips)
+            else {
                 break;
-            }
-            let index = self.store.cached(&anchor);
+            };
             if !index.authors_clips() {
                 continue;
             }

@@ -4,7 +4,7 @@
 use rustc_hash::FxHashMap;
 
 use crate::ar;
-use crate::sdf::schema::{ChildrenKey, FieldKey};
+use crate::sdf::schema::ChildrenKey;
 use crate::sdf::{self, Path};
 use crate::tf::par::*;
 use crate::tf::{self, Token};
@@ -209,7 +209,7 @@ impl IndexCache {
 
     /// Queues `demands` for the stage's load loop, counting each that waits
     /// on a layer in the [`Tally`](crate::pcp::Tally).
-    fn raise(&mut self, demands: Vec<Demand>) {
+    pub(super) fn raise(&mut self, demands: Vec<Demand>) {
         self.tally.demands += demands.iter().filter(|demand| demand.waits()).count() as u64;
         self.pending_loads.extend(demands);
     }
@@ -335,11 +335,10 @@ impl IndexCache {
                     _ => {}
                 }
             }
-            if let Some(entry) = self.store.entries().get(&at) {
-                let inactive = entry.index.resolve_plain(FieldKey::Active.as_str(), graph.shared());
-                if entry.index.is_empty() || matches!(inactive, Some(Ok(Some(Value::Bool(false))))) {
-                    return true;
-                }
+            if let Some(entry) = self.store.entries().get(&at)
+                && (entry.index.is_empty() || matches!(entry.index.is_inactive(graph.shared()), Ok(true)))
+            {
+                return true;
             }
         }
         false
@@ -685,11 +684,7 @@ impl<'a> Speculation<'a> {
             && !built.demands.iter().any(Demand::waits)
             && matches!(built.instanceable, Ok(false))
             && (is_prototype_namespace(path)
-                || !index.is_empty()
-                    && !matches!(
-                        index.resolve_plain(FieldKey::Active.as_str(), self.builds.layers),
-                        Some(Ok(Some(Value::Bool(false))))
-                    ));
+                || !index.is_empty() && !matches!(index.is_inactive(self.builds.layers), Ok(true)));
         let below = descends.then(|| child_context(index, path, context, false));
         Some(Ahead {
             path,
@@ -835,6 +830,7 @@ mod tests {
         prototype_of_a, settled_value_at, single_layer_stack, two_layer_stack,
     };
     use crate::pcp::index_cache::{Gated, ValueRead};
+    use crate::sdf::schema::FieldKey;
 
     /// `ensure_index` with the demand drain the stage's load barrier
     /// provides: a build that demands a layer is run again once the demand is

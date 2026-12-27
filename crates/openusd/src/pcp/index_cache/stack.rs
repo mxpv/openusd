@@ -3,7 +3,7 @@
 //! at a prim.
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 
 use crate::sdf::{self, LayerOffset, Path, SpecType};
 use crate::ts;
@@ -11,13 +11,14 @@ use crate::vt::Value;
 
 use crate::pcp::diagnostics::Diagnostics;
 use crate::pcp::index_store::PrimRevision;
-use crate::pcp::layer_graph::{LayerGraph, LayerView};
-use crate::pcp::layer_stack::LayerStackId;
-use crate::pcp::prim_index::{CompositionContext, PrimEntry, PrimIndex, Seeds, SiteScope};
+use crate::pcp::instancing::{PrototypeRegistry, prototype_root_index};
+use crate::pcp::layer_graph::{LayerGraph, LayerRead, LayerView};
+use crate::pcp::prim_index::{CompositionContext, Demand, PrimEntry, PrimIndex, Seeds};
 use crate::pcp::prim_resolve::{FieldFold, RequiredRule};
 use crate::pcp::value_resolve::{ClipProbe, OpinionResolver, OpinionSite, ResolveMode, Step, Withheld};
 use crate::pcp::{CompositionDiagnostic, LayerId, QueryError};
 
+use super::value::ClipTier;
 use super::{IndexCache, IndexedPrim};
 
 impl IndexCache {
@@ -155,6 +156,9 @@ impl IndexCache {
     /// time it also counts when it holds time samples or a block of them, or
     /// introduces a value-clip set that sources the property. A spec that
     /// only declares the property holds no value opinion and is passed over.
+    ///
+    /// Where the layer holds no spec for the prim, the write creates one, and
+    /// the answer is for the prim as it composes with it.
     pub fn opinion_standing(
         &mut self,
         graph: &LayerView<'_>,
@@ -163,48 +167,58 @@ impl IndexCache {
         spec_path: &Path,
         time: Option<f64>,
     ) -> Result<Option<Standing>, QueryError> {
-        let path = self.effective_path(graph, path)?;
         if !path.is_property() {
             return Ok(Some(Standing::Absent));
         }
-        let prim_path = path.prim_path();
-        let suffix = path.property_suffix().to_owned();
-        self.ensure_index(graph, &prim_path)?;
-        // A site with no spec for the prim may have been culled and erased; the
-        // walk then stops where the strongest such node sat.
-        let index = self.cached(&prim_path);
-        let site = spec_path.prim_path();
-        let culled = index
-            .erased_nodes()
-            .filter(|culled| culled.site == site && graph.stack_contains(culled.layer_stack, layer))
-            .map(|culled| culled.rank)
-            .min()
-            .map(|rank| (rank, index.graph().strength_ranks()));
-        // A site no node of this index sits at may have been erased from an
-        // ancestor's, which this index then seeded without.
-        let held = culled.is_some()
-            || index
-                .graph()
-                .nodes()
-                .any(|node| node.path() == &site && graph.stack_contains(node.layer_stack_id(), layer));
-        let stronger_sites = match held {
-            true => None,
-            false => self.sites_above_erased(graph, &prim_path, layer, spec_path, &suffix)?,
-        };
-        let mut resolver = StandingResolver {
+        let standing = || StandingResolver {
             graph,
             layer,
             spec_path,
             stronger: None,
             reached: false,
-            culled,
-            stronger_sites,
         };
-        self.resolve_property(graph, &prim_path, &suffix, ResolveMode::at(time), &mut resolver)?;
-        // The walk visits only live nodes: a culled site weaker than all of
-        // them is reached where the walk ends.
-        if resolver.culled.is_some() || resolver.stronger_sites.is_some() {
-            resolver.reached = true;
+        let mut resolver = standing();
+        let mode = ResolveMode::at(time);
+        let suffix = path.property_suffix();
+        let site = spec_path.prim_path();
+        // An instance the question is about registers with its prototype, as
+        // for a read.
+        let composed = self.effective_path(graph, path)?.prim_path();
+        if graph.layer(layer).data().has_spec(&site) {
+            self.ensure_index(graph, &composed)?;
+            self.resolve_property(graph, &composed, suffix, mode, &mut resolver)?;
+        } else {
+            // A spec that cannot be authored holds nothing to read.
+            let Ok(contents) = graph.with_over(layer, &site) else {
+                return Ok(Some(Standing::Absent));
+            };
+            let Some(prim) = self.outside_prototypes(&path.prim_path()) else {
+                return Ok(Some(Standing::Absent));
+            };
+            let layers = graph.shared_over(&contents);
+            let mut demands = Vec::new();
+            let chain = self.compose_chain(layers, prim, &mut Vec::new(), &mut demands);
+            self.raise(demands);
+            let Some(chain) = chain? else {
+                return Ok(Some(Standing::Absent));
+            };
+            let (entries, prim) = chain.placed(&self.prototypes);
+            // The sets and the errors of a write that is not made stay out of
+            // the stage's caches. A clip layer still to open is the
+            // stage's to load, also where the walk ends in an error.
+            let (mut clip_cache, mut diagnostics) = (self.clip_cache.fork(), Diagnostics::default());
+            let clips = ClipTier::new(&entries, &mut clip_cache, &mut diagnostics);
+            let walked = Self::resolve_property_in(graph, clips, &prim, suffix, mode, &mut resolver);
+            self.clip_cache.pending.append(&mut clip_cache.pending);
+            walked?;
+            if clip_cache.outgrew(&self.clip_cache) {
+                // The stage lacks a manifest or a path the walk needed. A read
+                // of the stage registers the sets it has itself and keeps what
+                // they need for the next question. The answer is the walk's
+                // alone.
+                self.ensure_index(graph, &composed)?;
+                let _ = self.resolve_property(graph, &composed, suffix, mode, &mut standing());
+            }
         }
         Ok(Some(match resolver {
             StandingResolver { reached: false, .. } => Standing::Absent,
@@ -215,101 +229,128 @@ impl IndexCache {
         }))
     }
 
-    /// The `(layer, path)` sites stronger than `spec_path` in `layer` among
-    /// `prim`'s opinions, read from `prim`'s index composed with every node
-    /// its namespace ancestors' indices culled ([`Self::compose_unculled`]).
-    /// `None` when that index holds no live node at the site either, or
-    /// composing it needs a layer that is not loaded.
+    /// Composes `prim` and its namespace ancestors out of `layers`. The prims
+    /// beneath an instance compose from it as those of its prototype do: where
+    /// a registered prototype has the key the instance composes with here,
+    /// from that prototype's canonical instance. `None` where an ancestor is
+    /// inactive, and `prim` is not on the stage. An arc to a layer that is not
+    /// loaded composes nothing and raises its demand.
     ///
-    /// Culling drops only nodes that author no spec and keeps the strength
-    /// order of the rest, so a site of the cached index is stronger than the
-    /// one asked about exactly when the set holds it.
-    fn sites_above_erased(
+    /// `sources` holds the canonical instances a caller up the stack is
+    /// composing, which are not composed again beneath themselves. The demands
+    /// for the stage to load go to `demands`.
+    fn compose_chain(
         &self,
-        graph: &LayerView<'_>,
-        prim: &Path,
-        layer: LayerId,
-        spec_path: &Path,
-        suffix: &str,
-    ) -> Result<Option<HashSet<(LayerId, Path)>>, QueryError> {
-        let mut built = sdf::PathTable::<PrimEntry>::new();
-        if !self.compose_unculled(graph, prim, &mut built)? {
-            return Ok(None);
-        }
-        let Some(entry) = built.get(prim) else {
-            return Ok(None);
+        layers: LayerRead<'_>,
+        prim: Path,
+        sources: &mut Vec<Path>,
+        demands: &mut Vec<Demand>,
+    ) -> Result<Option<Chain>, QueryError> {
+        let mut chain = Chain {
+            entries: sdf::PathTable::new(),
+            prim,
+            source: None,
         };
-        let mut stronger = HashSet::new();
-        for (node, site_layer, _) in entry.index.live_sites(graph, SiteScope::EveryLayer) {
-            let query_path = PrimIndex::query_path(node, Some(suffix)).into_owned();
-            if site_layer == layer && query_path == *spec_path {
-                return Ok(Some(stronger));
-            }
-            stronger.insert((site_layer, query_path));
-        }
-        Ok(None)
-    }
-
-    /// Composes `prim` and its namespace ancestors into `built` without
-    /// culling, each from its parent's entry there. The nodes culling would
-    /// take supply no variant selection to a child, as in the cached indices
-    /// ([`PrimIndex::restrict_cullable`]). A prim in a prototype namespace
-    /// composes below the prototype root, which is derived from its canonical
-    /// instance's chain as when the prototype was materialized. Returns
-    /// `false` when composing needs a layer that is not loaded, or `prim`
-    /// names an unregistered prototype.
-    fn compose_unculled(
-        &self,
-        graph: &LayerView<'_>,
-        prim: &Path,
-        built: &mut sdf::PathTable<PrimEntry>,
-    ) -> Result<bool, QueryError> {
-        let mut chain: Vec<Path> = prim.ancestors_below_root().collect();
-        chain.reverse();
-        if crate::pcp::instancing::is_prototype_namespace(prim) {
-            let Some(root) = self.prototype_root_of(prim) else {
-                return Ok(false);
-            };
-            let Some(canonical_path) = self.prototypes.canonical_of(&root) else {
-                return Ok(false);
-            };
-            if !self.compose_unculled(graph, &canonical_path, built)? {
-                return Ok(false);
-            }
-            let canonical = built
-                .get(&canonical_path)
-                .expect("the canonical instance was just composed");
-            let (index, context) = crate::pcp::instancing::prototype_root_index(canonical);
-            built.insert(root.clone(), unculled_entry(index, context));
-            chain.retain(|path| path.has_prefix(&root) && *path != root);
-        }
-        for path in chain {
-            let parent_ctx = path
-                .parent()
-                .and_then(|parent| self.store.context_at(&parent))
-                .cloned()
-                .unwrap_or_default();
-            let (mut index, _errors, demands, _deps, _copied) = PrimIndex::build_with_cache_in(
+        let mut parent_ctx = CompositionContext::default();
+        // Counted from `prim` up: the canonical instance that takes an
+        // ancestor's place can lie at another depth.
+        for below in (0..chain.prim.prim_element_count()).rev() {
+            let path = chain
+                .prim
+                .nth_parent(below)
+                .expect("a prim path has its depth of ancestors");
+            let (index, _errors, raised, _deps, _copied) = PrimIndex::build_with_cache(
                 &path,
-                graph.shared(),
+                layers,
                 &parent_ctx,
                 &self.variant_fallbacks,
-                Seeds::of(built, &path),
-                LayerStackId::ROOT,
+                Seeds::of(&chain.entries, &path),
                 self.is_loaded(&path),
-                false,
             )?;
-            if !demands.is_empty() {
-                return Ok(false);
+            // A target the stage's own index of the prim failed to resolve is
+            // looked up again when that index composes again.
+            demands.extend(raised.into_iter().filter(|demand| {
+                demand.waits() || {
+                    // An instance has an index of its own, beside the one of
+                    // its prototype's root.
+                    let parent = path.parent().expect("a prim has a parent");
+                    let composed = path
+                        .replace_prefix(&parent, &self.prototypes.composed_path(&parent))
+                        .expect("the parent is an ancestor");
+                    !self.store.records_failure(&composed, &demand.asset_path)
+                }
+            }));
+            let context = index.context_for_children(&parent_ctx);
+            let entry = private_entry(index, context);
+            if below == 0 {
+                chain.entries.insert(path, entry);
+                break;
             }
-            index.restrict_cullable();
-            if let Some(depth) = parent_ctx.instance_depth {
-                index.mark_instance_local_inert(path.prim_element_count() as u16, depth);
+            if entry.index.is_inactive(layers)? {
+                return Ok(None);
             }
-            let context = self.store.context_at(&path).cloned().unwrap_or_default();
-            built.insert(path, unculled_entry(index, context));
+            if entry.index.is_instanceable(layers, path.prim_element_count() as u16)? {
+                let (source, entry) = match self.compose_source(layers, &path, &entry.index, sources, demands)? {
+                    Some(source) => source,
+                    None => (path.clone(), entry),
+                };
+                chain.prim = chain
+                    .prim
+                    .replace_prefix(&path, &source)
+                    .expect("the instance is an ancestor");
+                parent_ctx = chain.enter_prototype(source, &entry);
+            } else {
+                parent_ctx = entry.context.clone();
+                chain.entries.insert(path, entry);
+            }
         }
-        Ok(true)
+        Ok(Some(chain))
+    }
+
+    /// The instance whose prototype the instance `index` composes at `path`
+    /// shares, by the path it composes at: the first to register with that
+    /// prototype that has the key of `path` in `layers`. A write that changes
+    /// the key of one retires the prototype, and its instances register again
+    /// in the same order. `None` where `path` is the first.
+    fn compose_source(
+        &self,
+        layers: LayerRead<'_>,
+        path: &Path,
+        index: &PrimIndex,
+        sources: &mut Vec<Path>,
+        demands: &mut Vec<Demand>,
+    ) -> Result<Option<(Path, PrimEntry)>, QueryError> {
+        let key = self.key_of(path, index);
+        let Some(root) = self.prototypes.root_of(&key, path) else {
+            return Ok(None);
+        };
+        // TODO(perf): a write that changes the key of `path` alone composes
+        // every instance registered before it, to find that none has its key.
+        for instance in self.prototypes.sharers(&root) {
+            let Some(source) = self.outside_prototypes(instance) else {
+                continue;
+            };
+            if source == *path {
+                break;
+            }
+            if sources.contains(&source) {
+                continue;
+            }
+            sources.push(source.clone());
+            let composed = self.compose_chain(layers, source, sources, demands);
+            sources.pop();
+            let Some(Chain { mut entries, prim, .. }) = composed? else {
+                continue;
+            };
+            let entry = entries.remove(&prim).expect("the chain ends at its prim");
+            if entry.index.is_instanceable(layers, prim.prim_element_count() as u16)?
+                && !entry.index.is_inactive(layers)?
+                && self.key_of(&prim, &entry.index) == key
+            {
+                return Ok(Some((prim, entry)));
+            }
+        }
+        Ok(None)
     }
 
     /// Returns the variant selections composed onto a prim, as `(set,
@@ -744,16 +785,60 @@ pub enum Standing {
     Strongest,
     /// A stronger site holds a value opinion: this is the strongest of them.
     Shadowed(SpecSiteRecord),
-    /// The site is not one the property composes from, so nothing authored
-    /// there would be read.
+    /// The property would not compose from the site once an opinion is
+    /// authored there, so it would not be read.
     Absent,
+}
+
+/// A prim and the ancestors it composes from, composed apart from the stage's
+/// ([`IndexCache::compose_chain`]).
+struct Chain {
+    /// The composed prims. The topmost is a root prim, or the root of the
+    /// prototype that holds `prim`.
+    entries: sdf::PathTable<PrimEntry>,
+    /// The path the prim composes at.
+    prim: Path,
+    /// The instance whose prototype holds the prim.
+    source: Option<Path>,
+}
+
+impl Chain {
+    /// Makes the instance composed at `path` as `entry` the root of its
+    /// prototype, which has nothing above it, and returns what its children
+    /// compose under.
+    fn enter_prototype(&mut self, path: Path, entry: &PrimEntry) -> CompositionContext {
+        let (index, context) = prototype_root_index(entry);
+        self.entries = sdf::PathTable::new();
+        self.entries.insert(path.clone(), private_entry(index, context.clone()));
+        self.source = Some(path);
+        context
+    }
+
+    /// The entries and the prim, those of a prototype at the paths the stage
+    /// reads them at, where their instance is one in `prototypes`. The
+    /// manifests the stage generated for their clip sets are found by those
+    /// paths.
+    fn placed(mut self, prototypes: &PrototypeRegistry) -> (sdf::PathTable<PrimEntry>, Path) {
+        let Some(source) = self.source else {
+            return (self.entries, self.prim);
+        };
+        let root = prototypes.composed_path(&source);
+        let place = |path: &Path| {
+            path.replace_prefix(&source, &root)
+                .expect("the prototype holds the chain")
+        };
+        let mut entries = sdf::PathTable::new();
+        for (path, entry) in self.entries.remove_subtree(&source) {
+            entries.insert(place(&path), entry);
+        }
+        (entries, place(&self.prim))
+    }
 }
 
 /// Finds the strongest value opinion above one site of a property (the
 /// resolver behind [`IndexCache::opinion_standing`]).
 ///
-/// The site asked about may hold no spec yet, so the walk visits every
-/// layer, and it stops there: what is weaker cannot shadow it.
+/// The walk stops at the site asked about: what is weaker cannot shadow it.
 struct StandingResolver<'a> {
     graph: &'a LayerGraph,
     /// The layer of the site asked about.
@@ -764,15 +849,6 @@ struct StandingResolver<'a> {
     stronger: Option<SpecSiteRecord>,
     /// Whether the walk came to the site asked about.
     reached: bool,
-    /// Where the site asked about sat when the index erased a culled node at
-    /// it: the strongest such node's rank, and the rank of each live node by
-    /// [`NodeId`](crate::pcp::NodeId). The walk reaches it at the first node no
-    /// stronger than it, unless a live node at the site comes first.
-    culled: Option<(usize, Vec<usize>)>,
-    /// The `(layer, path)` sites stronger than the site asked about when an
-    /// ancestor's index erased the node it sat at, so this index never held
-    /// one: the walk reaches it at the first site outside the set.
-    stronger_sites: Option<HashSet<(LayerId, Path)>>,
 }
 
 impl StandingResolver<'_> {
@@ -786,15 +862,7 @@ impl StandingResolver<'_> {
 
 impl OpinionResolver for StandingResolver<'_> {
     fn on_site(&mut self, site: &OpinionSite<'_>) -> Step {
-        self.reached = (site.layer == self.layer && site.query_path == *self.spec_path)
-            || self
-                .culled
-                .as_ref()
-                .is_some_and(|(rank, ranks)| ranks[site.node.id().idx()] >= *rank)
-            || self
-                .stronger_sites
-                .as_ref()
-                .is_some_and(|sites| !sites.contains(&(site.layer, site.query_path.clone())));
+        self.reached = site.layer == self.layer && site.query_path == *self.spec_path;
         match self.reached {
             true => Step::Stop,
             false => Step::Continue,
@@ -833,10 +901,6 @@ impl OpinionResolver for StandingResolver<'_> {
             self.found(site);
         }
         Ok(Step::Continue)
-    }
-
-    fn visits_every_layer(&self) -> bool {
-        true
     }
 }
 
@@ -892,9 +956,9 @@ impl OpinionResolver for StackResolver<'_> {
     }
 }
 
-/// An entry for [`IndexCache::compose_unculled`]'s private table: `index`
-/// with `context`, and none of the state a cached entry accumulates.
-fn unculled_entry(index: PrimIndex, context: CompositionContext) -> PrimEntry {
+/// An entry for the table [`IndexCache::compose_chain`] makes: `index` with
+/// `context`, and none of the state a cached entry accumulates.
+fn private_entry(index: PrimIndex, context: CompositionContext) -> PrimEntry {
     PrimEntry {
         index,
         context,

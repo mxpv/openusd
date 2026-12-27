@@ -24,7 +24,7 @@ use std::slice;
 use std::sync::Arc;
 use std::thread;
 
-use crate::ar;
+use crate::{ar, sdf};
 
 use super::commit::{Committed, Dispatch, Subscriber, TxnContext};
 use super::layer::{Content, Due, Reload};
@@ -210,6 +210,19 @@ impl Contents {
         self.0[key.index as usize]
             .as_deref()
             .expect("a read finds the content of every layer its store holds")
+    }
+
+    /// These contents as they would be once the layer in the slot `key` names
+    /// also held a prim spec at `prim`, with the specs above it that authoring
+    /// one creates. The layer itself is left as it is.
+    pub(crate) fn with_over(&self, key: SlotKey, prim: &sdf::Path) -> Result<Self, AuthoringError> {
+        let slot = key.index as usize;
+        let content = self.0[slot]
+            .as_ref()
+            .expect("a read finds the content of every layer its store holds");
+        let mut contents = self.0.clone();
+        contents[slot] = Some(Arc::new(Content::with_over(content, prim)?));
+        Ok(Self(contents))
     }
 }
 

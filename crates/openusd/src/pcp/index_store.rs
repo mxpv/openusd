@@ -873,6 +873,14 @@ impl IndexStore {
         failing.map(|(path, _)| path.clone()).collect()
     }
 
+    /// Whether the entry at `path` recorded that the layer `asset` failed to
+    /// load.
+    pub(super) fn records_failure(&self, path: &Path, asset: &str) -> bool {
+        self.entries
+            .get(path)
+            .is_some_and(|entry| records_failed_layer(entry, |failed| failed == asset))
+    }
+
     /// Spec-tier refresh (C++ `Pcp_RescanForSpecs`): for every cached index
     /// that reads `(layer, path)` — the local prim and each dependent, found
     /// through the reverse dependency map — recompute its `has_specs` flags in

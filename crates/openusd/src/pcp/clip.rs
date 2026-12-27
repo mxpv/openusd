@@ -26,6 +26,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::mem;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::gf;
@@ -749,19 +750,10 @@ fn get<T: TryFrom<Value>>(set: &HashMap<String, Value>, key: &str) -> Option<T> 
 /// Every clip set resolves through a manifest: the one its `manifestAssetPath`
 /// names, or — for a set that authors none — one synthesized from the clips its
 /// `active` schedule names and memoized by [`ClipSetKey`]. A synthesized
-/// manifest is an anonymous layer held in `generated` under its own
+/// manifest is an anonymous layer held in `manifests` under its own
 /// identifier, so both kinds are read the same way.
 #[derive(Default)]
 pub(crate) struct ClipCache {
-    /// The synthesized manifests' layers, by identifier.
-    // TODO: hold a synthesized manifest in the registry, as C++ holds it as
-    // an anonymous `SdfLayer`. No registry holds it now, so a spec site
-    // cannot name it: the property stack and a resolve info leave it out. The
-    // registry's store is held while composition reads, so it would join
-    // through the query loop's demand path (`pending`). With every clip
-    // layer then in the graph, `ClipLayer::Held` could carry a `LayerId`
-    // and the clip reads could key on it.
-    generated: HashMap<String, sdf::Layer>,
     /// The anchored form of each clip and manifest asset path, by the layer
     /// that authored it and then by the path, kept while it names a layer the
     /// graph holds ([`identifier`](Self::identifier)).
@@ -770,14 +762,18 @@ pub(crate) struct ClipCache {
     /// again ([`anchor`](Self::anchor)). A change on disk behind a held clip,
     /// such as a file that appears earlier on a search path, is not seen
     /// until then.
-    anchored: HashMap<LayerId, HashMap<String, String>>,
+    ///
+    /// Shared with the caches [`fork`](Self::fork) makes.
+    anchored: Rc<HashMap<LayerId, HashMap<String, String>>>,
     /// The clip and manifest layers reads named that the graph does not hold,
     /// for the stage's query loop to open before it reads again.
     pub(super) pending: Vec<String>,
-    /// Manifests synthesized for clip sets that author none: one entry per
-    /// (prim, clip set), superseded in place whenever the set it was generated
-    /// from no longer matches.
-    manifests: HashMap<ClipSetKey, ManifestEntry>,
+    /// The manifests synthesized for clip sets that author none, shared with
+    /// the caches [`fork`](Self::fork) makes.
+    manifests: Rc<Manifests>,
+    /// Whether [`fork`](Self::fork) made this cache. No change to a layer is
+    /// reported to it, and it keeps no record of what its sets read.
+    forked: bool,
     /// The clip and manifest identifiers each clip set names, recorded as the
     /// set is offered to value resolution — whether or not any of them opened,
     /// since an identifier that resolves to nothing today is exactly the one a
@@ -831,13 +827,46 @@ struct SetSources {
     identifiers: HashSet<String>,
 }
 
+/// The manifests synthesized for clip sets that author none: one per (prim,
+/// clip set), superseded whenever the set it was generated from no longer
+/// matches.
+#[derive(Clone, Default)]
+struct Manifests {
+    by_set: HashMap<ClipSetKey, Rc<ManifestEntry>>,
+    /// The same manifests, by the identifier of their layer.
+    by_id: HashMap<String, Rc<ManifestEntry>>,
+}
+
+impl Manifests {
+    /// Holds `entry` as the manifest of `key`, freeing the one it supersedes.
+    fn insert(&mut self, key: ClipSetKey, entry: Rc<ManifestEntry>) {
+        self.remove(&key);
+        self.by_id
+            .insert(entry.layer.identifier().to_owned(), Rc::clone(&entry));
+        self.by_set.insert(key, entry);
+    }
+
+    fn remove(&mut self, key: &ClipSetKey) {
+        if let Some(entry) = self.by_set.remove(key) {
+            self.by_id.remove(entry.layer.identifier());
+        }
+    }
+}
+
 /// A synthesized manifest and the clip set it was generated from.
 struct ManifestEntry {
     /// The set as resolved when the manifest was generated; a lookup reuses the
     /// manifest only while the set still compares equal.
     generated_from: ResolvedClipSet,
-    /// Identifier the manifest layer is held under in `generated`.
-    layer: String,
+    /// The manifest.
+    // TODO: hold a synthesized manifest in the registry, as C++ holds it as
+    // an anonymous `SdfLayer`. No registry holds it now, so a spec site
+    // cannot name it: the property stack and a resolve info leave it out. The
+    // registry's store is held while composition reads, so it would join
+    // through the query loop's demand path (`pending`). With every clip
+    // layer then in the graph, `ClipLayer::Held` could carry a `LayerId`
+    // and the clip reads could key on it.
+    layer: sdf::Layer,
     /// Whether every clip the schedule names was read. An incomplete manifest
     /// is still recorded, so its layer is freed when the next generation
     /// supersedes it, but it is never reused: the next lookup regenerates and
@@ -874,6 +903,24 @@ struct ActiveClip<'a> {
 }
 
 impl ClipCache {
+    /// A cache for clip sets that are not the stage's own, which reads the
+    /// manifests of this one and finds layers under the paths this one keeps.
+    /// What it adds to either stays with it, and it registers no set.
+    pub(super) fn fork(&self) -> Self {
+        Self {
+            anchored: Rc::clone(&self.anchored),
+            manifests: Rc::clone(&self.manifests),
+            forked: true,
+            ..Self::default()
+        }
+    }
+
+    /// Whether this [`fork`](Self::fork) of `stage` anchored a path or
+    /// generated a manifest that `stage` does not hold.
+    pub(super) fn outgrew(&self, stage: &Self) -> bool {
+        !Rc::ptr_eq(&self.manifests, &stage.manifests) || !Rc::ptr_eq(&self.anchored, &stage.anchored)
+    }
+
     /// Adds to `kept` every layer a clip set on a prim `cached` names is
     /// anchored at or reads its manifest from, which composition holds, and
     /// to `clips` every layer one reads as a clip or manifest, by the id
@@ -900,7 +947,7 @@ impl ClipCache {
             );
             mark(kept, &sources.from);
         }
-        for (_, entry) in self.manifests.iter().filter(|(key, _)| cached(&key.prim)) {
+        for (_, entry) in self.manifests.by_set.iter().filter(|(key, _)| cached(&key.prim)) {
             mark(kept, &entry.generated_from);
         }
     }
@@ -910,7 +957,7 @@ impl ClipCache {
     /// the cache generated for it, and the anchored asset paths the layers
     /// authored or that name one of them by a spelling in `departed`.
     pub(crate) fn forget_layers(&mut self, dead: &HashSet<LayerId>, departed: &HashSet<&str>) {
-        self.anchored.retain(|layer, paths| {
+        Rc::make_mut(&mut self.anchored).retain(|layer, paths| {
             paths.retain(|_, anchored| !departed.contains(anchored.as_str()));
             !dead.contains(layer) && !paths.is_empty()
         });
@@ -933,6 +980,7 @@ impl ClipCache {
         self.set_sources.retain(|_, sets| !sets.is_empty());
         let keys: Vec<ClipSetKey> = self
             .manifests
+            .by_set
             .iter()
             .filter(|(_, entry)| stale(&entry.generated_from))
             .map(|(key, _)| key.clone())
@@ -1244,7 +1292,7 @@ impl ClipCache {
             return Ok(id.map(|id| (id, clip_path)));
         }
         // A synthesized manifest is held by no registry, so it names no site.
-        if self.generated.contains_key(&manifest) {
+        if self.manifests.by_id.contains_key(&manifest) {
             return Ok(None);
         }
         let id = graph.id_of(&manifest);
@@ -1431,11 +1479,11 @@ impl ClipCache {
         }
 
         let key = resolved.key(prim);
-        if let Some(entry) = self.manifests.get(&key)
+        if let Some(entry) = self.manifests.by_set.get(&key)
             && entry.complete
             && entry.generated_from.same_resolution(resolved)
         {
-            return Ok(Some(entry.layer.clone()));
+            return Ok(Some(entry.layer.identifier().to_owned()));
         }
 
         // A synthesized manifest never carries value blocks: they exist to save
@@ -1446,18 +1494,15 @@ impl ClipCache {
         else {
             return Ok(None);
         };
-        let layer = manifest.identifier().to_owned();
-        self.generated.insert(layer.clone(), manifest);
+        let id = manifest.identifier().to_owned();
         let entry = ManifestEntry {
             generated_from: resolved.clone(),
-            layer: layer.clone(),
+            layer: manifest,
             complete: unread.is_empty(),
         };
         diagnostics.extend(unread);
-        if let Some(superseded) = self.manifests.insert(key, entry) {
-            self.generated.remove(&superseded.layer);
-        }
-        Ok(Some(layer))
+        Rc::make_mut(&mut self.manifests).insert(key, Rc::new(entry));
+        Ok(Some(id))
     }
 
     /// Records the clip and manifest layers the set `resolved` reads, so a
@@ -1473,6 +1518,9 @@ impl ClipCache {
     /// expression that steps a clip path from one asset to another stops
     /// depending on the one it left.
     pub(super) fn register_set_sources(&mut self, graph: &LayerView<'_>, anchor: &Path, resolved: &ResolvedClipSet) {
+        if self.forked {
+            return;
+        }
         // Value resolution reaches here on every clipped attribute read, so the
         // unchanged case must resolve no asset path and build no key: the probe
         // borrows both halves of the identity out of the nested map.
@@ -1557,13 +1605,18 @@ impl ClipCache {
     fn anchor(&mut self, graph: &LayerView<'_>, asset_path: &str, anchor_layer: LayerId) -> String {
         let anchored = graph.shared().absolute_path(anchor_layer, asset_path);
         if graph.id_of(&anchored).is_some() {
-            self.anchored
+            Rc::make_mut(&mut self.anchored)
                 .entry(anchor_layer)
                 .or_default()
                 .insert(asset_path.to_owned(), anchored.clone());
             return anchored;
         }
-        if let Some(paths) = self.anchored.get_mut(&anchor_layer) {
+        if self
+            .anchored
+            .get(&anchor_layer)
+            .is_some_and(|paths| paths.contains_key(asset_path))
+            && let Some(paths) = Rc::make_mut(&mut self.anchored).get_mut(&anchor_layer)
+        {
             paths.remove(asset_path);
         }
         // A clip reads any layer the graph holds, not only those composition
@@ -1736,9 +1789,7 @@ impl ClipCache {
     /// now declare. A set that authored its own manifest has none and is
     /// untouched.
     fn drop_generated_manifest(&mut self, key: &ClipSetKey) {
-        if let Some(entry) = self.manifests.remove(key) {
-            self.generated.remove(&entry.layer);
-        }
+        Rc::make_mut(&mut self.manifests).remove(key);
     }
 
     /// Moves `key`'s reverse registrations from `previous` to `current`:
@@ -1855,7 +1906,7 @@ impl ClipCache {
         let clip_id = self.identifier(graph, asset_path, anchor_layer);
         // The graph is checked by identifier alone: an in-memory or anonymous
         // layer used as a clip has no asset the registry could open.
-        if graph.id_of(&clip_id).is_some() || self.generated.contains_key(&clip_id) {
+        if graph.id_of(&clip_id).is_some() || self.manifests.by_id.contains_key(&clip_id) {
             return Ok(ClipLayer::Held(clip_id));
         }
         match graph.blocking_failure(&clip_id) {
@@ -1876,7 +1927,7 @@ impl ClipCache {
     fn layer<'a>(&'a self, graph: &'a LayerView<'a>, id: &str) -> Option<&'a sdf::Layer> {
         match graph.id_of(id) {
             Some(interned) => Some(graph.layer(interned)),
-            None => self.generated.get(id),
+            None => self.manifests.by_id.get(id).map(|entry| &entry.layer),
         }
     }
 
@@ -2397,7 +2448,7 @@ pub(crate) mod tests {
     }
     /// A set that authors no manifest gets one synthesized, and repeat queries
     /// reuse it: the memo returns the same anonymous layer rather than minting
-    /// one — and growing `generated` without bound — per query.
+    /// one — and growing `manifests` without bound — per query.
     #[test]
     fn synthesized_manifest_is_memoized() -> crate::Result<()> {
         let root = format!(
@@ -2440,14 +2491,14 @@ pub(crate) mod tests {
         let first = clips
             .manifest_id(&graph.read_view(), &mut Diagnostics::default(), &resolved, &model)?
             .expect("synthesized");
-        let layers = clips.generated.len();
+        let layers = clips.manifests.by_id.len();
         assert_eq!(
             clips
                 .manifest_id(&graph.read_view(), &mut Diagnostics::default(), &resolved, &model)?
                 .as_deref(),
             Some(&*first)
         );
-        assert_eq!(clips.generated.len(), layers);
+        assert_eq!(clips.manifests.by_id.len(), layers);
 
         // clip0 samples `size`, so the synthesized manifest declares it as
         // varying and the set owns the attribute.
@@ -2460,12 +2511,24 @@ pub(crate) mod tests {
         // not accumulate a layer per edit.
         let mut retimed = resolved.clone();
         retimed.set.active = vec![(0.0, 0), (5.0, 1)];
+
+        // A fork reads the manifest, and one it generates for another set
+        // supersedes nothing here.
+        let mut fork = clips.fork();
+        let id = |clips: &mut ClipCache, set| {
+            clips.manifest_id(&graph.read_view(), &mut Diagnostics::default(), set, &model)
+        };
+        assert_eq!(id(&mut fork, &resolved)?.as_deref(), Some(&*first));
+        assert_ne!(id(&mut fork, &retimed)?.as_deref(), Some(&*first));
+        assert_eq!(id(&mut clips, &resolved)?.as_deref(), Some(&*first));
+        assert_eq!(clips.manifests.by_id.len(), layers);
+
         let second = clips
             .manifest_id(&graph.read_view(), &mut Diagnostics::default(), &retimed, &model)?
             .expect("synthesized");
         assert_ne!(second, first);
-        assert!(!clips.generated.contains_key(&first));
-        assert_eq!(clips.generated.len(), layers);
+        assert!(!clips.manifests.by_id.contains_key(&first));
+        assert_eq!(clips.manifests.by_id.len(), layers);
 
         let mut repathed = retimed.clone();
         repathed.set.prim_path = sdf::path("/Other")?;
@@ -2473,8 +2536,8 @@ pub(crate) mod tests {
             .manifest_id(&graph.read_view(), &mut Diagnostics::default(), &repathed, &model)?
             .expect("synthesized");
         assert_ne!(third, second);
-        assert!(!clips.generated.contains_key(&second));
-        assert_eq!(clips.generated.len(), layers);
+        assert!(!clips.manifests.by_id.contains_key(&second));
+        assert_eq!(clips.manifests.by_id.len(), layers);
 
         // Two prims naming the same clip-internal prim path hold separate
         // manifests: the memo is keyed by the prim carrying the set, so their
