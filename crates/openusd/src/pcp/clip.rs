@@ -101,8 +101,8 @@ pub(crate) struct ClipSet {
     /// Clip set name — the key in the `clips` dictionary.
     pub name: String,
     /// Prim path substituted for the stage prim's path when querying clip
-    /// layers (spec 12.3.4.1.1.1). `None` means use the stage prim's own path.
-    pub prim_path: Option<Path>,
+    /// layers (spec 12.3.4.1.1.1).
+    pub prim_path: Path,
     /// Asset path of the manifest layer (spec 12.3.4.1.1.2), if authored.
     pub manifest_asset: Option<String>,
     /// Ordered clip asset paths holding time-varying data (an `asset[]`,
@@ -216,8 +216,8 @@ impl ClipSet {
     ///
     /// `clip_sets_order` is the resolved `clipSets` field, when authored: it
     /// orders the returned sets strongest-first. Without it, sets are returned
-    /// sorted by name for determinism. Sets lacking explicit `assetPaths`
-    /// (e.g. template-only sets) are skipped.
+    /// sorted by name for determinism. A set that describes no usable clips is
+    /// skipped.
     pub(crate) fn parse(clips: &Value, clip_sets_order: Option<&[String]>) -> Vec<ClipSet> {
         let Value::Dictionary(sets) = clips else {
             return Vec::new();
@@ -234,7 +234,8 @@ impl ClipSet {
 
     /// Parses a single clip set from its metadata dictionary. Returns `None`
     /// when the set declares neither explicit `assetPaths` nor a usable
-    /// `templateAssetPath`.
+    /// `templateAssetPath`, or its `primPath` is missing or is not the absolute
+    /// path of a prim (C++ `Usd_ClipSet::New`).
     ///
     /// Template sets (spec 12.3.4.1.3) authoring `templateAssetPath` +
     /// `templateStartTime` / `templateEndTime` / `templateStride` (and
@@ -243,10 +244,10 @@ impl ClipSet {
     /// of the pipeline only ever sees explicit clip sets. Explicit
     /// `assetPaths`, when authored, take precedence over the template form.
     fn parse_set(name: &str, set: &HashMap<String, Value>) -> Option<ClipSet> {
-        let prim_path = set
-            .get(keys::PRIM_PATH)
-            .and_then(Value::as_str)
-            .and_then(|s| Path::new(s).ok());
+        let prim_path = match set.get(keys::PRIM_PATH)? {
+            Value::String(path) => Path::new(path).ok().filter(|path| path.is_abs() && path.is_prim())?,
+            _ => return None,
+        };
         let manifest_asset = asset_input(set, keys::MANIFEST_ASSET_PATH).map(str::to_owned);
 
         // Explicit form wins; otherwise expand a template set — see
@@ -310,13 +311,6 @@ impl ClipSet {
             times,
             interpolate_missing,
         })
-    }
-
-    /// The prim path this set's clips are queried under: its own `primPath`
-    /// when authored, else `anchor`, the prim the metadata is composed on
-    /// (spec 12.3.4.1.1.1).
-    pub(crate) fn clip_prim_path(&self, anchor: &Path) -> Path {
-        self.prim_path.clone().unwrap_or_else(|| anchor.clone())
     }
 
     /// Returns the `active` entry — its activation stage time and index into
@@ -988,7 +982,7 @@ impl ClipCache {
         if set.active.is_empty() {
             return Ok(None);
         }
-        let clip_path = clip_attr_path(query, &set.clip_prim_path(query.anchor))?;
+        let clip_path = clip_attr_path(query, &set.prim_path)?;
         let manifest = self.declaring_manifest(graph, diagnostics, resolved, query.anchor, &clip_path)?;
         Ok(manifest.map(|manifest| (clip_path, manifest)))
     }
@@ -1340,7 +1334,7 @@ impl ClipCache {
     }
 
     /// Generates a manifest for `resolved` from the clips its `active` schedule
-    /// names, queried under `clip_prim_path` (C++
+    /// names, queried under the set's `primPath` (C++
     /// `UsdClipsAPI::GenerateClipManifest`). `write_blocks` authors a value
     /// block at each clip's activation time for the attributes that clip
     /// carries no samples for; `tag` names the anonymous layer produced.
@@ -1396,15 +1390,14 @@ impl ClipCache {
             .iter()
             .filter_map(|(id, active)| self.layer(graph, id).map(|layer| (layer, *active)))
             .collect();
-        let clip_prim_path = resolved.set.clip_prim_path(prim);
         Ok(Some((
-            clip_manifest::generate_manifest(&clips, &clip_prim_path, tag)?,
+            clip_manifest::generate_manifest(&clips, &resolved.set.prim_path, tag)?,
             unread,
         )))
     }
 
     /// The identifier of the manifest layer backing `resolved`, queried under
-    /// `clip_prim_path`: the layer its `manifestAssetPath` names, or a
+    /// the set's `primPath`: the layer its `manifestAssetPath` names, or a
     /// synthesized one for a set that authors none (C++ `Usd_ClipSet`'s
     /// generated manifest). `None` when an authored manifest asset fails to
     /// resolve, which leaves the set sourcing nothing, and while the manifest
@@ -2424,7 +2417,7 @@ pub(crate) mod tests {
         let resolved = ResolvedClipSet {
             set: ClipSet {
                 name: "default".into(),
-                prim_path: Some(model.clone()),
+                prim_path: model.clone(),
                 manifest_asset: None,
                 asset_paths: vec![AssetPath::new("./clip0.usda"), AssetPath::new("./clip1.usda")],
                 active: vec![(0.0, 0), (10.0, 1)],
@@ -2475,7 +2468,7 @@ pub(crate) mod tests {
         assert_eq!(clips.generated.len(), layers);
 
         let mut repathed = retimed.clone();
-        repathed.set.prim_path = Some(sdf::path("/Other")?);
+        repathed.set.prim_path = sdf::path("/Other")?;
         let third = clips
             .manifest_id(&graph.read_view(), &mut Diagnostics::default(), &repathed, &model)?
             .expect("synthesized");
@@ -2551,8 +2544,7 @@ pub(crate) mod tests {
 
     #[test]
     fn template_expands_to_explicit_clip_set() {
-        use std::collections::HashMap;
-        let mut set = HashMap::new();
+        let mut set = named_set();
         set.insert(
             keys::TEMPLATE_ASSET_PATH.to_string(),
             Value::AssetPath("clip.##.usd".into()),
@@ -2576,8 +2568,7 @@ pub(crate) mod tests {
 
     #[test]
     fn template_active_offset_shifts_active_times() {
-        use std::collections::HashMap;
-        let mut set = HashMap::new();
+        let mut set = named_set();
         set.insert(
             keys::TEMPLATE_ASSET_PATH.to_string(),
             Value::AssetPath("c.#.usd".into()),
@@ -2599,9 +2590,8 @@ pub(crate) mod tests {
 
     #[test]
     fn template_rejects_invalid_metadata() {
-        use std::collections::HashMap;
         let base = |off: f64, stride: f64| {
-            let mut set = HashMap::new();
+            let mut set = named_set();
             set.insert(
                 keys::TEMPLATE_ASSET_PATH.to_string(),
                 Value::AssetPath("c.#.usd".into()),
@@ -2624,9 +2614,8 @@ pub(crate) mod tests {
     /// index on clip 0 — both serve a clip the author never scheduled there.
     #[test]
     fn active_rejects_unusable_index() {
-        use std::collections::HashMap;
         let parse = |active: Vec<gf::Vec2d>| {
-            let mut set = HashMap::new();
+            let mut set = named_set();
             set.insert(
                 keys::ASSET_PATHS.to_string(),
                 Value::AssetPathVec(vec!["a.usd".into(), "b.usd".into()].into()),
@@ -2652,9 +2641,8 @@ pub(crate) mod tests {
     /// entries at one stage time are a jump discontinuity and stay.
     #[test]
     fn schedule_rejects_duplicates() {
-        use std::collections::HashMap;
         let parse = |active: Vec<gf::Vec2d>, times: Vec<gf::Vec2d>| {
-            let mut set = HashMap::new();
+            let mut set = named_set();
             set.insert(
                 keys::ASSET_PATHS.to_string(),
                 Value::AssetPathVec(vec!["a.usd".into(), "b.usd".into()].into()),
@@ -2672,8 +2660,7 @@ pub(crate) mod tests {
 
     #[test]
     fn explicit_asset_paths_win_over_template() {
-        use std::collections::HashMap;
-        let mut set = HashMap::new();
+        let mut set = named_set();
         set.insert(
             keys::ASSET_PATHS.to_string(),
             Value::AssetPathVec(vec!["explicit.usd".into()].into()),
@@ -2690,10 +2677,15 @@ pub(crate) mod tests {
         assert_eq!(parsed.asset_paths, vec!["explicit.usd".to_string()]);
     }
 
+    /// The metadata of a clip set that names its prim and nothing else.
+    fn named_set() -> HashMap<String, Value> {
+        HashMap::from([(keys::PRIM_PATH.to_string(), Value::String("/P".into()))])
+    }
+
     fn clip_set(active: Vec<(f64, usize)>, times: Vec<gf::Vec2d>) -> ClipSet {
         ClipSet {
             name: "default".into(),
-            prim_path: None,
+            prim_path: Path::new("/P").unwrap(),
             manifest_asset: None,
             asset_paths: Vec::new(),
             active,
@@ -2867,7 +2859,7 @@ def Xform "Geo" (
         assert_eq!(sets.len(), 1);
         let cs = &sets[0];
         assert_eq!(cs.name, "default");
-        assert_eq!(cs.prim_path, Some(Path::new("/Geo").unwrap()));
+        assert_eq!(cs.prim_path, Path::new("/Geo").unwrap());
         assert_eq!(cs.manifest_asset.as_deref(), Some("./manifest.usda"));
         assert_eq!(cs.asset_paths, vec!["./quad_1.usda", "./quad_2.usda", "./quad_3.usda"]);
         assert_eq!(cs.active, vec![(0.0, 0), (1.0, 1), (2.0, 2)]);

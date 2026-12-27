@@ -25764,3 +25764,39 @@ class "Alt" {
     }
     Ok(())
 }
+
+/// A clip set supplies values only where its `primPath` is the absolute path of
+/// a prim, held as a string; the expectations are what C++ 26.08 reads.
+#[test]
+fn clip_set_prim_path() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("clip.usda"),
+        "#usda 1.0\ndef \"P\" { int x.timeSamples = { 1: 5, 2: 6 } }\n",
+    )?;
+    for (prim_path, sourced) in [
+        ("string primPath = \"/P\"", true),
+        ("", false),
+        ("string primPath = \"\"", false),
+        ("string primPath = \"P\"", false),
+        ("string primPath = \"/P.x\"", false),
+        ("string primPath = \"/\"", false),
+        ("string primPath = \"/P//\"", false),
+        ("string primPath = \"/P{v=a}\"", false),
+        ("token primPath = \"/P\"", false),
+        ("asset primPath = @/P@", false),
+    ] {
+        let stage = open_text(
+            &dir,
+            &format!(
+                "#usda 1.0\ndef \"P\" (\nclips = {{\ndictionary default = {{\n\
+                 asset[] assetPaths = [@./clip.usda@]\ndouble2[] active = [(0, 0)]\n{prim_path}\n}}\n}}\n) {{ int x }}\n"
+            ),
+        )?;
+        let attr = stage.attribute("/P.x")?;
+        let read = attr.get_at::<i32>(usd::TimeCode::new(1.0))?;
+        assert_eq!(read, sourced.then_some(5), "{prim_path:?}");
+        assert_eq!(attr.might_be_time_varying()?, sourced, "{prim_path:?}");
+    }
+    Ok(())
+}
