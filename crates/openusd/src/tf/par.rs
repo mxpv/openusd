@@ -12,6 +12,8 @@
 #[cfg(feature = "rayon")]
 pub(crate) use rayon::iter::ParallelIterator as _;
 use std::mem;
+#[cfg(feature = "rayon")]
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A collection iterated by reference, on the thread pool under the `rayon`
 /// feature and in order on the calling thread without it.
@@ -111,24 +113,44 @@ where
 /// pool when it has threads to share the work (C++ `WorkSwapDestroyAsync`),
 /// else here: freeing a large structure does not hold up the thread that is
 /// done with it.
-// TODO(rayon): what a busy pool thread hands off waits until a thread is
-// free, so one that drops large values in a loop piles them up. C++ drains
-// its detached tasks from a thread of their own
-// (`WorkTBB_EnsureDetachedTaskProgress`).
+///
+/// What a thread of the pool hands off waits until a thread is free, so the
+/// pool's threads leave at most as many values unfreed as the pool has
+/// threads, and drop any more here.
 pub fn drop_async<T: Default + Send + 'static>(value: &mut T) {
     let value = mem::take(value);
     #[cfg(feature = "rayon")]
     if is_parallel() {
-        rayon::spawn(move || mem::drop(value));
-        return;
+        let counted = on_worker();
+        let reserve = |drops| (drops < threads()).then_some(drops + 1);
+        if !counted
+            || WORKER_DROPS
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, reserve)
+                .is_ok()
+        {
+            rayon::spawn(move || {
+                mem::drop(value);
+                if counted {
+                    WORKER_DROPS.fetch_sub(1, Ordering::Relaxed);
+                }
+            });
+            return;
+        }
     }
     mem::drop(value);
 }
 
+/// The drops threads of a pool handed off in [`drop_async`] that have not
+/// ended, over every pool of the process.
+#[cfg(feature = "rayon")]
+static WORKER_DROPS: AtomicUsize = AtomicUsize::new(0);
+
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::sync::{Arc, mpsc};
     use std::thread;
 
+    use super::{drop_async, join};
     use crate::Result;
 
     /// A small stack lets a short chain expose a recursive walk.
@@ -156,5 +178,25 @@ pub(crate) mod tests {
             let _ = threads;
             test()
         }
+    }
+
+    /// A thread of a busy pool leaves no more drops waiting than the pool has
+    /// threads.
+    #[test]
+    fn drop_async_limit() -> Result<()> {
+        // The pool's other thread waits for the drops to be handed off, so it
+        // takes none of them.
+        let (done, ended) = mpsc::channel::<()>();
+        let hand_off = move || {
+            let _done = done;
+            let marker = Arc::new(());
+            for _ in 0..10 {
+                drop_async(&mut vec![Arc::clone(&marker)]);
+            }
+            Arc::strong_count(&marker) - 1
+        };
+        let waiting = on_threads(2, move || Ok(join(hand_off, move || ended.recv()).0))?;
+        assert!(waiting <= 2, "{waiting} drops wait");
+        Ok(())
     }
 }
