@@ -72,6 +72,10 @@ impl DefaultResolver {
     /// with delete sharing allowed, which lets a rename over it go through.
     /// Neither establishes the guarantee. If it is broken, a read faults the
     /// process when the file has shrunk and is undefined behaviour otherwise.
+    ///
+    /// Under the `rayon` feature an array dropped with its layer can be freed
+    /// on another thread. The file stays mapped until then, though nothing
+    /// reads it.
     #[cfg(feature = "mmap")]
     // Declaring the opt-in `unsafe` is what puts the promise on the caller;
     // the method itself does nothing unsafe, which is why the crate's ban on
