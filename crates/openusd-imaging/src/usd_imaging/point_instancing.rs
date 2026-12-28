@@ -29,8 +29,8 @@
 //! that contains its instancer, or that an enclosing copy is already made
 //! from (a cycle), is not copied.
 //!
-//! A prototype target the input holds no data for (an instance proxy) is
-//! copied as it is: an empty prim, as in UsdImaging 2.0.
+//! A prototype target with no input data copies as an empty prim. An
+//! instance proxy supplies data when `hydra:expandInstances` exposes it.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};

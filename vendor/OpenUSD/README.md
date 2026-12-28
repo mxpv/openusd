@@ -1,9 +1,10 @@
 # OpenUSD
 
-The licence and notice for everything this workspace takes from
-[OpenUSD](https://github.com/PixarAnimationStudios/OpenUSD), at v26.08 (commit
-`ee47c679abde5b467a7b6a41f3b2285564a4222e`). The content itself lives with the
-crate that reads it; this records where it came from and what governs it.
+The licence and notice cover files from
+[OpenUSD](https://github.com/PixarAnimationStudios/OpenUSD) v26.08
+(`ee47c679abde5b467a7b6a41f3b2285564a4222e`) and the `usdHydra` schema from
+`bf59aa4325f41a537aa360f78f88333d0ed32871`. Each crate carries the files it
+reads.
 
 | Path | What it is |
 |---|---|

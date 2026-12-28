@@ -172,10 +172,10 @@ source of truth for specifics.
 - **`openusd-schemas`** - A separate crate (`crates/openusd-schemas`), not a
   module of the core: domain schemas layered on `sdf` / `usd`, not part of the
   AOUSD core spec. It depends on `openusd`, so the core must never reference it.
-  Feature-gated per family (`geom`, `lux`, `media`, `physics`, `proc`, `render`,
-  `semantics`, `shade`, `skel`, `ui`, `vol`; `shade` and several others
-  enable `geom`, and `lux`, `physics` and `render` enable `shade`). See the
-  table in its `lib.rs`.
+  Each family has a feature (`geom`, `hydra`, `lux`, `media`, `physics`, `proc`,
+  `render`, `semantics`, `shade`, `skel`, `ui`, `vol`). `shade` and several others
+  enable `geom`, and `lux`, `physics` and `render` enable `shade`. See the table in
+  its `lib.rs`.
 
 - **`openusd-build`** - A separate crate (`crates/openusd-build`): the schema
   view generator `openusd-schemas` runs as a build dependency. It loads a schema
@@ -542,9 +542,9 @@ Key external dependencies:
 - `serde` (optional, `serde` feature) - Serialization support
 
 Domain schemas live in the separate `openusd-schemas` crate, one feature per
-family (`geom`, `lux`, `media`, `physics`, `proc`, `render`, `semantics`,
-`shade`, `skel`, `ui`, `vol`); use `--workspace --all-features` when building,
-testing, or linting.
+family (`geom`, `hydra`, `lux`, `media`, `physics`, `proc`, `render`,
+`semantics`, `shade`, `skel`, `ui`, `vol`). Use `--workspace --all-features` when
+building, testing, or linting.
 
 The project maintains a minimal dependency footprint and uses cargo-deny to
 prevent license conflicts and vulnerability introduction. Allowed licenses: MIT,

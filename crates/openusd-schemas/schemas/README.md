@@ -1,11 +1,14 @@
 # Vendored OpenUSD schema definitions
 
-Each `<library>/schema.usda` is copied from
+Except for `usdHydra`, each `<library>/schema.usda` is copied from
 [OpenUSD](https://github.com/PixarAnimationStudios/OpenUSD) v26.08 (commit
 `ee47c679abde5b467a7b6a41f3b2285564a4222e`), where it lives at
 `pxr/usd/<library>/schema.usda`. These are the definitions upstream's own
 `usdGenSchema` reads, and this crate's `build.rs` generates its views from
 them through `openusd-build`.
+
+`usdHydra/schema.usda` comes from OpenUSD commit
+`bf59aa4325f41a537aa360f78f88333d0ed32871`, which adds `HydraPrimAPI`.
 
 Beside the families that register metadata fields, `<library>/plugInfo.json`
 is copied from the same commit, where it lives at

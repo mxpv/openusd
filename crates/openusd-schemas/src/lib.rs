@@ -20,6 +20,7 @@
 //! | Feature | Module | Schemas | Beyond the views |
 //! |---------|--------|---------|------------------|
 //! | `geom`    | `geom`    | `UsdGeom`     | `ImageableExt` (visibility / purpose down namespace), `XformableExt` (the transform stack), `Primvar` and the `PrimvarsAPI` queries (indexed values, inheritance down namespace), the token enums |
+//! | `hydra`   | `hydra`   | `UsdHydra`    | Hydra settings on prims, render passes and generative procedurals |
 //! | `lux`     | `lux`     | `UsdLux`      | the token enums, light lists and their cache, lights and filters as shading nodes; needs `geom`, `shade` |
 //! | `media`   | `media`   | `UsdMedia`    | asset-preview thumbnails, which live in `assetInfo`; needs `geom` |
 //! | `physics` | `physics` | `UsdPhysics`  | the token enums, a rigid body's mass properties from its colliders, the parser that describes a stage's physics objects to a simulator; needs `geom`, `shade` |
@@ -645,6 +646,8 @@ impl From<sdf::ValueTypeError> for SchemaError {
 
 #[cfg(feature = "geom")]
 pub mod geom;
+#[cfg(feature = "hydra")]
+pub mod hydra;
 #[cfg(feature = "lux")]
 pub mod lux;
 #[cfg(feature = "media")]
@@ -690,6 +693,8 @@ pub mod vol;
 pub static ALL: &[&usd::SchemaFamily<'static>] = &[
     #[cfg(feature = "geom")]
     geom::SCHEMAS,
+    #[cfg(feature = "hydra")]
+    hydra::SCHEMAS,
     #[cfg(feature = "lux")]
     lux::SCHEMAS,
     #[cfg(feature = "media")]
