@@ -509,6 +509,13 @@ impl Layer {
         Arc::clone(&self.content)
     }
 
+    /// Takes the specs of a layer about to be dropped, for its store to free
+    /// with those of others ([`AbstractData::take_specs`]). `None` while a
+    /// reader shares the layer's content.
+    pub(crate) fn take_specs(&mut self) -> Option<sdf::PathMap<sdf::SpecData>> {
+        Arc::get_mut(&mut self.content)?.data.base_mut().take_specs()
+    }
+
     /// Discard the layer's staged (uncommitted) edits, restoring the backend to
     /// its last-committed state. Already-committed content is unaffected. Private:
     /// staging and committing are driven only through [`edit`](Self::edit) /

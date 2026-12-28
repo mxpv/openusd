@@ -315,6 +315,13 @@ pub trait AbstractData: Send + Sync {
     fn absorb(&mut self, log: Option<EditLog>) {
         let _ = log;
     }
+
+    /// Takes the specs of data about to be dropped, leaving it empty, so
+    /// that whoever drops many can free their specs together. `None`, the
+    /// default, leaves the data to free what it holds as it drops.
+    fn take_specs(&mut self) -> Option<PathMap<SpecData>> {
+        None
+    }
 }
 
 /// A failure reading a field value through [`AbstractData::try_field`] /
@@ -454,16 +461,22 @@ impl Data {
 const ASYNC_DROP_SPECS: usize = 1024;
 
 /// Many specs are freed off the thread that drops the data (C++
-/// `SdfData::~SdfData`), past a thousand or so. Fewer join the batch being
-/// freed on this thread, where there is one: a store freeing many layers
-/// together opens it.
+/// `SdfData::~SdfData`), past a thousand or so.
 impl Drop for Data {
     fn drop(&mut self) {
         if self.specs.len() > ASYNC_DROP_SPECS {
             tf::drop_async(&mut self.specs);
-        } else if !self.specs.is_empty() {
-            tf::par::drop_batched(&mut self.specs);
         }
+    }
+}
+
+/// Frees the maps [`AbstractData::take_specs`] took from data dropped
+/// together: in one piece off this thread where they hold enough specs to be
+/// worth it, else here.
+pub(super) fn drop_batch(mut maps: Vec<PathMap<SpecData>>) {
+    let specs: usize = maps.iter().map(|specs| specs.len()).sum();
+    if specs > ASYNC_DROP_SPECS {
+        tf::drop_async(&mut maps);
     }
 }
 
@@ -551,6 +564,11 @@ impl AbstractData for Data {
         if let Some(spec) = self.specs.get_mut(path) {
             spec.remove(field);
         }
+    }
+
+    /// `None` for specs enough to be freed off the thread by themselves.
+    fn take_specs(&mut self) -> Option<PathMap<SpecData>> {
+        (self.specs.len() <= ASYNC_DROP_SPECS).then(|| mem::take(&mut self.specs))
     }
 }
 
@@ -665,6 +683,10 @@ impl<T: AbstractData + ?Sized> AbstractData for Box<T> {
 
     fn absorb(&mut self, log: Option<EditLog>) {
         (**self).absorb(log);
+    }
+
+    fn take_specs(&mut self) -> Option<PathMap<SpecData>> {
+        (**self).take_specs()
     }
 }
 
@@ -893,6 +915,10 @@ impl<T: AbstractData + Clone> AbstractData for Arc<T> {
         if self.has_field(path, field) {
             Arc::make_mut(self).erase_field(path, field);
         }
+    }
+
+    fn take_specs(&mut self) -> Option<PathMap<SpecData>> {
+        Arc::get_mut(self)?.take_specs()
     }
 }
 
@@ -2511,6 +2537,33 @@ pub(crate) fn field_sample<'a, D: AbstractData + ?Sized>(
 mod tests {
     use super::*;
     use crate::sdf::path;
+
+    /// Small data gives its specs up to be freed with others'; large data and
+    /// data something else shares keep theirs.
+    #[test]
+    fn take_specs_small_unshared() {
+        let holding = |specs: usize| {
+            let mut data = Data::rooted();
+            for i in 1..specs {
+                data.create_spec(path(format!("/P{i}")).unwrap(), SpecType::Prim);
+            }
+            data
+        };
+        let mut small: sdf::LayerData = Box::new(holding(ASYNC_DROP_SPECS));
+        assert_eq!(small.take_specs().map(|specs| specs.len()), Some(ASYNC_DROP_SPECS));
+        assert!(small.spec_paths().is_empty());
+
+        let mut large = holding(ASYNC_DROP_SPECS + 1);
+        assert!(large.take_specs().is_none());
+        assert_eq!(large.len(), ASYNC_DROP_SPECS + 1);
+
+        let mut shared = Arc::new(holding(2));
+        let other = Arc::clone(&shared);
+        assert!(shared.take_specs().is_none());
+        assert_eq!(other.len(), 2);
+        drop(other);
+        assert_eq!(shared.take_specs().map(|specs| specs.len()), Some(2));
+    }
 
     /// Removing a child entry drops it in place, erases the emptied list,
     /// and stages over a base list once; a removal out of range does

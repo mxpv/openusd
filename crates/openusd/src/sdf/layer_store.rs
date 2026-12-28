@@ -27,6 +27,7 @@ use std::thread;
 use crate::{ar, sdf, tf};
 
 use super::commit::{Committed, Dispatch, Subscriber, TxnContext};
+use super::data::drop_batch;
 use super::layer::{Content, Due, Reload};
 use super::{
     AuthoringError, DataError, EditError, ExportError, Layer, LayerEdit, LayerSink, LayerSinkId, Listing, ReadListing,
@@ -1301,15 +1302,23 @@ impl LayerStore {
         // The freed layers and the contexts that bound them drop once the
         // borrows are released, so nothing their drop reaches finds the store
         // borrowed, and a drop that panics leaves the store consistent.
-        let freed: Vec<(Entry, Vec<Binding>)> = dead
+        let mut freed: Vec<(Entry, Vec<Binding>)> = dead
             .into_iter()
             .filter_map(|key| slots.free_slot(key, &mut bound))
             .collect();
         drop(bound);
         drop(slots);
-        // A stage's layers are freed together: the small ones' data is
-        // gathered and freed off this thread in one piece.
-        tf::par::batch_drops(|| drop(freed));
+        // A dropped stage frees its many small layers at once. A thread of the
+        // pool frees them here, since what it hands off waits in its own queue
+        // until it is done with its work.
+        if freed.len() > 1 && tf::par::is_parallel() && !tf::par::on_worker() {
+            let specs = freed
+                .iter_mut()
+                .filter_map(|(entry, _)| Rc::get_mut(&mut entry.layer)?.take_specs())
+                .collect();
+            drop_batch(specs);
+        }
+        drop(freed);
     }
 
     /// Run `f` over the layers `handles` name, in order, as one atomic
@@ -1911,13 +1920,14 @@ pub(crate) mod tests {
     use super::*;
     use crate::sdf::commit::{CommitRecord, EditorId, Footprint, PendingCommit, Prepared, TxnId};
     use crate::sdf::layer_registry::tests::{HookResolver, counting_registry};
-    use crate::{ar, sdf, vt};
+    use crate::{ar, sdf, tf, vt};
 
     use std::cell::Cell;
     use std::fs;
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::path::Path as FsPath;
     use std::sync::atomic::Ordering;
+    use std::sync::mpsc;
 
     /// The footprint and origin of each commit a [`Footprints`] subscriber saw.
     type Seen = Rc<RefCell<Vec<(Footprint, Option<EditorId>)>>>;
@@ -2206,6 +2216,47 @@ pub(crate) mod tests {
         registry.sweep();
         assert_eq!(Rc::strong_count(&marker), 1, "the sweep freed the layer");
         assert_eq!(registry.find(&identifier, None).unwrap(), None);
+    }
+
+    /// A thread of the pool frees the layers it sweeps itself: nothing they
+    /// held is left waiting in its queue. Content a reader still shares keeps
+    /// its specs.
+    #[test]
+    fn sweep_frees_on_worker() -> crate::Result<()> {
+        // The pool's other thread waits for the sweep to end, so it takes no
+        // job the sweep hands off.
+        let (done, ended) = mpsc::channel::<()>();
+        let sweep = move || {
+            let _done = done;
+            let registry = sdf::LayerRegistry::default();
+            let _keep = registry.adopt(layer_with_prim("kept.usda")).unwrap();
+            let (bytes, record) = ar::tests::recording_source(vec![0; 4], true);
+            let handles: Vec<_> = (0..4)
+                .map(|i| {
+                    let mut layer = layer_with_prim(&format!("freed{i}.usda"));
+                    layer.edit(|edit| {
+                        let data = edit.data_mut();
+                        for p in 0..500 {
+                            data.create_spec(sdf::path(format!("/Q{p}"))?, sdf::SpecType::Prim);
+                        }
+                        if i > 0 {
+                            let view = vt::Array::view(bytes.clone()).expect("four bytes are one int");
+                            data.set_field(&sdf::path("/Q0")?, "view", vt::Value::IntVec(view));
+                        }
+                        Ok(())
+                    })?;
+                    Ok(registry.adopt(layer).unwrap())
+                })
+                .collect::<crate::Result<_>>()?;
+            drop(bytes);
+            let shared = handles[0].read(sdf::Layer::shared_content).unwrap();
+            drop(handles);
+            registry.sweep();
+            assert_eq!(Arc::strong_count(&record), 1, "the sweep freed every view");
+            assert!(shared.data().has_spec(&sdf::path("/Q499")?), "a reader shares it");
+            Ok(())
+        };
+        tf::par::tests::on_threads(2, move || tf::par::join(sweep, move || ended.recv()).0)
     }
 
     /// A hold keeps every sweep from freeing a layer, and releasing the last

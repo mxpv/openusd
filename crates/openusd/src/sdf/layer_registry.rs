@@ -660,6 +660,10 @@ impl LayerRegistry {
     /// registry is in progress, while a resolver a stage calls as it reads the
     /// registry's layers runs, or while a stage on it holds its composition
     /// borrowed or is delivering its notifications, the end of which sweeps.
+    ///
+    /// Under the `rayon` feature the freed layers' data can go to another
+    /// thread, and an array in it that views a mapped file keeps the file
+    /// mapped until that thread has freed it.
     pub fn sweep(&self) {
         if let Some(store) = self.held() {
             store.sweep();
