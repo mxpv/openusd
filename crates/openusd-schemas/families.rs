@@ -19,6 +19,7 @@
 /// keeps a view from deriving from a module that is not there.
 const FAMILIES: &[(&str, &str)] = &[
     ("geom", "usdGeom"),
+    ("hydra", "usdHydra"),
     ("lux", "usdLux"),
     ("media", "usdMedia"),
     ("physics", "usdPhysics"),

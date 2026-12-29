@@ -1,7 +1,7 @@
 //! `__usdPrimInfo`, as `UsdImagingDataSourceUsdPrimInfo`: the USD prim's
 //! specifier, type name, load state, applied API schemas, kind, variant
-//! selections, and whether it is a native instance (`niPrototypePath`) or a
-//! prototype's root (`isNiPrototype`). Each field is read when asked for.
+//! selections, and whether Hydra places it as a native instance
+//! (`niPrototypePath`) or uses it as a prototype root (`isNiPrototype`).
 //! The first six are always named, answering nothing when absent (no API
 //! schema, kind or variant selection), as UsdImaging names them.
 
@@ -32,7 +32,10 @@ impl Adapter for PrimInfoAdapter {
             return None;
         }
         let prim = ctx.prim()?;
-        Some(DataSource::Container(Rc::new(PrimInfo { prim })))
+        Some(DataSource::Container(Rc::new(PrimInfo {
+            prim,
+            expanded: ctx.globals.expanded(&ctx.path),
+        })))
     }
 }
 
@@ -51,6 +54,7 @@ const FIELDS: &[&str] = &[
 /// One prim's `__usdPrimInfo`.
 struct PrimInfo {
     prim: usd::Prim,
+    expanded: bool,
 }
 
 impl Container for PrimInfo {
@@ -58,7 +62,7 @@ impl Container for PrimInfo {
         FIELDS
             .iter()
             .filter(|name| match **name {
-                t::NI_PROTOTYPE_PATH => self.prim.is_instance().unwrap_or(false),
+                t::NI_PROTOTYPE_PATH => self.native_instance(),
                 t::IS_NI_PROTOTYPE => self.is_ni_prototype(),
                 _ => true,
             })
@@ -72,6 +76,11 @@ impl Container for PrimInfo {
 }
 
 impl PrimInfo {
+    /// Only instances placed by the native instancing filter name a prototype.
+    fn native_instance(&self) -> bool {
+        !self.expanded && self.prim.is_instance().unwrap_or(false)
+    }
+
     /// Whether the prim is a prototype's root.
     fn is_ni_prototype(&self) -> bool {
         self.prim.is_prototype().unwrap_or(false) && self.prim.path().is_root_prim()
@@ -117,7 +126,7 @@ impl PrimInfo {
                 })
             }
             t::NI_PROTOTYPE_PATH => {
-                if !prim.is_instance().unwrap_or(false) {
+                if !self.native_instance() {
                     return None;
                 }
                 let prototype = prim.prototype().ok()??;

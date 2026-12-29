@@ -5,8 +5,9 @@
 //! [`set_stage`](StageSceneIndex::set_stage). It reads whatever load set and
 //! population mask the stage was opened with, and never loads or unloads
 //! anything itself. Prims are those UsdImaging's traversal reaches (active,
-//! loaded, not abstract; `over` prims included); the contents of native
-//! instances are not exposed here (the native-instancing filter does that).
+//! loaded, not abstract, including `over` prims). A native instance with
+//! `hydra:expandInstances` enabled exposes its descendants as instance
+//! proxies, including those of nested instances.
 
 pub mod adapter;
 pub mod attribute;
@@ -54,6 +55,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::rc::{Rc, Weak};
 
 use openusd::{sdf, tf, usd};
+use openusd_schemas::hydra;
 
 use crate::hd::data_source::{Container, ContainerHandle, DataSource, Overlay};
 use crate::hd::locator::{Locator, LocatorSet};
@@ -415,6 +417,7 @@ impl StageSceneIndex {
             return Vec::new();
         };
         let mut paths = Vec::new();
+        let mut expand = sdf::PathSet::default();
         if root.is_abs_root() {
             paths.push(sdf::Path::abs_root());
             // A traversal error leaves the prims found so far: the index
@@ -446,14 +449,39 @@ impl StageSceneIndex {
                     done.insert(prototype);
                 }
             }
+            // The complete walk registered every instance, including
+            // instances in other prototypes. Only those prims can expand.
+            for prototype in done {
+                if let Ok(prim) = stage.prim(&prototype)
+                    && let Ok(instances) = prim.instances()
+                {
+                    for path in instances {
+                        if let Ok(instance) = stage.prim(&path)
+                            && hydra::PrimAPI::should_expand_instances(&instance).unwrap_or(false)
+                        {
+                            expand.insert(path);
+                        }
+                    }
+                }
+            }
         } else if self.prim(root).is_defined()
             && let Ok(start) = stage.prim(root)
-            && let Ok(range) = start.filtered_subtree(self.predicate())
         {
-            paths.extend(range.filter_map(Result::ok).map(|p| p.path().clone()));
+            let expanded = self.globals.expanded(root);
+            if let Ok(range) = start.filtered_subtree(self.predicate().with_instance_proxies(expanded)) {
+                for prim in range.filter_map(Result::ok) {
+                    if !expanded
+                        && prim.is_instance().unwrap_or(false)
+                        && hydra::PrimAPI::should_expand_instances(&prim).unwrap_or(false)
+                    {
+                        expand.insert(prim.path().clone());
+                    }
+                    paths.push(prim.path().clone());
+                }
+            }
         }
         let added: Vec<Added> = self
-            .prune_represented_descendants(&stage, paths)
+            .population_paths(&stage, paths, &expand)
             .into_iter()
             .map(|path| {
                 let ty = self.read_prim(&stage, &path, true).unwrap_or_default().ty;
@@ -478,21 +506,34 @@ impl StageSceneIndex {
         paths
     }
 
-    /// `paths`, parents first, without the strict descendants of the prims
-    /// that represent them (UsdImaging prunes them from its population).
-    fn prune_represented_descendants(&self, stage: &usd::Stage, paths: Vec<sdf::Path>) -> Vec<sdf::Path> {
+    /// The population in namespace order. The stage walk stops at each
+    /// native instance. Only an expanded instance needs a proxy walk.
+    fn population_paths(&self, stage: &usd::Stage, paths: Vec<sdf::Path>, expand: &sdf::PathSet) -> Vec<sdf::Path> {
         let mut representing: Option<sdf::Path> = None;
         let mut kept = Vec::with_capacity(paths.len());
+        let proxies = self.predicate().with_instance_proxies(true);
         for path in paths {
-            if representing.as_ref().is_some_and(|m| path.has_prefix(m) && path != *m) {
+            if representing.as_ref().is_some_and(|m| path.has_prefix(m)) {
                 continue;
             }
-            representing = stage
-                .prim(&path)
-                .ok()
-                .filter(|p| self.represents_descendants(p))
-                .map(|_| path.clone());
+            let prim = stage.prim(&path);
             kept.push(path);
+            let Ok(prim) = prim else {
+                continue;
+            };
+            if self.represents_descendants(&prim) {
+                representing = Some(prim.path().clone());
+            } else if expand.contains(prim.path())
+                && let Ok(mut descendants) = prim.filtered_descendants(proxies)
+            {
+                self.globals.expansions.borrow_mut().insert(prim.path().clone(), ());
+                while let Some(Ok(proxy)) = descendants.next() {
+                    if self.represents_descendants(&proxy) {
+                        descendants.prune_children();
+                    }
+                    kept.push(proxy.path().clone());
+                }
+            }
         }
         kept
     }
@@ -611,12 +652,11 @@ impl StageSceneIndex {
         if !stage.prim_matches(path, self.predicate()).ok()? {
             return Some(false);
         }
-        // Inside a native instance (an instance proxy): the instancing
-        // filter exposes those. A material's descendants answer, as
+        // A material's descendants answer, as
         // `UsdImagingStageSceneIndex::GetPrim` does, though neither
         // population nor `children` reaches them (the material represents
         // them, `RepresentsSelfAndDescendents`).
-        Some(!stage.prim(path).ok()?.is_instance_proxy().ok()?)
+        Some(self.globals.expanded(path) || !stage.prim(path).ok()?.is_instance_proxy().ok()?)
     }
 
     /// The prim at `path`, held once read; `None` where the stage could not
@@ -661,7 +701,7 @@ impl StageSceneIndex {
             return Some(Vec::new());
         }
         let mut children: Vec<sdf::Path> = prim
-            .filtered_children(self.predicate())
+            .filtered_children(self.predicate().with_instance_proxies(self.globals.expanded(path)))
             .ok()?
             .iter()
             .map(|c| c.path().clone())
@@ -714,6 +754,8 @@ impl SceneIndex for StageSceneIndex {
 /// (`UsdImagingStageSceneIndex::_StageGlobals`).
 pub struct Globals {
     time: Cell<usd::TimeCode>,
+    /// Outermost native instances expanded by `HydraPrimAPI`.
+    expansions: RefCell<sdf::PathTable<()>>,
     /// Per prim, the locators of data sources built so far whose value may
     /// vary over time (Hydra's `FlagAsTimeVarying`).
     time_varying: RefCell<sdf::PathTable<LocatorSet>>,
@@ -729,6 +771,7 @@ impl Default for Globals {
     fn default() -> Self {
         Self {
             time: Cell::new(usd::TimeCode::new(0.0)),
+            expansions: RefCell::default(),
             time_varying: RefCell::default(),
             asset_dependents: RefCell::default(),
         }
@@ -736,6 +779,12 @@ impl Default for Globals {
 }
 
 impl Globals {
+    /// Whether the prim belongs to an expanded instance, including its root.
+    fn expanded(&self, path: &sdf::Path) -> bool {
+        let expansions = self.expansions.borrow();
+        !expansions.is_empty() && expansions.contains_ancestor(path)
+    }
+
     /// The index's current time.
     pub fn time(&self) -> usd::TimeCode {
         self.time.get()
@@ -770,6 +819,7 @@ impl Globals {
     }
 
     fn forget_under(&self, root: &sdf::Path) {
+        self.expansions.borrow_mut().remove_subtree(root);
         self.time_varying.borrow_mut().remove_subtree(root);
         self.asset_dependents.borrow_mut().remove_subtree(root);
     }

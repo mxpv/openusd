@@ -9,6 +9,10 @@ a renderer reads a scene as prims, each a lazily read tree of data, and is
 told which prims were added, removed and dirtied, as C++ Hydra's scene
 indices and UsdImaging build them over a USD stage. Prim paths, schema and
 token names, data layout and dirty locators follow OpenUSD 26.08.
+The stage scene index also supports
+[`hydra:expandInstances`](https://github.com/PixarAnimationStudios/OpenUSD/commit/bf59aa4325f41a537aa360f78f88333d0ed32871).
+Set this uniform boolean on a native instance to expose its descendants
+in Hydra while keeping the USD instance intact.
 
 The crate is being filled in, along the C++ libraries: Hydra's core and
 filters (`hd`), the `hdsi` filters, UsdImaging's stage scene index,
@@ -45,7 +49,7 @@ filters and chain (`usd_imaging`), and render control (`render`) are here. See
 | `HdsiLegacyDisplayStyleOverrideSceneIndex` | `hdsi::LegacyDisplayStyleOverrideSceneIndex` | |
 | `HdsiPrimManagingSceneIndexObserver` | `hdsi::PrimManagingObserver` | Managed prims from a factory, with a typed lookup |
 | Render control (ahead of Hydra) | `render` | Starting, pausing, stopping a renderer, its frames and progress, its state and outputs as a scene index; on `HdRenderDelegate`'s and `HdRenderBuffer`'s shapes where C++ has them. The `testing` feature adds a test renderer. Remaining — two-channel, 64-bit and half pixel formats; a device frame's format and size checked against its image; empty output namespaces pruned on a target switch |
-| `UsdImagingStageSceneIndex` | `usd_imaging::StageSceneIndex` | Edits queued until `apply_pending_updates`; the stage's load set and population mask are read, never changed. Remaining — a direct edit of a referenced layer also dirties a stage prim spelled as its paths |
+| `UsdImagingStageSceneIndex` | `usd_imaging::StageSceneIndex` | Edits queue until `apply_pending_updates`. The index respects the stage's load set and population mask. `hydra:expandInstances` exposes an instance's descendants recursively. Remaining — a direct edit of a referenced layer also dirties a stage prim spelled as its paths |
 | `UsdImagingPrimAdapter`, the adapter manager | `usd_imaging::adapter::{Adapter, AdapterRegistry}` | A prim's adapters in C++'s order: keyless, its type's (or the prim data), then each applied API schema's. Remaining — imaging subprims; a property change that repopulates |
 | Data on every prim | `usd_imaging::{xform, primvars, imageable, model, prim_info, prim_origin, globals}` | Transform and `geomXformVectors`, primvars, visibility, purpose, extent, `extentsHint`, `model`, `__usdPrimInfo`, `primOrigin`; the root's `sceneGlobals` and `__usdUpAxis`. Remaining — `primOrigin`'s path as an `OriginPath` |
 | Geometry adapters | `usd_imaging::{mesh, curves, nurbs_patch, implicit, geom_subset}` | Mesh, basis and NURBS curves, NURBS patches, points, the implicit shapes and geometry subsets. Remaining — tetrahedral meshes |

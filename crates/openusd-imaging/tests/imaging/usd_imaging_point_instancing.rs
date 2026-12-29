@@ -1,3 +1,5 @@
+use std::slice;
+
 use crate::common;
 
 use common::{TempDir, open, p, stage};
@@ -12,6 +14,7 @@ use openusd_imaging::hdsi::light_linking::LightLinkingSceneIndex;
 use openusd_imaging::usd_imaging::StageSceneIndex;
 use openusd_imaging::usd_imaging::native_instancing::NativeInstancingSceneIndex;
 use openusd_imaging::usd_imaging::point_instancing::PointInstancingSceneIndex;
+use openusd_schemas::hydra;
 
 const PEBBLES: &str = r#"#usda 1.0
 def Xform "world"
@@ -539,6 +542,144 @@ fn proxy_target_copy_empty() {
     assert!(prim.data.unwrap().names().is_empty());
     assert!(index.children(&copy).is_empty());
     assert!(index.children(&copy.parent().unwrap()).contains(&copy));
+}
+
+#[test]
+fn expanded_proxy_target() {
+    use openusd_imaging::usd_imaging::chain;
+
+    let (_dir, usd) = stage(PROXIES_AND_SCOPES);
+    let root = p("/world/coral/Prototypes/staghorn");
+    let prim = usd.prim(&root).unwrap();
+    let api = hydra::PrimAPI::apply(&prim).unwrap();
+    api.create_hydra_expand_instances_attr().unwrap().set(true).unwrap();
+    let geo = root.append_path("geo").unwrap();
+    let index = StageSceneIndex::new();
+    index.set_stage(usd.clone());
+    assert!(usd.prim(&root).unwrap().is_instance().unwrap());
+    assert!(usd.prim(&geo).unwrap().is_instance_proxy().unwrap());
+    assert_eq!(index.children(&root), slice::from_ref(&geo));
+    assert_eq!(index.prim(&geo).ty, "mesh");
+    assert_eq!(read(index.as_ref(), &root, "__usdPrimInfo/niPrototypePath"), None);
+
+    let chain = chain::standard(index);
+    let targets = read(chain.as_ref(), &p("/world/coral"), "instancerTopology/prototypes").unwrap();
+    let copy = &targets.try_as_path_vec().unwrap()[0];
+    assert_eq!(chain.prim(copy).ty, "mesh");
+    let points = read(chain.as_ref(), copy, "primvars/points/primvarValue").unwrap();
+    assert_eq!(points.try_as_vec_3f_vec().unwrap().len(), 3);
+    assert_eq!(indices(chain.as_ref(), &p("/world/coral")), [vec![0, 1, 2]]);
+}
+
+#[test]
+fn toggle_nested_expansion() {
+    use common::{Notice, RecordingObserver};
+
+    let (_dir, usd) = stage(
+        r#"#usda 1.0
+def Xform "leaf" {
+    def Mesh "geo" {}
+}
+def Xform "branch" {
+    def "inner" (
+        instanceable = true
+        prepend references = </leaf>
+    ) {
+        uniform bool hydra:expandInstances = false
+    }
+}
+def "a" (
+    instanceable = true
+    prepend references = </branch>
+    prepend apiSchemas = ["HydraPrimAPI"]
+) {}
+def "b" (
+    instanceable = true
+    prepend references = </branch>
+) {}
+"#,
+    );
+    let root = p("/a");
+    let inner = p("/a/inner");
+    let mesh = p("/a/inner/geo");
+    let sibling = p("/b");
+    let prim = usd.prim(&root).unwrap();
+    let index = StageSceneIndex::new();
+    index.set_stage(usd.clone());
+    let observer = RecordingObserver::on(index.as_ref());
+    let prototype = |path| read(index.as_ref(), path, "__usdPrimInfo/niPrototypePath");
+    let original = prototype(&root).unwrap();
+    assert_eq!(prototype(&sibling), Some(original.clone()));
+    assert!(index.children(&root).is_empty());
+    assert!(!index.prim(&mesh).is_defined());
+
+    let expansion = prim.attribute(hydra::tokens::HYDRA_EXPAND_INSTANCES);
+    assert_eq!(expansion.get::<bool>().unwrap(), Some(false));
+    expansion.set(true).unwrap();
+    index.apply_pending_updates();
+    assert!(
+        observer
+            .take()
+            .iter()
+            .any(|n| matches!(n, Notice::Added(a) if a.path == mesh))
+    );
+    assert_eq!(index.children(&root), slice::from_ref(&inner));
+    assert_eq!(index.children(&inner), slice::from_ref(&mesh));
+    assert_eq!(index.prim(&mesh).ty, "mesh");
+    assert_eq!(prototype(&root), None);
+    assert_eq!(prototype(&inner), None);
+    assert!(hydra::PrimAPI::should_expand_instances(&usd.prim(&inner).unwrap()).unwrap());
+    assert!(prim.is_instance().unwrap());
+    assert!(index.children(&sibling).is_empty());
+    assert_eq!(prototype(&sibling), Some(original.clone()));
+    assert!(!index.prim(&p("/b/inner/geo")).is_defined());
+
+    expansion.set(false).unwrap();
+    index.apply_pending_updates();
+    let notices = observer.take();
+    for path in [&inner, &mesh] {
+        assert!(
+            notices
+                .iter()
+                .any(|n| matches!(n, Notice::Removed(r) if r.path == *path))
+        );
+        assert!(!index.prim(path).is_defined());
+    }
+    assert!(index.children(&root).is_empty());
+    assert_eq!(prototype(&root), Some(original));
+}
+
+#[test]
+fn remove_expansion_attribute() {
+    let source = r#"#usda 1.0
+def Xform "tree" {
+    def Mesh "leaf" {}
+}
+def "oak" (
+    instanceable = true
+    prepend references = </tree>
+) {
+    bool hydra:expandInstances = 1
+}
+"#;
+    let (_dir, usd) = stage(source);
+    let (_other_dir, other) = stage(&source.replace(" = 1", " = 0"));
+    let index = StageSceneIndex::new();
+    let root = p("/oak");
+    let leaf = p("/oak/leaf");
+    index.set_stage(usd.clone());
+    assert_eq!(index.prim(&leaf).ty, "mesh");
+    index.set_stage(other);
+    assert!(!index.prim(&leaf).is_defined());
+    assert!(index.children(&root).is_empty());
+
+    index.set_stage(usd.clone());
+    assert_eq!(index.prim(&leaf).ty, "mesh");
+    usd.remove_property("/oak.hydra:expandInstances").unwrap();
+    index.apply_pending_updates();
+    assert!(!index.prim(&leaf).is_defined());
+    assert!(index.children(&root).is_empty());
+    assert!(read(index.as_ref(), &root, "__usdPrimInfo/niPrototypePath").is_some());
 }
 
 #[test]

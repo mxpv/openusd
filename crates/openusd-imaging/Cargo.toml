@@ -14,7 +14,7 @@ categories.workspace = true
 openusd.workspace = true
 # The typed views and schema registry the stage scene index reads USD
 # through, with the schema families whose API schemas a prim may apply.
-openusd-schemas = { version = "0.9.0", path = "../openusd-schemas", features = ["geom", "lux", "render", "shade", "vol"] }
+openusd-schemas = { version = "0.9.0", path = "../openusd-schemas", features = ["geom", "hydra", "lux", "render", "shade", "vol"] }
 thiserror.workspace = true
 
 [features]

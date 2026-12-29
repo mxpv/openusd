@@ -15,6 +15,7 @@ categories.workspace = true
 # reads. Nothing is enabled by default.
 [features]
 geom = []
+hydra = []
 # UsdLux lights are UsdGeom Xformable / Boundable prims, so the lux views
 # build on the geom schema traits; lights and light filters are shading
 # nodes whose inputs connect through the shade views, and a PluginLight

@@ -7,6 +7,7 @@ use std::mem;
 use std::rc::Weak;
 
 use openusd::{sdf, tf, usd};
+use openusd_schemas::hydra;
 
 /// What changed on the stage since updates were last applied.
 #[derive(Default)]
@@ -34,9 +35,20 @@ pub struct Pending {
 }
 
 impl Pending {
-    fn property(map: &mut BTreeMap<sdf::Path, BTreeSet<String>>, path: &sdf::Path) {
-        if let Some((prim, name)) = path.split_property() {
-            map.entry(prim).or_default().insert(name.to_owned());
+    fn property(&mut self, path: &sdf::Path, resync: bool) {
+        let Some((prim, name)) = path.split_property() else {
+            return;
+        };
+        // Instance expansion changes which descendants the index exposes.
+        if name == hydra::tokens::HYDRA_EXPAND_INSTANCES {
+            self.resynced.insert(prim);
+        } else if resync {
+            self.resynced_properties
+                .entry(prim)
+                .or_default()
+                .insert(name.to_owned());
+        } else {
+            self.updated_properties.entry(prim).or_default().insert(name.to_owned());
         }
     }
 
@@ -64,12 +76,12 @@ impl Pending {
                 Some(usd::ObjectCoverage::SubtreeResync | usd::ObjectCoverage::ExactPrimRefresh) => {
                     self.resynced.insert(path.clone());
                 }
-                Some(usd::ObjectCoverage::PropertyResync) => Self::property(&mut self.resynced_properties, path),
+                Some(usd::ObjectCoverage::PropertyResync) => self.property(path, true),
                 Some(usd::ObjectCoverage::Info) | None if object.renamed() => {
-                    Self::property(&mut self.resynced_properties, path);
+                    self.property(path, true);
                 }
                 Some(usd::ObjectCoverage::Info) if path.is_property() => {
-                    Self::property(&mut self.updated_properties, path);
+                    self.property(path, false);
                 }
                 Some(usd::ObjectCoverage::Info) if object.changed_fields().any(&plugin) => {
                     self.resynced.insert(path.clone());
