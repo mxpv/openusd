@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::{fmt, iter};
 
 use bitflags::bitflags;
+use rustc_hash::FxHashMap;
 
 use crate::sdf::{LayerOffset, Path};
 
@@ -457,7 +458,7 @@ impl NodeDesc {
 
 /// The half of a node that a prim's children share with it: the arc, the
 /// links, the maps and the bits that describe the arc.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct NodeData {
     /// Handle to the layer stack contributing opinions at this site (C++
     /// `PcpNode::GetLayerStack`). Resolve it to members through the owning
@@ -568,7 +569,7 @@ struct NodeSite {
 /// retiming to root. See
 /// [`PrimIndex::finalize_spec_stack`](crate::pcp::PrimIndex) for how the stack
 /// is built and read.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct SpecSite {
     /// The contributing node, by arena handle.
     pub(crate) node: NodeId,
@@ -617,7 +618,7 @@ impl<'a> DependencyMap<'a> {
 /// The nodes of a composition graph with everything a prim's children take
 /// from it unchanged: the arena of [`NodeData`], the strength order over it,
 /// and the root.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 struct GraphData {
     /// The node arena in insertion order.
     nodes: Vec<NodeData>,
@@ -685,7 +686,7 @@ pub(crate) struct PrimIndexGraph {
 /// later edit can still find the index to recompose; each skipped arc is
 /// separately surfaced as its own
 /// [`CompositionDiagnostic`](super::CompositionDiagnostic).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct NonSiteDeps {
     /// Layer ids of reference/payload target roots a composition arc resolved
     /// to but skipped because the target layer was muted (its sublayer stack
@@ -800,6 +801,96 @@ impl NonSiteDeps {
 }
 
 impl PrimIndexGraph {
+    /// Whether a child seeded from `other` would be seeded alike from this.
+    pub(crate) fn hands_down_as(&self, other: &Self) -> bool {
+        (Arc::ptr_eq(&self.shared, &other.shared) || self.shared == other.shared)
+            && self.sites.len() == other.sites.len()
+            && self.sites.iter().zip(&other.sites).all(|(a, b)| {
+                a.path == b.path
+                    && a.restriction_depth == b.restriction_depth
+                    && a.flags.difference(NodeFlags::TRANSITIVE_DIRECT)
+                        == b.flags.difference(NodeFlags::TRANSITIVE_DIRECT)
+            })
+            && self.non_site_deps == other.non_site_deps
+    }
+
+    /// The sites of the nodes one of this graph and `other` holds and the other
+    /// lacks, where a child with no spec at them erases each: none
+    /// [stays without specs](Self::stays_without_specs) in a child, and both
+    /// graphs hand down the same without them. `None` where the graphs differ
+    /// otherwise, or a node of one acts on others beneath it.
+    pub(crate) fn erasable_difference(&self, other: &Self) -> Option<Vec<(LayerStackId, Path)>> {
+        let acts_beneath = |node: Node<'_>| node.is_default_placeholder() || node.arc() == ArcType::Relocate;
+        if self.non_site_deps != other.non_site_deps || self.nodes().chain(other.nodes()).any(acts_beneath) {
+            return None;
+        }
+        let (mine, theirs) = (self.missing_from(other)?, other.missing_from(self)?);
+        fn without<'g>(graph: &'g PrimIndexGraph, extra: &[bool]) -> Cow<'g, PrimIndexGraph> {
+            let mut graph = Cow::Borrowed(graph);
+            if extra.contains(&true) {
+                graph.to_mut().erase(extra);
+            }
+            graph
+        }
+        if !without(self, &mine).hands_down_as(&without(other, &theirs)) {
+            return None;
+        }
+        let sites = |graph: &Self, extra: &[bool]| -> Vec<(LayerStackId, Path)> {
+            let nodes = graph.nodes().filter(|node| extra[node.id().idx()]);
+            nodes.map(|node| (node.layer_stack_id(), node.path().clone())).collect()
+        };
+        let mut found = sites(self, &mine);
+        found.extend(sites(other, &theirs));
+        Some(found)
+    }
+
+    /// Marks the nodes `other` has no counterpart of, by [`NodeId`]. `None`
+    /// where another node hangs on a marked one, or where a child could keep a
+    /// marked one.
+    fn missing_from(&self, other: &Self) -> Option<Vec<bool>> {
+        let local = self.local_root();
+        if !local.is_valid() {
+            return None;
+        }
+        let root_stack = self.node(local).layer_stack_id();
+        type Key<'a> = (ArcType, LayerStackId, u16, &'a Path);
+        fn key(node: Node<'_>) -> Key<'_> {
+            (node.arc(), node.layer_stack_id(), node.namespace_depth(), node.path())
+        }
+        let mut unmatched: FxHashMap<Key<'_>, usize> = FxHashMap::default();
+        for node in other.nodes() {
+            *unmatched.entry(key(node)).or_default() += 1;
+        }
+        let mut missing = vec![false; self.len()];
+        for node in self.nodes() {
+            if let Some(count) = unmatched.get_mut(&key(node)).filter(|count| **count > 0) {
+                *count -= 1;
+                continue;
+            }
+            if self.stays_beneath(node.id(), root_stack) {
+                return None;
+            }
+            missing[node.id().idx()] = true;
+        }
+        let hangs = |id: Option<NodeId>| id.is_some_and(|id| missing[id.idx()]);
+        let kept = self.nodes().filter(|node| !missing[node.id().idx()]);
+        for node in kept {
+            if hangs(node.parent()) || hangs(node.origin()) {
+                return None;
+            }
+        }
+        Some(missing)
+    }
+
+    /// Whether this graph, a child's, added nothing to the one it was seeded
+    /// from beyond the nodes it dropped: no arc of its own, and no node it
+    /// keeps though it is culled.
+    pub(crate) fn only_inherits(&self) -> bool {
+        self.nodes().all(|node| {
+            !node.is_culled() && (node.arc() == ArcType::Root || self.depth_below_introduction(node.id()) != 0)
+        })
+    }
+
     /// Number of nodes in the arena.
     pub(crate) fn len(&self) -> usize {
         self.sites.len()
@@ -1974,11 +2065,15 @@ impl PrimIndexGraph {
     // Hot in the per-node culling pass of every prim-index build.
     #[inline(always)]
     fn stays_without_specs(&self, id: NodeId, root_stack: LayerStackId) -> bool {
+        self.depth_below_introduction(id) == 0 || self.stays_beneath(id, root_stack)
+    }
+
+    /// Whether [`stays_without_specs`](Self::stays_without_specs) holds for
+    /// `id` in the prims beneath the one that introduces its arc.
+    #[inline(always)]
+    fn stays_beneath(&self, id: NodeId, root_stack: LayerStackId) -> bool {
         let data = &self.shared.nodes[id.idx()];
-        if data.arc == ArcType::Root
-            || self.sites[id.idx()].flags.contains(NodeFlags::HAS_VALUE_CLIPS)
-            || self.depth_below_introduction(id) == 0
-        {
+        if data.arc == ArcType::Root || self.sites[id.idx()].flags.contains(NodeFlags::HAS_VALUE_CLIPS) {
             return true;
         }
         if data.arc != ArcType::Inherit || data.layer_stack != root_stack {
@@ -2008,27 +2103,6 @@ impl PrimIndexGraph {
     pub(crate) fn is_cullable(&self, id: NodeId) -> bool {
         let local = self.local_root();
         local.is_valid() && !self.node(id).is_culled() && self.can_cull(id, self.node(local).layer_stack_id())
-    }
-
-    /// Whether culling can take `id` once the specs in its subtree go.
-    pub(crate) fn culls_by_specs(&self, id: NodeId) -> bool {
-        let local = self.local_root();
-        local.is_valid() && self.sheds(id, self.node(local).layer_stack_id())
-    }
-
-    /// Whether each node of the subtree of `id` is culled already or does not
-    /// [stay whatever its specs](Self::stays_without_specs).
-    fn sheds(&self, id: NodeId, root_stack: LayerStackId) -> bool {
-        self.node(id).is_culled()
-            || (!self.stays_without_specs(id, root_stack)
-                && self.children(id).all(|child| self.sheds(child, root_stack)))
-    }
-
-    /// Whether `id` lies beneath a [default
-    /// placeholder](Node::is_default_placeholder).
-    pub(crate) fn beneath_placeholder(&self, id: NodeId) -> bool {
-        iter::successors(self.node(id).parent(), |&at| self.node(at).parent())
-            .any(|at| self.node(at).is_default_placeholder())
     }
 
     /// Whether a spec stands at the site of `id` or of any descendant, an inert
@@ -2220,7 +2294,7 @@ impl PrimIndexGraph {
 /// `child_path`, whose last element is `child_name`. A site at the parent path
 /// moves to the child path; any other has the name appended, and keeps its path
 /// where it cannot take one.
-fn deepen(site: &Path, parent_path: &Path, child_path: &Path, child_name: &str) -> Path {
+pub(crate) fn deepen(site: &Path, parent_path: &Path, child_path: &Path, child_name: &str) -> Path {
     if site == parent_path {
         return child_path.clone();
     }

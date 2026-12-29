@@ -16,7 +16,7 @@ use crate::pcp::mapping::MapFunction;
 use crate::pcp::relocates::StackRelocates;
 
 use super::sublayers::SublayerState;
-use super::{ExternalStack, LayerGraph, LayerId, LayerNode, LoadFailure, StackIdentity};
+use super::{ExternalStack, FailedLoad, LayerGraph, LayerId, LayerNode, LoadFailure, StackIdentity};
 
 /// What composition reads of a [`LayerGraph`]: the layers' sublayer DAG and
 /// the layer stacks, with no hold on a layer. It is `Send + Sync`, so builds
@@ -116,10 +116,11 @@ pub(crate) struct GraphState {
     /// and at sublayer-demand derivation
     /// ([`file_stack_discoveries`](LayerGraph::file_stack_discoveries)), which
     /// regenerates a failed entry's per-referrer diagnostic instead of a
-    /// demand. Written only at the stage's load barrier through `&mut self`;
-    /// read during composition, and cleared when an edit changes the layers so
-    /// a now-readable asset is retried.
-    pub(super) failed_loads: HashMap<String, LoadFailure>,
+    /// demand. Read during composition, and written through `&mut self`: the
+    /// stage's load barrier records a failure, and a change of the stage lets
+    /// each asset be opened once more
+    /// ([`begin_retries`](LayerGraph::begin_retries)).
+    pub(super) failed_loads: HashMap<String, FailedLoad>,
     /// Every composed layer stack against this graph — the stage root stack,
     /// plus each reference/payload target's stack under whatever variable
     /// sources have reached it (see [`LayerStackRegistry`]). The graph composes
@@ -323,10 +324,19 @@ impl GraphState {
         self.muted_entry(identifier)
     }
 
-    /// What a prior on-demand open of `asset_path` recorded as its failure, or
-    /// `None` if it never failed.
-    pub(crate) fn load_failure(&self, asset_path: &str) -> Option<&LoadFailure> {
-        self.failed_loads.get(asset_path)
+    /// What the last open of `asset_path` recorded as its failure, or `None`
+    /// where it never failed. With `retries`, also `None` where the asset is
+    /// still to be tried since the last change of the stage
+    /// ([`FailedLoad::tried`]).
+    pub(crate) fn load_failure(&self, asset_path: &str, retries: bool) -> Option<&LoadFailure> {
+        let load = self.failed_loads.get(asset_path)?;
+        (load.tried || !retries).then_some(&load.failure)
+    }
+
+    /// Whether `asset_path` failed to load and is still to be tried since the
+    /// last change of the stage ([`FailedLoad::tried`]).
+    pub(crate) fn is_untried(&self, asset_path: &str) -> bool {
+        self.failed_loads.get(asset_path).is_some_and(|load| !load.tried)
     }
 
     /// Whether a layer in `ambient` authors a relocate whose SOURCE is `source`

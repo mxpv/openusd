@@ -7,7 +7,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::mem;
 use std::rc::Rc;
 
-use crate::ar;
 use crate::sdf::schema::FieldKey;
 use crate::sdf::{self, LayerOffset, Path, expr};
 use crate::vt::Value;
@@ -17,7 +16,7 @@ use crate::pcp::diagnostics::Diagnostics;
 use crate::pcp::layer_stack::{ExprVarId, LayerStackId, StackMarks, StackVarsDelta, VarsSource};
 use crate::pcp::{CompositionDiagnostic, ExpressionContext};
 
-use super::{LayerGraph, LayerId, LayerNode, LoadFailure, StackIdentity, SublayerEdges, maintenance_read};
+use super::{LayerGraph, LayerId, LayerNode, StackIdentity, SublayerEdges, maintenance_read};
 
 /// The [`LayerGraph`]'s sublayer-resolution subsystem: everything the
 /// `subLayers` walks derive beyond the composed edges themselves — the shared
@@ -812,15 +811,10 @@ impl LayerGraph {
     /// things: nothing when its target is muted (membership pruning would
     /// drop the opened layer right back out — the sublayer analog of the
     /// indexer's muted-arc-target check; an unmute rebuilds the stack, which
-    /// re-derives the entry), a regenerated per-referrer
-    /// diagnostic when its identifier already failed to open (the barrier
-    /// would refuse it; a retry, or a `subLayers` or `expressionVariables`
-    /// edit, clears the
-    /// failure and the next rebuild demands again), or a demand. A resolve
-    /// failure holds only while the
-    /// asset stays unresolvable: once the resolver finds it again, the entry
-    /// demands rather than reporting — the sublayer analog of the arc demand
-    /// gate's retry.
+    /// re-derives the entry), a regenerated per-referrer diagnostic when its
+    /// identifier failed to open since the last change of the stage (the
+    /// barrier would refuse it, [`blocking_failure`](Self::blocking_failure)),
+    /// or a demand.
     pub(super) fn file_stack_discoveries(&mut self, stack: LayerStackId, sink: EdgeSink) {
         // A stack with an entry naming no layer under its anchored identifier
         // stays open to a join ([`SublayerState::unsettled`]), unless the entry
@@ -854,31 +848,17 @@ impl LayerGraph {
                 // look-here-first rule it is the bare search path until the
                 // asset appears beside its parent, and the anchored one from
                 // then on (C++ `_BuildLayerStack` derives every entry per
-                // rebuild). A recorded resolve failure is retried once the
-                // resolver finds the asset; any other failure is regenerated
-                // per referrer.
+                // rebuild).
                 let anchored = self
                     .read_view()
                     .shared()
                     .absolute_path(demand.parent, &demand.evaluated);
-                match self.failed_loads.get(&anchored) {
-                    Some(LoadFailure::Unresolved)
-                        if self
-                            .registry
-                            .resolver()
-                            .resolve(&anchored, ar::ResolverContext::empty())
-                            .is_some() =>
-                    {
-                        self.state.failed_loads.remove(&anchored);
+                if let Some(failure) = self.blocking_failure(&anchored) {
+                    if seen.insert((demand.parent, anchored)) {
+                        errors.report(failure.sublayer_error(&demand.evaluated, self.identifier(demand.parent)));
+                        failed.push(demand);
                     }
-                    Some(failure) => {
-                        if seen.insert((demand.parent, anchored.clone())) {
-                            errors.report(failure.sublayer_error(&demand.evaluated, self.identifier(demand.parent)));
-                            failed.push(demand);
-                        }
-                        continue;
-                    }
-                    None => {}
+                    continue;
                 }
             }
             pending.push(demand);
@@ -906,14 +886,10 @@ impl LayerGraph {
         self.state.sublayers.take_demands()
     }
 
-    /// The sublayer entries whose load failed, as fresh [`SublayerDemand`]s
-    /// by the layer that authored each, for the stage's load barrier after a
-    /// retry clears the failure memo
-    /// ([`clear_failed_loads`](Self::clear_failed_loads),
-    /// [`retry_failed_sublayers`](Self::retry_failed_sublayers)), so a
-    /// repaired asset reloads even when the edit itself rebuilds no stack. A
-    /// retry that fails records the identical failure again, so requeueing
-    /// is idempotent.
+    /// The sublayer entries whose load failed, each as a fresh
+    /// [`SublayerDemand`]: a repaired asset then loads also where a change of
+    /// the stage rebuilds no stack. Called once the stacks a change stranded
+    /// are swept, so no entry is demanded for a stack nothing uses.
     pub(crate) fn requeue_failed_sublayers(&self) -> Vec<SublayerDemand> {
         self.sublayers.failed.values().flatten().cloned().collect()
     }
@@ -1260,30 +1236,6 @@ impl LayerGraph {
             |id| nodes.get(&id).map_or(&[][..], |n| n.children.as_slice()),
         );
         members
-    }
-
-    /// Forgets the recorded failure of every failed sublayer entry and demands
-    /// each again, for the stage's load barrier: a `subLayers` or
-    /// `expressionVariables` edit can select a repaired asset again, and no
-    /// prim index records a sublayer's failure for its rebuild to retry.
-    /// Called once the stacks the edit
-    /// stranded are swept, so no entry is demanded for a stack nothing uses.
-    ///
-    /// Returns the demands with the assets whose failures it forgot, which
-    /// a prim index may have recorded too.
-    pub(crate) fn retry_failed_sublayers(&mut self) -> (Vec<SublayerDemand>, HashSet<String>) {
-        let demands = self.requeue_failed_sublayers();
-        let mut forgotten = HashSet::new();
-        for demand in &demands {
-            let asset = self
-                .read_view()
-                .shared()
-                .absolute_path(demand.parent, &demand.evaluated);
-            if self.state.failed_loads.remove(&asset).is_some() {
-                forgotten.insert(asset);
-            }
-        }
-        (demands, forgotten)
     }
 
     /// The layer ids + effective offsets of the root-sourced sublayer stack

@@ -348,9 +348,15 @@ pub(crate) struct BuildOutput {
     /// false, at a site of its graph. Merged up from an arc target's sub-build
     /// once its graph is grafted.
     pub(crate) authors_instanceable: bool,
+    /// Whether a node of the build's own graph that contributes opinions
+    /// authors an arc or a variant set
+    /// ([`add_expressed_arc_tasks`](Indexer::add_expressed_arc_tasks)). A
+    /// nested build's is not merged up.
+    pub(crate) authors_arcs: bool,
     /// [`Demand`]s raised by a reference/payload arc whose target layer is not
-    /// yet loaded. Non-empty means the build is incomplete and its `graph` must
-    /// not be cached; the cache loads these and recomposes.
+    /// yet loaded. While one waits ([`Demand::waits`]) the build is incomplete
+    /// and its `graph` must not be cached; the cache loads these and
+    /// recomposes. The others name assets the build took as failed.
     pub(crate) pending_loads: Vec<Demand>,
     /// The expression-variable names this build's `${VAR}` evaluations read —
     /// reference/payload asset paths and variant selections, successes and
@@ -462,11 +468,12 @@ pub(crate) struct Indexer<'a, 'f> {
     /// Whether this build met a spec that authors `instanceable` (see
     /// [`BuildOutput::authors_instanceable`]).
     authors_instanceable: bool,
+    /// Whether a node of this build authors an arc (see
+    /// [`BuildOutput::authors_arcs`]).
+    authors_arcs: bool,
     /// [`Demand`]s a reference/payload arc raised for a target layer that is
-    /// not yet loaded. Returned in [`BuildOutput`] (like
-    /// [`errors`](Self::errors)) — a non-empty list means the build is
-    /// incomplete and its graph must not be cached; the cache loads these and
-    /// recomposes. Nested sub-builds merge theirs up at their call sites.
+    /// not yet loaded, returned as [`BuildOutput::pending_loads`]. Nested
+    /// sub-builds merge theirs up at their call sites.
     pending_loads: Vec<Demand>,
     /// The expression-variable names this build's `${VAR}` evaluations read,
     /// per resolving stack (see [`BuildOutput::expr_var_deps`]). Accumulated as
@@ -514,6 +521,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
             has_payloads: false,
             reads_load_rule: false,
             authors_instanceable: false,
+            authors_arcs: false,
             pending_loads: Vec::new(),
             expr_var_deps: ExprVarDeps::default(),
             seed: None,
@@ -537,6 +545,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
             has_payloads: self.has_payloads,
             reads_load_rule: self.reads_load_rule,
             authors_instanceable: self.authors_instanceable,
+            authors_arcs: self.authors_arcs,
             pending_loads: self.pending_loads,
             expr_var_deps: self.expr_var_deps,
             nodes_copied,
@@ -1274,13 +1283,16 @@ impl<'a, 'f> Indexer<'a, 'f> {
         );
         for (bit, &(kind, _)) in EXPRESSED_ARCS.iter().enumerate() {
             if authored & (1 << bit) != 0 {
+                self.authors_arcs = true;
                 self.tasks.push(Task::new(kind, node));
             }
         }
         if authored & (1 << EXPRESSED_ARCS.len()) != 0 {
-            match self.frame {
-                Some(_) => self.authors_instanceable = true,
-                None => self.tasks.push(Task::new(TaskKind::EvalNodeVariantSets, node)),
+            if self.frame.is_some() {
+                self.authors_instanceable = true;
+            } else {
+                self.authors_arcs = true;
+                self.tasks.push(Task::new(TaskKind::EvalNodeVariantSets, node));
             }
         }
         if authored & (1 << (EXPRESSED_ARCS.len() + 1)) != 0 {

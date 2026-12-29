@@ -477,7 +477,7 @@ pub(crate) struct ApplyOutcome {
     /// Whether the round authored `expressionVariables`, which can select a
     /// repaired sublayer again: the stage retries the failed sublayer entries
     /// once the stacks the round stranded are swept
-    /// ([`LayerGraph::retry_failed_sublayers`]).
+    /// ([`LayerGraph::requeue_failed_sublayers`]).
     pub retries_sublayers: bool,
     /// Composed prim paths this apply resynced for a layer-stack reason: the
     /// indices a `subLayers`/offset/`timeCodesPerSecond` change or an
@@ -682,7 +682,7 @@ impl Changes {
                         site: (stack, path.clone()),
                         present: !stack_has_spec(view.shared(), stack, path),
                     };
-                    let moved = |reader: &&Path| store.cached(reader).shared_reads().contains(&stale);
+                    let moved = |reader: &&Path| store.dependent_index(reader).shared_reads().contains(&stale);
                     victims.extend(readers.iter().filter(moved).cloned());
                 }
             }
@@ -727,7 +727,7 @@ impl Changes {
                     readers
                         .iter()
                         .filter(|path| {
-                            let read = store.cached(path).fallback_read(stack, set);
+                            let read = store.dependent_index(path).fallback_read(stack, set);
                             read.is_none_or(|read| !now.as_ref().is_ok_and(|now| *now == read.chosen))
                         })
                         .cloned(),
@@ -900,8 +900,9 @@ impl Changes {
         // inherited `CompositionContext::may_have_clips`), and keeps the nodes
         // `NodeFlags::HAS_VALUE_CLIPS` marks, all of which only a rebuild
         // recomputes. The spec tier depends on this: `PrimIndex::respec_nodes`
-        // carries `authors_clips` across a splice untouched, which holds only
-        // while a clip field's presence never reaches that tier.
+        // carries `authors_clips` and `authors_arcs` across a splice
+        // untouched, which holds only while the presence of a clip or an arc
+        // field never reaches that tier.
         let significant = variant_sets
             || entry.flags.intersects(sdf::ChangeFlags::NON_INERT_PRIM)
             || entry.fields().any(|(field, change)| {
@@ -1544,10 +1545,6 @@ impl Changes {
             resynced.extend(cache.invalidate_clip_sources(graph.spellings(&self.edited_layers)));
         }
 
-        // The prims this round composes again try what they failed to load,
-        // and the others that recorded the same failures compose again too.
-        drop(view);
-        resynced.extend(cache.retry_dropped_failures(graph));
         resynced.sort();
         resynced.dedup();
         ApplyOutcome {

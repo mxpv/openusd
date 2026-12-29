@@ -523,6 +523,12 @@ impl ClipProbe<'_> {
             .sources_in_set(self.graph, self.diagnostics, self.set, &self.query)
     }
 
+    /// Whether the set, once asked whether it [`sources`](Self::sources) the
+    /// property, may yet do so where a file it names is found or repaired.
+    pub(crate) fn lacks_manifest(&mut self) -> Result<bool, QueryError> {
+        self.cache.lacks_manifest(self.graph, self.set, self.query.anchor)
+    }
+
     /// What the set contributes to a query that names no time.
     pub(crate) fn answer_untimed(&mut self) -> Result<ValueState, QueryError> {
         self.cache

@@ -150,11 +150,6 @@ impl StackRelocates {
             .map(|&index| &self.entries[index])
     }
 
-    /// Whether a relocate moves a prim from or to a path beneath `path`.
-    pub(crate) fn reaches_beneath(&self, path: &Path) -> bool {
-        self.by_parent.contains_subtree(path)
-    }
-
     /// The relocates whose source or origin lies at or beneath `path`, those of
     /// the strongest layer first.
     pub(crate) fn beneath(&self, path: &Path) -> impl Iterator<Item = &StackRelocate> {
@@ -899,16 +894,6 @@ mod tests {
         assert_eq!(beneath("/W/A"), [p("/W/A"), p("/W/B/K")]);
         assert!(beneath("/V").is_empty());
         assert!(beneath("/W/G").is_empty());
-
-        for (path, reaches) in [
-            ("/W", true),
-            ("/W/B", true),
-            ("/V", true),
-            ("/W/A", false),
-            ("/V/K", false),
-        ] {
-            assert_eq!(relocates.reaches_beneath(&p(path)), reaches, "{path}");
-        }
     }
 
     /// Each relocate takes a child of the prim the next one moves, so the

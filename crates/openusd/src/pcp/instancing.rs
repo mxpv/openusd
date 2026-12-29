@@ -98,10 +98,12 @@ enum Registered {
     TakenBack,
 }
 
-/// A prototype root a registration materialized, with the owner it is
-/// credited to ([`IndexCache::take_minted`]).
+/// A prim that changed with what lies beneath it, beyond what the edits that
+/// caused it reported, with the owner it is credited to: a prototype root a
+/// registration materialized, freshly minted or taken back, or a prim that
+/// settling its parent or itself found to compose differently.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Minted {
+pub(crate) struct SubtreeChange {
     pub(crate) root: Path,
     pub(crate) owner: Owner,
 }
@@ -356,6 +358,13 @@ impl PrototypeRegistry {
         // The stage's opinion reads ask about ordinary paths on every query.
         // The syntactic test answers those without a registry lookup.
         is_prototype_namespace(path) && self.by_root.contains_key(path)
+    }
+
+    /// The root of the prototype that takes its content from the instance at
+    /// `path`, its canonical one.
+    pub(super) fn root_from(&self, path: &Path) -> Option<Path> {
+        let root = self.by_instance.get(path)?;
+        (self.canonical_of(root).as_ref() == Some(path)).then(|| root.clone())
     }
 
     /// Whether `path` is a registered instance, by composed path, or a
@@ -985,7 +994,9 @@ impl IndexCache {
         // composes and memoizes nothing
         // (`IndexCache::in_unregistered_prototype`).
         if registered != Registered::Joined {
-            self.materialize_prototype(graph, &composed, &prototype);
+            let entry = self.store.entries().get(&composed).expect("an instance is cached");
+            let (index, context) = prototype_root_index(entry);
+            self.materialize_prototype(graph, &prototype, index, context);
         }
         if !self.provisional(&composed, pending_before) {
             self.registered.insert(composed.clone(), prototype.clone());
@@ -1039,7 +1050,7 @@ impl IndexCache {
         }
         let claim = self.store.claim(&[instance, composed]);
         let owner = claim.or(self.active).unwrap_or(current);
-        self.minted.push(Minted {
+        self.subtree_changes.push(SubtreeChange {
             root: prototype.clone(),
             owner,
         });
@@ -1059,9 +1070,13 @@ impl IndexCache {
     /// composes as prototype content. Every instance proxy redirects onto this
     /// namespace through [`Self::redirect_anchor`], so the prototype subtree is
     /// the one place a set of identical instances' descendants compose.
-    fn materialize_prototype(&mut self, graph: &LayerGraph, canonical: &Path, prototype: &Path) {
-        let entry = self.store.entries().get(canonical).expect("an instance is cached");
-        let (index, context) = prototype_root_index(entry);
+    pub(super) fn materialize_prototype(
+        &mut self,
+        graph: &LayerGraph,
+        prototype: &Path,
+        index: PrimIndex,
+        context: CompositionContext,
+    ) {
         let registration = Registration::of(prototype, &index, graph, ExprVarDeps::default());
         let prim = Cacheable::new(index, Diagnostics::default(), Diagnostics::default());
         self.cache_index(prototype, prim, context, registration);
@@ -1127,7 +1142,7 @@ impl IndexCache {
     pub(crate) fn forget_owners(&mut self) {
         self.store.set_owner(None);
         self.store.forget_owners();
-        self.minted.clear();
+        self.subtree_changes.clear();
         for demand in &mut self.pending_loads {
             demand.owner = None;
         }
@@ -1151,10 +1166,9 @@ impl IndexCache {
         }
     }
 
-    /// Takes the roots materialized since they were last taken, each with
-    /// the owner it is credited to ([`credit`](Self::credit)).
-    pub(crate) fn take_minted(&mut self) -> Vec<Minted> {
-        mem::take(&mut self.minted)
+    /// Takes the changes settlement found since they were last taken.
+    pub(crate) fn take_subtree_changes(&mut self) -> Vec<SubtreeChange> {
+        mem::take(&mut self.subtree_changes)
     }
 
     /// Whether any work the work set holds settles for `owner`.

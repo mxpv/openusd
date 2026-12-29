@@ -11,10 +11,11 @@ impl Stage {
     /// missing or unreadable is opened again, the prims that recorded a failure
     /// compose again, and the stage's sinks hear them for
     /// [`Cause::LoadsRetried`](crate::usd::Cause::LoadsRetried). An edit
-    /// retries only what the prims it composes again name, and a `subLayers` or
-    /// `expressionVariables` edit the failed sublayers; a missing or broken
-    /// asset fixed on disk otherwise loads here, or at
-    /// [`reload`](Self::reload).
+    /// retries only what the prims composed after it name, the value clips read
+    /// after it, and, where it changes `subLayers` or `expressionVariables`,
+    /// the failed sublayers. An asset fixed on disk otherwise loads here, or at
+    /// [`reload`](Self::reload), except a value clip or clip manifest that was
+    /// missing: the next read opens it.
     ///
     /// Fails with [`sdf::LayerError::Busy`] from inside an edit of a layer on
     /// the stage's registry, or from user code (a resolver, a file format) a

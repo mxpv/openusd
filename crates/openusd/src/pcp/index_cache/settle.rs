@@ -2,18 +2,98 @@
 //! after an edit, and moving retired prototypes' instances.
 
 use std::collections::{HashMap, HashSet};
+use std::{iter, slice};
 
 use crate::ar;
 use crate::sdf::{self, Path};
-use crate::tf;
+use crate::tf::{self, par::*};
 
-use crate::pcp::QueryError;
 use crate::pcp::diagnostics::Diagnostics;
-use crate::pcp::instancing::RetiredPrototype;
-use crate::pcp::layer_graph::LayerView;
+use crate::pcp::index_store::{Owner, PrimRevision, failed_assets};
+use crate::pcp::instancing::{RetiredPrototype, SubtreeChange, is_prototype_namespace, prototype_root_index};
+use crate::pcp::layer_graph::{LayerRead, LayerView};
+use crate::pcp::prim_index::{CompositionContext, Demand, PrimEntry, PrimIndex, Seeds};
+use crate::pcp::{LayerStackId, QueryError};
 
 use super::IndexCache;
-use super::build::{WINDOW_PER_THREAD, WalkTable};
+use super::build::{Builds, Built, Speculated, WINDOW_PER_THREAD, WalkTable, child_context};
+
+/// A settled prim that hands its children something else than the cached ones
+/// were composed from.
+struct Handover {
+    /// The prim.
+    parent: Path,
+    /// The context its children compose under.
+    context: CompositionContext,
+    /// The revision of its cached entry.
+    revision: PrimRevision,
+    /// The sites of the nodes it hands down now or handed down before, and not
+    /// both, where a child with no spec at them erases each
+    /// ([`PrimIndex::erasable_difference`]).
+    sites: Option<Vec<(LayerStackId, Path)>>,
+    /// Who the prim was dropped for.
+    owner: Option<Owner>,
+}
+
+/// What composing a cached child again below its parent's new index found.
+enum Recheck {
+    /// It reads and hands down the same. Its erased nodes, errors and
+    /// dependencies can differ.
+    Refreshed(Box<Built>),
+    /// It changed, with its build; or the build failed, waits on a layer, or
+    /// names an asset that is to be tried again.
+    Changed(Option<Box<Built>>),
+}
+
+impl Handover {
+    /// Whether `child`, cached as `old`, is known without a build to compose
+    /// as it is below `parent`, the prim's index.
+    fn keeps(&self, child: &Path, old: &PrimEntry, parent: Option<&PrimIndex>, layers: LayerRead<'_>) -> bool {
+        let (Some(sites), Some(parent)) = (&self.sites, parent) else {
+            return false;
+        };
+        old.errors.is_empty()
+            && !is_prototype_namespace(child)
+            && old.index.composes_without(child, (&self.parent, parent), sites, layers)
+    }
+
+    /// Composes `child`, cached as `old`, below `parent`, the prim's index,
+    /// and compares. A load that failed for `old` too is not tried again to
+    /// tell; the rebuild of a child that changed tries it.
+    fn recheck(
+        &self,
+        builds: &Builds<'_>,
+        child: &Path,
+        old: &PrimEntry,
+        parent: Option<&PrimIndex>,
+        load_payloads: bool,
+    ) -> Recheck {
+        let seeds = Seeds { own: None, parent };
+        let Ok(built) = builds.compose(child, &self.context, seeds, load_payloads) else {
+            return Recheck::Changed(None);
+        };
+        let Ok(&instance) = built.instanceable.as_ref() else {
+            return Recheck::Changed(None);
+        };
+        if built.demands.iter().any(Demand::waits) {
+            return Recheck::Changed(None);
+        }
+        let index = built.prim.index();
+        let same = child_context(index, child, &self.context, instance) == old.context && index.composes_as(&old.index);
+        let failed = failed_assets(built.prim.errors());
+        let untried: Vec<&str> = failed.filter(|asset| builds.layers.is_untried(asset)).collect();
+        let retries = !untried.is_empty()
+            && (!same || {
+                let known: HashSet<&str> = failed_assets(&old.errors).collect();
+                untried.iter().any(|asset| !known.contains(asset))
+            });
+        match (retries, same) {
+            (true, _) => Recheck::Changed(None),
+            (false, true) => Recheck::Refreshed(Box::new(built)),
+            (false, false) => Recheck::Changed(Some(Box::new(built))),
+        }
+    }
+}
 
 /// Settlement: each prim the work set holds is composed again, or shown to be
 /// gone, so the stacks its dropped index owned are held only while it needs
@@ -29,17 +109,19 @@ impl IndexCache {
     /// surviving instances settle into. Then the work set composes ahead
     /// ([`speculate`](Self::speculate)) a window of [`WINDOW_PER_THREAD`]
     /// prims per thread at a time; the window bounds the builds held. Each
-    /// prim is decided by [`settle_prim`](Self::settle_prim): rebuilt, which settles it;
-    /// excluded or absent, which retires it with its work subtree; or
-    /// pending, which keeps it. An error composing a prim keeps it, with the
-    /// layers its last composition used, and records the failure, which a
-    /// later round tries again; one that failed in this round is not tried
-    /// again in it. A busy store stops the pass, every prim it had not
-    /// reached kept. A prim retired, or served from elsewhere, forgets its
-    /// clip sets, which resolve afresh when it next composes; a rebuilt one
-    /// keeps them until the refresh. A pass that ends with no retired
-    /// prototype waiting forgets the retired roots, so a key that
-    /// returns after it mints a fresh prototype.
+    /// prim is decided by [`settle_prim`](Self::settle_prim): rebuilt, which
+    /// settles it; excluded or absent, which retires it with its work subtree;
+    /// or pending, which keeps it. The cached children of the prims settled
+    /// are checked after each window
+    /// ([`recheck_children`](Self::recheck_children)), until a pass over the
+    /// work drops none. An error composing a prim keeps it, with the layers
+    /// its last composition used, and records the failure, which a later round
+    /// tries again; one that failed in this round is not tried again in it. A
+    /// busy store stops the pass, every prim it had not reached kept. A prim
+    /// retired, or served from elsewhere, forgets its clip sets, which resolve
+    /// afresh when it next composes; a rebuilt one keeps them until the
+    /// refresh. A pass that ends with nothing waiting on a load forgets the
+    /// retired roots, so a key that returns after it mints a fresh prototype.
     pub(crate) fn settle_pass(&mut self, graph: &LayerView<'_>) -> Result<(), QueryError> {
         // One resolver cache scope spans the pass, as C++
         // `UsdStage::_RecomposePrims` holds one. The builds on the pool and
@@ -49,65 +131,62 @@ impl IndexCache {
         // The work composes ahead of the walk below, a window at a time, and
         // the walk takes each build where it composes the prim.
         self.begin_walk();
-        for window in self.store.work().chunks(WINDOW_PER_THREAD * tf::par::threads()) {
-            self.speculate(graph, window);
-            for path in window {
-                // An ancestor's retirement took it already.
-                if !self.store.is_unsettled(path) {
-                    continue;
+        loop {
+            let mut changed = self.recheck_children(graph);
+            for window in self.store.work().chunks(WINDOW_PER_THREAD * tf::par::threads()) {
+                self.speculate(graph, window);
+                for path in window {
+                    // An ancestor's retirement took it already.
+                    if !self.store.is_unsettled(path) {
+                        continue;
+                    }
+                    self.tally.visits += 1;
+                    self.active = self.store.owner_at(path);
+                    let demands = self.pending_loads.len();
+                    let settled = self.settle_prim(graph, path);
+                    self.note_demands(demands);
+                    match settled {
+                        // A prim served from elsewhere (an instance proxy reads
+                        // its prototype's index) settles here, its build not at
+                        // its path.
+                        Ok(Settlement::Rebuilt) => {
+                            if self.store.settle(path) {
+                                self.clip_cache.forget_prim(path);
+                            }
+                        }
+                        Ok(Settlement::Excluded | Settlement::Absent) => {
+                            for anchor in self.store.retire(path) {
+                                self.clip_cache.forget_prim(&anchor);
+                            }
+                            if !self.speculated.entries.is_empty() {
+                                self.speculated.entries.remove_subtree(path);
+                            }
+                            if let Some(waited) = &mut self.waited {
+                                waited.entries.remove_subtree(path);
+                            }
+                        }
+                        Ok(Settlement::Pending) => {}
+                        Err(error) if error.is_busy() => {
+                            // What the window settled before is read in the
+                            // meantime.
+                            while self.recheck_children(graph) {}
+                            self.end_walk();
+                            return Err(error);
+                        }
+                        Err(error) => self.store.fail(path, error.to_string()),
+                    }
                 }
-                self.tally.visits += 1;
-                let retried = self.store.is_retried(path);
-                self.active = self.store.owner_at(path);
-                let demands = self.pending_loads.len();
-                let settled = self.settle_prim(graph, path);
-                self.note_demands(demands);
-                match settled {
-                    // A prim served from elsewhere (an instance proxy reads
-                    // its prototype's index) settles here, its build not at
-                    // its path.
-                    Ok(Settlement::Rebuilt) => {
-                        if self.store.settle(path) {
-                            self.clip_cache.forget_prim(path);
-                        }
-                        // A prim composed again tries the targets it names,
-                        // as C++ opens a layer afresh at every index rebuild:
-                        // one whose rebuild read a recorded failure drops
-                        // again, once, for the stage to forget the failure
-                        // and settle it anew.
-                        if !retried {
-                            // The prim drops again for the owner it settled
-                            // for.
-                            let previous = self.store.set_owner(self.active.or(self.store.owner()));
-                            self.store.retry_failed(path);
-                            self.store.set_owner(previous);
-                        }
-                    }
-                    Ok(Settlement::Excluded | Settlement::Absent) => {
-                        for anchor in self.store.retire(path) {
-                            self.clip_cache.forget_prim(&anchor);
-                        }
-                        if !self.speculated.entries.is_empty() {
-                            self.speculated.entries.remove_subtree(path);
-                        }
-                        if let Some(waited) = &mut self.waited {
-                            waited.entries.remove_subtree(path);
-                        }
-                    }
-                    Ok(Settlement::Pending) => {}
-                    Err(error) if error.is_busy() => {
-                        self.end_walk();
-                        return Err(error);
-                    }
-                    Err(error) => self.store.fail(path, error.to_string()),
-                }
+                changed |= self.recheck_children(graph);
+            }
+            if !changed {
+                break;
             }
         }
         self.end_walk();
         self.walk_pass(graph)?;
         // Every instance this pass registered has taken its root back, so a
-        // root still retired has none, unless a transfer still waiting on a
-        // load claims it later.
+        // root still retired has none, unless a retired record that still
+        // waits, or an instance waiting on a load, claims it later.
         //
         // TODO: an instance of a retired key that no settlement registers,
         // because nothing has queried it yet, finds its root forgotten: one
@@ -120,7 +199,7 @@ impl IndexCache {
         // abandoned rather than not yet rediscovered, deciding identity
         // lifetime, diagnostic retention, invalidation and reclamation of the
         // parked work together.
-        if !self.store.has_retired() {
+        if !self.store.has_retired() && !self.pending_loads.iter().any(Demand::waits) {
             self.prototypes.forget_retired();
         }
         // The anchors this pass rebuilt refresh against their new indices.
@@ -143,6 +222,7 @@ impl IndexCache {
         self.active = None;
         self.taken = sdf::PathSet::default();
         self.speculated = WalkTable::new(0);
+        self.rechecked = sdf::PathMap::default();
         self.waited = None;
         self.store.resume_filing();
     }
@@ -264,6 +344,186 @@ impl IndexCache {
                 demand.owner = Some(owner);
             }
         }
+    }
+
+    /// Checks the cached children of each prim settled since the last check
+    /// that hands down something else than they were composed from. A child
+    /// that composes as it is cached is kept, and what lies beneath it stands.
+    /// One that reads and hands down the same takes its new index in place.
+    /// Any other child is dropped into the work set, to settle in its turn,
+    /// and is credited as changed to the owner its parent was dropped for.
+    /// Returns whether a cached prim was dropped or composed again otherwise,
+    /// which [`rereads`](Self::rereads) counts too.
+    ///
+    /// The builds are held a window of [`WINDOW_PER_THREAD`] per thread at a
+    /// time, but for those of the changed children, which take the place of
+    /// the indices dropped.
+    ///
+    /// A settled prim that now reads specs the edit neither added nor removed
+    /// is credited as changed too: what its parent hands down changed, and a
+    /// child can have appeared beneath it.
+    ///
+    /// C++ leaves the children as they are where a change of the parent is
+    /// not significant.
+    fn recheck_children(&mut self, graph: &LayerView<'_>) -> bool {
+        let changed = self.replace_children(graph);
+        self.rereads += u64::from(changed);
+        changed
+    }
+
+    /// [`recheck_children`](Self::recheck_children), uncounted.
+    fn replace_children(&mut self, graph: &LayerView<'_>) -> bool {
+        let mut changed = false;
+        let mut handovers = Vec::new();
+        let mut reread = Vec::new();
+        for (path, handed) in self.store.take_settled() {
+            let owner = handed.as_ref().and_then(|handed| handed.owner);
+            changed |= self.refresh_prototype_root(graph, &path, owner);
+            let Some(entry) = self.store.entries().get(&path) else {
+                let below = self.store.entries().nearest_descendants(&path);
+                let below: Vec<Path> = below.map(|(below, _)| below.clone()).collect();
+                changed |= !below.is_empty();
+                for path in below {
+                    self.drop_changed(&path, owner);
+                }
+                continue;
+            };
+            let Some(handed) = handed else { continue };
+            let same = entry.index.hands_down_as(&handed.index);
+            if handed.outdated
+                || !same
+                    && entry
+                        .index
+                        .reads_beyond(&handed.index, &handed.respecced, graph.shared())
+            {
+                reread.push((path.clone(), owner));
+            }
+            let alike = !handed.outdated && entry.context == handed.context;
+            if alike && same || self.store.entries().children(&path).next().is_none() {
+                continue;
+            }
+            handovers.push(Handover {
+                sites: alike.then(|| entry.index.erasable_difference(&handed.index)).flatten(),
+                context: entry.context.clone(),
+                revision: entry.revision,
+                parent: path,
+                owner,
+            });
+        }
+        for (path, owner) in reread {
+            self.credit_changed([path], owner);
+        }
+        if handovers.is_empty() {
+            return changed;
+        }
+
+        let scope = ar::CacheScope::current().unwrap_or_default();
+        let builds = Builds {
+            layers: graph.shared().without_retries(),
+            fallbacks: &self.variant_fallbacks,
+            scope: &scope,
+        };
+        let entries = self.store.entries();
+        let children = handovers.iter().flat_map(|handover| {
+            let seed = entries.get(&handover.parent).map(|entry| &entry.index);
+            entries
+                .children(&handover.parent)
+                .map(move |(child, old)| (handover, seed, child, old))
+        });
+        let children: Vec<_> = children.collect();
+        let kept: Vec<bool> = children
+            .maybe_par_iter()
+            .map(|&(handover, seed, child, old)| handover.keeps(child, old, seed, builds.layers))
+            .collect();
+        let jobs: Vec<(&Handover, Path, bool)> = (children.into_iter().zip(kept))
+            .filter(|&(_, kept)| !kept)
+            .map(|((handover, _, child, _), _)| (handover, child.clone(), self.is_loaded(child)))
+            .collect();
+
+        let mut replaced = Vec::new();
+        for window in jobs.chunks(WINDOW_PER_THREAD * tf::par::threads()) {
+            let entries = self.store.entries();
+            let checked: Vec<Recheck> = window
+                .maybe_par_iter()
+                .map(|(handover, child, load)| {
+                    let old = entries.get(child).expect("a checked child is cached");
+                    let seed = entries.get(&handover.parent).map(|entry| &entry.index);
+                    handover.recheck(&builds, child, old, seed, *load)
+                })
+                .collect();
+            let mut refreshed = Vec::new();
+            for ((handover, child, load), checked) in window.iter().zip(checked) {
+                match checked {
+                    Recheck::Refreshed(built) => refreshed.push((child.clone(), built.prim, built.registration)),
+                    Recheck::Changed(built) => {
+                        let ahead = built.map(|built| (handover.revision, Box::new(Speculated::new(*built, *load))));
+                        replaced.push((child.clone(), handover.owner, ahead));
+                    }
+                }
+            }
+            self.store.install_refreshed(refreshed);
+        }
+        if replaced.is_empty() {
+            return changed;
+        }
+        self.clear_population_memos();
+        for (child, owner, ahead) in replaced {
+            self.drop_changed(&child, owner);
+            if let Some(ahead) = ahead {
+                self.rechecked.insert(child, ahead);
+            }
+        }
+        true
+    }
+
+    /// Drops the cached prim at `path`, which composes differently now, into
+    /// the work set for `owner`, and credits it to them as changed, with the
+    /// prototypes and instances an instance or a prototype root retires.
+    fn drop_changed(&mut self, path: &Path, owner: Option<Owner>) {
+        let current = self.store.owner();
+        self.store.set_owner(owner.or(current));
+        let retired = if self.prototypes.is_registered(path) {
+            self.drop_retiring(slice::from_ref(path))
+        } else {
+            self.store.remove_all([path]);
+            Vec::new()
+        };
+        self.store.set_owner(current);
+        self.credit_changed(iter::once(path.clone()).chain(retired), owner);
+    }
+
+    /// Credits `prims` as changed, with what lies beneath them, to `owner`, or
+    /// to the current one. No one is told while neither is set.
+    fn credit_changed(&mut self, prims: impl IntoIterator<Item = Path>, owner: Option<Owner>) {
+        if let Some(owner) = owner.or(self.store.owner()) {
+            self.subtree_changes.extend(prims.into_iter().map(|root| SubtreeChange {
+                root,
+                owner: owner.of_change(),
+            }));
+        }
+    }
+
+    /// Composes the root of the prototype that takes its content from the
+    /// instance at `path`, settled now, again where the instance gives it
+    /// something else than it holds. Returns whether it did.
+    fn refresh_prototype_root(&mut self, graph: &LayerView<'_>, path: &Path, owner: Option<Owner>) -> bool {
+        let Some(root) = self.prototypes.root_from(path) else {
+            return false;
+        };
+        let entries = self.store.entries();
+        let (Some(source), Some(held)) = (entries.get(path), entries.get(&root)) else {
+            return false;
+        };
+        let (index, context) = prototype_root_index(source);
+        if context == held.context && index.composes_as(&held.index) {
+            return false;
+        }
+        let current = self.store.owner();
+        self.store.set_owner(owner.or(current));
+        self.store.remove_all([&root]);
+        self.store.set_owner(current);
+        self.materialize_prototype(graph, &root, index, context);
+        true
     }
 
     /// Decides the work-set prim at `path`. Deciding it rebuilds its index,
@@ -482,21 +742,24 @@ fn translated(instance: &Path, moved: &sdf::PathMap<Vec<Path>>) -> Vec<Path> {
 
 #[cfg(test)]
 mod tests {
-    use std::{iter, slice};
+    use std::sync::Arc;
+    use std::{iter, mem, slice};
 
     use crate::Result;
     use crate::sdf::SpecType;
+    use crate::sdf::layer_registry::LoadError;
     use crate::sdf::schema::{ChildrenKey, FieldKey};
     use crate::tf::Token;
     use crate::vt::Value;
 
-    use crate::pcp::layer_graph::LayerGraph;
-    use crate::pcp::{CompositionDiagnostic, Minted};
+    use crate::pcp::layer_graph::{LayerGraph, LoadFailure};
+    use crate::pcp::{CompositionDiagnostic, SubtreeChange};
 
     use super::*;
     use crate::pcp::index_cache::Tally;
     use crate::pcp::index_cache::tests::{
-        REFERENCING, compose, edit_field, edit_layer, evicted, fresh_cache, in_memory_stack, run_change,
+        REFERENCING, compose, edit_field, edit_layer, evicted, fresh_cache, in_memory_stack, parse_named_layer,
+        run_change,
     };
     use crate::pcp::index_store::{Owner, PrimRevision};
 
@@ -810,6 +1073,299 @@ mod tests {
         Ok(())
     }
 
+    /// A prim that specializes a class beneath `D`, whose variant the first of
+    /// `/E` and `/B` to hold a `D` selects.
+    const SELECTED: &str = r#"#usda 1.0
+def "E" (variants = { string v = "x" }) {}
+def "B" (variants = { string v = "y" }) { over "D" {} }
+def "P" (
+    references = [</E>, </B>]
+    variantSets = "v"
+)
+{
+    def "C" {}
+    def "D" { def "X" (specializes = </P/C>) {} }
+    variantSet "v" = {
+        "x" { over "C" { def "KX" {} } }
+        "y" { over "C" { def "KY" {} } }
+    }
+}
+"#;
+
+    /// A prim that edits applied before one settlement both respecify and
+    /// reach through its parent is reported with what lies beneath it, in
+    /// either order, and where an edit takes its spec away again.
+    #[test]
+    fn settle_queued_rereads() -> Result<()> {
+        let (above, own) = ("/E/D", "/B/D/X");
+        for edits in [
+            &[(true, own), (true, above)][..],
+            &[(true, above), (true, own)],
+            &[(true, own), (true, above), (false, own)],
+            &[(true, above), (true, own), (false, own)],
+        ] {
+            let (mut graph, mut cache) = in_memory_stack(SELECTED);
+            compose(&graph, &mut cache, &["/P", "/P/D", "/P/D/X"])?;
+            let owner = Owner::new(7);
+            for (added, site) in edits {
+                cache.store.set_owner(Some(owner));
+                apply_edit(&mut graph, &mut cache, |e| {
+                    if *added {
+                        sdf::PrimSpec::new(e.data_mut(), *site, sdf::Specifier::Over, "")?;
+                    } else {
+                        e.remove_spec(&sdf::path(site)?)?;
+                    }
+                    Ok(())
+                })?;
+            }
+            cache.settle_pass(&graph.read_view())?;
+            let x = sdf::path("/P/D/X")?;
+            let changed: Vec<Path> = cache
+                .take_subtree_changes()
+                .into_iter()
+                .map(|change| change.root)
+                .collect();
+            assert!(changed.contains(&x), "{edits:?}: {changed:?}");
+            assert!(evicted(&cache).is_empty() && !cache.store.has_work(), "{edits:?}");
+        }
+        Ok(())
+    }
+
+    /// A prim edits respecify and leave as it was is not reported changed,
+    /// also where one replaces the spec another added.
+    #[test]
+    fn settle_respecced_alone() -> Result<()> {
+        let (mut graph, mut cache) = in_memory_stack(SELECTED);
+        compose(&graph, &mut cache, &["/P", "/P/D", "/P/D/X"])?;
+        cache.store.set_owner(Some(Owner::new(7)));
+        for replaced in [false, true] {
+            apply_edit(&mut graph, &mut cache, |e| {
+                if replaced {
+                    e.remove_spec(&sdf::path("/B/D/X")?)?;
+                }
+                sdf::PrimSpec::new(e.data_mut(), "/B/D/X", sdf::Specifier::Over, "")?;
+                Ok(())
+            })?;
+        }
+        cache.settle_pass(&graph.read_view())?;
+        assert_eq!(cache.take_subtree_changes(), []);
+        Ok(())
+    }
+
+    /// A prim edits respecify is reported with what lies beneath it where it
+    /// comes to read a spec that an edit put out of its reach.
+    #[test]
+    fn settle_unreached_respec() -> Result<()> {
+        let text = SELECTED
+            .replace(r#"string v = "x" }) {}"#, r#"string v = "x" }) { over "D" {} }"#)
+            .replace(r#"over "C" { def "KX" {} }"#, r#"over "U" {}"#)
+            .replace(r#"over "C" { def "KY" {} }"#, r#"over "U" {}"#);
+        let (mut graph, mut cache) = in_memory_stack(&text);
+        compose(&graph, &mut cache, &["/P", "/P/D", "/P/D/X"])?;
+        cache.store.set_owner(Some(Owner::new(7)));
+        for site in ["/B/D/X", "/P{v=y}C/K"] {
+            apply_edit(&mut graph, &mut cache, |e| {
+                sdf::PrimSpec::new(e.data_mut(), site, sdf::Specifier::Over, "")?;
+                Ok(())
+            })?;
+        }
+        apply_edit(&mut graph, &mut cache, |e| {
+            e.remove_spec(&sdf::path("/E/D")?)?;
+            Ok(())
+        })?;
+        cache.settle_pass(&graph.read_view())?;
+        let x = sdf::path("/P/D/X")?;
+        assert_eq!(cache.prim_children(&graph.read_view(), &x)?, ["K"]);
+        let changes = cache.take_subtree_changes();
+        assert!(changes.iter().any(|change| change.root == x), "{changes:?}");
+        Ok(())
+    }
+
+    /// Records the loads `cache` waits for as failed.
+    fn fail_loads(graph: &mut LayerGraph, cache: &mut IndexCache) {
+        for demand in mem::take(&mut cache.pending_loads) {
+            let reason = LoadError::Unresolved {
+                asset_path: demand.asset_path.clone(),
+            };
+            graph.mark_load_failed(&demand.asset_path, LoadFailure::Unreadable(Arc::new(reason)));
+        }
+    }
+
+    /// A prim whose rebuild tries a failed load again waits for it, and so do
+    /// the prims beneath it, also where the pass goes on to settle the children
+    /// of another, or has walks queued.
+    #[test]
+    fn settle_retry_waits() -> Result<()> {
+        let text = format!(
+            "{SELECTED}def \"F\" {{}}\ndef \"N\" (references = </F>) {{\n    def \"D\" (references = @bad.usda@</M>) {{ def \"X\" {{}} }}\n}}\n"
+        );
+        let (mut graph, mut cache) = in_memory_stack(&text);
+        compose(&graph, &mut cache, &["/N", "/P", "/P/D", "/P/D/X"])?;
+        let failed = sdf::path("/N/D")?;
+        cache.ensure_index(&graph.read_view(), &failed)?;
+        fail_loads(&mut graph, &mut cache);
+        compose(&graph, &mut cache, &["/N/D", "/N/D/X"])?;
+        assert!(cache.is_indexed(&failed));
+        cache.store.set_complete(true);
+        cache.store.set_owner(Some(Owner::new(3)));
+
+        // The first settles into a load, which fails before the second.
+        for sites in [["/F/D", "/F/D/X"], ["/E/D", "/E/D/X"]] {
+            apply_edit(&mut graph, &mut cache, |e| {
+                for site in sites {
+                    sdf::PrimSpec::new(e.data_mut(), site, sdf::Specifier::Over, "")?;
+                }
+                Ok(())
+            })?;
+            graph.begin_retries();
+            cache.begin_round();
+            cache.settle_pass(&graph.read_view())?;
+            assert_eq!(evicted(&cache), ["/N/D", "/N/D/X"], "{sites:?}");
+            fail_loads(&mut graph, &mut cache);
+        }
+        Ok(())
+    }
+
+    /// An edit reaches a prim that a resync dropped and that waits for a load
+    /// tried again.
+    #[test]
+    fn settle_retry_reached() -> Result<()> {
+        let text = "#usda 1.0\ndef \"S\" {}\ndef \"D\" (prepend references = [</S>, @bad.usda@</M>]) {}\n";
+        let (mut graph, mut cache) = in_memory_stack(text);
+        let failed = sdf::path("/D")?;
+        cache.ensure_index(&graph.read_view(), &failed)?;
+        fail_loads(&mut graph, &mut cache);
+        cache.ensure_index(&graph.read_view(), &failed)?;
+        assert!(cache.is_indexed(&failed));
+        cache.store.remove_subtrees([&failed]);
+        graph.begin_retries();
+        cache.settle_pass(&graph.read_view())?;
+        assert_eq!(evicted(&cache), ["/D"]);
+
+        apply_edit(&mut graph, &mut cache, |e| {
+            sdf::PrimSpec::new(e.data_mut(), "/S/C", sdf::Specifier::Def, "")?;
+            Ok(())
+        })?;
+        cache.settle_pass(&graph.read_view())?;
+        fail_loads(&mut graph, &mut cache);
+        cache.settle_pass(&graph.read_view())?;
+        assert_eq!(cache.prim_children(&graph.read_view(), &failed)?, ["C"]);
+        Ok(())
+    }
+
+    /// A dropped prim a read rebuilds stays its owner's work until its
+    /// children are checked.
+    #[test]
+    fn settle_rebuilt_owned() -> Result<()> {
+        let (mut graph, mut cache) = in_memory_stack(SELECTED);
+        compose(&graph, &mut cache, &["/P", "/P/D", "/P/D/X"])?;
+        let owner = Owner::new(7);
+        cache.store.set_owner(Some(owner));
+        apply_edit(&mut graph, &mut cache, |e| {
+            sdf::PrimSpec::new(e.data_mut(), "/E/D", sdf::Specifier::Over, "")?;
+            Ok(())
+        })?;
+        cache.ensure_index(&graph.read_view(), &sdf::path("/P/D")?)?;
+        assert!(evicted(&cache).is_empty() && cache.has_work_of(owner));
+        cache.settle_pass(&graph.read_view())?;
+        let changes = cache.take_subtree_changes();
+        let x = sdf::path("/P/D/X")?;
+        assert!(changes.iter().any(|change| change.root == x), "{changes:?}");
+        assert!(!cache.has_work_of(owner));
+        Ok(())
+    }
+
+    /// A spec added in a second layer of a stack a prim reaches both through
+    /// its parent and through its parent's own arc refreshes it in place.
+    #[test]
+    fn settle_twice_reached() -> Result<()> {
+        let root = r#"#usda 1.0
+(
+    subLayers = [@weak.usda@]
+)
+def "A" (references = </R>) { def "B" (references = </R/B>) {} }
+"#;
+        let layers = vec![
+            parse_named_layer("root.usda", root),
+            parse_named_layer("weak.usda", "#usda 1.0\ndef \"R\" { def \"B\" { def \"C\" {} } }\n"),
+        ];
+        let mut graph = LayerGraph::from_layers(layers, 0, sdf::LayerRegistry::default());
+        let mut cache = fresh_cache();
+        compose(&graph, &mut cache, &["/A", "/A/B", "/A/B/C"])?;
+        apply_edit(&mut graph, &mut cache, |e| {
+            sdf::PrimSpec::new(e.data_mut(), "/R/B/C", sdf::Specifier::Over, "")?;
+            Ok(())
+        })?;
+        assert!(!evicted(&cache).contains(&"/A/B/C".to_owned()), "{:?}", evicted(&cache));
+        Ok(())
+    }
+
+    /// A child a check composes again is not reported changed for the specs of
+    /// a node its instance silences.
+    #[test]
+    fn settle_silenced_spec() -> Result<()> {
+        let (mut graph, mut cache) = in_memory_stack(
+            r#"#usda 1.0
+class "K" {}
+def "E" {}
+def "R" { def "D" { def "X" (inherits = </K>) {} } }
+def "I" (
+    instanceable = true
+    references = [</E>, </R>]
+)
+{
+    over "D" {}
+}
+"#,
+        );
+        let instance = sdf::path("/I")?;
+        compose(&graph, &mut cache, &["/I"])?;
+        let root = cache.prototype_of(&graph.read_view(), &instance)?.expect("an instance");
+        let x = root.append_path("D/X")?;
+        cache.ensure_index(&graph.read_view(), &x)?;
+        cache.store.set_owner(Some(Owner::new(7)));
+        for site in ["/I/D/X", "/E/D"] {
+            apply_edit(&mut graph, &mut cache, |e| {
+                sdf::PrimSpec::new(e.data_mut(), site, sdf::Specifier::Over, "")?;
+                Ok(())
+            })?;
+            cache.settle_pass(&graph.read_view())?;
+        }
+        let changes = cache.take_subtree_changes();
+        assert!(!changes.iter().any(|change| change.root == x), "{changes:?}");
+        Ok(())
+    }
+
+    /// A prim composed alone caches its ancestors, and hears of a spec at a
+    /// site it inherits that held none.
+    #[test]
+    fn settle_composed_alone() -> Result<()> {
+        let text =
+            "#usda 1.0\ndef \"Source\" {}\ndef \"Ref\" (references = </Source>) { def \"C\" { def \"G\" {} } }\n";
+        for (cached, added, child) in [
+            (&["/Ref/C"][..], "/Source/C", "/Ref/C"),
+            (&["/Ref/C/G"], "/Source/C/G", "/Ref/C/G"),
+            (&["/Ref", "/Ref/C/G"], "/Source/C/G", "/Ref/C/G"),
+            (&["/Ref", "/Ref/C/G"], "/Source/C", "/Ref/C/G"),
+        ] {
+            let (mut graph, mut cache) = in_memory_stack(text);
+            compose(&graph, &mut cache, cached)?;
+            for above in ["/Ref", "/Ref/C"] {
+                assert!(cache.is_indexed(&sdf::path(above)?), "{cached:?}");
+            }
+            apply_edit(&mut graph, &mut cache, |e| {
+                sdf::PrimSpec::new(e.data_mut(), format!("{added}/New"), sdf::Specifier::Def, "")?;
+                Ok(())
+            })?;
+            cache.settle_pass(&graph.read_view())?;
+            let paths = [child.to_owned()];
+            let warm = composed(&graph, &mut cache, &paths)?;
+            let mut fresh = fresh_cache();
+            assert_eq!(warm, composed(&graph, &mut fresh, &paths)?, "{cached:?} {added}");
+        }
+        Ok(())
+    }
+
     /// Settles the work set once, returning what that cost.
     fn settle_cost(graph: &LayerGraph, cache: &mut IndexCache) -> Result<Tally> {
         cache.tally = Tally::default();
@@ -985,7 +1541,7 @@ mod tests {
                 cache.queue_resyncs(&[sdf::path("/W")?], &[]);
                 assert_windows(&cache);
                 let cost = settle_cost(&graph, &mut cache)?;
-                assert!(cache.take_minted().is_empty(), "no prototype");
+                assert!(cache.take_subtree_changes().is_empty(), "no prototype");
                 assert!(evicted(&cache).is_empty(), "the work set drained");
                 assert!(cache.store.walk_work().is_empty(), "the resync is walked");
                 for path in &paths {
@@ -1029,7 +1585,7 @@ mod tests {
                 cache.queue_resyncs(slice::from_ref(&instance), &[]);
                 assert_windows(&cache);
                 let cost = settle_cost(&graph, &mut cache)?;
-                let notices = (cache.take_minted(), revisions(&cache));
+                let notices = (cache.take_subtree_changes(), revisions(&cache));
                 assert!(evicted(&cache).is_empty(), "the work set drained");
                 assert!(cache.store.walk_work().is_empty(), "the resync is walked");
                 assert!(cache.is_instance(&graph.read_view(), &instance)?);
@@ -1042,7 +1598,7 @@ mod tests {
         };
         let serial = settle(1)?;
         let prototype = serial.2.clone().expect("/I is an instance");
-        let minted = Minted {
+        let minted = SubtreeChange {
             root: prototype,
             owner: OWNER,
         };

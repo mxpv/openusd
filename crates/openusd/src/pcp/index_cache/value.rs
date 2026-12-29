@@ -398,10 +398,10 @@ impl IndexCache {
     /// Resolves the cacheable value source for an attribute (the source half of
     /// [`Self::value_at`]), so a [`Stage::attribute_query`] can replay it
     /// across time codes. A source no one layer's samples or spline stand in
-    /// for — value clips, or a value that composes — resolves as
-    /// [`AttributeValueSource::PerTime`], and the query falls back to
-    /// `value_at` per call. `declared` is whether a schema declares the
-    /// attribute ([`Self::ensure_attr_index`]).
+    /// for — value clips, those that failed to load included, or a value that
+    /// composes — resolves as [`AttributeValueSource::PerTime`], and the query
+    /// falls back to `value_at` per call. `declared` is whether a schema
+    /// declares the attribute ([`Self::ensure_attr_index`]).
     ///
     /// [`Stage::attribute_query`]: crate::usd::Stage::attribute_query
     pub(crate) fn resolve_value_source(
@@ -1309,8 +1309,10 @@ impl OpinionResolver for SourceResolver<'_> {
         // query replays them through `value_at` per time code — whether the set
         // answers or a stronger composing `default` draws on it. Participation
         // reads the set's manifest, which a set authoring none generates from
-        // its clips; a clip opens when a time it is active at is read.
-        if !probe.sources()? {
+        // its clips, opening them; with an authored one, a clip opens when a
+        // time it is active at is read. A set that failed to load a file can
+        // take part at a later read, which no stamp of the prim tells.
+        if !probe.sources()? && !probe.lacks_manifest()? {
             return Ok(Step::Continue);
         }
         self.source = Some(AttributeValueSource::PerTime);

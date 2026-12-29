@@ -210,15 +210,16 @@ impl IndexCache {
             let clips = ClipTier::new(&entries, &mut clip_cache, &mut diagnostics);
             let walked = Self::resolve_property_in(graph, clips, &prim, suffix, mode, &mut resolver);
             self.clip_cache.pending.append(&mut clip_cache.pending);
-            walked?;
-            if clip_cache.outgrew(&self.clip_cache) {
+            let outgrew = clip_cache.outgrew(&self.clip_cache);
+            drop(clip_cache);
+            if outgrew {
                 // The stage lacks a manifest or a path the walk needed. A read
-                // of the stage registers the sets it has itself and keeps what
-                // they need for the next question. The answer is the walk's
-                // alone.
+                // of the stage keeps what the sets it has itself need for the
+                // next question. The answer is the walk's alone.
                 self.ensure_index(graph, &composed)?;
                 let _ = self.resolve_property(graph, &composed, suffix, mode, &mut standing());
             }
+            walked?;
         }
         Ok(Some(match resolver {
             StandingResolver { reached: false, .. } => Standing::Absent,
@@ -259,27 +260,29 @@ impl IndexCache {
                 .prim
                 .nth_parent(below)
                 .expect("a prim path has its depth of ancestors");
+            // An instance has an index of its own, beside the one of its
+            // prototype's root.
+            let parent = path.parent().expect("a prim has a parent");
+            let composed = path
+                .replace_prefix(&parent, &self.prototypes.composed_path(&parent))
+                .expect("the parent is an ancestor");
+            // A target the stage's own index of the prim failed to load is
+            // tried again when that index composes again.
+            let failed: Vec<&str> = self.store.failed_loads(&composed).collect();
+            let reads = match failed.is_empty() {
+                true => layers,
+                false => layers.without_retries(),
+            };
             let (index, _errors, raised, _deps, _copied) = PrimIndex::build_with_cache(
                 &path,
-                layers,
+                reads,
                 &parent_ctx,
                 &self.variant_fallbacks,
                 Seeds::of(&chain.entries, &path),
                 self.is_loaded(&path),
             )?;
-            // A target the stage's own index of the prim failed to resolve is
-            // looked up again when that index composes again.
-            demands.extend(raised.into_iter().filter(|demand| {
-                demand.waits() || {
-                    // An instance has an index of its own, beside the one of
-                    // its prototype's root.
-                    let parent = path.parent().expect("a prim has a parent");
-                    let composed = path
-                        .replace_prefix(&parent, &self.prototypes.composed_path(&parent))
-                        .expect("the parent is an ancestor");
-                    !self.store.records_failure(&composed, &demand.asset_path)
-                }
-            }));
+            let known = |demand: &Demand| failed.contains(&demand.asset_path.as_str());
+            demands.extend(raised.into_iter().filter(|demand| demand.waits() || !known(demand)));
             let context = index.context_for_children(&parent_ctx);
             let entry = private_entry(index, context);
             if below == 0 {

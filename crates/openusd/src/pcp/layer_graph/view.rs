@@ -10,7 +10,7 @@ use crate::tf;
 use crate::vt::Value;
 
 use super::state::GraphState;
-use super::{LayerGraph, LayerId, maintenance_read};
+use super::{LayerGraph, LayerId, LoadFailure, maintenance_read};
 
 /// A [`LayerGraph`] with its layers' content borrowed for reading: what a
 /// composition query reads layers through. It derefs to the graph for the
@@ -68,6 +68,7 @@ impl LayerView<'_> {
             state: &self.state,
             contents: self.store.contents(),
             packages: self.store.packages(),
+            retries: true,
         }
     }
 
@@ -124,6 +125,9 @@ pub(crate) struct LayerRead<'a> {
     contents: &'a sdf::Contents,
     /// The packages the live layers among them were read from.
     packages: sdf::LivePackages<'a>,
+    /// Whether a build demands an asset that is to be tried again
+    /// ([`arc_failure`](Self::arc_failure)).
+    retries: bool,
 }
 
 impl Deref for LayerRead<'_> {
@@ -135,6 +139,18 @@ impl Deref for LayerRead<'_> {
 }
 
 impl<'a> LayerRead<'a> {
+    /// The same layers, for a build that reports each recorded failure and
+    /// tries no load again.
+    pub(crate) fn without_retries(self) -> Self {
+        Self { retries: false, ..self }
+    }
+
+    /// The failure an arc to `asset_path` reports, or `None` where the asset is
+    /// to be loaded.
+    pub(crate) fn arc_failure(&self, asset_path: &str) -> Option<&'a LoadFailure> {
+        self.state.load_failure(asset_path, self.retries)
+    }
+
     /// `asset_path`, authored in the layer `anchor`, as an identifier through
     /// the graph's registry (C++ `SdfComputeAssetPathRelativeToLayer`). The
     /// packages its rules read are those the store holds beside `anchor`, so

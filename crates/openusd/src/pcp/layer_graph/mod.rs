@@ -282,11 +282,10 @@ pub(crate) enum ExternalStack {
 /// Why a prior on-demand open of an asset failed, memoized in
 /// [`failed_loads`](GraphState::failed_loads) so composition stops retrying
 /// the asset and every referrer's diagnostic can be re-derived from it. An
-/// [`Unreadable`](Self::Unreadable) failure is terminal until a retry, a
-/// reload, or an edit that composes a prim naming the asset again clears
-/// it; an
-/// [`Unresolved`](Self::Unresolved) one blocks nothing once the asset
-/// resolves again (the file has since appeared).
+/// [`Unreadable`](Self::Unreadable) failure stands until a change of the stage
+/// has the asset tried again ([`LayerGraph::begin_retries`]), a retry or a
+/// reload. An [`Unresolved`](Self::Unresolved) one stops the load barriers only
+/// while the asset does not resolve.
 #[derive(Debug, Clone)]
 pub(crate) enum LoadFailure {
     /// The asset path did not resolve to a physical location.
@@ -296,7 +295,27 @@ pub(crate) enum LoadFailure {
     Unreadable(Arc<sdf::layer_registry::LoadError>),
 }
 
+/// An asset that failed to load.
+#[derive(Debug, Clone)]
+pub(crate) struct FailedLoad {
+    /// Why its last open failed.
+    failure: LoadFailure,
+    /// Whether that open came after the last change of the stage
+    /// ([`LayerGraph::begin_retries`]). Another is demanded as an asset never
+    /// opened.
+    tried: bool,
+}
+
 impl LoadFailure {
+    /// Whether a prim that reported `other` reports this failure alike.
+    pub(crate) fn reads_as(&self, other: &Self) -> bool {
+        match (self, other) {
+            (LoadFailure::Unresolved, LoadFailure::Unresolved) => true,
+            (LoadFailure::Unreadable(a), LoadFailure::Unreadable(b)) => tf::error_chain(&**a) == tf::error_chain(&**b),
+            _ => false,
+        }
+    }
+
     /// The per-referrer sublayer diagnostic for this failure: the entry
     /// `asset_path`, authored by `introduced_by`, names an asset that did not
     /// resolve or could not be read.
@@ -858,18 +877,19 @@ impl LayerGraph {
     /// reference/payload arc, a per-referrer sublayer diagnostic at each stack
     /// rebuild. Called from the stage's load barriers.
     pub(crate) fn mark_load_failed(&mut self, asset_path: &str, failure: LoadFailure) {
-        self.state.failed_loads.insert(asset_path.to_string(), failure);
+        let load = FailedLoad { failure, tried: true };
+        self.state.failed_loads.insert(asset_path.to_string(), load);
     }
 
     /// Forgets each recorded resolve failure whose asset the resolver now
-    /// finds, returning whether there was one.
+    /// finds, returning those assets.
     pub(crate) fn forget_resolvable_failures(&mut self) -> HashSet<String> {
         let registry = &self.registry;
         let resolvable: HashSet<String> = self
             .failed_loads
             .iter()
-            .filter(|(asset_path, failure)| {
-                matches!(failure, LoadFailure::Unresolved)
+            .filter(|(asset_path, load)| {
+                matches!(load.failure, LoadFailure::Unresolved)
                     && registry
                         .resolver()
                         .resolve(asset_path, ar::ResolverContext::empty())
@@ -1004,8 +1024,7 @@ impl LayerGraph {
     }
 
     /// The recorded failure that still keeps `asset_path` from being opened
-    /// again: an unreadable one until a retry, or a rebuild of a prim that
-    /// recorded it, clears it, and an unresolved one
+    /// again: an unreadable one until the stage changes, an unresolved one only
     /// while the asset neither resolves nor names a layer the registry holds
     /// (an adopted or anonymous one is found without resolving).
     ///
@@ -1014,7 +1033,7 @@ impl LayerGraph {
     /// load barrier's `forget_resolvable_failures` could clear the record
     /// instead.
     pub(crate) fn blocking_failure(&self, asset_path: &str) -> Option<&LoadFailure> {
-        self.failed_loads.get(asset_path).filter(|failure| match failure {
+        self.load_failure(asset_path, true).filter(|failure| match failure {
             LoadFailure::Unreadable(_) => true,
             LoadFailure::Unresolved => {
                 self.registry
@@ -1029,23 +1048,20 @@ impl LayerGraph {
         })
     }
 
-    /// Forgets the recorded failures of `assets`, the targets a prim composed
-    /// again names, so its rebuild opens them again.
-    pub(crate) fn forget_load_failures(&mut self, assets: impl IntoIterator<Item = String>) {
-        for asset in assets {
-            self.state.failed_loads.remove(&asset);
+    /// Lets each asset that failed to load be opened once more, by the first
+    /// prim or sublayer entry composed, or clip read, that names it. Called at
+    /// each change the stage's caller makes. C++ opens a layer afresh at every
+    /// rebuild of an index, also one between two changes.
+    pub(crate) fn begin_retries(&mut self) {
+        for load in self.state.failed_loads.values_mut() {
+            load.tried = false;
         }
     }
 
     /// Forgets every recorded load failure so a now-readable asset is demanded
-    /// again, returning whether any were recorded. Called by a retry of the
-    /// failed loads, explicit or a reload's.
-    pub(crate) fn clear_failed_loads(&mut self) -> bool {
-        if self.failed_loads.is_empty() {
-            return false;
-        }
+    /// again. Called by a retry of the failed loads, explicit or a reload's.
+    pub(crate) fn clear_failed_loads(&mut self) {
         self.state.failed_loads.clear();
-        true
     }
 
     /// Number of layers in the graph.
@@ -1271,10 +1287,21 @@ impl LayerGraph {
         (id, fresh)
     }
 
-    /// Forgets the recorded failure to open `asset_path`, returning whether
-    /// there was one: the asset has since opened.
-    pub(crate) fn forget_load_failure(&mut self, asset_path: &str) -> bool {
-        self.state.failed_loads.remove(asset_path).is_some()
+    /// Forgets the recorded failure to open `asset_path`, returning the asset
+    /// where there was one: it has since opened.
+    pub(crate) fn forget_load_failure(&mut self, asset_path: &str) -> Option<String> {
+        self.state.failed_loads.remove_entry(asset_path).map(|(asset, _)| asset)
+    }
+
+    /// Forgets the recorded failure to open the layer `id`, which has since
+    /// joined, alone or among the sublayers of another, as
+    /// [`forget_load_failure`](Self::forget_load_failure) does.
+    pub(crate) fn forget_layer_failure(&mut self, id: LayerId) -> Option<String> {
+        if self.failed_loads.is_empty() {
+            return None;
+        }
+        let identifier = self.identifier(id).to_owned();
+        self.forget_load_failure(&identifier)
     }
 
     /// Resolves `asset_path` as authored in `anchor`, anchoring it through the

@@ -1395,6 +1395,186 @@ fn listed_name_edits() -> Result<()> {
     Ok(())
 }
 
+/// An edit of a prim with a reference that fails to load keeps the prims cached
+/// beneath it, and is reported as without the reference, also where another
+/// prim's children change with the edit.
+#[test]
+fn failed_reference_notice() -> Result<()> {
+    let notice = |asset: &str, changing: bool, added: bool| -> Result<Vec<sdf::Path>> {
+        let selects = if changing { "x" } else { "y" };
+        let held = if added { "" } else { "over \"D\" {}" };
+        let text = format!(
+            r#"#usda 1.0
+def "E" (variants = {{ string v = "{selects}" }}) {{ {held} }}
+def "B" (variants = {{ string v = "y" }}) {{ over "D" {{}} }}
+def "Missing" {{}}
+def "N" (references = </E>)
+{{
+    def "D" (references = {asset}</Missing>) {{ def "X" {{ def "Y" {{}} }} }}
+}}
+def "P" (
+    references = [</E>, </B>]
+    variantSets = "v"
+)
+{{
+    def "C" {{}}
+    def "D" {{ def "X" (specializes = </P/C>) {{}} }}
+    variantSet "v" = {{
+        "x" {{ over "C" {{ def "KX" {{}} }} }}
+        "y" {{ over "C" {{ def "KY" {{}} }} }}
+    }}
+}}
+"#
+        );
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("root.usda");
+        fs::write(&path, text)?;
+        fs::write(dir.path().join("broken.usda"), "#usda 1.0\ndef {")?;
+        let stage = usd::Stage::open(path.to_str().expect("utf-8 path"))?;
+        for prim in ["/N/D/X/Y", "/P/D/X"] {
+            assert!(exists(&stage, prim));
+        }
+        let cached = revision(&stage, "/N/D/X");
+        let (notices, _sink) = capture_notices(&stage);
+        stage.edit_layer(stage.root_layer().identifier(), |e| {
+            if added {
+                sdf::PrimSpec::new(e.data_mut(), "/E/D", sdf::Specifier::Over, "")?;
+            } else {
+                e.remove_spec(&sdf::path("/E/D")?)?;
+            }
+            Ok(())
+        })?;
+        assert_eq!(revision(&stage, "/N/D/X"), cached, "{asset} {changing} {added}");
+        let mut resynced = notices.borrow().resynced.clone();
+        resynced.sort();
+        Ok(resynced)
+    };
+    for (changing, added) in [(false, false), (false, true), (true, false), (true, true)] {
+        let resolved = notice("", changing, added)?;
+        for asset in ["@missing.usda@", "@broken.usda@"] {
+            assert_eq!(notice(asset, changing, added)?, resolved, "{asset} {changing} {added}");
+        }
+    }
+    Ok(())
+}
+
+/// An edit that changes what a prim hands down does not report a child for a
+/// reference of the child's that failed to load and still does.
+#[test]
+fn failed_child_unreported() -> Result<()> {
+    let notice = |asset: &str| -> Result<Vec<sdf::Path>> {
+        let text = format!(
+            "#usda 1.0\ndef \"E\" {{}}\ndef \"Missing\" {{}}\ndef \"N\" (references = </E>) {{\n    \
+             def \"D\" {{ def \"X\" (references = {asset}</Missing>) {{ def \"Y\" {{}} }} }}\n}}\n"
+        );
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("root.usda");
+        fs::write(&path, text)?;
+        fs::write(dir.path().join("broken.usda"), "#usda 1.0\ndef {")?;
+        let stage = usd::Stage::open(path.to_str().expect("utf-8 path"))?;
+        assert!(exists(&stage, "/N/D/X/Y"));
+        let (notices, _sink) = capture_notices(&stage);
+        stage.override_prim("/E/D")?;
+        let mut resynced = notices.borrow().resynced.clone();
+        resynced.sort();
+        Ok(resynced)
+    };
+    let resolved = notice("")?;
+    assert!(!resolved.contains(&sdf::path("/N/D/X")?), "{resolved:?}");
+    for asset in ["@missing.usda@", "@broken.usda@"] {
+        assert_eq!(notice(asset)?, resolved, "{asset}");
+    }
+    Ok(())
+}
+
+/// A child whose target names another asset once the file is there opens it,
+/// also where another prim recorded that asset's failure.
+#[test]
+fn moved_target_opens() -> Result<()> {
+    for warm in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("root.usda");
+        fs::write(
+            &path,
+            "#usda 1.0\ndef \"E\" {}\ndef \"N\" (references = </E>) {\n    \
+             def \"D\" { def \"X\" (references = @t.usda@</T>) {} }\n}\n\
+             def \"Q\" (references = @./t.usda@</T>) {}\n",
+        )?;
+        let stage = usd::Stage::open(path.to_str().expect("utf-8 path"))?;
+        assert!(exists(&stage, "/N/D/X"));
+        if warm {
+            assert!(exists(&stage, "/Q"));
+        }
+        fs::write(dir.path().join("t.usda"), "#usda 1.0\ndef \"T\" { def \"New\" {} }\n")?;
+        stage.override_prim("/E/D")?;
+        assert!(exists(&stage, "/N/D/X/New"), "{warm}");
+    }
+    Ok(())
+}
+
+/// A child that composes as before under what its parent hands down stays as
+/// it is, and opens a repaired target at an edit of its own.
+#[test]
+fn kept_child_waits() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("root.usda");
+    fs::write(
+        &path,
+        "#usda 1.0\ndef \"E\" {}\ndef \"N\" (references = </E>) {\n    \
+         def \"D\" { def \"X\" (references = @./t.usda@</T>) {} }\n}\n",
+    )?;
+    fs::write(dir.path().join("t.usda"), "#usda 1.0\ndef {")?;
+    let stage = usd::Stage::open(path.to_str().expect("utf-8 path"))?;
+    assert!(exists(&stage, "/N/D/X"));
+    fs::write(dir.path().join("t.usda"), "#usda 1.0\ndef \"T\" { def \"New\" {} }\n")?;
+    stage.override_prim("/E/D")?;
+    assert!(!exists(&stage, "/N/D/X/New"));
+    stage.prim("/N/D/X")?.set_instanceable(true)?;
+    assert!(exists(&stage, "/N/D/X/New"));
+    Ok(())
+}
+
+/// A child that changes with what its parent hands down opens a repaired
+/// target, which then recovers for every prim that names it.
+#[test]
+fn changed_child_retries() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("root.usda");
+    fs::write(
+        &path,
+        r#"#usda 1.0
+def "E" (variants = { string v = "x" }) {}
+def "B" (variants = { string v = "y" }) { over "D" {} }
+def "N" (references = </E>) { def "D" { def "X" (references = @./t.usda@</T>) {} } }
+def "P" (
+    references = [</E>, </B>]
+    variantSets = "v"
+)
+{
+    def "C" {}
+    def "D" {
+        def "X" (
+            references = @./t.usda@</T>
+            specializes = </P/C>
+        ) {}
+    }
+    variantSet "v" = {
+        "x" { over "C" { def "KX" {} } }
+        "y" { over "C" { def "KY" {} } }
+    }
+}
+"#,
+    )?;
+    fs::write(dir.path().join("t.usda"), "#usda 1.0\ndef {")?;
+    let stage = usd::Stage::open(path.to_str().expect("utf-8 path"))?;
+    assert!(exists(&stage, "/N/D/X") && exists(&stage, "/P/D/X/KY"));
+    fs::write(dir.path().join("t.usda"), "#usda 1.0\ndef \"T\" { def \"New\" {} }\n")?;
+    stage.override_prim("/E/D")?;
+    assert!(exists(&stage, "/P/D/X/KX") && exists(&stage, "/P/D/X/New"));
+    assert!(exists(&stage, "/N/D/X/New"));
+    Ok(())
+}
+
 /// Warm two sibling prim indices, author at one — the other must stay indexed.
 #[test]
 fn author_keeps_sibling_indexed() {

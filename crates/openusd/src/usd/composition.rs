@@ -360,7 +360,7 @@ const READ: pcp::Owner = pcp::Owner::LEAST;
 
 /// The owner of work that survived the operation that queued it: what
 /// settling it registers is reported with what operations found.
-const CARRY: pcp::Owner = pcp::Owner::new(1);
+const CARRY: pcp::Owner = pcp::Owner::CARRY;
 
 /// What a panic interrupted when it poisoned the stage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -472,9 +472,9 @@ pub(super) struct StageComposition {
     scopes: RefCell<Vec<pcp::Owner>>,
     /// What each owner's registrations are reported in.
     targets: RefCell<HashMap<pcp::Owner, Target>>,
-    /// The registrations taken from the cache that no notice names yet,
-    /// each with the owner it is credited to.
-    credited: RefCell<Vec<pcp::Minted>>,
+    /// The changes settlement found that no notice names yet, taken from the
+    /// cache.
+    credited: RefCell<Vec<pcp::SubtreeChange>>,
     /// The owners whose notice waits for their work to settle
     /// ([`settle_follow_ups`](Self::settle_follow_ups)).
     follow_ups: RefCell<Vec<pcp::Owner>>,
@@ -672,14 +672,7 @@ impl StageComposition {
     fn update_pair<T>(&self, f: impl FnOnce(&mut pcp::LayerGraph, &mut pcp::IndexCache) -> T) -> T {
         let mut layers = self.layers.borrow_mut();
         let mut cache = self.cache.borrow_mut();
-        let out = f(&mut layers, &mut cache);
-        // A prim composed again tries the targets its dropped index failed
-        // to load, as C++ opens a layer afresh at every index rebuild; the
-        // other prims that recorded those failures, which compose again too,
-        // reach the stage's sinks with the next drain.
-        let others = cache.retry_dropped_failures(&mut layers);
-        self.discovered.borrow_mut().extend(others);
-        out
+        f(&mut layers, &mut cache)
     }
 
     /// The layer graph for an authoring path that intentionally tolerates
@@ -1031,19 +1024,23 @@ impl StageComposition {
             let edited = drained.iter().any(|pending| matches!(pending, Pending::Edit(_)));
             // A reload reconsiders the recorded load failures, after its
             // transactions are applied (C++ `PcpCache::Reload`, its
-            // `DidMaybeFixAsset`); another edit retries only what the prims
-            // it composes again name ([`pcp::IndexCache::retry_dropped_failures`]),
-            // and the failed sublayers after a `subLayers` or
-            // `expressionVariables` edit (below).
-            // Only the first snapshot of a drain the caller starts retries:
-            // edits the drain's own loads commit do not.
-            // A package that changed what it holds may hold an asset that
-            // failed to load before, so it retries as a reload does.
+            // `DidMaybeFixAsset`). A package that changed what it holds may
+            // hold an asset that failed to load before, so it retries as a
+            // reload does.
             let reloaded = drained.iter().any(|pending| {
                 matches!(pending, Pending::Edit(edit)
                     if edit.changes.did_reload_content() || edit.changes.did_change_package())
             });
-            let retries = mem::take(&mut retry) && reloaded;
+            // Another edit retries only what is composed after it, the clips
+            // read after it, and the failed sublayers after a `subLayers` or
+            // `expressionVariables` edit (below). One the drain's own loads
+            // commit has nothing opened another time: a load that fails could
+            // commit another edit each time.
+            let first = mem::take(&mut retry);
+            if first && edited {
+                self.layers.borrow_mut().begin_retries();
+            }
+            let retries = first && reloaded;
             // What operations found since the last drain is reported with
             // what this snapshot finds, after its transactions, less what
             // their notices cover, with what reads discovered.
@@ -1116,16 +1113,7 @@ impl StageComposition {
                 // edit tries the failed sublayer entries of those that
                 // remain: it can select a repaired asset again.
                 if retries_sublayers {
-                    let (demands, forgotten) = self.layers.borrow_mut().retry_failed_sublayers();
-                    // A prim whose arc to the same asset recorded its failure
-                    // composes again too.
-                    if !forgotten.is_empty() {
-                        let dropped = self
-                            .cache
-                            .borrow_mut()
-                            .drop_load_failed_indices(|asset| forgotten.contains(asset));
-                        found.extend(dropped);
-                    }
+                    let demands = self.layers.borrow().requeue_failed_sublayers();
                     self.resolve_sublayer_demands(demands, hooks, &mut found);
                     if settles {
                         self.settle_work(Settled::Taken, hooks, &mut found);
@@ -1210,10 +1198,10 @@ impl StageComposition {
         cache.set_owner(Some(current));
         cache.reown(owner, heir);
         if let Ok(mut credited) = self.credited.try_borrow_mut() {
-            credited.extend(cache.take_minted());
-            for minted in credited.iter_mut() {
-                if minted.owner == owner {
-                    minted.owner = heir;
+            credited.extend(cache.take_subtree_changes());
+            for change in credited.iter_mut() {
+                if change.owner == owner {
+                    change.owner = heir;
                 }
             }
         }
@@ -1336,10 +1324,10 @@ impl StageComposition {
     /// taken.
     fn take_credits(&self, owner: pcp::Owner) -> Vec<sdf::Path> {
         let mut credited = self.credited.take();
-        credited.extend(self.cache.borrow_mut().take_minted());
-        let (taken, kept): (Vec<_>, Vec<_>) = credited.into_iter().partition(|minted| minted.owner == owner);
+        credited.extend(self.cache.borrow_mut().take_subtree_changes());
+        let (taken, kept): (Vec<_>, Vec<_>) = credited.into_iter().partition(|change| change.owner == owner);
         self.credited.replace(kept);
-        taken.into_iter().map(|minted| minted.root).collect()
+        taken.into_iter().map(|change| change.root).collect()
     }
 
     /// Hands the work `owner` left unsettled on: to a follow-up of `cause`
@@ -1442,19 +1430,20 @@ impl StageComposition {
         if settled == Settled::Required && !self.pending_is_empty() && self.reconcile(false, hooks).is_err() {
             return;
         }
-        // Edits its loads committed come first: the drain applies them, and
-        // the snapshot after settles what is left.
-        let settled_once = self.fixpoint(|view, cache| cache.settle_pass(view), settled, hooks, found);
-        if matches!(settled_once, Err(Interrupted::NewWork)) {
-            return;
-        }
-        // The prims and anchors settling composed again retry what they
-        // failed to load: their failures are forgotten, and the prims a
-        // retry dropped again settle once more, now opening their targets.
-        let others = self.update_pair(|graph, cache| cache.retry_dropped_failures(graph));
-        found.extend(others);
-        if self.cache.borrow().has_work() {
-            let _ = self.fixpoint(|view, cache| cache.settle_pass(view), settled, hooks, found);
+        loop {
+            let evictions = self.cache.borrow().evictions();
+            // Edits its loads committed come first: the drain applies them,
+            // and the snapshot after settles what is left.
+            let pass = self.fixpoint(|view, cache| cache.settle_pass(view), settled, hooks, found);
+            if matches!(pass, Err(Interrupted::NewWork)) {
+                return;
+            }
+            // A prim dropped while the pass checked the children can leave
+            // its prototype's work for another.
+            let cache = self.cache.borrow();
+            if !cache.has_work() || cache.evictions() == evictions {
+                return;
+            }
         }
     }
 
@@ -1571,7 +1560,7 @@ impl StageComposition {
                 .credited
                 .borrow()
                 .iter()
-                .any(|minted| [CARRY, READ].contains(&minted.owner))
+                .any(|change| [CARRY, READ].contains(&change.owner))
     }
 
     /// Ends `reader`, the owner a [`flush`](Self::flush) holds the work
@@ -1745,8 +1734,6 @@ impl StageComposition {
         if self.store.ensure_writable().is_err() {
             return;
         }
-        // The prims a retry drops are reported even when the memo was empty:
-        // an edit the retry rides on may have forgotten their failures.
         self.layers.borrow_mut().clear_failed_loads();
         self.retries.set(self.retries.get() + 1);
         let mark = self.mark(hooks);
@@ -2425,45 +2412,55 @@ impl StageComposition {
         let _loading = self.begin_load();
         let registry = self.layers.borrow().layer_registry().clone();
         let mut progress = false;
-        // The clips that failed to open on an earlier read and open now.
-        let mut recovered = Vec::new();
+        // The clips that failed to open before and open now.
+        let mut recovered = HashSet::new();
         for identifier in clips {
-            let failure = match registry.find_or_read(identifier, ar::ResolverContext::empty()) {
-                Ok(Some(layer)) => {
-                    if self.layers.borrow_mut().forget_load_failure(identifier) {
-                        recovered.push(identifier.as_str());
-                    }
+            // An arc of the same pass can have tried it.
+            if self.layers.borrow().blocking_failure(identifier).is_some() {
+                continue;
+            }
+            let opened = registry.find_or_read(identifier, ar::ResolverContext::empty());
+            match self.opened(identifier, opened) {
+                Ok(layer) => {
+                    recovered.extend(self.layers.borrow_mut().forget_load_failure(identifier));
                     self.join_layer(layer, true, hooks);
                     progress = true;
-                    continue;
                 }
-                Ok(None) => self.unopened(identifier),
-                // A borrow conflict is not the clip's failure: the next read
-                // asks for it again.
-                Err(sdf::layer_registry::LoadError::Layer(sdf::LayerError::Busy)) => continue,
-                Err(error) => pcp::LoadFailure::Unreadable(Arc::new(error)),
-            };
-            progress |= self.record_load_failure(identifier, failure, found);
+                Err(Some(failure)) => progress |= self.record_load_failure(identifier, failure, found),
+                Err(None) => {}
+            }
         }
-        // The clip sets that name a clip opened for the first time need no
-        // invalidation: the only pass that read it as still to open is the
-        // one the query loop discards. One that read a recovered clip as
-        // missing answered other reads with it, which now change. The anchors
-        // join `found` as subtrees.
-        if !recovered.is_empty() {
-            let restaled = self.cache.borrow_mut().invalidate_clip_sources(recovered);
-            found.extend(restaled);
-        }
+        self.drop_failed(&recovered, found);
         progress
     }
 
-    /// The failure an open of `asset_path` that found no layer records. When
-    /// the raw asset still resolves, the layer-level resolution (a package's
-    /// root layer, say) is what failed, and the failure is unreadable: it
-    /// is terminal, where a resolvable asset whose failure was `Unresolved`
-    /// would be opened again every pass.
-    fn unopened(&self, asset_path: &str) -> pcp::LoadFailure {
-        match self
+    /// Drops the cached prims that reported `assets` as failed to load, and
+    /// restales the clip sets that name one, now that they load or fail
+    /// otherwise. Both join `found`, the anchors as subtrees. An asset that
+    /// opens the first time needs neither: the only pass that read it as still
+    /// to open is the one the query loop discards.
+    fn drop_failed(&self, assets: &HashSet<String>, found: &mut Vec<sdf::Path>) {
+        if assets.is_empty() {
+            return;
+        }
+        let mut cache = self.cache.borrow_mut();
+        found.extend(cache.drop_load_failed_indices(|asset| assets.contains(asset)));
+        found.extend(cache.invalidate_clip_sources(assets.iter().map(String::as_str)));
+    }
+
+    /// What the open of `asset_path` that answered `opened` found, or the
+    /// failure to record for it. A borrow conflict is no failure of the asset:
+    /// a later pass asks for it again.
+    ///
+    /// Where the raw asset resolves and still no layer was found, the
+    /// layer-level resolution (a package's root layer, say) is what failed, and
+    /// the failure is unreadable, which stands until a change of the stage.
+    fn opened<T>(
+        &self,
+        asset_path: &str,
+        opened: Result<Option<T>, sdf::layer_registry::LoadError>,
+    ) -> Result<T, Option<pcp::LoadFailure>> {
+        let unopened = || match self
             .layers
             .borrow()
             .layer_registry()
@@ -2474,6 +2471,12 @@ impl StageComposition {
             Some(_) => pcp::LoadFailure::Unreadable(Arc::new(sdf::layer_registry::LoadError::Unresolved {
                 asset_path: asset_path.to_owned(),
             })),
+        };
+        match opened {
+            Ok(Some(found)) => Ok(found),
+            Ok(None) => Err(Some(unopened())),
+            Err(sdf::layer_registry::LoadError::Layer(sdf::LayerError::Busy)) => Err(None),
+            Err(error) => Err(Some(pcp::LoadFailure::Unreadable(Arc::new(error)))),
         }
     }
 
@@ -2488,15 +2491,11 @@ impl StageComposition {
         // indices that reported a failed target recompose and demand it.
         // The failure is looked up by the identifier it was recorded under,
         // which an asset that did not exist then need not share with the
-        // one it has now.
-        let resolvable = graph.forget_resolvable_failures();
-        if !resolvable.is_empty() {
-            let dropped = self
-                .cache
-                .borrow_mut()
-                .drop_load_failed_indices(|asset| resolvable.contains(asset));
-            found.extend(dropped);
-        }
+        // one it has now. A layer that joined with another, as its sublayer,
+        // is forgotten under its own.
+        let mut recovered = graph.forget_resolvable_failures();
+        recovered.extend(joined.iter().filter_map(|&id| graph.forget_layer_failure(id)));
+        self.drop_failed(&recovered, found);
         let relocated = graph.wire_joined(joined);
         // A joined layer that introduces relocates restructures prims composed
         // against its stack; drop their cached indices so they recompose with
@@ -2507,27 +2506,25 @@ impl StageComposition {
     }
 
     /// Records that opening `asset_path` failed with `failure`, returning
-    /// whether that is progress: a first failure, or one of another kind than
-    /// the asset failed with before (a target that was missing and is now
-    /// there but cannot be read). Re-marking an asset that failed the same way
-    /// on an earlier pass must not keep the query loop running forever, and a
-    /// read failure is never retried, so the kind changes at most once. The
-    /// cached prims that drops join `found`.
+    /// whether that is progress: the first try since the last change of the
+    /// stage, or a failure prims report otherwise than the one before (a
+    /// target that was missing and is now there but cannot be read). A read
+    /// failure is not tried again before the next change, so an asset makes
+    /// progress at most twice. The cached prims that drops, and the anchors of
+    /// the clip sets it restales, join `found`.
     fn record_load_failure(&self, asset_path: &str, failure: pcp::LoadFailure, found: &mut Vec<sdf::Path>) -> bool {
         let mut graph = self.layers.borrow_mut();
-        let prior = graph.load_failure(asset_path).map(mem::discriminant);
-        let changed = prior != Some(mem::discriminant(&failure));
+        let first = graph.load_failure(asset_path, true).is_none();
+        let prior = graph.load_failure(asset_path, false);
+        let outdated = prior.is_some_and(|prior| !prior.reads_as(&failure));
         graph.mark_load_failed(asset_path, failure);
-        // The indices built since the earlier failure reported it; they
-        // recompose to report this one.
-        if changed && prior.is_some() {
-            let dropped = self
-                .cache
-                .borrow_mut()
-                .drop_load_failed_indices(|asset| asset == asset_path);
-            found.extend(dropped);
+        drop(graph);
+        // The prims built and the clips read since the earlier failure report
+        // it; they are to report this one.
+        if outdated {
+            self.drop_failed(&HashSet::from([asset_path.to_owned()]), found);
         }
-        changed
+        first || outdated
     }
 
     /// Opens the layers a composition pass demanded but that were not yet loaded.
@@ -2547,8 +2544,9 @@ impl StageComposition {
     ///
     /// Returns whether the pass made progress — a layer joined or a target was
     /// newly marked failed — so the caller recomposes once more; a demanded path
-    /// already loaded or already known unreadable is skipped. The cached
-    /// prims the loads drop or restale join `found`.
+    /// already loaded, or tried since the last change of the stage and still
+    /// failing, is skipped. The cached prims the loads drop or restale join
+    /// `found`.
     fn load_demanded(
         &self,
         pending: &[pcp::Demand],
@@ -2609,6 +2607,8 @@ impl StageComposition {
         // demand whose open decision was made against a target that joined only
         // mid-pass (its sublayer edges not yet wired) is re-checked there.
         let mut opened_this_pass = vec![false; pending.len()];
+        // The targets that failed to open before and open now.
+        let mut recovered = HashSet::new();
         for (demand, opened_flag) in pending.iter().zip(&mut opened_this_pass) {
             let asset_path = demand.asset_path.as_str();
             if large.is_some_and(|large| large.is_deferred(asset_path)) {
@@ -2619,9 +2619,9 @@ impl StageComposition {
             // context with no contextual instance yet. A re-open (re)loads the
             // `${VAR}` sublayers the new context resolves — including ones nested
             // below a literal sublayer — that an earlier context's open left
-            // unloaded. A target a prior open could not read is not retried, and
-            // one that failed to resolve is retried only once the resolver can
-            // find it — the asset has since appeared.
+            // unloaded. A target that failed since the last change of the stage
+            // is not retried, unless it did not resolve and the resolver can
+            // find it now — the asset has since appeared.
             let open = {
                 let graph = self.layers.borrow();
                 if graph.blocking_failure(asset_path).is_some() {
@@ -2652,8 +2652,8 @@ impl StageComposition {
                         &|id| graph.presence(id),
                     )
                 };
-                let failure = match opened {
-                    Ok(Some(layers)) => {
+                match self.opened(asset_path, opened) {
+                    Ok(layers) => {
                         for layer in layers {
                             let (id, fresh) = self.intern_layer(layer, hooks, found);
                             if fresh {
@@ -2661,19 +2661,14 @@ impl StageComposition {
                             }
                         }
                         resolved |= !reload;
-                        None
+                        recovered.extend(self.layers.borrow_mut().forget_load_failure(asset_path));
                     }
-                    Ok(None) => Some(self.unopened(asset_path)),
-                    // A borrow conflict clears with the borrow: the demand stays for a later
-                    // pass.
-                    Err(sdf::layer_registry::LoadError::Layer(sdf::LayerError::Busy)) => None,
-                    Err(err) => Some(pcp::LoadFailure::Unreadable(Arc::new(err))),
-                };
-                if let Some(failure) = failure {
-                    newly_failed |= self.record_load_failure(asset_path, failure, found);
+                    Err(Some(failure)) => newly_failed |= self.record_load_failure(asset_path, failure, found),
+                    Err(None) => {}
                 }
             }
         }
+        self.drop_failed(&recovered, found);
         let grew = !joined.is_empty();
         if grew {
             self.wire_joined(&joined, found);
@@ -2729,16 +2724,15 @@ impl StageComposition {
     /// opens nothing. A demand whose layer another stack's demand interned
     /// this round schedules its own stack's recompose instead of an open; one
     /// whose `(identifier, stack)` pair was already attempted this call is
-    /// skipped, and the attempted set grows monotonically while a failure is
-    /// terminal until a retry clears the recorded load failures, so the loop
+    /// skipped, and the attempted set grows monotonically, so the loop
     /// terminates.
     ///
     /// A failed open is framed as this referrer's diagnostic and recorded in
     /// the demanding stack's regenerable bucket
-    /// (`LayerGraph::record_sublayer_error`) — a known-failed identifier is
-    /// not retried, but every referrer that demands it still gets its own
-    /// diagnostic, matching open-time collection — and marked failed so later
-    /// rebuilds regenerate the diagnostic instead of retrying. A failure
+    /// ([`LayerGraph::record_sublayer_failure`](pcp::LayerGraph::record_sublayer_failure)),
+    /// and marked failed. An identifier tried since the last change of the
+    /// stage is not opened again, and every referrer that demands it still gets
+    /// its own diagnostic, matching open-time collection. A failure
     /// nested inside an opened subtree surfaces next round, when the rewired
     /// stack re-derives the failing entry as its own demand.
     ///
@@ -2758,6 +2752,8 @@ impl StageComposition {
         let mut recomposed: HashSet<(pcp::LayerId, String)> = HashSet::new();
         let mut reported: HashSet<(String, pcp::LayerStackId, pcp::LayerId)> = HashSet::new();
         let mut loaded_any = false;
+        // The sublayers that failed to open before and open now.
+        let mut recovered = HashSet::new();
         while !demands.is_empty() {
             let mut opened_parents: HashSet<pcp::LayerId> = HashSet::new();
             for demand in demands.drain(..) {
@@ -2787,7 +2783,7 @@ impl StageComposition {
                     // second authored spelling of the same entry reports
                     // nothing more, matching open-time collection.
                     let mut graph = self.layers.borrow_mut();
-                    if let Some(failure) = graph.load_failure(&identifier) {
+                    if let Some(failure) = graph.blocking_failure(&identifier) {
                         if reported.insert((identifier.clone(), demand.stack, demand.parent)) {
                             let error = failure.sublayer_error(&demand.evaluated, &parent_identifier);
                             graph.record_sublayer_failure(&demand, error);
@@ -2809,26 +2805,22 @@ impl StageComposition {
                         &|id| graph.presence(id),
                     )
                 };
-                let failure = match opened {
-                    Ok(Some(layers)) => {
+                match self.opened(&identifier, opened) {
+                    Ok(layers) => {
                         for layer in layers {
-                            self.intern_layer(layer, hooks, found);
+                            let (id, _) = self.intern_layer(layer, hooks, found);
+                            recovered.extend(self.layers.borrow_mut().forget_layer_failure(id));
                         }
+                        recovered.extend(self.layers.borrow_mut().forget_load_failure(&identifier));
                         opened_parents.insert(demand.parent);
-                        None
                     }
-                    Ok(None) => Some(pcp::LoadFailure::Unresolved),
-                    // A borrow conflict clears with the borrow: the demand stays for a later
-                    // pass.
-                    Err(sdf::layer_registry::LoadError::Layer(sdf::LayerError::Busy)) => None,
-                    Err(err) => Some(pcp::LoadFailure::Unreadable(Arc::new(err))),
-                };
-                if let Some(load_failure) = failure {
-                    let mut graph = self.layers.borrow_mut();
-                    reported.insert((identifier.clone(), demand.stack, demand.parent));
-                    let error = load_failure.sublayer_error(&demand.evaluated, &parent_identifier);
-                    graph.record_sublayer_failure(&demand, error);
-                    graph.mark_load_failed(&identifier, load_failure);
+                    Err(Some(failure)) => {
+                        reported.insert((identifier.clone(), demand.stack, demand.parent));
+                        let error = failure.sublayer_error(&demand.evaluated, &parent_identifier);
+                        self.layers.borrow_mut().record_sublayer_failure(&demand, error);
+                        self.record_load_failure(&identifier, failure, found);
+                    }
+                    Err(None) => {}
                 }
             }
             if opened_parents.is_empty() {
@@ -2847,6 +2839,7 @@ impl StageComposition {
             }
             demands = graph.take_sublayer_demands();
         }
+        self.drop_failed(&recovered, found);
         loaded_any
     }
 
@@ -2886,17 +2879,26 @@ impl StageComposition {
                     Err(Interrupted::NewWork) => unreachable!("a settled fixpoint reconciles new work itself"),
                 };
                 // The prims the read's own loads dropped (a joined layer that
-                // relocates, a failure recorded) settle before it returns.
-                // Work a drain or a mutation left, a prim whose settling
-                // failed, waits for the next.
-                if self.cache.borrow().evictions() == evictions {
+                // relocates, a failure recorded) settle before it returns, and
+                // so does every marked clip anchor, for a later edit of a clip
+                // to find the sets that name it. A prim that a drain or a
+                // mutation left, its settling failed, waits for the next.
+                let cache = self.cache.borrow();
+                if cache.evictions() == evictions && !cache.has_stale_clips() {
                     return result;
                 }
-                let snapshots = self.snapshots.get();
+                drop(cache);
+                let settled = || {
+                    let cache = self.cache.borrow();
+                    (self.snapshots.get(), cache.evictions(), cache.rereads())
+                };
+                let before = settled();
                 self.settle_work(Settled::Required, hooks, found);
-                // Settling reconciled edits its loads committed, which can
-                // change the answer: the query runs again.
-                if self.snapshots.get() == snapshots {
+                // Settling reconciled edits its loads committed, dropped or
+                // composed otherwise a prim that the query read as cached, or
+                // opened a clip that it read as broken. Each can change the
+                // answer: the query runs again.
+                if settled() == before {
                     return result;
                 }
             }
@@ -3409,6 +3411,10 @@ impl StageComposition {
         let scope = self.open_scope(Target::Mutation);
         let mut rules = self.settled_cache().load_rules().clone();
         edit(&mut rules);
+        let resyncs = requested.as_ref().is_some_and(|requested| requested.unconditional);
+        if resyncs || rules != *self.settled_cache().load_rules() {
+            self.layers.borrow_mut().begin_retries();
+        }
         self.compose_flipped(&rules, hooks);
         // A load or unload reports the prototypes beside a resynced `/`, as
         // C++ `UsdStage::LoadAndUnload` does, and a change of the load rules

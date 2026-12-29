@@ -86,7 +86,7 @@ impl<'a, 'f> Indexer<'a, 'f> {
                 // un-visited subtree never loads. Whether the asset resolves
                 // at all is the barrier's to find out; the build reads only
                 // what an earlier attempt recorded.
-                match self.inputs.stack.load_failure(asset_path) {
+                match self.inputs.stack.arc_failure(asset_path) {
                     None => {
                         self.pending_loads.push(Demand {
                             asset_path: asset_path.to_string(),

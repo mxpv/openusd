@@ -67,9 +67,9 @@ pub(super) struct Dependencies {
     /// `ancestral[stack][site_path]` = prim index paths that read this site
     /// only through their namespace ancestors, registered for a prim no cached
     /// ancestor's registration reaches: one built below an uncached parent
-    /// ([`Registration::add_ancestry`]), or one whose nearest cached ancestor
-    /// was dropped on its own ([`promote`](Self::promote)). Usually empty: a
-    /// traversal caches each prim after its parent.
+    /// ([`Registration::add_ancestry`]). Usually empty: composing a prim
+    /// caches its ancestors first, and a parent dropped on its own keeps its
+    /// registration until it settles.
     ancestral: Tables,
     /// Reverse map for cheap removal: `prim_index_path` → the [`Site`]s it
     /// registered. Avoids re-walking the index when invalidating.
@@ -407,13 +407,13 @@ impl Dependencies {
     /// [`direct`](Self::direct) nor the [`ancestral`](Self::ancestral) tables
     /// register one.
     pub(super) fn reads_no_site(&self) -> bool {
-        (self.tables().iter()).all(|(tables, _)| tables.values().all(|table| table.is_empty()))
+        (self.tables().iter()).all(|tables| tables.values().all(|table| table.is_empty()))
     }
 
     /// The [`direct`](Self::direct) and the [`ancestral`](Self::ancestral)
-    /// tables, each with whether its registrations are direct.
-    fn tables(&self) -> [(&Tables, bool); 2] {
-        [(&self.direct, true), (&self.ancestral, false)]
+    /// tables.
+    fn tables(&self) -> [&Tables; 2] {
+        [&self.direct, &self.ancestral]
     }
 
     /// The direct and the ancestral table of each stack holding `layer_id`.
@@ -421,38 +421,17 @@ impl Dependencies {
         &'a self,
         graph: &'a GraphState,
         layer_id: LayerId,
-    ) -> impl Iterator<Item = &'a sdf::PathTable<Vec<Path>>> {
+    ) -> impl Iterator<Item = (LayerStackId, &'a sdf::PathTable<Vec<Path>>)> {
         self.tables()
             .into_iter()
-            .flat_map(move |(tables, _)| stack_tables(tables, graph, layer_id).map(|(_, map)| map))
+            .flat_map(move |tables| stack_tables(tables, graph, layer_id))
     }
 
-    /// Registers the sites `prim` reads only through its namespace ancestors
-    /// in [`ancestral`](Self::ancestral), for a cached prim the registrations
-    /// of its cached ancestors stop reaching: a nearest cached descendant of
-    /// an index dropped on its own. Files all the instance sites of the prim
-    /// too. `index` is the prim's.
-    pub(super) fn promote(&mut self, prim: &Path, index: &PrimIndex) {
-        self.instances.promote(prim, || index.instance_sites_beyond(None));
-        let Some(filed) = self.by_prim.get_mut(prim) else {
-            return;
-        };
-        if filed.iter().any(|site| !site.direct) {
-            return;
-        }
-        let sites = ancestral_sites(prim, index);
-        for site in &sites {
-            debug_assert!(!site.direct, "a promotion files ancestral sites");
-            file_site(&mut self.ancestral, site, prim);
-        }
-        filed.extend(sites);
-    }
-
-    /// Whether any prim holds a registration only an uncached parent calls for:
-    /// an [`ancestral`](Self::ancestral) one, or that of an
-    /// [orphan](InstanceReads::orphans). A traversal that caches each prim
-    /// after its parent files none.
-    pub(super) fn has_promoted(&self) -> bool {
+    /// Whether any prim holds a registration only an uncached parent calls
+    /// for: an [`ancestral`](Self::ancestral) one, or that of an
+    /// [orphan](InstanceReads::orphans). Composing a prim caches its ancestors
+    /// first, which leaves none.
+    pub(super) fn has_orphans(&self) -> bool {
         !self.ancestral.is_empty() || !self.instances.orphans.is_empty()
     }
 
@@ -462,7 +441,7 @@ impl Dependencies {
     }
 
     /// Takes back the instance sites `prim` filed that its `parent`, cached
-    /// again, has too: the reverse of [`promote`](Self::promote) for them.
+    /// now, has too.
     /// `index` is the prim's.
     pub(super) fn demote_instances(&mut self, prim: &Path, index: &PrimIndex, parent: &PrimIndex) {
         self.instances
@@ -470,10 +449,9 @@ impl Dependencies {
     }
 
     /// Takes back the [`ancestral`](Self::ancestral) sites each of `prims`
-    /// filed, once its cached parent's registration reaches them again: the
-    /// reverse of [`promote`](Self::promote) and of
-    /// [`Registration::add_ancestry`]. Each site's dependents are filtered
-    /// once, however many of `prims` share it.
+    /// filed, once its parent is cached and its registration reaches them: the
+    /// reverse of [`Registration::add_ancestry`]. Each site's dependents are
+    /// filtered once, however many of `prims` share it.
     pub(super) fn demote_all(&mut self, prims: &[Path]) {
         let mut demoted = sdf::PathSet::default();
         let mut sites: FxHashSet<(LayerStackId, Path)> = FxHashSet::default();
@@ -519,15 +497,15 @@ impl Dependencies {
         graph: &GraphState,
         layer_id: LayerId,
         site_path: &Path,
-        mut visit: impl FnMut(&Path, &Path),
+        mut visit: impl FnMut(LayerStackId, &Path, &Path),
     ) {
         // Built once, for the first stack with a table.
         let mut ancestors: Option<Vec<Path>> = None;
-        for map in self.tables_on(graph, layer_id) {
+        for (stack, map) in self.tables_on(graph, layer_id) {
             let ancestors = ancestors.get_or_insert_with(|| ancestors_to_variant_boundary(site_path).collect());
             for (site, deps) in registered_at(map, ancestors) {
                 for dep in deps {
-                    visit(site, dep);
+                    visit(stack, site, dep);
                 }
             }
         }
@@ -543,46 +521,45 @@ impl Dependencies {
     /// [`ancestral`](Self::ancestral) registrations count too, for the prims
     /// no ancestor's direct registration reaches.
     ///
-    /// Each is visited as `(stack, site, dependents, changed, direct)`,
-    /// `changed` the path a dependent translates: the registered site at or
-    /// below `site_path`, which names it in the dependent's namespace, and
-    /// `site_path` itself above it. `direct` tells a direct registration from
-    /// an ancestral one.
+    /// Each is visited as `(stack, site, dependents, changed)`, `changed` the
+    /// path a dependent translates: the registered site at or below
+    /// `site_path`, which names it in the dependent's namespace, and
+    /// `site_path` itself above it.
     pub(super) fn sites_on(
         &self,
         graph: &GraphState,
         layer_id: LayerId,
         site_path: &Path,
-        mut visit: impl FnMut(LayerStackId, &Path, &[Path], &Path, bool),
+        mut visit: impl FnMut(LayerStackId, &Path, &[Path], &Path),
     ) {
         let below = !site_path.has_property_part();
         // Built once, for the first stack with a table.
         let mut ancestors: Option<Vec<Path>> = None;
-        for (tables, direct) in self.tables() {
+        for tables in self.tables() {
             for (stack, map) in stack_tables(tables, graph, layer_id) {
                 let ancestors =
                     ancestors.get_or_insert_with(|| ancestors_to_variant_boundary(site_path).skip(1).collect());
                 if below {
                     for (site, deps) in map.subtree(site_path) {
-                        visit(stack, site, deps, site, direct);
+                        visit(stack, site, deps, site);
                     }
                 }
                 for (site, deps) in registered_at(map, ancestors) {
-                    visit(stack, site, deps, site_path, direct);
+                    visit(stack, site, deps, site_path);
                 }
             }
         }
     }
 
     /// The registrations of `stack`, direct and
-    /// [`ancestral`](Self::ancestral), as `(site, dependents, direct)`: every
-    /// site at or below `/` of the stack (C++ `ForEachDependencyOnSite` on the
+    /// [`ancestral`](Self::ancestral), as `(site, dependents)`: every site at
+    /// or below `/` of the stack (C++ `ForEachDependencyOnSite` on the
     /// pseudo-root with `recurseBelowSite`).
-    pub(super) fn stack_sites(&self, stack: LayerStackId) -> impl Iterator<Item = (&Path, &Vec<Path>, bool)> {
+    pub(super) fn stack_sites(&self, stack: LayerStackId) -> impl Iterator<Item = (&Path, &Vec<Path>)> {
         self.tables()
             .into_iter()
-            .filter_map(move |(tables, direct)| tables.get(&stack).map(|map| (map, direct)))
-            .flat_map(|(map, direct)| map.iter().map(move |(site, deps)| (site, deps, direct)))
+            .filter_map(move |tables| tables.get(&stack))
+            .flat_map(|map| map.iter())
     }
 
     /// Find prim indices registered at exactly `(layer_id, site_path)`, with
@@ -594,7 +571,7 @@ impl Dependencies {
     pub(super) fn exact_lookup(&self, graph: &GraphState, layer_id: LayerId, site_path: &Path) -> Vec<Path> {
         let registered = self
             .tables_on(graph, layer_id)
-            .filter_map(|map| map.get(site_path))
+            .filter_map(|(_, map)| map.get(site_path))
             .map(Vec::as_slice);
         Self::dedup_paths(registered.chain(iter::once(self.path_dependents(site_path))).flatten())
     }
@@ -620,7 +597,7 @@ impl Dependencies {
     pub(super) fn subtree_lookup(&self, graph: &GraphState, layer_id: LayerId, prefix: &Path) -> Vec<Path> {
         Self::dedup_paths(
             self.tables_on(graph, layer_id)
-                .flat_map(|map| map.subtree(prefix).flat_map(|(_, deps)| deps.as_slice())),
+                .flat_map(|(_, map)| map.subtree(prefix).flat_map(|(_, deps)| deps.as_slice())),
         )
     }
 
@@ -748,9 +725,8 @@ type SiteReaders = HashMap<LayerStackId, sdf::PathTable<sdf::PathSet>>;
 /// change what the instance composes recomposes the prim.
 ///
 /// A prim files the sites its cached parent does not have, since an edit that
-/// recomposes the parent takes its subtree along. Where the parent is not
-/// cached, or was dropped alone, the prim files every one of its sites until
-/// the parent is cached again.
+/// recomposes the parent checks its children again. Where the parent is not
+/// cached, the prim files every one of its sites until it is.
 #[derive(Debug, Default)]
 pub(super) struct InstanceReads {
     /// The prims that silenced a node at each site.
@@ -789,17 +765,8 @@ impl InstanceReads {
         self.shared.get(&stack)?.get(site)
     }
 
-    /// Files every one of `sites`, those of the cached `prim`, whose parent was
-    /// dropped on its own.
-    fn promote(&mut self, prim: &Path, sites: impl FnOnce() -> InstanceSites) {
-        if !self.orphans.contains(prim) {
-            self.retract(prim);
-            self.file(prim, sites(), true);
-        }
-    }
-
     /// Files only `own` for `prim`, the sites its parent does not have, once
-    /// the parent is cached again. Does nothing unless the prim is filed as an
+    /// the parent is cached. Does nothing unless the prim is filed as an
     /// [orphan](Self::orphans).
     fn demote(&mut self, prim: &Path, own: impl FnOnce() -> InstanceSites) {
         if self.orphans.contains(prim) {
@@ -1068,7 +1035,7 @@ fn site_reads<'a>(prim_index_path: &'a Path, index: &'a PrimIndex) -> impl Itera
         path: &culled.site,
         layer: None,
         registers: true,
-        direct: culled.direct,
+        direct: true,
     });
     live.chain(erased)
 }
@@ -1321,7 +1288,7 @@ pub(super) mod tests {
     /// in first-seen order — what the table knows before any translation.
     fn dependents(deps: &Dependencies, graph: &GraphState, layer: LayerId, site: &Path) -> Vec<Path> {
         let mut out: Vec<Path> = Vec::new();
-        deps.ancestor_sites(graph, layer, site, |_, dep| {
+        deps.ancestor_sites(graph, layer, site, |_, _, dep| {
             if !out.contains(dep) {
                 out.push(dep.clone());
             }

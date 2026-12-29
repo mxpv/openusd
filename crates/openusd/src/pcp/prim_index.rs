@@ -4,8 +4,7 @@
 //! contribute opinions to a single composed prim. See the
 //! [module-level docs](super) for the full composition overview.
 
-use std::cell::LazyCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Deref;
 use std::sync::Arc;
 use std::{iter, mem};
@@ -19,11 +18,10 @@ use crate::vt::Value;
 use super::diagnostics::Diagnostics;
 use super::index_store::Owner;
 use super::index_store::PrimRevision;
-use super::instancing::is_prototype_root;
 use super::layer_stack::LayerStackId;
 use super::prim_graph::{
     ArcType, DependencyMap, FallbackRead, InstanceSite, InstanceSites, Node, NodeFlags, NodeId, PrimIndexGraph,
-    SharedRead, SpecSite, extend_reversed,
+    SharedRead, SpecSite, deepen, extend_reversed,
 };
 use super::prim_indexer::{BuildResult, ExprVarDeps};
 use super::{GraphState, LayerGraph, LayerId, LayerRead, QueryError, VariantFallbackMap};
@@ -68,6 +66,10 @@ pub struct PrimIndex {
     /// path. Computed alongside [`spec_stack`](Self::spec_stack), whose walk
     /// visits exactly the sites a clip opinion can live at.
     authors_clips: bool,
+    /// Whether a node that contributes opinions authored an arc or a variant
+    /// set when the index was built. Only a rebuild sets it: such a field
+    /// appearing or disappearing drops the index.
+    authors_arcs: bool,
     /// Whether the prim introduces a payload, included or not
     /// ([`has_payloads`](Self::has_payloads)).
     has_payloads: bool,
@@ -82,7 +84,10 @@ pub struct PrimIndex {
 }
 
 /// A culled node erased from its [`PrimIndex`]: the site it read and what a
-/// change there translates through (C++ `PcpCulledDependency`).
+/// change there translates through (C++ `PcpCulledDependency`). Only a direct
+/// dependency of the prim ([`PrimIndex::direct_subtrees`]) is recorded, as in
+/// C++ `Pcp_AddCulledDependencies`: an ancestor's index records one it handed
+/// down.
 #[derive(Debug, Clone)]
 pub(crate) struct CulledDependency {
     /// The layer stack the node composed against.
@@ -92,10 +97,6 @@ pub(crate) struct CulledDependency {
     /// The map a change at [`site`](Self::site) reaches the root through
     /// ([`PrimIndexGraph::dependency_map`]).
     map: DependencyMap<'static>,
-    /// Whether the node was a direct dependency of the prim
-    /// ([`PrimIndex::direct_subtrees`]), which C++ records a culled
-    /// dependency for alone (`Pcp_AddCulledDependencies`).
-    pub(crate) direct: bool,
     /// Whether the node composes nothing whatever specs land at its site, as
     /// any inert one but a relocation source.
     pub(crate) inert: bool,
@@ -106,9 +107,6 @@ pub(crate) struct CulledDependency {
     /// ([`PrimIndex::instance_local_nodes`]), so specs at its site enter the
     /// instance's key.
     shared: bool,
-    /// Whether the node was beneath a default placeholder
-    /// ([`PrimIndexGraph::beneath_placeholder`]).
-    placeholder: bool,
 }
 
 /// Which of a dependent's nodes a projection translates a change through: a
@@ -360,6 +358,104 @@ impl Demand {
 }
 
 impl PrimIndex {
+    /// Whether the index seeds a child as `other` does.
+    pub(crate) fn hands_down_as(&self, other: &Self) -> bool {
+        self.graph.hands_down_as(&other.graph)
+    }
+
+    /// The sites of the nodes one of this index and `other` holds and the other
+    /// lacks, where a child with no spec at them erases each
+    /// ([`PrimIndexGraph::erasable_difference`]).
+    pub(crate) fn erasable_difference(&self, other: &Self) -> Option<Vec<(LayerStackId, Path)>> {
+        self.graph.erasable_difference(&other.graph)
+    }
+
+    /// Whether this index, of the child `path` of `parent`, composes as it is
+    /// where nodes at `sites` come to or go from what the parent hands down:
+    /// none of them holds a spec for the child, and the child brings in no arc
+    /// and read nothing that could have brought one in.
+    pub(crate) fn composes_without(
+        &self,
+        path: &Path,
+        parent: (&Path, &Self),
+        sites: &[(LayerStackId, Path)],
+        graph: LayerRead<'_>,
+    ) -> bool {
+        let Some(name) = path.name() else {
+            return false;
+        };
+        !graph.has_relocates()
+            && self.culled.is_empty()
+            && !self.has_payloads
+            && !self.reads_load_rule
+            && self.graph.non_site_deps() == parent.1.graph.non_site_deps()
+            && !self.authors_arcs
+            && self.graph.only_inherits()
+            && sites.iter().all(|(stack, site)| {
+                let site = deepen(site, parent.0, path, name);
+                let holds = |node: Node<'_>| node.layer_stack_id() == *stack && *node.path() == site;
+                !self.nodes().any(holds) && !stack_has_spec(graph, *stack, &site)
+            })
+    }
+
+    /// Whether the index seeds a child as `other` does and reads the specs it
+    /// reads.
+    pub(crate) fn composes_as(&self, other: &Self) -> bool {
+        self.hands_down_as(other) && self.reads_as(other)
+    }
+
+    /// Whether the index reads the specs `other` reads. Those of an inert node
+    /// are not compared: an edit of its site can leave its entries as they
+    /// were.
+    fn reads_as(&self, other: &Self) -> bool {
+        fn read(index: &PrimIndex) -> impl Iterator<Item = &SpecSite> {
+            let specs = index.spec_stack.iter();
+            specs.filter(|site| !index.node(site.node).is_inert())
+        }
+        read(self).eq(read(other))
+    }
+
+    /// Whether this index and `other`, an earlier one of the prim, differ in a
+    /// spec whose opinions they compose, beyond the specs added or removed
+    /// since at the `respecced` sites, or in a node that relocates a child of
+    /// the prim.
+    pub(crate) fn reads_beyond(
+        &self,
+        other: &Self,
+        respecced: &HashSet<(LayerId, Path)>,
+        layers: LayerRead<'_>,
+    ) -> bool {
+        let relocating = |index: &Self| -> HashSet<(LayerStackId, Path)> {
+            let composed = index.nodes().filter(|node| node.contributes());
+            let relocating = composed.filter(|node| {
+                let relocates = layers.relocates(node.layer_stack_id());
+                relocates.is_some_and(|relocates| relocates.of_children(node.path()).next().is_some())
+            });
+            relocating
+                .map(|node| (node.layer_stack_id(), node.path().clone()))
+                .collect()
+        };
+        if relocating(self) != relocating(other) {
+            return true;
+        }
+        let read = |index: &Self| -> HashSet<(LayerId, Path)> {
+            let specs = index.spec_stack.iter().map(|spec| (spec.layer, index.node(spec.node)));
+            let composed = specs.filter(|(_, node)| node.contributes());
+            composed.map(|(layer, node)| (layer, node.path().clone())).collect()
+        };
+        let (mine, theirs) = (read(self), read(other));
+        let differing: Vec<_> = mine.symmetric_difference(&theirs).collect();
+        if differing.is_empty() {
+            return false;
+        }
+        let held = other.spec_stack.iter();
+        let held: HashSet<(LayerId, &Path)> = held.map(|spec| (spec.layer, other.node(spec.node).path())).collect();
+        differing.into_iter().any(|site| {
+            let (layer, path) = site;
+            !respecced.contains(site) || held.contains(&(*layer, path)) == layers.layer(*layer).data().has_spec(path)
+        })
+    }
+
     /// Returns `true` if no layers contribute opinions for this prim.
     ///
     /// A prim with no opinions still owns the synthetic, inert tree root, and
@@ -403,6 +499,32 @@ impl PrimIndex {
             .find(|node| node.path() == path && graph.stack_contains(node.layer_stack_id(), layer))
     }
 
+    /// How many nodes this index, as the index of `prim_path`, holds at `path`
+    /// in `stack` that a namespace ancestor handed down. An ancestor whose
+    /// nodes lead there more often handed down one that was erased.
+    pub(crate) fn inherited_at(&self, prim_path: &Path, stack: LayerStackId, path: &Path) -> usize {
+        let at =
+            |node: &Node<'_>| node.layer_stack_id() == stack && node.path() == path && registers_site(*node, prim_path);
+        if !self.dependency_nodes().any(|node| at(&node)) {
+            return 0;
+        }
+        let direct = self.direct_subtrees();
+        self.dependency_nodes()
+            .filter(|node| at(node) && !direct[node.id().idx()])
+            .count()
+    }
+
+    /// The sites of this index's direct dependencies, the erased ones a spec
+    /// can bring back included, as the index of `prim_path`.
+    pub(crate) fn direct_sites(&self, prim_path: &Path) -> impl Iterator<Item = (LayerStackId, &Path)> {
+        let direct = self.direct_subtrees();
+        let live = self
+            .dependency_nodes()
+            .filter(move |node| direct[node.id().idx()] && registers_site(*node, prim_path))
+            .map(|node| (node.layer_stack_id(), node.path()));
+        live.chain(self.erased_nodes().map(|culled| (culled.layer_stack, &culled.site)))
+    }
+
     /// Iterates every retained node in strength order, including the culled
     /// nodes the index keeps. Skips inert nodes — the synthetic root and the
     /// non-contributing class placeholders implied-class propagation adds. Used
@@ -430,70 +552,20 @@ impl PrimIndex {
             return 0;
         }
         let direct = self.direct_subtrees();
-        let recorded = |node: &Node<'_>| erasable[node.id().idx()] && tracks_dependency(*node);
+        let recorded =
+            |node: &Node<'_>| erasable[node.id().idx()] && direct[node.id().idx()] && tracks_dependency(*node);
         self.culled.reserve_exact(self.graph.nodes().filter(recorded).count());
         for node in self.graph.nodes().filter(recorded) {
             self.culled.push(CulledDependency {
                 layer_stack: node.layer_stack_id(),
                 site: node.path().clone(),
                 map: self.graph.dependency_map(node.id()).into_owned(),
-                direct: direct[node.id().idx()],
                 inert: node.is_inert() && node.arc() != ArcType::Relocate,
                 relocates_beneath: node.relocates_beneath(),
                 shared: self.graph.own_arcs(node.id()).next().is_some(),
-                placeholder: self.graph.beneath_placeholder(node.id()),
             });
         }
         self.graph.erase(&erasable)
-    }
-
-    /// Whether the prims beneath this one can compose differently as specs come
-    /// and go that keep a node of this index from being [culled](Self::cull).
-    /// The nodes erased already count as those in the graph do. That holds for
-    /// a node:
-    ///
-    /// - beneath a [default placeholder](super::Node::is_default_placeholder),
-    ///   which stays with it to give those prims their variant selections;
-    /// - that culling [can take](PrimIndexGraph::culls_by_specs), and whose
-    ///   layer stack relocates a prim from or to a path beneath its site. A
-    ///   prim composes nothing where a node of it sits at the source, and the
-    ///   source's opinions where one sits at the target. An inert or
-    ///   [elided](NodeFlags::ELIDED) node stays so beneath, where no
-    ///   relocation then acts on it.
-    ///
-    /// The prims beneath an instance are its prototype's. The specs that reach
-    /// them are of the nodes the instance shares, and one that comes or goes
-    /// there [changes the instance's key](SpecRefresh::arc_specs_changed), so
-    /// no relocation counts for an instance or a prototype root.
-    ///
-    /// `prim` is where the index is cached. `was_instance` says whether it was
-    /// an instance before the change round, where the round changed its key.
-    pub(crate) fn culling_reaches_beneath(
-        &self,
-        prim: &Path,
-        was_instance: Option<bool>,
-        graph: LayerRead<'_>,
-    ) -> bool {
-        let instance = LazyCell::new(|| {
-            is_prototype_root(prim)
-                || was_instance.unwrap_or_else(|| {
-                    matches!(self.is_instanceable(graph, prim.prim_element_count() as u16), Ok(true))
-                })
-        });
-        let relocates = |stack: LayerStackId, site: &Path| {
-            graph
-                .relocates(stack)
-                .is_some_and(|relocates| relocates.reaches_beneath(site))
-                && !*instance
-        };
-        self.culled.iter().any(|culled| {
-            culled.placeholder || (culled.relocates_beneath && relocates(culled.layer_stack, &culled.site))
-        }) || self.graph.nodes().any(|node| {
-            (node.is_default_placeholder() && node.children().next().is_some())
-                || (node.relocates_beneath()
-                    && relocates(node.layer_stack_id(), node.path())
-                    && self.graph.culls_by_specs(node.id()))
-        })
     }
 
     /// Whether each node, by [`NodeId`], lies in the subtree of a non-root
@@ -520,17 +592,14 @@ impl PrimIndex {
     }
 
     /// Appends to `out` the composed paths a change at `changed` reaches
-    /// through this index's registration of `site` in `stack`, direct or not
-    /// as `direct` says (C++ `Pcp_ForEachDependentNode` and
-    /// `_ProcessDependentNode`): it translates through every node of the stack
-    /// `mask` admits whose path prefixes the site, an ancestral one included,
-    /// and every erased node: a direct one for a direct registration, any for
-    /// an ancestral one.
+    /// through this index's registration of `site` in `stack` (C++
+    /// `Pcp_ForEachDependentNode` and `_ProcessDependentNode`): it translates
+    /// through every node of the stack `mask` admits whose path prefixes the
+    /// site, an ancestral one included, and every erased node there.
     pub(crate) fn project_dependency(
         &self,
         stack: LayerStackId,
         site: &Path,
-        direct: bool,
         changed: &Path,
         mask: DependencyMask,
         out: &mut Vec<Path>,
@@ -545,7 +614,7 @@ impl PrimIndex {
         out.extend(nodes.filter_map(|node| self.translate_dependency_path(node.id(), changed)));
         if mask == DependencyMask::NonRoot {
             out.extend(self.translate_culled(changed, |culled| {
-                (culled.direct || !direct) && culled.layer_stack == stack && site.has_prefix(&culled.site)
+                culled.layer_stack == stack && site.has_prefix(&culled.site)
             }));
         }
     }
@@ -1420,6 +1489,7 @@ impl PrimIndex {
             reads_load_rule,
             // Read by the build around a nested one alone.
             authors_instanceable: _,
+            authors_arcs,
         } = indexer.build(path)?;
         let mut graph = graph.unwrap_or_default();
         graph.shrink_to_fit();
@@ -1427,6 +1497,7 @@ impl PrimIndex {
             graph,
             spec_stack: Vec::new(),
             authors_clips: false,
+            authors_arcs,
             has_payloads,
             reads_load_rule,
             culled: Vec::new(),
@@ -3705,39 +3776,5 @@ over "P" (
         let list_op = index.clip_sets_list_op(&stack.read_view())?.expect("authored");
         assert_eq!(list_op.flatten(), vec!["a".to_string()]);
         Ok(())
-    }
-
-    /// An erased node no direct dependency made projects through an ancestral
-    /// registration of its site, not through a direct one.
-    #[test]
-    fn erased_projection_kind() {
-        let mut index = PrimIndex::default();
-        let site = Path::new("/Source/Child").unwrap();
-        index.culled.push(CulledDependency {
-            layer_stack: LayerStackId::ROOT,
-            site: site.clone(),
-            map: DependencyMap::of(&MapFunction::from_pair(site.clone(), Path::new("/Ref/Child").unwrap()))
-                .into_owned(),
-            direct: false,
-            inert: false,
-            relocates_beneath: true,
-            shared: false,
-            placeholder: false,
-        });
-        let changed = Path::new("/Source/Child.x").unwrap();
-        let project = |direct| {
-            let mut out = Vec::new();
-            index.project_dependency(
-                LayerStackId::ROOT,
-                &site,
-                direct,
-                &changed,
-                DependencyMask::NonRoot,
-                &mut out,
-            );
-            out
-        };
-        assert_eq!(project(false), vec![Path::new("/Ref/Child.x").unwrap()]);
-        assert!(project(true).is_empty());
     }
 }

@@ -99,6 +99,7 @@ impl IndexCache {
             self.store.restale_subtree(anchor, &BTreeSet::new(), false);
         }
         self.retire_query_errors();
+        self.rereads += 1;
         anchors
     }
 
@@ -151,26 +152,9 @@ impl IndexCache {
         self.registered.clear();
     }
 
-    /// Retries the targets the prims composed again since the last call
-    /// failed to load, as C++ opens a layer afresh at every index rebuild:
-    /// the assets the dropped indices recorded
-    /// ([`drop_load_failed_indices`](Self::drop_load_failed_indices)'
-    /// excepted), and the clips a marked anchor's sets name. Their failures
-    /// are forgotten in `graph`, and every other cached index that recorded
-    /// one drops too, so no prim keeps composing without an asset another
-    /// loads. Returns the paths of those indices.
-    pub(crate) fn retry_dropped_failures(&mut self, graph: &mut LayerGraph) -> Vec<Path> {
-        let mut assets: HashSet<String> = self.store.take_dropped_failures().into_iter().collect();
-        assets.extend(self.clip_cache.take_retried());
-        if assets.is_empty() {
-            return Vec::new();
-        }
-        graph.forget_load_failures(assets.iter().cloned());
-        self.drop_load_failed_indices(|asset| assets.contains(asset))
-    }
-
     /// Drop the cached entry (index, child context, and build errors) of each
-    /// of `paths`, along with its dependency registrations. Descendants stay.
+    /// of `paths`. Its dependency registrations stand until it settles, and its
+    /// descendants stay.
     ///
     /// The transient query errors are left alone:
     /// [`Self::retire_query_errors`] retires them at every edit seam. The
@@ -185,12 +169,10 @@ impl IndexCache {
     /// [`UnresolvedLayer`](crate::pcp::CompositionDiagnostic::UnresolvedLayer).
     /// Each recomposes and demands the target afresh. The arc to a failed
     /// target was dropped, so these indices carry no dependency on it and an
-    /// ordinary layer-stack invalidation misses them; the stage calls this when
-    /// a target may have become loadable: a retry or a reload cleared the
-    /// graph's recorded load failures, or an asset that did not resolve now
-    /// does. Only a failure whose asset `failed` accepts counts: an edit that
-    /// forgets some assets' failures drops the indices that recorded those.
-    /// Returns the paths of the indices it drops.
+    /// ordinary layer-stack invalidation misses them. The stage calls this when
+    /// the target opened or resolves, fails otherwise than they recorded, or is
+    /// retried. Only a failure whose asset `failed` accepts counts. Returns the
+    /// paths of the indices it drops.
     pub(crate) fn drop_load_failed_indices(&mut self, failed: impl Fn(&str) -> bool) -> Vec<Path> {
         let failed = self.store.paths_with_failed_layer(failed);
         if failed.is_empty() {
@@ -199,9 +181,6 @@ impl IndexCache {
         // The prims beneath one composed without the target too, and
         // recompose with it.
         self.store.remove_subtrees(&failed);
-        // The drop is the failure's own bookkeeping, not a recomposition
-        // that tries it again.
-        self.store.take_dropped_failures();
         // A target that now loads changes what those prims compose.
         self.bump_edit_epoch();
         self.retire_query_errors();
@@ -216,12 +195,12 @@ impl IndexCache {
     /// round's inert spec adds and removes, each a `(layer, path)` site. The
     /// store refreshes every affected index's `has_specs` flags in place per
     /// site, partitioning the indices into those refreshed in place and those
-    /// it cannot refresh; the latter are dropped for rebuild, with their
-    /// descendants where those compose from other nodes too. The refresh keeps
-    /// the spec run it scanned for each touched node, and each
-    /// in-place-refreshed index splices those runs into its memoized spec stack
-    /// once, however many of this round's sites reached it — so a layer no site
-    /// named is never re-probed. The transient query errors are retired by
+    /// it cannot refresh; the latter are dropped for rebuild. Settling them
+    /// checks the children cached beneath each. The refresh keeps the spec run
+    /// it scanned for each touched node, and each in-place-refreshed index
+    /// splices those runs into its memoized spec stack once, however many of
+    /// this round's sites reached it — so a layer no site named is never
+    /// re-probed. The transient query errors are retired by
     /// [`Self::retire_query_errors`] at the edit seam; they may reference a
     /// dropped prim.
     ///
@@ -237,12 +216,9 @@ impl IndexCache {
     /// other instances do not share. The rescan retires the prototype of every
     /// registered instance and prototype root it reached that way.
     ///
-    /// Whether a node of a prim stays or is culled can decide what the prims
-    /// beneath compose ([`PrimIndex::culling_reaches_beneath`]). Where the
-    /// rescan drops an index with such a node, it drops the descendants'
-    /// indices too and retires the prototypes among them
-    /// ([`SpecRescan::reseeded`]). So it does beneath a prim that became an
-    /// instance or stopped being one.
+    /// Beneath a prim that became an instance or stopped being one, the rescan
+    /// drops the descendants' indices too and retires the prototypes among
+    /// them ([`SpecRescan::instances`]).
     ///
     /// Returns the composed prims the rescan reached, apart by what a
     /// consumer must do ([`Rescanned`]). With `report`, a prim merely
@@ -257,13 +233,13 @@ impl IndexCache {
             report,
             ..SpecRescan::default()
         };
-        for (layer, path) in sites {
+        for (site, (layer, path)) in sites.iter().enumerate() {
+            rescan.site = site;
             self.store.refresh_specs(graph, *layer, path, &mut rescan);
         }
         let SpecRescan {
             refreshed,
             rebuild,
-            mut reseeded,
             dropped,
             rekeyed,
             instances,
@@ -272,16 +248,19 @@ impl IndexCache {
             kept,
             spelled,
             dependents,
+            reached,
             ..
         } = rescan;
-        reseeded.extend(instances.into_iter().filter_map(|(prim, state)| {
+        let exchanged = instances.into_iter().filter_map(|(prim, state)| {
             let depth = prim.prim_element_count() as u16;
             let instance = state.filled || self.store.index_at(&prim)?.has_instanceable_node(depth);
             (instance != state.before).then_some(prim)
-        }));
-        self.store.remove_all(&rebuild);
-        self.store.remove_all(&dropped);
-        let (reseeded, rebuild): (Vec<Path>, Vec<Path>) = rebuild.into_iter().partition(|prim| reseeded.contains(prim));
+        });
+        let exchanged: sdf::PathSet = exchanged.collect();
+        self.store.remove_all(rebuild.iter().chain(&dropped));
+        self.store.note_respecced(sites, reached);
+        let (exchanged, rebuild): (Vec<Path>, Vec<Path>) =
+            rebuild.into_iter().partition(|prim| exchanged.contains(prim));
         appeared.extend(kept);
         // An index dropped quietly composes as it did, unless the prim itself
         // appeared or vanished (C++ `DidChangeSpecs` changing its spec stack
@@ -308,8 +287,8 @@ impl IndexCache {
         };
         // Runs after the splice, since an index the round refreshed may be
         // among the descendants.
-        if !reseeded.is_empty() {
-            subtrees.extend(self.drop_retiring(&reseeded));
+        if !exchanged.is_empty() {
+            subtrees.extend(self.drop_retiring(&exchanged));
         }
         // A prim beneath an instance has no index of its own, being an
         // instance proxy: where the rescan reached the prototype prim it
@@ -321,7 +300,7 @@ impl IndexCache {
         {
             let reached: sdf::PathSet = rebuild
                 .iter()
-                .chain(&reseeded)
+                .chain(&exchanged)
                 .chain(&vanished)
                 .chain(&dropped)
                 .chain(&refreshed)
@@ -340,7 +319,7 @@ impl IndexCache {
         // A prim reached only by its spelling is no dependent of the site,
         // and is left out of the report.
         let reached = |prim: &Path| dependents.contains(prim) || !spelled.contains(prim);
-        subtrees.extend(reseeded.into_iter().filter(reached));
+        subtrees.extend(exchanged.into_iter().filter(reached));
         Rescanned {
             resynced: rebuild
                 .into_iter()
@@ -477,9 +456,9 @@ pub(crate) struct Rescanned {
     /// The prims refreshed in place: a site of theirs gained or lost an
     /// opinion, and they compose as they did otherwise.
     pub(crate) refreshed: Vec<Path>,
-    /// The prims to re-resolve with their whole subtrees: those dropped with
-    /// their descendants ([`SpecRescan::reseeded`]), and the prototype roots
-    /// retired with the instances that shared them
+    /// The prims to re-resolve with their whole subtrees: those that became an
+    /// instance or stopped being one, and the prototype roots retired with the
+    /// instances that shared them
     /// ([`invalidate_prototypes`](IndexCache::invalidate_prototypes)). A root
     /// is retired where a spec moved the instance key of an instance or root
     /// the rescan reached, or where its descendants, or those of a prim at or

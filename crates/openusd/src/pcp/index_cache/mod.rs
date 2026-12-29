@@ -30,7 +30,7 @@ use crate::tf;
 use super::clip::ClipCache;
 use super::diagnostics::Diagnostics;
 use super::index_store::{IndexStore, Owner, PrimRevision};
-use super::instancing::{Minted, PrimRecord, PrototypeRegistry};
+use super::instancing::{PrimRecord, PrototypeRegistry, SubtreeChange};
 use super::layer_graph::{LayerGraph, LayerView, sublayer_introducer};
 use super::layer_stack::StackMarks;
 use super::load_rules::LoadRules;
@@ -172,6 +172,11 @@ pub struct IndexCache {
     /// ([`speculate`](Self::speculate)), each taken where the walk builds
     /// the prim.
     speculated: WalkTable<Box<Speculated>>,
+    /// The builds that showed a child of a settled prim to have changed
+    /// ([`recheck_children`](Self::recheck_children)), each with the revision
+    /// of the parent it was composed from, for the walk to take where it
+    /// builds the child.
+    rechecked: sdf::PathMap<(PrimRevision, Box<Speculated>)>,
     /// The prims whose speculated build the pass took: a child speculated
     /// below one holds only while it was.
     taken: sdf::PathSet,
@@ -183,11 +188,12 @@ pub struct IndexCache {
     /// registers is credited to when no claim decides
     /// ([`credit`](Self::credit)).
     pub(super) active: Option<Owner>,
-    /// Each `/__Prototype_N` root a registration materialized, with the
-    /// owner it is credited to, since they were last taken
-    /// ([`take_minted`](Self::take_minted)): a fresh mint, or a retired root
-    /// an instance took back.
-    pub(super) minted: Vec<Minted>,
+    /// How often cached prims came to compose or read otherwise without an
+    /// edit dropping them ([`rereads`](Self::rereads)).
+    rereads: u64,
+    /// What settlement changed beyond the prims edits dropped, since it was
+    /// last taken ([`take_subtree_changes`](Self::take_subtree_changes)).
+    pub(super) subtree_changes: Vec<SubtreeChange>,
 }
 
 impl IndexCache {
@@ -225,10 +231,12 @@ impl IndexCache {
             pending_loads: Vec::new(),
             prefetching: Prefetching::default(),
             speculated: WalkTable::new(0),
+            rechecked: sdf::PathMap::default(),
             taken: sdf::PathSet::default(),
             waited: None,
             active: None,
-            minted: Vec::new(),
+            rereads: 0,
+            subtree_changes: Vec::new(),
         }
     }
 
@@ -341,10 +349,22 @@ impl IndexCache {
         self.store.begin_round();
     }
 
+    /// Whether a clip anchor waits for its sets to be refreshed.
+    pub(crate) fn has_stale_clips(&self) -> bool {
+        self.clip_cache.has_stale()
+    }
+
     /// How many prims invalidations have moved into the work set so far, to
     /// tell whether a query added any.
     pub(crate) fn evictions(&self) -> u64 {
         self.store.evictions()
+    }
+
+    /// How many times cached prims that no edit had dropped came to compose
+    /// otherwise as they settled, or to read other clips, to tell whether an
+    /// answer read from them holds.
+    pub(crate) fn rereads(&self) -> u64 {
+        self.rereads
     }
 
     /// Clears the ownership-loss flag after a sweep consumed it.

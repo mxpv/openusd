@@ -219,6 +219,12 @@ impl IndexCache {
     /// dropped since the builds were composed drops them all; a build that
     /// does not hold drops those below it, which were seeded from it.
     fn take_speculated(&mut self, path: &Path, load_payloads: bool) -> Option<Built> {
+        if let Some((parent, rechecked)) = self.rechecked.remove(path)
+            && rechecked.load_payloads == load_payloads
+            && path.parent().and_then(|at| self.store.revision_at(&at)) == Some(parent)
+        {
+            return Some(rechecked.built);
+        }
         if self.speculated.entries.is_empty() {
             return None;
         }
@@ -280,7 +286,7 @@ impl IndexCache {
         let mut roots: Vec<(&Path, CompositionContext)> = Vec::new();
         let mut barren: sdf::PathMap<bool> = sdf::PathMap::default();
         for path in paths {
-            if !self.unbuilt(path) || !self.mask_includes(path) {
+            if !self.unbuilt(path) || !self.mask_includes(path) || self.rechecked.contains_key(path) {
                 continue;
             }
             let Some(parent) = path.parent() else {
@@ -412,13 +418,24 @@ pub(super) struct Built {
     /// The layers the build demanded.
     pub(super) demands: Vec<Demand>,
     /// The dependencies the index registers.
-    registration: Registration,
+    pub(super) registration: Registration,
     /// How many nodes the index copied from its parent's.
     nodes_copied: usize,
     /// Whether the prim is an instance ([`PrimIndex::is_instanceable`]),
     /// read where it was built, and taken only once the index is admitted.
     /// A build that waits on a layer is not admitted, and reads `false`.
     pub(super) instanceable: Result<bool, QueryError>,
+}
+
+impl Speculated {
+    /// `built`, composed from the cached entry of its prim's parent.
+    pub(super) fn new(built: Built, load_payloads: bool) -> Self {
+        Self {
+            built,
+            load_payloads,
+            seeded: false,
+        }
+    }
 }
 
 impl Built {
@@ -794,7 +811,7 @@ pub(super) fn property_type_conflicts(layers: LayerRead<'_>, index: &PrimIndex, 
 /// `parent_ctx`, inherit. A nested instance re-arms the depth to its own
 /// (deeper) level, so an inner instance's descendants drop opinions above
 /// its instanceable arc rather than the outer instance's.
-fn child_context(
+pub(super) fn child_context(
     index: &PrimIndex,
     path: &Path,
     parent_ctx: &CompositionContext,
@@ -1377,8 +1394,8 @@ def "Q" (references = </Outer/In>) {{ def "D" {{ def "L" {{}} }} }}
         Ok(())
     }
 
-    /// A culled node erased from a prim in a prototype keeps its site, which
-    /// translates beneath the source instance and is reported in the prototype.
+    /// A node erased from a prim in a prototype keeps being reached through the
+    /// node of the prototype's root, and is reported in the prototype.
     #[test]
     fn prototype_erased_translates() -> Result<()> {
         let (graph, mut cache) = in_memory_stack(
@@ -1395,9 +1412,10 @@ def "Q" (references = </Outer/In>) {{ def "D" {{ def "L" {{}} }} }}
 
         let site = sdf::path("/Ref/Child")?;
         let index = cache.cached(&child);
-        let erased = index.culled_dependencies().iter().find(|culled| culled.site == site);
-        let erased = erased.expect("the reference without a child is erased");
-        assert_eq!(erased.translate(&site), Some(sdf::path("/Inst/Child")?));
+        assert!(
+            index.dependency_nodes().all(|node| *node.path() != site),
+            "the reference without a child is erased"
+        );
         let affected = cache.store.affected_paths(&graph, graph.root_id().unwrap(), &site);
         assert!(affected.contains(&child), "{affected:?}");
         Ok(())

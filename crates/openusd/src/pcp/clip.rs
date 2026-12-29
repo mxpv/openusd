@@ -160,6 +160,11 @@ impl ResolvedClipSet {
         }
     }
 
+    /// The layer the set's authored manifest path is anchored at.
+    fn manifest_anchor(&self) -> LayerId {
+        self.manifest_layer.unwrap_or(self.source.layer)
+    }
+
     /// Whether `other` resolves to the same clips this set does, so anything
     /// derived from it stays good.
     ///
@@ -800,9 +805,6 @@ pub(crate) struct ClipCache {
     /// Whether a layer some set read lost its last registration, for the
     /// stage to reclaim.
     released: bool,
-    /// The clip and manifest identifiers the sets of a marked anchor named
-    /// ([`take_retried`](Self::take_retried)).
-    retried: Vec<String>,
 }
 
 /// Where a clip or manifest layer a read names stands
@@ -1045,6 +1047,25 @@ impl ClipCache {
         query: &ClipQuery<'_>,
     ) -> Result<bool, QueryError> {
         Ok(self.sourced(graph, diagnostics, resolved, query)?.is_some())
+    }
+
+    /// Whether `resolved`, a set on `prim` that a read has just consulted,
+    /// answered without a manifest its assets may yet give: the one it authors
+    /// does not resolve, or a clip the generated one reads failed to load.
+    pub(super) fn lacks_manifest(
+        &mut self,
+        graph: &LayerView<'_>,
+        resolved: &ResolvedClipSet,
+        prim: &Path,
+    ) -> Result<bool, QueryError> {
+        if resolved.set.active.is_empty() {
+            return Ok(false);
+        }
+        if let Some(manifest) = self.authored_manifest(graph, resolved)? {
+            return Ok(!matches!(manifest, ClipLayer::Held(_)));
+        }
+        let generated = self.manifests.by_set.get(&resolved.key(prim));
+        Ok(generated.is_some_and(|entry| !entry.complete))
     }
 
     /// The clip of `resolved` that is active at `time`, or `None` when the
@@ -1470,9 +1491,8 @@ impl ClipCache {
         resolved: &ResolvedClipSet,
         prim: &Path,
     ) -> Result<Option<String>, QueryError> {
-        if let Some(asset) = resolved.set.manifest_asset.as_deref() {
-            let anchor = resolved.manifest_layer.unwrap_or(resolved.source.layer);
-            return Ok(match self.ensure_clip_layer(graph, asset, anchor)? {
+        if let Some(manifest) = self.authored_manifest(graph, resolved)? {
+            return Ok(match manifest {
                 ClipLayer::Held(id) => Some(id),
                 ClipLayer::Pending | ClipLayer::Missing => None,
             });
@@ -1516,7 +1536,8 @@ impl ClipCache {
     ///
     /// Re-registration replaces the set's previous sources outright, so an
     /// expression that steps a clip path from one asset to another stops
-    /// depending on the one it left.
+    /// depending on the one it left, and the manifest generated for the set as
+    /// it resolved before goes.
     pub(super) fn register_set_sources(&mut self, graph: &LayerView<'_>, anchor: &Path, resolved: &ResolvedClipSet) {
         if self.forked {
             return;
@@ -1548,7 +1569,21 @@ impl ClipCache {
             )
             .map(|entry| entry.identifiers)
             .unwrap_or_default();
+        self.drop_generated_manifest(&key);
         self.released |= Self::rewire_dependents(&mut self.dependents, &key, &previous, &identifiers);
+    }
+
+    /// The manifest layer `resolved` authors, or `None` where it authors none.
+    fn authored_manifest(
+        &mut self,
+        graph: &LayerView<'_>,
+        resolved: &ResolvedClipSet,
+    ) -> Result<Option<ClipLayer>, QueryError> {
+        let Some(asset) = resolved.set.manifest_asset.as_deref() else {
+            return Ok(None);
+        };
+        self.ensure_clip_layer(graph, asset, resolved.manifest_anchor())
+            .map(Some)
     }
 
     /// The clip and manifest layer identifiers `resolved` reads: every
@@ -1560,8 +1595,7 @@ impl ClipCache {
             .map(|path| self.anchor(graph, path, resolved.source.layer))
             .collect();
         if let Some(asset) = resolved.set.manifest_asset.as_deref() {
-            let anchor_layer = resolved.manifest_layer.unwrap_or(resolved.source.layer);
-            identifiers.insert(self.anchor(graph, asset, anchor_layer));
+            identifiers.insert(self.anchor(graph, asset, resolved.manifest_anchor()));
         }
         identifiers
     }
@@ -1691,32 +1725,8 @@ impl ClipCache {
         // TODO(perf): every anchor is visited; a prefix-ordered map would visit
         // only the roots' subtrees.
         let roots: sdf::Covering = roots.iter().cloned().collect();
-        let reached: Vec<Path> = self
-            .set_sources
-            .keys()
-            .filter(|anchor| roots.covers(anchor))
-            .cloned()
-            .collect();
-        for anchor in reached {
-            self.mark(anchor);
-        }
-    }
-
-    /// Marks `anchor` for [`refresh`](Self::refresh), and its sets' clips
-    /// for a retry: an anchor whose sets may point elsewhere tries the clips
-    /// it names again.
-    fn mark(&mut self, anchor: Path) {
-        if let Some(sets) = self.set_sources.get(&anchor) {
-            self.retried
-                .extend(sets.values().flat_map(|sources| sources.identifiers.iter().cloned()));
-        }
-        self.stale.insert(anchor);
-    }
-
-    /// Takes the clip identifiers a marked anchor's sets named, whose
-    /// failures a retry forgets.
-    pub(super) fn take_retried(&mut self) -> Vec<String> {
-        mem::take(&mut self.retried)
+        let anchors = self.set_sources.keys().filter(|anchor| roots.covers(anchor));
+        self.stale.extend(anchors.cloned());
     }
 
     /// Whether an anchor waits for [`refresh`](Self::refresh).
@@ -1729,7 +1739,7 @@ impl ClipCache {
     /// against the new index.
     pub(super) fn mark_rebuilt(&mut self, anchor: &Path) {
         if self.set_sources.contains_key(anchor) {
-            self.mark(anchor.clone());
+            self.stale.insert(anchor.clone());
         }
     }
 
@@ -1747,9 +1757,9 @@ impl ClipCache {
     /// Settles the marked `anchor` against `current`, the sets it resolves
     /// now: each set registered at it is registered again as the set of its
     /// name resolves ([`register_set_sources`](Self::register_set_sources)),
-    /// its generated manifest dropped when that moved, and one no longer
-    /// resolved is released ([`release_set`](Self::release_set)). A set only
-    /// `current` names waits for a read to offer it.
+    /// and one no longer resolved is released
+    /// ([`release_set`](Self::release_set)). A set only `current` names waits
+    /// for a read to offer it.
     pub(super) fn refresh(&mut self, graph: &LayerView<'_>, anchor: &Path, current: &[ResolvedClipSet]) {
         self.stale.remove(anchor);
         let Some(sets) = self.set_sources.get_mut(anchor) else {
@@ -1759,21 +1769,14 @@ impl ClipCache {
             .extract_if(|name, _| !current.iter().any(|set| &set.set.name == name))
             .map(|(_, sources)| sources)
             .collect();
-        let moved: Vec<&ResolvedClipSet> = current
-            .iter()
-            .filter(|set| {
-                sets.get(&set.set.name)
-                    .is_some_and(|sources| !sources.from.same_resolution(set))
-            })
-            .collect();
+        let kept: Vec<&ResolvedClipSet> = current.iter().filter(|set| sets.contains_key(&set.set.name)).collect();
         if sets.is_empty() {
             self.set_sources.remove(anchor);
         }
         for sources in &gone {
             self.release_set(anchor, sources);
         }
-        for set in moved {
-            self.drop_generated_manifest(&set.key(anchor));
+        for set in kept {
             self.register_set_sources(graph, anchor, set);
         }
     }
@@ -1794,11 +1797,11 @@ impl ClipCache {
 
     /// Moves `key`'s reverse registrations from `previous` to `current`:
     /// identifiers it no longer names drop it, the ones it gained take it on,
-    /// and an identifier nothing depends on any more leaves the map. Returns
-    /// whether one did, so its layer may now be reclaimed.
+    /// and an identifier nothing depends on any more leaves `dependents`.
+    /// Returns whether one did, so its layer may now be reclaimed.
     ///
-    /// Always called with the forward entry already replaced, so the two halves
-    /// cannot end up disagreeing about what a set reads.
+    /// The caller has the forward entry hold `current`, or drops it, so the two
+    /// halves agree about what a set reads.
     fn rewire_dependents(
         dependents: &mut HashMap<String, HashSet<ClipSetKey>>,
         key: &ClipSetKey,
@@ -1893,10 +1896,9 @@ impl ClipCache {
     /// authored the clip metadata).
     ///
     /// A layer that resolved and could not be read fails with
-    /// [`QueryError::ClipLoad`] until a retry, a reload, or an edit composing
-    /// its anchor again clears the graph's record of the failure, and one
-    /// that did not resolve is asked for
-    /// again once the resolver finds it.
+    /// [`QueryError::ClipLoad`], and is asked for once more after a change of
+    /// the stage ([`FailedLoad`](crate::pcp::layer_graph::FailedLoad)). One
+    /// that did not resolve is asked for again once the resolver finds it.
     fn ensure_clip_layer(
         &mut self,
         graph: &LayerView<'_>,

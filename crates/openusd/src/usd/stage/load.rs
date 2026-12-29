@@ -288,9 +288,9 @@ mod tests {
 
     use crate::usd::sink::StageSink;
     use crate::usd::stage::tests::{
-        Events, FLIPPED_ROOT, PAYLOAD_FILES, REFERENCED, TARGET, clip_x, define_raw, edit_layer, found, hooked_stage,
-        identifier_by_leaf, layer_named, payload_fixture, payload_pair, payload_stage, record_resyncs, set_clip_x,
-        set_hook,
+        Events, FLIPPED_ROOT, PAYLOAD_FILES, REFERENCED, TARGET, clip_x, counting_stage, define_raw, edit_layer, found,
+        hooked_stage, identifier_by_leaf, layer_named, payload_fixture, payload_pair, payload_stage, record_named,
+        record_resyncs, set_clip_x, set_hook,
     };
     use crate::usd::stage::{EditTarget, WeakStage};
     use crate::{ar, vt};
@@ -483,15 +483,9 @@ mod tests {
     #[test]
     fn edit_skips_failed_loads() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        fs::write(
-            dir.path().join("root.usda"),
-            "#usda 1.0\ndef \"P\" (references = @broken.usda@) {}\n",
-        )?;
-        fs::write(dir.path().join("broken.usda"), "#usda 1.0\ndef Broken {{{ not valid\n")?;
-        let (registry, opens) = sdf::layer_registry::tests::counting_registry();
-        let stage = Stage::builder()
-            .registry(registry)
-            .open(dir.path().join("root.usda").to_string_lossy())?;
+        let root = "#usda 1.0\ndef \"P\" (references = @broken.usda@) {}\n";
+        let files = [("broken.usda", "#usda 1.0\ndef Broken {{{ not valid\n")];
+        let (stage, opens) = counting_stage(dir.path(), root, &files)?;
         assert!(stage.prim("/P")?.is_valid()?);
         let tried = opens.load(Ordering::Relaxed);
 
@@ -816,6 +810,718 @@ def "P" (payload = @./clip.usda@</M>) {}
         assert!(stage.prim("/Late")?.is_valid()?);
         stage.process_pending();
         assert_eq!(*resyncs.borrow(), [vec!["/Late".to_owned()]]);
+        Ok(())
+    }
+
+    /// A read answers from the prim as it composes after an edit its load
+    /// commits, also where the edit changes only what the prim's parent hands
+    /// down, and the next delivery reports the prim.
+    #[test]
+    fn load_commit_reaches_child() -> Result<()> {
+        let root = r#"#usda 1.0
+def "E" (variants = { string v = "x" }) { over "D" {} }
+def "B" (variants = { string v = "y" }) { over "D" {} }
+def "P" (
+    references = [</E>, </B>]
+    variantSets = "v"
+)
+{
+    def "C" {}
+    def "D" { def "X" (specializes = </P/C>) {} }
+    variantSet "v" = {
+        "x" { over "C" { def "Ref" (references = @a.usda@</A>) {} } }
+        "y" {}
+    }
+}
+"#;
+        let dir = tempfile::tempdir()?;
+        let stage = hooked_stage(dir.path(), root, &[("a.usda", TARGET)], "a.usda")?;
+        assert!(stage.prim("/P/D/X")?.is_valid()?);
+        let layer = stage.root_layer();
+        set_hook(move || {
+            layer
+                .edit(|e| e.remove_spec(&sdf::path("/E/D")?).map(drop))
+                .expect("the layer is free");
+        });
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let _sink = stage.add_sink(Events(Rc::clone(&events), false))?;
+        assert!(!stage.prim("/P/D/X/Ref/Inner")?.is_valid()?);
+        stage.flush()?;
+        let x = sdf::path("/P/D/X")?;
+        let events = events.borrow();
+        assert!(events.iter().any(|(_, resynced)| resynced.contains(&x)), "{events:?}");
+        Ok(())
+    }
+
+    /// A read answers from the prim as it composes once an edit its load
+    /// commits has another prim open the asset the prim failed to load.
+    #[test]
+    fn load_commit_repairs_answer() -> Result<()> {
+        let root = r#"#usda 1.0
+def "P" {}
+def "Q" (references = @./t.usda@</T>) {
+    def "Trigger" (references = @a.usda@</A>) {}
+}
+"#;
+        let dir = tempfile::tempdir()?;
+        let files = [("a.usda", TARGET), ("t.usda", "not a layer")];
+        let stage = hooked_stage(dir.path(), root, &files, "a.usda")?;
+        assert!(stage.prim("/P")?.is_valid()? && stage.prim("/Q")?.is_valid()?);
+        let repaired = "#usda 1.0\ndef \"T\" { def \"Trigger\" { def \"New\" {} } }\n";
+        fs::write(dir.path().join("t.usda"), repaired)?;
+        stage.define_prim("/Other")?;
+        let layer = stage.root_layer();
+        set_hook(move || reference_from_p(&layer, "./t.usda"));
+        assert!(stage.prim("/Q/Trigger/New")?.is_valid()?);
+        Ok(())
+    }
+
+    /// A read answers from a clip as it loads once an edit its load commits has
+    /// a prim open the clip, which no prim but the clip's reported as broken.
+    #[test]
+    fn load_commit_repairs_clip() -> Result<()> {
+        let root = r#"#usda 1.0
+def "P" {}
+def "Q" (
+    clips = {
+        dictionary default = {
+            asset[] assetPaths = [@./shot.usda@]
+            string primPath = "/T"
+            double2[] active = [(0, 0)]
+        }
+    }
+)
+{
+    double y
+    def "Trigger" (references = @a.usda@</A>) { double x }
+}
+"#;
+        let dir = tempfile::tempdir()?;
+        let files = [("a.usda", TARGET), ("shot.usda", "not a layer")];
+        let stage = hooked_stage(dir.path(), root, &files, "a.usda")?;
+        let read = |attr: &str| stage.attribute(attr)?.get_at::<f64>(usd::TimeCode::from(0.0));
+        assert!(stage.prim("/P")?.is_valid()? && read("/Q.y")?.is_none());
+        let shot = "#usda 1.0\ndef \"T\" { def \"Trigger\" { double x.timeSamples = { 0: 7 } } }\n";
+        fs::write(dir.path().join("shot.usda"), shot)?;
+        stage.define_prim("/Other")?;
+        let layer = stage.root_layer();
+        set_hook(move || reference_from_p(&layer, "./shot.usda"));
+        assert_eq!(read("/Q/Trigger.x")?, Some(7.0));
+        Ok(())
+    }
+
+    /// A read answers from a repaired clip where an edit its load commits
+    /// reaches the clip's set, composing its prim again or not.
+    #[test]
+    fn load_commit_retries_clip() -> Result<()> {
+        let referrer = "def \"T\" (references = @a.usda@</A>) { double x }\n";
+        let root = format!("{CLIP_ROOT}def \"P\" {{}}\n").replace("double x\n", &format!("double x\n    {referrer}"));
+        let shot = "#usda 1.0\ndef \"A\" { double x\n def \"T\" { double x.timeSamples = { 0: 7 } } }\n";
+        for recompose in [true, false] {
+            let dir = tempfile::tempdir()?;
+            let files = [
+                ("a.usda", TARGET),
+                ("shot.usda", "not a layer"),
+                ("weak.usda", "#usda 1.0\n"),
+            ];
+            let stage = hooked_stage(dir.path(), &root, &files, "a.usda")?;
+            let read = |attr: &str| stage.attribute(attr)?.get_at::<f64>(usd::TimeCode::from(0.0));
+            assert!(!matches!(read("/A.x"), Ok(Some(_))));
+            fs::write(dir.path().join("shot.usda"), shot)?;
+            define_raw(&stage.root_layer(), "/Other");
+            stage.flush()?;
+            let layer = stage.root_layer();
+            set_hook(move || {
+                let edited = layer.edit(|e| {
+                    if recompose {
+                        let references = sdf::ReferenceListOp::explicit([sdf::Reference {
+                            prim_path: sdf::path("/P")?,
+                            ..Default::default()
+                        }]);
+                        e.data_mut()
+                            .set_field(&sdf::path("/A")?, "references", references.into());
+                    } else {
+                        let value = vt::Value::String("v".into());
+                        e.set_expression_variables(HashMap::from([("V".to_string(), value)]))?;
+                    }
+                    Ok(())
+                });
+                edited.expect("the layer is free");
+            });
+            assert_eq!(read("/A/T.x")?, Some(7.0), "{recompose}");
+        }
+        Ok(())
+    }
+
+    /// References `/T` of `asset` from `/P` of `layer`.
+    fn reference_from_p(layer: &sdf::LayerHandle, asset: &str) {
+        let edited = layer.edit(|e| {
+            let reference = sdf::Reference {
+                asset_path: asset.into(),
+                prim_path: sdf::path("/T")?,
+                ..Default::default()
+            };
+            let references = sdf::ReferenceListOp::explicit([reference]);
+            e.data_mut()
+                .set_field(&sdf::path("/P")?, "references", references.into());
+            Ok(())
+        });
+        edited.expect("the layer is free");
+    }
+
+    /// A clip is tried once after an edit, also where a prim's reference to it
+    /// has it tried.
+    #[test]
+    fn clip_retry_is_shared() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = format!("{CLIP_ROOT}def \"R\" (references = @./shot.usda@</A>) {{}}\n");
+        let files = [("weak.usda", "#usda 1.0\n"), ("shot.usda", "not a layer")];
+        let (stage, opens) = counting_stage(dir.path(), &root, &files)?;
+        assert!(!matches!(clip_x(&stage), Ok(Some(_))) && stage.prim("/R")?.is_valid()?);
+        let before = opens.load(Ordering::Relaxed);
+        stage.prim("/R")?.set_instanceable(true)?;
+        assert!(stage.prim("/R")?.is_valid()?);
+        let tried = opens.load(Ordering::Relaxed);
+        assert_eq!(tried, before + 1, "the reference tries the asset");
+        assert!(!matches!(clip_x(&stage), Ok(Some(_))));
+        assert_eq!(opens.load(Ordering::Relaxed), tried);
+        Ok(())
+    }
+
+    /// An edit settles where the clips of the prim it composes again name the
+    /// asset the prim fails to load.
+    #[test]
+    fn edit_settles_failed_clip() -> Result<()> {
+        let set = clip_set("@./shot.usda@", "");
+        let root = format!("#usda 1.0\ndef \"P\" (references = @./shot.usda@</A>\n{set}) {{ double x }}\n");
+        for file in [None, Some("not a layer")] {
+            let dir = tempfile::tempdir()?;
+            if let Some(text) = file {
+                fs::write(dir.path().join("shot.usda"), text)?;
+            }
+            fs::write(dir.path().join("root.usda"), &root)?;
+            let stage = Stage::open(dir.path().join("root.usda").to_str().expect("utf-8 path"))?;
+            assert!(
+                stage
+                    .attribute("/P.x")?
+                    .get_at::<vt::Value>(usd::TimeCode::from(0.0))
+                    .is_ok_and(|value| value.is_none())
+            );
+            stage.prim("/P")?.set_instanceable(true)?;
+            assert!(!stage.cache().has_work(), "{file:?}");
+        }
+        Ok(())
+    }
+
+    /// The source instance of a prototype gains a reference to an asset that
+    /// failed to load and is there since: the edit opens it, and the other prim
+    /// that failed to load it composes again.
+    #[test]
+    fn edit_retries_for_instance() -> Result<()> {
+        let root = r#"#usda 1.0
+def "Lib" { def "C" {} }
+def "I" (instanceable = true references = </Lib>) {}
+def "J" (instanceable = true references = </Lib>) {}
+def "Q" (references = @./extra.usda@</X>) {}
+"#;
+        let dir = tempfile::tempdir()?;
+        let stage = hooked_stage(dir.path(), root, &[], "a.usda")?;
+        for prim in ["/I/C", "/J/C", "/Q"] {
+            assert!(stage.prim(prim)?.is_valid()?);
+        }
+        let _sink = stage.add_sink(usd::ObjectsSink(|_: &Stage, _: &usd::ObjectsChanged<'_>| {}))?;
+        fs::write(
+            dir.path().join("extra.usda"),
+            "#usda 1.0\ndef \"X\" { def \"Extra\" {} }\n",
+        )?;
+        stage.prim("/I")?.references().add(sdf::Reference {
+            asset_path: "./extra.usda".to_owned(),
+            prim_path: sdf::path("/X")?,
+            ..Default::default()
+        })?;
+        assert!(!stage.cache().has_work());
+        for prim in ["/I/Extra", "/I/C", "/J/C", "/Q/Extra"] {
+            assert!(stage.prim(prim)?.is_valid()?, "{prim}");
+        }
+        assert!(!stage.prim("/J/Extra")?.is_valid()?);
+        Ok(())
+    }
+
+    /// An edit that replaces the only instance of a prototype keeps the
+    /// prototype's path, also where the new instance, or another prim it
+    /// composes again, waits for a load that failed before.
+    #[test]
+    fn edit_retry_keeps_prototype() -> Result<()> {
+        for arcs in ["</Lib>", "[</Lib>, @bad.usda@</X>]"] {
+            let root = format!(
+                r#"#usda 1.0
+def "Lib" {{ def "C" {{}} }}
+def "A" (instanceable = true references = {arcs}) {{}}
+def "X" (references = @bad.usda@</X>) {{}}
+def "F" {{}}
+"#
+            );
+            replace_instance(&root, arcs)?;
+        }
+        Ok(())
+    }
+
+    /// Removes `/A` of `root` and gives `/Z` its references, `/F` one to
+    /// `bad.usda`, in one edit, and checks that `/Z` takes the prototype.
+    fn replace_instance(root: &str, arcs: &str) -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let stage = hooked_stage(dir.path(), root, &[("bad.usda", "not a layer")], "a.usda")?;
+        for prim in ["/A/C", "/X", "/F"] {
+            assert!(stage.prim(prim)?.is_valid()?);
+        }
+        let prototype = stage.prim("/A")?.prototype()?.expect("an instance");
+        struct All;
+        impl usd::StageSink for All {
+            fn interests(&self) -> usd::Interests {
+                usd::Interests::all()
+            }
+        }
+        let _sink = stage.add_sink(All)?;
+        stage.edit_layer(stage.root_layer().identifier(), |e| {
+            let shared = e.data_mut().field(&sdf::path("/A")?, "references")?.into_owned();
+            e.remove_spec(&sdf::path("/A")?)?;
+            let bad = sdf::Reference {
+                asset_path: "bad.usda".to_owned(),
+                prim_path: sdf::path("/X")?,
+                ..Default::default()
+            };
+            sdf::PrimSpec::new(e.data_mut(), "/Z", sdf::Specifier::Def, "")?;
+            let bad = vt::Value::ReferenceListOp(sdf::ListOp::explicit([bad]));
+            for (prim, references) in [("/Z", shared), ("/F", bad)] {
+                e.data_mut().set_field(&sdf::path(prim)?, "references", references);
+            }
+            e.data_mut()
+                .set_field(&sdf::path("/Z")?, "instanceable", vt::Value::Bool(true));
+            Ok(())
+        })?;
+        let kept = stage.prim("/Z")?.prototype()?.expect("an instance");
+        assert_eq!(kept, prototype, "{arcs}");
+        Ok(())
+    }
+
+    /// Has each run of the hook define a prim in `layer`, make the edit
+    /// `then` of it, and count the run in `opens`.
+    fn edit_each_open(layer: sdf::LayerHandle, opens: Rc<Cell<usize>>, then: fn(&sdf::LayerHandle, usize)) {
+        set_hook(move || {
+            opens.set(opens.get() + 1);
+            assert!(opens.get() < 10, "the asset is opened without end");
+            define_raw(&layer, &format!("/Log{}", opens.get()));
+            then(&layer, opens.get());
+            edit_each_open(layer, opens, then);
+        });
+    }
+
+    /// An edit that opens an asset which keeps failing ends, also where every
+    /// open commits an edit of its own, and where a sublayer entry that edit
+    /// has the stage reconsider names the asset too.
+    #[test]
+    fn edit_retries_once() -> Result<()> {
+        for sublayers in ["", "(subLayers = [@bad.usda@])\n"] {
+            let root = format!("#usda 1.0\n{sublayers}def \"P\" (references = @bad.usda@</X>) {{}}\n");
+            let dir = tempfile::tempdir()?;
+            let stage = hooked_stage(dir.path(), &root, &[("bad.usda", "not a layer")], "bad.usda")?;
+            assert!(stage.prim("/P")?.is_valid()?);
+            let opens = Rc::new(Cell::new(0));
+            edit_each_open(stage.root_layer(), Rc::clone(&opens), |layer, count| {
+                let variables = HashMap::from([("COUNT".to_owned(), vt::Value::String(count.to_string()))]);
+                let edited = layer.edit(|e| e.set_expression_variables(variables));
+                edited.expect("the layer is free");
+            });
+            stage.prim("/P")?.set_instanceable(true)?;
+            assert_eq!(opens.get(), 1, "{sublayers}");
+            assert!(!stage.cache().has_work() && stage.prim("/Log1")?.is_valid()?);
+        }
+        Ok(())
+    }
+
+    /// A layer over `weak.usda` whose `/A` has a clip set on `shot.usda`, its
+    /// manifest too.
+    const CLIP_ROOT: &str = r#"#usda 1.0
+(
+    subLayers = [@./weak.usda@]
+)
+def "A" (
+    clips = {
+        dictionary default = {
+            asset[] assetPaths = [@./shot.usda@]
+            asset manifestAssetPath = @./shot.usda@
+            string primPath = "/A"
+            double2[] active = [(0, 0)]
+        }
+    }
+)
+{
+    double x
+}
+"#;
+
+    /// [`CLIP_ROOT`] with a `/B` whose clip set is that of `/A`.
+    fn twin_clip_root() -> String {
+        let prim = &CLIP_ROOT[CLIP_ROOT.find("def").expect("a prim")..];
+        format!("{CLIP_ROOT}{}", prim.replace("def \"A\"", "def \"B\""))
+    }
+
+    /// Checks that notices named `/A` and `/B` as resynced and no path as
+    /// changed alone, given what `record_named` recorded.
+    fn assert_twins_resynced([resynced, changed]: &[Vec<sdf::Path>; 2]) {
+        for prim in ["/A", "/B"] {
+            assert!(resynced.iter().any(|path| path.as_str() == prim), "{resynced:?}");
+        }
+        assert!(changed.is_empty(), "{changed:?}");
+    }
+
+    /// The metadata of a prim whose clip set reads `/A` of `asset`, an asset
+    /// path with its delimiters, and has the lines `more`.
+    fn clip_set(asset: &str, more: &str) -> String {
+        format!(
+            "clips = {{ dictionary default = {{\nasset[] assetPaths = [{asset}]\nstring primPath = \"/A\"\n\
+             double2[] active = [(0, 0)]\n{more}\n}} }}"
+        )
+    }
+
+    /// The clip a clip set reads by the variable `V`.
+    const CLIP_OF_V: &str = "@`\"./${V}.usda\"`@";
+
+    /// A clip layer whose `/A.x` is 7.
+    const SHOT: &str = "#usda 1.0\ndef \"A\" { double x.timeSamples = { 0: 7 } }\n";
+
+    /// The first read after an edit tries a clip that failed to load once more,
+    /// whatever the edit. A prim that opens the repaired asset gives the clip
+    /// its values too.
+    #[test]
+    fn failed_clip_retries() -> Result<()> {
+        let root = format!(
+            "#usda 1.0\ndef \"Anim\" ({}) {{ double x }}\ndef \"R\" (references = @./shot.usda@</A>) {{}}\n",
+            clip_set("@./shot.usda@", "")
+        );
+        for (file, prim) in [
+            (None, "/R"),
+            (Some("not a layer"), "/R"),
+            (Some("not a layer"), "/Anim"),
+        ] {
+            let dir = tempfile::tempdir()?;
+            if let Some(text) = file {
+                fs::write(dir.path().join("shot.usda"), text)?;
+            }
+            let (stage, opens) = counting_stage(dir.path(), &root, &[])?;
+            let read = || stage.attribute("/Anim.x")?.get_at::<f64>(usd::TimeCode::from(0.0));
+            assert!(stage.prim("/R")?.is_valid()?);
+            assert!(!matches!(read(), Ok(Some(_))));
+            let tried = opens.load(Ordering::Relaxed);
+            stage.define_prim("/Q")?;
+            assert_eq!(opens.load(Ordering::Relaxed), tried, "the edit opens nothing itself");
+            let retries = usize::from(file.is_some());
+            for _ in 0..2 {
+                assert!(!matches!(read(), Ok(Some(_))));
+                assert_eq!(opens.load(Ordering::Relaxed), tried + retries, "{file:?} {prim}");
+            }
+            for _ in 0..2 {
+                stage.mute_layer("other.usda");
+                assert!(!matches!(read(), Ok(Some(_))));
+                assert_eq!(opens.load(Ordering::Relaxed), tried + 2 * retries, "{file:?} {prim}");
+            }
+
+            fs::write(dir.path().join("shot.usda"), SHOT)?;
+            stage.prim(prim)?.set_instanceable(true)?;
+            assert_eq!(read()?, Some(7.0), "{file:?} {prim}");
+        }
+        Ok(())
+    }
+
+    /// A clip set whose anchor goes and comes back tries its failed clip again,
+    /// and one that read a clip as missing hears that it cannot be read.
+    #[test]
+    fn failed_clip_returns() -> Result<()> {
+        let set = clip_set("@./shot.usda@", "");
+        let anim = format!("#usda 1.0\ndef \"Anim\" ({set}) {{ double x }}\n");
+        let root = "#usda 1.0\n(\n    subLayers = [@./anim.usda@]\n)\ndef \"R\" (references = @./shot.usda@</A>) {}\n";
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join("anim.usda"), anim)?;
+        fs::write(dir.path().join("root.usda"), root)?;
+        let stage = Stage::open(dir.path().join("root.usda").to_string_lossy())?;
+        let read = || stage.attribute("/Anim.x")?.get_at::<f64>(usd::TimeCode::from(0.0));
+        assert!(stage.prim("/R")?.is_valid()? && read()?.is_none());
+
+        fs::write(dir.path().join("shot.usda"), "not a layer")?;
+        stage.prim("/R")?.set_instanceable(true)?;
+        assert!(read()?.is_none());
+        let unreadable =
+            |error: &pcp::CompositionDiagnostic| matches!(error, pcp::CompositionDiagnostic::UnreadableClip { .. });
+        assert!(stage.composition_errors().iter().any(unreadable));
+
+        let layer = layer_named(&stage, "anim.usda");
+        stage.mute_layer(layer.clone());
+        assert!(!stage.prim("/Anim")?.is_valid()?);
+        fs::write(dir.path().join("shot.usda"), SHOT)?;
+        stage.unmute_layer(&layer);
+        assert_eq!(read()?, Some(7.0));
+        Ok(())
+    }
+
+    /// A clip set authored after its clip was repaired, which failed for
+    /// another set, reads the clip.
+    #[test]
+    fn authored_clip_retries() -> Result<()> {
+        let set = clip_set("@./shot.usda@", "");
+        let root = format!("#usda 1.0\ndef \"A\" ({set}) {{ double x }}\ndef \"B\" {{ double x }}\n");
+        let dir = tempfile::tempdir()?;
+        let stage = hooked_stage(dir.path(), &root, &[("shot.usda", "not a layer")], "a.usda")?;
+        let read = |attr: &str| stage.attribute(attr)?.get_at::<f64>(usd::TimeCode::from(0.0));
+        assert!(read("/A.x")?.is_none() && read("/B.x")?.is_none());
+        fs::write(dir.path().join("shot.usda"), SHOT)?;
+        stage.root_layer().edit(|e| {
+            let clips = e.data_mut().field(&sdf::path("/A")?, "clips")?.into_owned();
+            e.data_mut().set_field(&sdf::path("/B")?, "clips", clips);
+            Ok(())
+        })?;
+        assert_eq!(read("/B.x")?, Some(7.0));
+        Ok(())
+    }
+
+    /// A question about a write tries a broken clip once after an edit, and
+    /// never a broken target the prim reported, which stays as it is. One about
+    /// a prim not composed yet tries its target, as a read does.
+    #[test]
+    fn standing_opens_once() -> Result<()> {
+        let referrers =
+            ["Q", "R"].map(|name| format!("def \"{name}\" (references = @./t.usda@</T>) {{ double x = 1 }}\n"));
+        let root = format!("{CLIP_ROOT}{}", referrers.concat());
+        let dir = tempfile::tempdir()?;
+        let files = [
+            ("weak.usda", "#usda 1.0\n"),
+            ("shot.usda", "not a layer"),
+            ("t.usda", "not a layer"),
+        ];
+        let (stage, opens) = counting_stage(dir.path(), &root, &files)?;
+        let target = stage.edit_target_for_local_layer(&layer_named(&stage, "weak.usda"));
+        stage.set_edit_target(target.expect("a local layer"))?;
+        let clip = || stage.attribute("/A.x")?.shadowing_opinion_at(usd::TimeCode::from(0.0));
+        let root_layer = stage.root_layer();
+        assert!(!matches!(clip_x(&stage), Ok(Some(_))) && stage.prim("/Q")?.is_valid()?);
+
+        let before = opens.load(Ordering::Relaxed);
+        define_raw(&root_layer, "/Other");
+        for _ in 0..2 {
+            assert!(clip().is_err());
+        }
+        let tried = opens.load(Ordering::Relaxed);
+        assert_eq!(tried, before + 1, "the edit has the clip tried once");
+
+        fs::write(dir.path().join("t.usda"), "#usda 1.0\ndef \"T\" { def \"New\" {} }\n")?;
+        define_raw(&root_layer, "/Another");
+        assert!(stage.attribute("/Q.x")?.shadowing_opinion_at(None)?.is_some());
+        assert_eq!(opens.load(Ordering::Relaxed), tried, "the prim reported its target");
+        assert!(!stage.prim("/Q/New")?.is_valid()?);
+        assert!(stage.attribute("/R.x")?.shadowing_opinion_at(None)?.is_some());
+        assert_eq!(opens.load(Ordering::Relaxed), tried + 1);
+        assert!(stage.prim("/Q/New")?.is_valid()?);
+        Ok(())
+    }
+
+    /// A clip set that leaves a clip and returns to it reads what the clip came
+    /// to declare meanwhile.
+    #[test]
+    fn returning_set_rereads_clip() -> Result<()> {
+        let root = format!(
+            "#usda 1.0\n(\nexpressionVariables = {{ string V = \"one\" }}\n)\ndef \"A\" ({}) {{ double x\ndouble y }}\n\
+             def \"B\" ({}) {{ double x }}\n",
+            clip_set(CLIP_OF_V, ""),
+            clip_set("@./one.usda@", ""),
+        );
+        let dir = tempfile::tempdir()?;
+        let files = [("one.usda", SHOT), ("two.usda", SHOT)];
+        let stage = hooked_stage(dir.path(), &root, &files, "a.usda")?;
+        let read = |attr: &str| stage.attribute(attr)?.get_at::<f64>(usd::TimeCode::from(0.0));
+        assert!(read("/A.x")? == Some(7.0) && read("/B.x")? == Some(7.0) && read("/A.y")?.is_none());
+        let point = |to: &str| {
+            let value = vt::Value::String(to.into());
+            let variables = HashMap::from([("V".to_string(), value)]);
+            stage.root_layer().edit(|e| e.set_expression_variables(variables))?;
+            stage.flush()
+        };
+        point("two")?;
+        stage.edit_layer(&layer_named(&stage, "one.usda"), |edit| {
+            let attr = sdf::AttributeSpec::new(edit.data_mut(), "/A.y", "double", sdf::Variability::Varying, false)?;
+            let path = attr.path().clone();
+            let samples = vec![(0.0, vt::Value::Double(5.0))];
+            edit.data_mut()
+                .set_field(&path, "timeSamples", vt::Value::TimeSamples(samples));
+            Ok(())
+        })?;
+        point("one")?;
+        assert_eq!(read("/A.y")?, Some(5.0));
+        Ok(())
+    }
+
+    /// An attribute query reads a clip repaired before an edit, or a manifest
+    /// found since, as a read of the attribute does.
+    #[test]
+    fn query_retries_clip() -> Result<()> {
+        for (manifest, file, shot) in [
+            ("", "shot.usda", "not a layer"),
+            ("asset manifestAssetPath = @./late.usda@", "late.usda", SHOT),
+        ] {
+            let set = clip_set("@./shot.usda@", manifest);
+            let root = format!("#usda 1.0\n(\nsubLayers = [@./weak.usda@]\n)\ndef \"A\" ({set}) {{ double x }}\n");
+            let weak = "#usda 1.0\nover \"A\" { double x.timeSamples = { 0: 1 } }\n";
+            let dir = tempfile::tempdir()?;
+            let files = [("weak.usda", weak), ("shot.usda", shot)];
+            let stage = hooked_stage(dir.path(), &root, &files, "a.usda")?;
+            let query = usd::AttributeQuery::new(&stage.attribute("/A.x")?);
+            let read = || query.get_at::<f64>(usd::TimeCode::from(0.0));
+            assert_eq!(read()?, Some(1.0), "{file}");
+            fs::write(dir.path().join(file), SHOT)?;
+            if file == "shot.usda" {
+                define_raw(&stage.root_layer(), "/Other");
+            }
+            assert_eq!(read()?, Some(7.0), "{file}");
+            assert_eq!(clip_x(&stage)?, Some(7.0), "{file}");
+        }
+        Ok(())
+    }
+
+    /// A read answers from a repaired clip where only a weaker anchor's set was
+    /// never read before.
+    #[test]
+    fn weaker_set_keeps_answer() -> Result<()> {
+        let child = "double x\n    def \"T\" { double x }\n";
+        let root = CLIP_ROOT.replace("double x\n", child);
+        let weak = "#usda 1.0\nover \"A\" { over \"T\" (clips = { dictionary default = {\nasset[] assetPaths = \
+                    [@./shot.usda@]\nstring primPath = \"/A/T\"\n} }) {} }\n";
+        let dir = tempfile::tempdir()?;
+        let files = [("shot.usda", "not a layer"), ("weak.usda", weak)];
+        let stage = hooked_stage(dir.path(), &root, &files, "a.usda")?;
+        let read = |attr: &str| stage.attribute(attr)?.get_at::<f64>(usd::TimeCode::from(0.0));
+        assert!(!matches!(read("/A.x"), Ok(Some(_))));
+        let shot = "#usda 1.0\ndef \"A\" { double x\n def \"T\" { double x.timeSamples = { 0: 7 } } }\n";
+        fs::write(dir.path().join("shot.usda"), shot)?;
+        define_raw(&stage.root_layer(), "/Other");
+        assert_eq!(read("/A/T.x")?, Some(7.0));
+        Ok(())
+    }
+
+    /// A read ends where each open of its broken clip commits an edit.
+    #[test]
+    fn failing_clip_commits() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let files = [("shot.usda", "not a layer"), ("weak.usda", "#usda 1.0\n")];
+        let stage = hooked_stage(dir.path(), CLIP_ROOT, &files, "shot.usda")?;
+        let opened = Rc::new(Cell::new(0));
+        edit_each_open(stage.root_layer(), Rc::clone(&opened), |_, _| {});
+        for tries in 1..3 {
+            for _ in 0..2 {
+                assert!(!matches!(clip_x(&stage), Ok(Some(_))));
+            }
+            assert_eq!(opened.get(), tries);
+            define_raw(&stage.root_layer(), &format!("/Edit{tries}"));
+        }
+        Ok(())
+    }
+
+    /// A clip repaired before an unrelated edit has every prim that read it
+    /// named once a read opens it.
+    #[test]
+    fn repaired_clip_names_readers() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let files = [("shot.usda", "not a layer"), ("weak.usda", "#usda 1.0\n")];
+        let stage = hooked_stage(dir.path(), &twin_clip_root(), &files, "a.usda")?;
+        let read = |attr: &str| stage.attribute(attr)?.get_at::<f64>(usd::TimeCode::from(0.0));
+        assert!(!matches!(read("/A.x"), Ok(Some(_))) && !matches!(read("/B.x"), Ok(Some(_))));
+        fs::write(dir.path().join("shot.usda"), SHOT)?;
+        define_raw(&stage.root_layer(), "/Other");
+        stage.flush()?;
+        let (named, _sink) = record_named(&stage);
+        assert_eq!(read("/A.x")?, Some(7.0));
+        stage.flush()?;
+        assert_twins_resynced(&named.borrow());
+        assert_eq!(read("/B.x")?, Some(7.0));
+        Ok(())
+    }
+
+    /// An edit that a read's load commits points a clip set elsewhere, and a
+    /// later edit of the clip it names now is heard for its prim.
+    #[test]
+    fn load_commit_moves_clip() -> Result<()> {
+        let set = |asset: &str| clip_set(asset, &format!("asset manifestAssetPath = {asset}"));
+        let root = format!(
+            "#usda 1.0\n(\nexpressionVariables = {{ string V = \"one\" }}\n)\ndef \"A\" ({}) {{ double x }}\ndef \"B\" \
+             ({}) {{ double x }}\ndef \"R\" (references = @a.usda@</A>) {{}}\n",
+            set(CLIP_OF_V),
+            set("@./two.usda@"),
+        );
+        let dir = tempfile::tempdir()?;
+        let files = [("a.usda", TARGET), ("one.usda", SHOT), ("two.usda", SHOT)];
+        let stage = hooked_stage(dir.path(), &root, &files, "a.usda")?;
+        let read = |attr: &str| stage.attribute(attr)?.get_at::<f64>(usd::TimeCode::from(0.0));
+        assert!(read("/A.x")? == Some(7.0) && read("/B.x")? == Some(7.0));
+        let layer = stage.root_layer();
+        set_hook(move || {
+            let value = vt::Value::String("two".into());
+            let edited = layer.edit(|e| e.set_expression_variables(HashMap::from([("V".to_string(), value)])));
+            edited.expect("the layer is free");
+        });
+        assert!(stage.prim("/R")?.is_valid()?);
+        let (named, _sink) = record_named(&stage);
+        stage.edit_layer(&layer_named(&stage, "two.usda"), |edit| {
+            let samples = vec![(0.0, vt::Value::Double(9.0))];
+            edit.data_mut()
+                .set_field(&sdf::path("/A.x")?, "timeSamples", vt::Value::TimeSamples(samples));
+            Ok(())
+        })?;
+        assert_twins_resynced(&named.borrow());
+        assert_eq!(read("/A.x")?, Some(9.0));
+        Ok(())
+    }
+
+    /// A question about a write reads a repaired clip as a read does, where the
+    /// clip failed for a set of another prim.
+    #[test]
+    fn standing_reads_new_set() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let files = [("shot.usda", "not a layer"), ("weak.usda", "#usda 1.0\n")];
+        let stage = hooked_stage(dir.path(), &twin_clip_root(), &files, "a.usda")?;
+        let target = stage.edit_target_for_local_layer(&layer_named(&stage, "weak.usda"));
+        stage.set_edit_target(target.expect("a local layer"))?;
+        let time = usd::TimeCode::from(0.0);
+        assert!(!matches!(stage.attribute("/A.x")?.get_at::<f64>(time), Ok(Some(_))));
+        fs::write(dir.path().join("shot.usda"), SHOT)?;
+        define_raw(&stage.root_layer(), "/Other");
+        let site = stage.attribute("/B.x")?.shadowing_opinion_at(time)?;
+        assert_eq!(site.expect("the clip is stronger").path, sdf::path("/B.x")?);
+        Ok(())
+    }
+
+    /// An edit settles whole where it retires the prototype of an instance that
+    /// only what its parent hands down changes.
+    #[test]
+    fn edit_settles_retired_child() -> Result<()> {
+        let root = r#"#usda 1.0
+def "E" (variants = { string v = "x" }) {}
+def "B" (variants = { string v = "y" }) { over "D" {} }
+def "P" (
+    references = [</E>, </B>]
+    variantSets = "v"
+)
+{
+    def "C" {}
+    def "D" { def "X" (instanceable = true specializes = </P/C>) {} }
+    variantSet "v" = {
+        "x" { over "C" { def "K" { def "L" {} } } }
+        "y" { over "C" { def "K" { def "M" {} } } }
+    }
+}
+"#;
+        let dir = tempfile::tempdir()?;
+        let stage = hooked_stage(dir.path(), root, &[], "a.usda")?;
+        assert!(stage.prim("/P/D/X/K/M")?.is_valid()?);
+        stage.edit(|edit| edit.override_prim("/E/D").map(drop))?;
+        assert!(!stage.cache().has_work());
+        assert!(stage.prim("/P/D/X/K/L")?.is_valid()?);
         Ok(())
     }
 

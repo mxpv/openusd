@@ -1039,6 +1039,22 @@ pub(crate) mod tests {
     /// Each notice's kind and the subtrees it resyncs, in delivery order.
     type Delivered = Rc<RefCell<Vec<(&'static str, Vec<sdf::Path>)>>>;
 
+    /// The paths a sink added to `stage` hears resynced, and those it hears
+    /// changed otherwise, in delivery order, while the returned subscription
+    /// lives.
+    pub(super) fn record_named(stage: &Stage) -> (Rc<RefCell<[Vec<sdf::Path>; 2]>>, Subscription) {
+        let named = Rc::new(RefCell::new([Vec::new(), Vec::new()]));
+        let heard = Rc::clone(&named);
+        let sink = stage
+            .add_sink(usd::ObjectsSink(move |_: &Stage, change: &usd::ObjectsChanged<'_>| {
+                let [resynced, changed] = &mut *heard.borrow_mut();
+                resynced.extend_from_slice(change.resynced);
+                changed.extend_from_slice(change.changed_info_only);
+            }))
+            .unwrap();
+        (named, sink)
+    }
+
     /// A sink recording every notice it hears ([`Delivered`]), asking for
     /// complete prototype notices when its flag is set.
     pub(super) struct Events(pub(super) Delivered, pub(super) bool);
@@ -1816,20 +1832,32 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    /// The stage over `root` in `dir`, whose other files are `files`, with the
+    /// count of the assets it opened.
+    pub(super) fn counting_stage(
+        dir: &FsPath,
+        root: &str,
+        files: &[(&str, &str)],
+    ) -> Result<(Stage, Arc<AtomicUsize>)> {
+        for (name, text) in [("root.usda", root)].iter().chain(files) {
+            fs::write(dir.join(name), text)?;
+        }
+        let (registry, opens) = sdf::layer_registry::tests::counting_registry();
+        let root = dir.join("root.usda");
+        let stage = Stage::builder().registry(registry).open(root.to_string_lossy())?;
+        Ok((stage, opens))
+    }
+
     /// Two payloaded prims, `/P` and `/Q`, and a class `/P` can inherit,
     /// opened through a registry that counts the assets it opens.
     pub(super) fn payload_pair(dir: &FsPath) -> Result<(Stage, Arc<AtomicUsize>)> {
-        fs::write(
-            dir.join("root.usda"),
-            "#usda 1.0\ndef \"P\" (payload = @p.usda@</X>) {}\ndef \"Q\" (payload = @q.usda@</Y>) {}\nclass \
-             \"Base\" {}\n",
-        )?;
-        fs::write(dir.join("p.usda"), "#usda 1.0\ndef \"X\" {\n    def \"C\" {}\n}\n")?;
-        fs::write(dir.join("q.usda"), "#usda 1.0\ndef \"Y\" {}\n")?;
-        let (registry, opens) = sdf::layer_registry::tests::counting_registry();
-        let stage = Stage::builder()
-            .registry(registry)
-            .open(dir.join("root.usda").to_string_lossy())?;
+        let root = "#usda 1.0\ndef \"P\" (payload = @p.usda@</X>) {}\ndef \"Q\" (payload = @q.usda@</Y>) {}\nclass \
+                    \"Base\" {}\n";
+        let files = [
+            ("p.usda", "#usda 1.0\ndef \"X\" {\n    def \"C\" {}\n}\n"),
+            ("q.usda", "#usda 1.0\ndef \"Y\" {}\n"),
+        ];
+        let (stage, opens) = counting_stage(dir, root, &files)?;
         assert!(stage.prim("/P/C")?.is_valid()?);
         assert!(stage.prim("/Q")?.is_valid()?);
         Ok((stage, opens))

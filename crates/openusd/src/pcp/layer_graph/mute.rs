@@ -135,6 +135,8 @@ impl LayerGraph {
         changed: String,
         layer: Option<LayerId>,
     ) -> MuteChange {
+        // The rebuilt stacks demand their failed sublayers.
+        self.begin_retries();
         let mut affected = layer.map(|id| self.mute_fanout(id)).unwrap_or_default();
         let mut stacks: BTreeSet<LayerStackId> = affected.iter().flat_map(|&id| self.stacks_using(id)).collect();
         affected.extend(self.recompose_for_mute());

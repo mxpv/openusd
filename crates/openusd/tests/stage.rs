@@ -1346,8 +1346,9 @@ fn retry_reports_recovery() -> Result<()> {
     Ok(())
 }
 
-/// A mute that drops a prim with a failed load retries that load for every
-/// prim that recorded it, and the toggle's notice names them all.
+/// A mute that composes a prim with a failed load again opens the repaired
+/// target for every prim that recorded the failure, and the toggle's notice
+/// names them all.
 #[test]
 fn mute_names_other_referrers() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -1358,12 +1359,9 @@ fn mute_names_other_referrers() -> Result<()> {
     )?;
     fs::write(
         dir.path().join("ref.usda"),
-        "#usda 1.0\n(\n    subLayers = [@sub.usda@]\n)\ndef \"R\" {}\n",
+        "#usda 1.0\n(\n    subLayers = [@sub.usda@]\n)\ndef \"R\" (\n    references = @target.usda@\n) {}\n",
     )?;
-    fs::write(
-        dir.path().join("sub.usda"),
-        "#usda 1.0\nover \"R\" (\n    references = @target.usda@\n) {}\n",
-    )?;
+    fs::write(dir.path().join("sub.usda"), "#usda 1.0\nover \"R\" {}\n")?;
     fs::write(dir.path().join("target.usda"), "#usda 1.0\ndef Broken {{{ not valid\n")?;
     let stage = Stage::open(dir.path().join("root.usda").to_str().unwrap())?;
     assert!(stage.prim("/P")?.is_valid()? && stage.prim("/Q")?.is_valid()?);
@@ -1384,8 +1382,10 @@ fn mute_names_other_referrers() -> Result<()> {
         .find(|identifier| identifier.ends_with("sub.usda"))
         .expect("the sublayer");
 
+    repair(dir.path(), "target.usda", "Child")?;
     stage.mute_layer(sub);
     assert_eq!(*heard.borrow(), [("muted", paths(&["/P", "/Q"]))]);
+    assert!(stage.prim("/P/Child")?.is_valid()? && stage.prim("/Q/Child")?.is_valid()?);
     Ok(())
 }
 
@@ -1537,6 +1537,59 @@ fn other_referrer_recovers() -> Result<()> {
     Ok(())
 }
 
+/// A repaired target recovers for the prims that reported it where another
+/// layer brings it in as its sublayer.
+#[test]
+fn nested_repair_recovers() -> Result<()> {
+    for referenced in [true, false] {
+        repair_nested(referenced)?;
+    }
+    Ok(())
+}
+
+/// Repairs `t.usda`, which `/Q` references, and brings it in beneath
+/// `over.usda`, a layer `/E` then references or the layer of `/F` sublayers.
+fn repair_nested(referenced: bool) -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("root.usda"),
+        "#usda 1.0\ndef \"Q\" (references = @./t.usda@) {}\ndef \"E\" {}\ndef \"F\" (references = @./f.usda@</O>) {}\n",
+    )?;
+    fs::write(
+        dir.path().join("f.usda"),
+        "#usda 1.0\n(\n    expressionVariables = { string V = \"none\" }\n    \
+         subLayers = [@`\"./${V}.usda\"`@]\n)\ndef \"O\" {}\n",
+    )?;
+    fs::write(dir.path().join("none.usda"), "#usda 1.0\n")?;
+    fs::write(dir.path().join("t.usda"), "#usda 1.0\ndef Broken {{{ not valid\n")?;
+    fs::write(
+        dir.path().join("over.usda"),
+        "#usda 1.0\n(\n    subLayers = [@./t.usda@]\n)\ndef \"O\" { def \"New\" {} }\n",
+    )?;
+    let stage = Stage::open(dir.path().join("root.usda").to_str().unwrap())?;
+    assert!(stage.prim("/Q")?.is_valid()? && stage.prim("/F")?.is_valid()?);
+    repair(dir.path(), "t.usda", "Child")?;
+
+    if referenced {
+        let over = sdf::Reference {
+            asset_path: "./over.usda".into(),
+            prim_path: sdf::path("/O")?,
+            ..Default::default()
+        };
+        stage.prim("/E")?.references().set([over])?;
+    } else {
+        let over = vt::Value::String("over".to_string());
+        let variables = HashMap::from([("V".to_string(), over)]);
+        stage.edit_layer(&identifier_by_leaf(&stage, "f.usda"), |e| {
+            e.set_expression_variables(variables.clone())
+        })?;
+        assert!(stage.prim("/F/New")?.is_valid()?);
+    }
+    assert!(stage.prim("/E")?.is_valid()?);
+    assert!(stage.prim("/Q/Child")?.is_valid()?, "{referenced}");
+    Ok(())
+}
+
 /// A variant switched back to a repaired target composes it, though
 /// another prim recorded the target's failure again in between.
 #[test]
@@ -1607,6 +1660,26 @@ fn reloaded_payload_retries() -> Result<()> {
     stage.unload("/P")?;
     repair(dir.path(), "p.usda", "C")?;
     stage.load("/P", LoadPolicy::WithDescendants)?;
+    assert!(stage.prim("/P/C")?.is_valid()?);
+    Ok(())
+}
+
+/// A request to load and unload resyncs the prims it names, and so tries a
+/// payload that failed again, also where the load rules stay as they were.
+#[test]
+fn requested_payload_retries() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("root.usda"),
+        "#usda 1.0\ndef \"P\" (payload = @p.usda@) {}\ndef \"Q\" {}\n",
+    )?;
+    fs::write(dir.path().join("p.usda"), "#usda 1.0\ndef Broken {{{ not valid\n")?;
+    let stage = Stage::open(dir.path().join("root.usda").to_str().unwrap())?;
+    stage.unload("/Q")?;
+    assert!(stage.prim("/P")?.is_valid()?);
+
+    repair(dir.path(), "p.usda", "C")?;
+    stage.load_and_unload([("/P", LoadPolicy::WithDescendants)], ["/Q"])?;
     assert!(stage.prim("/P/C")?.is_valid()?);
     Ok(())
 }
@@ -4404,41 +4477,36 @@ fn repaired_sublayer_reloads() -> Result<()> {
     Ok(())
 }
 
-/// A stack rebuild that does not clear the failure memo — muting an unrelated
-/// layer — still retries a resolve failure once the asset has appeared: the
-/// rebuild probes resolvability instead of treating the failure as terminal.
+/// Muting an unrelated layer rebuilds the stack, and opens a sublayer of it
+/// that was missing or broken and has since been repaired.
 #[test]
-fn mute_retries_resolvable() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let root = dir.path().join("root.usda");
-    fs::write(
-        &root,
-        "#usda 1.0\n(\n    subLayers = [@other.usda@, @late.usda@]\n)\ndef \"W\" {}\n",
-    )?;
-    fs::write(dir.path().join("other.usda"), "#usda 1.0\ndef \"O\" {}\n")?;
-    let stage = Stage::open(root.to_str().unwrap())?;
-    assert!(
-        stage.composition_errors().iter().any(
-            |e| matches!(e, pcp::CompositionDiagnostic::UnresolvedSublayer { asset_path, .. } if asset_path == "late.usda")
-        ),
-        "the missing sublayer is reported at open"
-    );
+fn mute_retries_sublayer() -> Result<()> {
+    for file in [None, Some("#usda 1.0\ndef Broken {{{ not valid\n")] {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("root.usda");
+        fs::write(
+            &root,
+            "#usda 1.0\n(\n    subLayers = [@other.usda@, @late.usda@]\n)\ndef \"W\" {}\n",
+        )?;
+        fs::write(dir.path().join("other.usda"), "#usda 1.0\ndef \"O\" {}\n")?;
+        if let Some(text) = file {
+            fs::write(dir.path().join("late.usda"), text)?;
+        }
+        let stage = Stage::open(root.to_str().unwrap())?;
+        let unresolved = stage.composition_errors().iter().any(|error| {
+            matches!(error, pcp::CompositionDiagnostic::UnresolvedSublayer { asset_path, .. } if asset_path == "late.usda")
+        });
+        assert_eq!(unresolved, file.is_none(), "{file:?}");
 
-    fs::write(
-        dir.path().join("late.usda"),
-        "#usda 1.0\ndef \"L\" {\n    custom double z = 5\n}\n",
-    )?;
-    let other = stage
-        .layer_identifiers()
-        .into_iter()
-        .find(|id| FsPath::new(id).ends_with("other.usda"))
-        .expect("other.usda is loaded");
-    stage.mute_layer(other);
-    assert_eq!(
-        stage.attribute("/L.z")?.get::<f64>()?,
-        Some(5.0),
-        "the mute's rebuild retries the now-resolvable sublayer"
-    );
+        fs::write(
+            dir.path().join("late.usda"),
+            "#usda 1.0\ndef \"L\" {\n    custom double z = 5\n}\n",
+        )?;
+        assert!(stage.prim("/O")?.is_valid()?);
+        stage.mute_layer(identifier_by_leaf(&stage, "other.usda"));
+        assert!(!stage.prim("/O")?.is_valid()?);
+        assert_eq!(stage.attribute("/L.z")?.get::<f64>()?, Some(5.0), "{file:?}");
+    }
     Ok(())
 }
 
@@ -9144,7 +9212,7 @@ def "Prim" (references = @./target.usda@) {
     let kept = "/Child{v=x}Grand";
     edit_over(&stage, &target, kept, |_| Ok(()))?;
     assert_eq!(child_names(&stage, "/World/OG/Deep")?, ["P"]);
-    assert_eq!(subtrees.take(), [sdf::path("/World/OG")?]);
+    assert_eq!(subtrees.take(), [sdf::path("/World/OG/Deep")?]);
 
     let kept = sdf::path(kept)?;
     stage.edit_layer(&target, |e| {
@@ -9152,7 +9220,7 @@ def "Prim" (references = @./target.usda@) {
         Ok(())
     })?;
     assert!(child_names(&stage, "/World/OG/Deep")?.is_empty());
-    assert_eq!(subtrees.take(), [sdf::path("/World/OG")?]);
+    assert_eq!(subtrees.take(), [sdf::path("/World/OG/Deep")?]);
 
     // One edit adds that spec and another to a prim beneath.
     let root = stage.root_layer().identifier().to_string();
@@ -9164,6 +9232,7 @@ def "Prim" (references = @./target.usda@) {
         Ok(())
     })?;
     assert_eq!(child_names(&stage, "/World/OG/Deep")?, ["P"]);
+    assert_eq!(subtrees.take(), [sdf::path("/World/OG/Deep")?]);
     Ok(())
 }
 
@@ -20266,6 +20335,52 @@ fn missing_target_found_malformed() -> Result<()> {
     Ok(())
 }
 
+/// An edit that recomposes nested prims, each naming a target of its own that
+/// cannot be read, leaves the error of each reported.
+#[test]
+fn nested_failures_stay_reported() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for name in ["one.usda", "two.usda", "three.usda"] {
+        fs::write(dir.path().join(name), "not a layer")?;
+    }
+    let stage = open_text(
+        &dir,
+        r#"#usda 1.0
+def "F" {}
+def "P" (references = [</F>, @./one.usda@</M>])
+{
+    def "C" (references = @./two.usda@</M>)
+    {
+        def "D" (references = @./three.usda@</M>) {}
+    }
+}
+"#,
+    )?;
+    let failed = |stage: &Stage| -> Vec<String> {
+        let mut failed: Vec<String> = stage
+            .composition_errors()
+            .iter()
+            .filter_map(|error| match error {
+                pcp::CompositionDiagnostic::MalformedLayer { site_path, .. } => Some(site_path.to_string()),
+                _ => None,
+            })
+            .collect();
+        failed.sort();
+        failed
+    };
+    let prims = ["/P", "/P/C", "/P/C/D"];
+    assert!(!stage.prim("/P/C/D/X")?.is_valid()?);
+    assert_eq!(failed(&stage), prims);
+    stage.edit(|edit| -> Result<()> {
+        edit.override_prim("/F/C/D")?;
+        edit.define_prim("/F/C/D/New")?;
+        Ok(())
+    })?;
+    assert_eq!(failed(&stage), prims);
+    assert!(stage.prim("/P/C/D/New")?.is_valid()?);
+    Ok(())
+}
+
 /// The children that match a predicate are told from the parent's status
 /// alone: an inactive, an undefined and an abstract sibling drop out, an
 /// instance lists its proxies only when asked to, and an instance proxy
@@ -24278,6 +24393,358 @@ class "B"
     Ok(())
 }
 
+/// A parent spec authored again restores what its unlisted child contributes to
+/// a cached prim.
+#[test]
+fn unlisted_child_reaches_cached() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("s.usda"),
+        "#usda 1.0\ndef \"S\" { over \"P\" { over \"C\" { custom int x = 1 } } }\n",
+    )?;
+    let stage = open_text(
+        &dir,
+        "#usda 1.0\ndef \"W\" (references = @./s.usda@</S>) { def \"P\" { def \"C\" {} } }\n",
+    )?;
+    assert_eq!(stage.attribute("/W/P/C.x")?.get::<i32>()?, Some(1));
+    let (layer, parent) = (identifier_by_leaf(&stage, "s.usda"), sdf::path("/S/P")?);
+    stage.edit_layer(&layer, |edit| {
+        edit.data_mut().erase_spec(&parent);
+        Ok(())
+    })?;
+    assert_eq!(stage.attribute("/W/P/C.x")?.get::<i32>()?, None);
+    stage.edit_layer(&layer, |edit| {
+        sdf::PrimSpec::new(edit.data_mut(), parent.clone(), sdf::Specifier::Over, "")?;
+        Ok(())
+    })?;
+    assert_eq!(stage.attribute("/W/P/C.x")?.get::<i32>()?, Some(1));
+    Ok(())
+}
+
+/// A `/P` that specializes its class beneath `D`, where the variant that fills
+/// the class is selected by the first of `/E` and `/B` to hold a `D`.
+const SELECTED_BENEATH: &str = r#"#usda 1.0
+def "P" (
+    references = [@./e.usda@</E>, @./b.usda@</B>]
+    prepend variantSets = "v"
+)
+{
+    def "C" {}
+    def "D"
+    {
+        def "X" (
+            specializes = </P/C>
+        )
+        {
+            def "G" {}
+        }
+    }
+    variantSet "v" = {
+        "x" { over "C" { def "KX" {} } }
+        "y" { over "C" { def "KY" {} } }
+    }
+}
+"#;
+
+/// The layers [`SELECTED_BENEATH`] references, `/E` holding a `D` where
+/// `filled`.
+fn selecting_layers(filled: bool) -> [(&'static str, String); 2] {
+    let e = if filled { "over \"D\" {}" } else { "" };
+    [
+        (
+            "e.usda",
+            format!("#usda 1.0\ndef \"E\" (variants = {{ string v = \"x\" }}) {{ {e} }}\n"),
+        ),
+        (
+            "b.usda",
+            "#usda 1.0\ndef \"B\" (variants = { string v = \"y\" }) { over \"D\" {} }\n".to_owned(),
+        ),
+    ]
+}
+
+/// A spec that comes or goes above cached prims recomposes those it changes,
+/// and names them. Each scene reads as one opened on the edited layers.
+#[test]
+fn parent_nodes_reach_cached() -> Result<()> {
+    /// One edit: the specs it adds, or removes, as `(layer, path)`.
+    type Step = (bool, &'static [(&'static str, &'static str)]);
+    struct Case {
+        name: &'static str,
+        root: &'static str,
+        layers: Vec<(&'static str, String)>,
+        steps: &'static [Step],
+        /// The prim that changes.
+        prim: &'static str,
+        /// The subtrees the last edit resyncs.
+        subtrees: &'static [&'static str],
+    }
+    let text = |body: &str| format!("#usda 1.0\n{body}\n");
+    let shared = |filled: &str| {
+        let own = "(\n    subLayers = [@./s.usda@]\n)\n";
+        vec![
+            ("a.usda", text(&format!("{own}def \"M\" {{}}"))),
+            (
+                "b.usda",
+                text(&format!("{own}def \"M\" {{ over \"P\" {{ {filled} }} }}")),
+            ),
+            ("s.usda", text("over \"M\" {}")),
+        ]
+    };
+    let two_references =
+        "#usda 1.0\ndef \"W\" (references = [@./a.usda@</M>, @./b.usda@</M>]) { def \"P\" { def \"C\" {} } }\n";
+    let cases = [
+        Case {
+            name: "a class beneath a lost node",
+            root: "#usda 1.0\ndef \"View\" (references = @./asset.usda@</A>) {}\nclass \"B\" { class \"X\" { class \"P\" { int v = 7 } } }\n",
+            layers: vec![(
+                "asset.usda",
+                text(
+                    "def \"B\" { over \"X\" {} }\ndef \"A\" (references = </B>) { def \"X\" { def \"P\" (inherits = </B/X/P>) {} } }",
+                ),
+            )],
+            steps: &[(false, &[("asset.usda", "/B/X")])],
+            prim: "/View/X/P",
+            subtrees: &["/View/X/P"],
+        },
+        Case {
+            name: "a selection gained",
+            root: SELECTED_BENEATH,
+            layers: selecting_layers(false).into(),
+            steps: &[(true, &[("e.usda", "/E/D")])],
+            prim: "/P/D/X",
+            subtrees: &["/P/D/X"],
+        },
+        Case {
+            name: "a selection lost",
+            root: SELECTED_BENEATH,
+            layers: selecting_layers(true).into(),
+            steps: &[(false, &[("e.usda", "/E/D")])],
+            prim: "/P/D/X",
+            subtrees: &["/P/D/X"],
+        },
+        Case {
+            name: "a selection gained with an edit beneath",
+            root: SELECTED_BENEATH,
+            layers: selecting_layers(false).into(),
+            steps: &[(
+                true,
+                &[("e.usda", "/E/D"), ("b.usda", "/B/D/X"), ("b.usda", "/B/D/X/G")],
+            )],
+            prim: "/P/D/X",
+            subtrees: &["/P/D/X"],
+        },
+        Case {
+            name: "a selection gained with an edit of the last prim",
+            root: SELECTED_BENEATH,
+            layers: selecting_layers(false).into(),
+            steps: &[(true, &[("e.usda", "/E/D"), ("b.usda", "/B/D/X/G")])],
+            prim: "/P/D/X",
+            subtrees: &["/P/D/X"],
+        },
+        Case {
+            name: "a selection lost with an edit beneath",
+            root: SELECTED_BENEATH,
+            layers: {
+                let [e, (leaf, b)] = selecting_layers(true);
+                vec![
+                    e,
+                    (
+                        leaf,
+                        b.replace("over \"D\" {}", "over \"D\" { over \"X\" { over \"G\" {} } }"),
+                    ),
+                ]
+            },
+            steps: &[(false, &[("e.usda", "/E/D"), ("b.usda", "/B/D/X")])],
+            prim: "/P/D/X",
+            subtrees: &["/P/D/X"],
+        },
+        Case {
+            name: "a sublayer of two references",
+            root: two_references,
+            layers: shared("over \"C\" { def \"K\" {} }"),
+            steps: &[(true, &[("s.usda", "/M/P")]), (true, &[("s.usda", "/M/P/C")])],
+            prim: "/W/P/C",
+            subtrees: &[],
+        },
+        Case {
+            name: "a specialized source filled beneath",
+            root: "#usda 1.0\n(\n    subLayers = [@./s.usda@]\n)\n",
+            layers: vec![
+                (
+                    "s.usda",
+                    text("def \"O\" (payload = @./m.usda@</P2>) {}\ndef \"P0\" { class \"K\" { def \"C\" {} } }"),
+                ),
+                (
+                    "m.usda",
+                    text(
+                        r#"def "P0" { def "C" { def "C" {} } }
+def "P1" (specializes = </P0>) {}
+def "P2" (inherits = </P1>) { over "C" { def "C" { over "C" (specializes = </P0>) {} } } }"#,
+                    ),
+                ),
+            ],
+            steps: &[(true, &[("s.usda", "/P0/C/C/C/K/C")])],
+            prim: "/O/C/C/C/K/C",
+            subtrees: &[],
+        },
+        Case {
+            name: "a relocated child gained",
+            root: "#usda 1.0\ndef \"P\" (references = @./e.usda@</E>) { def \"D\" { def \"X\" { def \"G\" {} } } }\n",
+            layers: vec![
+                (
+                    "e.usda",
+                    text("(\n    relocates = { </E/S>: </E/D/X/K> }\n)\ndef \"E\" (references = @./w.usda@</W>) {}"),
+                ),
+                ("w.usda", text("def \"W\" { def \"S\" {} }")),
+            ],
+            steps: &[(true, &[("e.usda", "/E/D"), ("e.usda", "/E/D/X")])],
+            prim: "/P/D/X",
+            subtrees: &["/P/D/X"],
+        },
+    ];
+    let read = |stage: &Stage, path: &str| -> Result<(Vec<String>, Vec<String>)> {
+        stage.traverse(PrimPredicate::ALL, |_| {})?;
+        let specs = stage.prim(path)?.prim_stack()?;
+        let specs = specs.iter().map(|spec| spec.path.to_string()).collect();
+        Ok((child_names(stage, path)?, specs))
+    };
+    for case in cases {
+        let name = case.name;
+        let dir = tempfile::tempdir()?;
+        for (leaf, text) in &case.layers {
+            fs::write(dir.path().join(leaf), text)?;
+        }
+        let stage = open_text(&dir, case.root)?;
+        let before = read(&stage, case.prim)?;
+        let mut named = Default::default();
+        for (added, specs) in case.steps {
+            let heard: Rc<RefCell<(Vec<sdf::Path>, Vec<sdf::Path>)>> = Rc::default();
+            let seen = heard.clone();
+            let _sink = stage.add_sink(RecordingSink {
+                objects: Some(Box::new(move |_stage: &Stage, change: &ObjectsChanged<'_>| {
+                    let mut seen = seen.borrow_mut();
+                    seen.0.extend(Resynced::of(change).subtrees);
+                    seen.1.extend(change.resynced.iter().cloned());
+                })),
+                ..Default::default()
+            })?;
+            let ids: Vec<String> = specs.iter().map(|(leaf, _)| identifier_by_leaf(&stage, leaf)).collect();
+            let mut layers: Vec<&str> = ids.iter().map(String::as_str).collect();
+            layers.dedup();
+            stage.batch_edit(&layers, |edits| {
+                for (id, (_, path)) in ids.iter().zip(specs.iter()) {
+                    let at = layers.iter().position(|layer| layer == id).expect("an edited layer");
+                    if *added {
+                        sdf::PrimSpec::new(edits[at].data_mut(), *path, sdf::Specifier::Over, "")?;
+                    } else {
+                        edits[at].remove_spec(&sdf::path(path)?)?;
+                    }
+                }
+                Ok(())
+            })?;
+            named = heard.take();
+        }
+        let after = read(&stage, case.prim)?;
+        assert_ne!(after, before, "{name}: the edit changes the prim");
+        for (leaf, _) in &case.layers {
+            let layer = stage.layer(&identifier_by_leaf(&stage, leaf)).expect("a loaded layer");
+            layer.expect("a live layer").save()?;
+        }
+        let reopened = open_text(&dir, case.root)?;
+        assert_eq!(after, read(&reopened, case.prim)?, "{name}: as opened afresh");
+        let (subtrees, resynced) = named;
+        assert_eq!(subtrees, paths(case.subtrees), "{name}");
+        assert!(resynced.contains(&sdf::path(case.prim)?), "{name}: {resynced:?}");
+    }
+    Ok(())
+}
+
+/// A child that changes with its parent is named by the notice of the edit
+/// that changed the parent, though the next edit is made while the first is
+/// heard.
+#[test]
+fn parent_nodes_attributed() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for (leaf, text) in selecting_layers(false) {
+        let twice = text
+            .replace("\"E\"", "\"E2\"")
+            .replace("\"B\"", "\"B2\"")
+            .replace("#usda 1.0", "");
+        fs::write(dir.path().join(leaf), format!("{text}{twice}"))?;
+    }
+    let second = SELECTED_BENEATH
+        .replace("#usda 1.0", "")
+        .replace("\"P\"", "\"Q\"")
+        .replace("</P/", "</Q/")
+        .replace("</E>", "</E2>")
+        .replace("</B>", "</B2>");
+    let stage = open_text(&dir, &format!("{SELECTED_BENEATH}{second}"))?;
+    stage.traverse(PrimPredicate::ALL, |_| {})?;
+    let e = identifier_by_leaf(&stage, "e.usda");
+    let commits: Rc<RefCell<Vec<Vec<sdf::Path>>>> = Rc::default();
+    let fired = Rc::new(Cell::new(false));
+    let (log, once, layer) = (commits.clone(), fired.clone(), e.clone());
+    let _sink = stage.add_sink(RecordingSink {
+        objects: Some(Box::new(move |stage: &Stage, change: &ObjectsChanged<'_>| {
+            log.borrow_mut().push(change.resynced.to_vec());
+            if !once.replace(true) {
+                edit_over(stage, &layer, "/E/D", |_| Ok(())).unwrap();
+                edit_over(stage, &layer, "/E2/D", |_| Ok(())).unwrap();
+            }
+        })),
+        ..Default::default()
+    })?;
+    stage.define_prim("/Trigger")?;
+    assert_eq!(
+        *commits.borrow(),
+        [
+            paths(&["/Trigger"]),
+            paths(&["/P/D", "/P/D/X"]),
+            paths(&["/Q/D", "/Q/D/X"])
+        ]
+    );
+    assert_eq!(child_names(&stage, "/P/D/X")?, ["KX", "G"]);
+    assert_eq!(child_names(&stage, "/Q/D/X")?, ["KX", "G"]);
+    Ok(())
+}
+
+/// Instances that share a prototype read the child their arcs change, though
+/// the same edit takes away the one the prototype composed from.
+#[test]
+fn parent_nodes_reach_prototype() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let model = SELECTED_BENEATH;
+    let instances = r#"def "I1" (instanceable = true references = </P>) {}
+def "I2" (instanceable = true references = </P>) {}
+"#;
+    fs::write(dir.path().join("m.usda"), format!("{model}{instances}"))?;
+    for (leaf, text) in selecting_layers(false) {
+        fs::write(dir.path().join(leaf), text)?;
+    }
+    let root = "#usda 1.0\n(\n    subLayers = [@./m.usda@]\n)\n";
+    for lost in ["/I1", "/I2"] {
+        let kept = if lost == "/I1" { "/I2" } else { "/I1" };
+        let stage = open_text(&dir, root)?;
+        stage.traverse(PrimPredicate::ALL, |_| {})?;
+        let part = |stage: &Stage| -> Result<Vec<String>> {
+            let prototype = stage.prim(kept)?.prototype()?.expect("an instance");
+            child_names(stage, format!("{prototype}/D/X"))
+        };
+        assert_eq!(part(&stage)?, ["KY", "G"]);
+        let ids = [
+            identifier_by_leaf(&stage, "m.usda"),
+            identifier_by_leaf(&stage, "e.usda"),
+        ];
+        stage.batch_edit(&[&ids[0], &ids[1]], |edits| {
+            edits[0].remove_spec(&sdf::path(lost)?)?;
+            sdf::PrimSpec::new(edits[1].data_mut(), "/E/D", sdf::Specifier::Over, "")?;
+            Ok(())
+        })?;
+        assert_eq!(part(&stage)?, ["KX", "G"], "without {lost}");
+    }
+    Ok(())
+}
+
 /// An arc target that holds no spec still keeps a second arc to its site out
 /// (C++ 26.08).
 #[test]
@@ -25745,18 +26212,16 @@ fn split_instances_standing() -> Result<()> {
     Ok(())
 }
 
-/// Asking where an opinion would stand leaves the stage depending on the clips
-/// it reads: an edit of the clip layer is still noticed, where the write asked
-/// about would bring in the clips of another layer.
-#[test]
-fn standing_keeps_clips() -> Result<()> {
+/// A stage over files in `dir` where `/P/D/L` reads the value clips of
+/// `real.usda`, and a write at the edit target would bring in the stronger ones
+/// of `clip.usda`, whose text is `clip`.
+fn clips_behind_write(dir: &tempfile::TempDir, clip: &str) -> Result<Stage> {
     let clips = |file: &str| {
         format!(
             "clips = {{\ndictionary default = {{\nasset[] assetPaths = [@./{file}.usda@]\n\
              double2[] active = [(0, 0)]\nstring primPath = \"/Clip\"\n}}\n}}"
         )
     };
-    let dir = tempfile::tempdir()?;
     for (name, text) in [
         (
             "e",
@@ -25776,10 +26241,7 @@ fn standing_keeps_clips() -> Result<()> {
                 clips("real")
             ),
         ),
-        (
-            "clip",
-            "def \"Clip\" { def \"K\" { int x.timeSamples = { 1: 5, 2: 5 } } }".to_owned(),
-        ),
+        ("clip", clip.to_owned()),
         (
             "real",
             "def \"Clip\" { def \"K\" { int x.timeSamples = { 1: 3, 2: 3 } } }".to_owned(),
@@ -25788,11 +26250,24 @@ fn standing_keeps_clips() -> Result<()> {
         fs::write(dir.path().join(format!("{name}.usda")), format!("#usda 1.0\n{text}\n"))?;
     }
     let stage = open_text(
-        &dir,
+        dir,
         "#usda 1.0\ndef \"P\" (\nreferences = @./e.usda@</P>\npayload = [@./a.usda@</A>, @./b.usda@</B>]\n) \
          { def \"D\" { def \"L\" { def \"K\" {} } } }\n",
     )?;
     stage.set_edit_target(stage.edit_target_for_node(&sdf::path("/P")?, EditTargetArc::Payload)?)?;
+    Ok(stage)
+}
+
+/// The text of a clip layer whose `/Clip/K.x` is 5.
+const CLIP_OF_FIVE: &str = "def \"Clip\" { def \"K\" { int x.timeSamples = { 1: 5, 2: 5 } } }";
+
+/// Asking where an opinion would stand leaves the stage depending on the clips
+/// it reads: an edit of the clip layer is still noticed, where the write asked
+/// about would bring in the clips of another layer.
+#[test]
+fn standing_keeps_clips() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = clips_behind_write(&dir, CLIP_OF_FIVE)?;
     let time = usd::TimeCode::new(1.0);
     let attr = stage.attribute("/P/D/L/K.x")?;
     assert_eq!(attr.get_at::<i32>(time)?, Some(3));
@@ -25810,6 +26285,29 @@ fn standing_keeps_clips() -> Result<()> {
         notices.borrow().resynced.len() + notices.borrow().changed_info_only.len(),
         1
     );
+    Ok(())
+}
+
+/// A question about a write reads a clip that only the write would bring in,
+/// and that failed to load before, once the clip is repaired and the stage
+/// changes.
+#[test]
+fn standing_retries_clip() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stage = clips_behind_write(&dir, "not a prim")?;
+    let time = usd::TimeCode::new(1.0);
+    let attr = stage.attribute("/P/D/L/K.x")?;
+    assert_eq!(attr.get_at::<i32>(time)?, Some(3));
+    assert!(!matches!(attr.shadowing_opinion_at(time), Ok(Some(_))));
+    fs::write(dir.path().join("clip.usda"), format!("#usda 1.0\n{CLIP_OF_FIVE}\n"))?;
+    stage.root_layer().edit(|edit| {
+        sdf::PrimSpec::new(edit.data_mut(), "/Other", sdf::Specifier::Def, "")?;
+        Ok(())
+    })?;
+    let above = attr.shadowing_opinion_at(time)?.expect("the clips of the source");
+    assert_eq!(above.path.as_str(), "/A/S/K.x");
+    attr.set_at(7, time)?;
+    assert_eq!(attr.get_at::<i32>(time)?, Some(5));
     Ok(())
 }
 

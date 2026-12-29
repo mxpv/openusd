@@ -27,7 +27,7 @@ use crate::vt::Value;
 use super::prim_graph::ArcType;
 use super::prim_index::PrimIndex;
 use super::prim_resolve::compose_specifier;
-use super::{GraphState, IndexCache, LayerId, LayerView, QueryError};
+use super::{GraphState, IndexCache, LayerId, LayerStackId, LayerView, QueryError};
 
 /// Pending prim opinions, keyed by the site — a layer and the spec path in
 /// it — they are to be written at.
@@ -135,8 +135,7 @@ impl PrimIndex {
 
     /// The prim's `specifier` and `typeName` opinions, strongest first, with
     /// `overlay`'s substituted at the sites it writes and a site counted where
-    /// it creates a spec; `None` where the overlay revives an arc only a
-    /// rebuild composes.
+    /// it creates a spec.
     ///
     /// Walks the retained nodes in strength order and each node's layer stack
     /// in order: the walk of the spec stack, extended to the layers that hold
@@ -146,10 +145,7 @@ impl PrimIndex {
     // TODO(perf): every layer of every node is probed; the spec stack already
     // lists the ones holding a spec, so only the overlay's own sites need
     // inserting into it.
-    fn overlaid(&self, graph: &LayerView<'_>, overlay: &Overlay) -> Result<Option<OverlaidOpinions>, QueryError> {
-        if self.revived_by(graph, overlay) {
-            return Ok(None);
-        }
+    fn overlaid(&self, graph: &LayerView<'_>, overlay: &Overlay) -> Result<OverlaidOpinions, QueryError> {
         let mut found = OverlaidOpinions {
             has_spec: false,
             specifiers: Vec::new(),
@@ -192,7 +188,7 @@ impl PrimIndex {
                 }
             }
         }
-        Ok(Some(found))
+        Ok(found)
     }
 }
 
@@ -235,22 +231,45 @@ impl IndexCache {
         if !self.mask_includes(path) {
             return Ok(Planned::Unreached);
         }
-        // TODO(perf): each ancestor's composition checks its own ancestors for
-        // a revived arc again, and an index the overlay reaches no site of is
-        // walked where its memoized status would answer; one walk down the path
-        // could check each index once.
+        // TODO(perf): an index the overlay reaches no site of is walked where
+        // its memoized status would answer.
         let mut ancestors: Vec<Path> = path.strict_ancestors_below_root().collect();
         ancestors.reverse();
+        let mut checked = sdf::PathSet::default();
         for ancestor in &ancestors {
-            match self.compose_prim_fields(graph, ancestor, overlay)? {
+            match self.compose_prim_fields(graph, ancestor, overlay, &mut checked)? {
                 None => return Ok(Planned::Unknown),
                 Some(fields) if !(fields.exists && fields.active) => return Ok(Planned::Unreached),
                 Some(_) => {}
             }
         }
         Ok(self
-            .compose_prim_fields(graph, path, overlay)?
+            .compose_prim_fields(graph, path, overlay, &mut checked)?
             .map_or(Planned::Unknown, Planned::Reached))
+    }
+
+    /// Whether `overlay` creates a spec at a site that only a rebuild of the
+    /// prim at `path` composes: a culled node of its index, or one erased from
+    /// it or from an ancestor's.
+    fn revives(&self, graph: &LayerView<'_>, path: &Path, overlay: &Overlay) -> bool {
+        let index = self.cached(path);
+        if index.revived_by(graph, overlay) {
+            return true;
+        }
+        let mut led: HashMap<(LayerStackId, Path), usize> = HashMap::new();
+        for ancestor in path.strict_ancestors_below_root() {
+            for (stack, site) in self.cached(&ancestor).direct_sites(&ancestor) {
+                let Some(site) = path.replace_prefix(&ancestor, site) else {
+                    continue;
+                };
+                let mut layers = graph.layer_stack(stack).iter();
+                if layers.any(|&(layer, _)| overlay.creates_spec(layer, &site)) {
+                    *led.entry((stack, site)).or_default() += 1;
+                }
+            }
+        }
+        led.iter()
+            .any(|((stack, site), &nodes)| index.inherited_at(path, *stack, site) < nodes)
     }
 
     /// The composed [`PrimFields`] of the prim at `path`, with `overlay`'s
@@ -258,24 +277,27 @@ impl IndexCache {
     ///
     /// `None` where the answer needs an index the overlay cannot predict: a
     /// spec it creates revives an arc in the prim's index or an ancestor's
-    /// that only rebuilding that index composes.
+    /// that only rebuilding that index composes. `checked` holds the prims
+    /// known to revive none, and gains those this shows to.
     fn compose_prim_fields(
         &mut self,
         graph: &LayerView<'_>,
         path: &Path,
         overlay: &Overlay,
+        checked: &mut sdf::PathSet,
     ) -> Result<Option<PrimFields>, QueryError> {
         let path = self.effective_path(graph, path)?;
-        for ancestor in path.strict_ancestors_below_root() {
-            self.ensure_index(graph, &ancestor)?;
-            if self.cached(&ancestor).revived_by(graph, overlay) {
+        for prim in path.ancestors_below_root() {
+            if checked.contains(&prim) {
+                continue;
+            }
+            self.ensure_index(graph, &prim)?;
+            if self.revives(graph, &prim, overlay) {
                 return Ok(None);
             }
+            checked.insert(prim);
         }
-        self.ensure_index(graph, &path)?;
-        let Some(found) = self.cached(&path).overlaid(graph, overlay)? else {
-            return Ok(None);
-        };
+        let found = self.cached(&path).overlaid(graph, overlay)?;
         // A prototype root is `def` whatever its source says, as the
         // committed read has it.
         let defining = self.is_prototype(&path)

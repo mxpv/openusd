@@ -395,7 +395,7 @@ pub(crate) use index_cache::{AttributeValueSource, Gated, IndexCache, StampedVal
 pub(crate) use index_cache::{Descent, IndexedPrim, OutlinedFields, Standing};
 pub use index_cache::{GraphStats, SpecSiteRecord, Tally};
 pub(crate) use index_store::{Owner, PrimRevision};
-pub(crate) use instancing::{Minted, is_prototype_namespace, is_prototype_root};
+pub(crate) use instancing::{SubtreeChange, is_prototype_namespace, is_prototype_root};
 pub use layer_graph::StackIdentity;
 pub(crate) use layer_graph::{
     GraphState, LayerGraph, LayerRead, LayerView, LoadFailure, MuteChange, Reclaim, SublayerDemand,
